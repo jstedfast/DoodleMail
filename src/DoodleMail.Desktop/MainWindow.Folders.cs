@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Windows;
+using System.Windows.Controls;
+using DoodleMail.Storage;
+using MailKit;
+
+namespace DoodleMail.Desktop {
+	public partial class MainWindow
+	{
+		LocalFolder? archiveTarget, junkTarget, trashTarget;
+		Location? emptyingFolder;
+
+		bool CanEmptyFolder (Location target)
+		{
+			if (changingFolder || emptyingFolder != null || archive == null || !FolderTree.ContainsLocation (target))
+				return false;
+
+			if (target is { Kind: Destination.Account, Account: { Provider: not MailHost.Pop3 } account }) {
+				return target.Folder != account.Sent && target.Folder != account.Drafts && target.Folder != account.Archive &&
+					FolderEmptying.CanEmpty (FolderTree.AccountFolderAttributes (target));
+			}
+
+			return target.Kind == Destination.Local && FolderEmptying.CanEmpty (GetLocalFolder (target).Attributes);
+		}
+
+		void OnEmptyFolder (object sender, RoutedEventArgs e)
+		{
+			if (FolderTree.SelectedLocation == location)
+				ConfirmEmptyFolder (location);
+		}
+
+		/// <summary>
+		/// Confirms permanent removal from the entire target mailbox, independent of the current selection or filter.
+		/// </summary>
+		/// <remarks>
+		/// Clearing the displayed list is only feedback. After the operation, reload the mailbox if it is still
+		/// selected: even a failed expunge can leave different contents than the original list.
+		/// </remarks>
+		void ConfirmEmptyFolder (Location target)
+		{
+			if (!CanEmptyFolder (target))
+				return;
+
+			var label = target.Account == null ? $"{target.Folder} (Local Folders)" : $"{target.Folder} ({target.Account.Login})";
+
+			if (MessageBox.Show (this, $"Permanently delete all messages in {label}, not just those shown? Subfolders will not be changed.",
+				"Empty folder", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+				return;
+
+			emptyingFolder = target;
+			EmptyFolder.IsEnabled = false;
+
+			if (FolderTree.SelectedLocation == target)
+				ShowEmptyingFolder (target);
+
+			var stop = deliveryStop.Token;
+
+			QueueFolderWork (async previous => {
+				bool refreshRemoteCounts = false;
+
+				try {
+					await previous;
+
+					stop.ThrowIfCancellationRequested ();
+
+					if (target.Account is { } account) {
+						var client = await SearchClientAsync (target, stop);
+						await Task.Run (() => ImapInbox.EmptyFolderAsync (account, client, target.Folder, stop), stop);
+						refreshRemoteCounts = true;
+					} else {
+						var folder = GetLocalFolder (target);
+
+						await FolderEmptying.EmptyAsync (folder, stop);
+						FolderTree.SetUnread (target, folder.UnreadCount);
+					}
+				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException) {
+					MessageBox.Show (this, $"Could not finish emptying {label}: {ex.Message}", "Empty folder",
+						MessageBoxButton.OK, MessageBoxImage.Error);
+				} finally {
+					emptyingFolder = null;
+					EmptyFolder.IsEnabled = true;
+
+					UpdateEmptyButton ();
+
+					if (!stop.IsCancellationRequested && FolderTree.SelectedLocation == target)
+						OnFolderSelected (target);
+
+					if (refreshRemoteCounts && !stop.IsCancellationRequested)
+						PollFolderCounts (target);
+				}
+			});
+		}
+
+		void ShowEmptyingFolder (Location target)
+		{
+			autoReadTimer.Stop ();
+			reading?.Cancel ();
+			ResetSearch ();
+			Messages.ItemsSource = null;
+			Body.ShowEmpty ();
+			UpdateFilingButtons ();
+			Status.Text = $"Emptying {target.Folder}...";
+		}
+
+		void Populate (List<MailAccount> profiles)
+		{
+			archiveTarget = (LocalFolder?) archive!.GetFolder (SpecialFolder.Archive);
+			junkTarget = (LocalFolder?) archive.GetFolder (SpecialFolder.Junk);
+			trashTarget = (LocalFolder?) archive.GetFolder (SpecialFolder.Trash);
+
+			var folders = archive.GetFolders ();
+
+			FolderTree.Populate (profiles, folders, book.FolderExpansion (), folders.ToDictionary (f => f.Id, f => f.UnreadCount));
+
+			foreach (var account in profiles.Where (a => a.Provider != MailHost.Pop3))
+				UpdateBranches (account);
+
+			UpdateLocalCounts ();
+			Accounts.ItemsSource = profiles;
+		}
+
+		void UpdateBranches (MailAccount account, string? movedTo = null)
+		{
+			var entries = ImapInbox.Folders (account);
+			var counts = book.FolderUnreadCounts (account.Id);
+
+			if (movedTo != null && !entries.Any (f => f.FullName == movedTo && !f.Attributes.HasFlag (FolderAttributes.NonExistent)))
+				throw new InvalidOperationException ($"The server moved the folder to {movedTo}, but the refreshed folder list does not yet contain it.");
+
+			FolderTree.UpdateBranches (account, entries, counts);
+
+			if (location.Account?.Id == account.Id && counts.TryGetValue (location.Folder, out int unread))
+				SetFolderTotals (location, unread: unread);
+
+			UpdateFolderHeader ();
+			UpdateEmptyButton ();
+		}
+
+		/// <summary>
+		/// Shows the selected mailbox's leaf name and favorite state, or clears the header for a grouping node.
+		/// </summary>
+		void UpdateFolderHeader ()
+		{
+			if (FolderTree.SelectedLocation is { } target && FolderTree.ContainsLocation (target))
+				Messages.SetFolderHeader (FolderTree.FolderLabel (target), FolderTree.FavoriteState (target));
+			else
+				Messages.SetFolderHeader (null, null);
+		}
+
+		void OnFavoriteRequested ()
+		{
+			if (FolderTree.SelectedLocation == location)
+				FolderTree.ToggleFavorite (location);
+
+			// Restore the saved state if the preference write failed.
+			UpdateFolderHeader ();
+		}
+
+		void UpdateEmptyButton ()
+		{
+			EmptyFolder.Visibility = FolderTree.SelectedLocation == location && CanEmptyFolder (location) ? Visibility.Visible : Visibility.Collapsed;
+		}
+
+		void UpdateLocalCounts ()
+		{
+			var folder = !IsRemote && FolderTree.SelectedLocation == location ? GetLocalFolder (location) : null;
+
+			if (folder != null) {
+				folder.Status (StatusItems.Count | StatusItems.Unread);
+				SetFolderTotals (location, folder.Count, folder.Unread);
+
+				if (folder.Id != LocalMailbox.Inbox)
+					FolderTree.SetUnread (location, folder.Unread);
+			}
+
+			FolderTree.SetLocalUnread (folder?.Id == LocalMailbox.Inbox ? folder.Unread : archive!.InboxUnreadCount ());
+		}
+
+		/// <summary>
+		/// Updates folder-wide status counts only if their mailbox is still selected.
+		/// </summary>
+		/// <param name="target">Mailbox the counts came from, not a filtered search result.</param>
+		/// <param name="total">Message count, or null to leave the displayed total unchanged.</param>
+		/// <param name="unread">Unread count, or null to leave the displayed unread count unchanged.</param>
+		void SetFolderTotals (Location target, int? total = null, int? unread = null)
+		{
+			if (FolderTree.SelectedLocation != target)
+				return;
+
+			if (total.HasValue)
+				FolderTotal.Text = $"Messages: {total.Value:N0}";
+
+			if (unread.HasValue)
+				FolderUnread.Text = $"Unread: {unread.Value:N0}";
+		}
+
+		LocalFolder GetLocalFolder (Location target)
+		{
+			return archive!.GetFolder (target.Kind == Destination.Outbox ? LocalMailbox.Outbox : target.LocalId);
+		}
+
+		IFolderSource GetFolderSource (Location target)
+		{
+			return target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 }
+				? new ImapFolderSource (target.Account!, target.Folder, book, connection, stop => SearchClientAsync (target, stop),
+					() => Dispatcher.InvokeAsync (() => ServicePendingReadAsync (target)).Task.Unwrap ())
+				: new LocalFolderSource (GetLocalFolder (target));
+		}
+
+		IEnumerable<(LocalFolder Folder, string Path)> LocalFolderPaths ()
+		{
+			var paths = new Dictionary<long, string> ();
+
+			foreach (var folder in archive!.GetFolders ()) {
+				string name = folder.Id == LocalMailbox.Inbox ? "Inbox" : folder.Name;
+				string path = folder.ParentId is long parent ? $"{paths[parent]} › {name}" : name;
+
+				paths.Add (folder.Id, path);
+
+				yield return (folder, path);
+			}
+		}
+
+		void OnNewLocalFolder (object sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("MainWindow.NewLocalFolder");
+
+			try {
+				var dialog = new NewLocalFolderWindow { Owner = this };
+				var selected = FolderTree.SelectedLocation;
+				long? parent;
+
+				switch (selected?.Kind) {
+				case Destination.Outbox:
+					parent = LocalMailbox.Outbox;
+					break;
+				case Destination.Inbox:
+				case Destination.Local:
+					parent = selected.LocalId;
+					break;
+				default:
+					parent = null;
+					break;
+				}
+
+				dialog.SetParents (LocalFolderPaths (), parent);
+
+				if (dialog.ShowDialog () != true)
+					return;
+
+				var folder = archive!.CreateFolder (dialog.FolderName, dialog.ParentId);
+
+				FolderTree.AddLocalFolder (folder);
+				FolderTree.Select (new Location (Destination.Local, Folder: folder.Name, LocalId: folder.Id));
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
+				MessageBox.Show (this, ex.Message, "Cannot create local folder", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		bool CanFileSelected (LocalFolder? target)
+		{
+			return target != null && FolderTree.SelectedLocation == location && !IsRemote &&
+				location.Kind != Destination.Outbox && Messages.SelectedItem is ArchiveRow && location.LocalId != target.Id;
+		}
+
+		void UpdateFilingButtons ()
+		{
+			ArchiveButton.IsEnabled = CanMoveSelection (SpecialFolder.Archive);
+			JunkButton.IsEnabled = CanFileSelected (junkTarget);
+			DeleteButton.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
+		}
+
+		void OnFileSelected (object sender, RoutedEventArgs e)
+		{
+			if (junkTarget != null && CanFileSelected (junkTarget) && Messages.SelectedItem is ArchiveRow row)
+				FileLocalMessage (null, row, junkTarget, move: true);
+		}
+
+		void FileLocalMessage (LocalFolder? source, ArchiveRow row, LocalFolder target, bool move)
+		{
+			try {
+				source ??= GetLocalFolder (location);
+
+				if (move)
+					source.MoveTo (row.Uid, target);
+				else
+					source.CopyTo (row.Uid, target);
+
+				if (target.Id != LocalMailbox.Inbox)
+					FolderTree.SetUnread (new Location (Destination.Local, Folder: target.Name, LocalId: target.Id), target.UnreadCount);
+
+				UpdateLocalCounts ();
+				OnRefreshFolder (this, new RoutedEventArgs ());
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				MessageBox.Show (this, ex.Message, "Cannot file message", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		void OnDeleteLocalMessage (object sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("MainWindow.DeleteLocalMessage");
+
+			if (IsRemote || Messages.SelectedItem is not ArchiveRow row)
+				return;
+
+			if (MessageBox.Show (this, $"Permanently remove “{row.Subject}” from this local folder?", "Delete local message",
+				MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+				return;
+
+			try {
+				GetLocalFolder (location).Delete (row.Uid);
+				UpdateLocalCounts ();
+				OnRefreshFolder (sender, e);
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				MessageBox.Show (this, ex.Message, "Cannot delete message", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		void SaveExpansion (string key, bool expanded)
+		{
+			using var action = ActionTiming.Begin ("MainWindow.SaveExpansion");
+
+			try {
+				book.SetFolderExpanded (key, expanded);
+			} catch (Exception ex) when (IsMailError (ex)) {
+				Status.Text = $"Cannot save folder expansion: {ex.Message}";
+			}
+		}
+
+		void OnAccountSelected (object sender, SelectionChangedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("MainWindow.AccountSelected");
+
+			if (archive == null || Accounts.SelectedItem is not MailAccount account)
+				return;
+
+			if (location.Kind != Destination.Outbox && location.Account?.Id != account.Id)
+				FolderTree.Select (new Location (Destination.Account, account));
+		}
+
+		bool IsRemote {
+			get {
+				return location is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 };
+			}
+		}
+
+		void OnFolderSelected (Location? selected)
+		{
+			if (selected != location) {
+				autoReadTimer.Stop ();
+				Messages.ResetFilter ();
+			}
+
+			UpdateFolderHeader ();
+
+			if (selected != location || FolderTotals.Visibility != Visibility.Visible) {
+				FolderTotal.Text = "Messages: —";
+				FolderUnread.Text = "Unread: —";
+			}
+
+			FolderTotals.Visibility = selected == null ? Visibility.Hidden : Visibility.Visible;
+			EmptyFolder.Visibility = Visibility.Collapsed;
+			ArchiveButton.IsEnabled = JunkButton.IsEnabled = DeleteButton.IsEnabled = false;
+			ReplyButton.IsEnabled = ReplyAllButton.IsEnabled = ForwardButton.IsEnabled = false;
+
+			if (archive == null)
+				return;
+
+			watching?.Cancel ();
+			reading?.Cancel ();
+
+			if (selected == null) {
+				Messages.SetSelectableResult (null);
+				searchRequest?.Cancel ();
+
+				return;
+			}
+
+			var timing = ActionTiming.Start ("folder.open");
+
+			ResetSearch ();
+			location = selected;
+			UpdateDeletedVisibilityOption ();
+			UpdateEmptyButton ();
+
+			Messages.SetSortFolder (selected is { Kind: Destination.Account, Account: { } account }
+				? FolderSortPreference.Account (account, selected.Folder)
+				: FolderSortPreference.Local (selected.Kind == Destination.Outbox ? LocalMailbox.Outbox : selected.LocalId));
+
+			Accounts.Visibility = selected.Kind == Destination.Outbox ? Visibility.Visible : Visibility.Collapsed;
+			Reconnect.Visibility = selected.Account == null ? Visibility.Collapsed : Visibility.Visible;
+
+			if (selected.Account != null)
+				Accounts.SelectedItem = selected.Account;
+
+			if (IsRemote) {
+				Title = $"DoodleMail | {selected.Account!.Login} | {selected.Folder}";
+				Import.IsEnabled = false;
+
+				StartSortedList ("", timing);
+
+				try {
+					if (book.FolderUnreadCounts (selected.Account.Id).TryGetValue (selected.Folder, out int unread))
+						SetFolderTotals (selected, unread: unread);
+				} catch (Exception ex) when (IsMailError (ex)) {
+					Status.Text = $"Cannot read saved folder counts: {ex.Message}";
+				}
+
+				return;
+			}
+
+			try {
+				UpdateLocalCounts ();
+				LoadPage (timing);
+			} catch (Exception ex) when (IsMailError (ex)) {
+				Status.Text = ex.Message;
+			}
+		}
+
+	}
+}

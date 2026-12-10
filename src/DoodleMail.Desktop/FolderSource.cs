@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using DoodleMail.Storage;
+using MailKit;
+using MailKit.Net.Imap;
+using MailKit.Net.Imap.Offline;
+using MailKit.Search;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Describes a filter and ordering for the message list.
+	/// </summary>
+	/// <remarks>
+	/// Sort field and direction apply to the complete result, not just the page currently displayed.
+	/// </remarks>
+	/// <param name="Text">Search text, or an empty string to match by flags alone.</param>
+	/// <param name="Field">The primary sort key.</param>
+	/// <param name="Descending">Whether to reverse the primary ordering.</param>
+	/// <param name="Filter">Membership flags to match in addition to the search text.</param>
+	internal sealed record FolderQuery (string Text, MailSortField Field, bool Descending, FolderFilter Filter)
+	{
+		/// <summary>
+		/// Gets whether the view can exclude rows by text or membership flag.
+		/// </summary>
+		/// <value>True for nonempty search text or a filter other than All.</value>
+		internal bool IsFiltered {
+			get {
+				return Text.Length != 0 || Filter != FolderFilter.All;
+			}
+		}
+
+		/// <summary>
+		/// Builds the same predicate for the offline cache and the server's UID search.
+		/// </summary>
+		/// <param name="hideDeleted">Whether to exclude messages flagged for deletion.</param>
+		/// <returns>The combined text, membership, and deletion criteria.</returns>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The membership filter is unsupported.
+		/// </exception>
+		internal SearchQuery ToSearchQuery (bool hideDeleted)
+		{
+			var flags = Filter switch {
+				FolderFilter.All => SearchQuery.All,
+				FolderFilter.Unread => SearchQuery.NotSeen,
+				FolderFilter.Flagged => SearchQuery.Flagged,
+				_ => throw new ArgumentOutOfRangeException (nameof (Filter))
+			};
+
+			if (hideDeleted)
+				flags = flags == SearchQuery.All ? SearchQuery.NotDeleted : flags.And (SearchQuery.NotDeleted);
+
+			if (Text.Length == 0)
+				return flags;
+
+			var text = SearchQuery.SubjectContains (Text).Or (SearchQuery.FromContains (Text)).Or (SearchQuery.BodyContains (Text));
+
+			return flags == SearchQuery.All ? text : flags.And (text);
+		}
+	}
+
+	/// <summary>
+	/// Provides the size and page readers for a virtualized message list.
+	/// </summary>
+	/// <remarks>
+	/// The result count describes the whole view. A page reader returns only the requested positions, so displaying a large mailbox need not allocate one row object per message.
+	/// </remarks>
+	/// <param name="Count">The number of positions in the result.</param>
+	/// <param name="ReadRangeAsync">Reads a zero-based start and length, returning available rows by absolute result position.</param>
+	/// <param name="ReadCachedRangeAsync">Optional cache-only reader with the same range convention; missing rows are omitted.</param>
+	/// <param name="ReadUidsAsync">Resolves a batch of selection identities against the open folder, without fetching message bodies. Absent on provisional results.</param>
+	/// <param name="ReadKnownUidsAsync">Resolves only known, generation-qualified identities at the requested result positions, without using the network. Missing positions are omitted, never guessed.</param>
+	internal sealed record FolderResult (int Count, Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> ReadRangeAsync,
+		Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>>? ReadCachedRangeAsync = null,
+		Func<IMailFolder, int, int, CancellationToken, Task<UniqueId[]>>? ReadUidsAsync = null,
+		Func<int, int, CancellationToken, Task<IList<UniqueId>>>? ReadKnownUidsAsync = null)
+	{
+		/// <summary>
+		/// Extends an unfiltered mailbox-order result if its entire original UID prefix still exists.
+		/// A null result requires an explicit refresh rather than shifting selections speculatively.
+		/// </summary>
+		internal Func<IMailFolder, CancellationToken, Task<FolderResult?>>? AppendAsync { get; init; }
+
+		/// <summary>
+		/// Gets the verified ascending UID inventory shared with background summary backfill after an arrival.
+		/// </summary>
+		internal InboxUidWindow? ArrivalIds { get; init; }
+
+		/// <summary>
+		/// Gets ordered, generation-qualified identities when the result is an IMAP UID snapshot.
+		/// </summary>
+		/// <value>UIDs indexed by result position, or null if no UID snapshot was captured.</value>
+		internal IReadOnlyList<UniqueId>? OrderedUids { get; init; }
+
+		/// <summary>
+		/// Gets the archive membership UIDs in result order for a local query.
+		/// </summary>
+		/// <value>Local folder UIDs indexed by result position, or null for other result types.</value>
+		internal IReadOnlyList<long>? LocalUids { get; init; }
+
+		/// <summary>
+		/// Gets the exclusive UID bound and direction of a complete, unfiltered IMAP mailbox-order snapshot.
+		/// </summary>
+		/// <value>The captured UIDNEXT and sort direction, or null when the result cannot provide that bound.</value>
+		internal (UniqueId Next, bool Descending)? MailboxOrder { get; init; }
+
+		/// <summary>
+		/// Derives a result in the original sort order after known memberships leave a Flagged view.
+		/// The caller supplies committed UIDs from this mailbox generation.
+		/// </summary>
+		/// <value>A function that removes the supplied UIDs without another search, or null if the result does not support removal.</value>
+		internal Func<HashSet<UniqueId>, CancellationToken, Task<FolderResult>>? WithoutFlagsAsync { get; init; }
+	}
+
+	/// <summary>
+	/// Supplies folder rows and message content to the desktop reader.
+	/// </summary>
+	/// <remarks>
+	/// Pass rows back to the source that produced them: local archive identifiers and IMAP cache keys are not interchangeable.
+	/// </remarks>
+	internal interface IFolderSource
+	{
+		/// <summary>
+		/// Gets the folder name.
+		/// </summary>
+		/// <remarks>
+		/// For an IMAP source this includes the server's hierarchy, not just the last path component.
+		/// </remarks>
+		/// <value>The local folder name or full IMAP mailbox name.</value>
+		string Name { get; }
+
+		/// <summary>
+		/// Opens a paged view using locally available summaries.
+		/// </summary>
+		/// <remarks>
+		/// A sparse cache can yield fewer matches than an online search. The result count describes the local view.
+		/// </remarks>
+		/// <param name="query">Filter and sort settings for the view.</param>
+		/// <param name="stop">Cancellation token for preparing the result.</param>
+		/// <returns>The cached result size and a reader for its pages.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The query was canceled.
+		/// </exception>
+		Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken stop);
+
+		/// <summary>
+		/// Loads a message and prepares its body and attachments for the reader.
+		/// </summary>
+		/// <remarks>
+		/// Reading a summary row does not imply the complete MIME message is present locally. An IMAP source may need to download it.
+		/// </remarks>
+		/// <param name="row">An entry from this folder.</param>
+		/// <param name="stop">Cancellation token for loading and parsing.</param>
+		/// <param name="timing">The action to receive read milestones.</param>
+		/// <param name="progress">Receives transfer and parsing updates.</param>
+		/// <param name="connectionReady">Signals when queued folder work may proceed; an IMAP cache hit need not wait.</param>
+		/// <returns>The prepared reader content.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The read was canceled.
+		/// </exception>
+		Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady);
+
+		/// <summary>
+		/// Opens the locally stored MIME source without fetching it from a server.
+		/// </summary>
+		/// <remarks>
+		/// Use the original source to resolve attachment part paths; the rendered reader document does not contain the full MIME tree.
+		/// </remarks>
+		/// <param name="row">An entry from this folder whose content is available locally.</param>
+		/// <returns>A readable message stream for the caller to dispose.</returns>
+		Stream OpenContent (IFolderEntry row);
+	}
+
+	/// <summary>
+	/// Adapts a local archive folder to the virtualized reader.
+	/// </summary>
+	/// <remarks>
+	/// Rows come from the local archive index. Reading the original MIME stream is deferred until the reader needs the message content.
+	/// </remarks>
+	internal sealed class LocalFolderSource : IFolderSource
+	{
+		readonly LocalFolder folder;
+
+		/// <summary>
+		/// Selects the archive folder used for queries and message streams.
+		/// </summary>
+		/// <remarks>
+		/// Construction binds the source to this folder; it does not query the index or open a message stream.
+		/// </remarks>
+		/// <param name="folder">The local folder backing this source.</param>
+		public LocalFolderSource (LocalFolder folder)
+		{
+			this.folder = folder;
+		}
+
+		/// <summary>
+		/// Gets the name of the local archive folder.
+		/// </summary>
+		/// <remarks>
+		/// Reflects the backing archive folder's name rather than an IMAP mailbox path.
+		/// </remarks>
+		/// <value>The name of the folder that supplies these archive rows.</value>
+		public string Name { get { return folder.Name; } }
+
+		/// <summary>
+		/// Searches the archive index and prepares a paged view of matching messages.
+		/// </summary>
+		/// <remarks>
+		/// Captures matching local IDs in display order; page reads omit rows no longer present in the archive.
+		/// </remarks>
+		/// <param name="query">Filter text, sort field, and sort direction for the local view.</param>
+		/// <param name="stop">Cancellation token for preparing the view.</param>
+		/// <returns>The number of matching IDs and a reader for ranges of archive rows.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The archive query was canceled.
+		/// </exception>
+		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken stop)
+		{
+			return Task.Run (() => {
+				var ids = folder.Query (query.Text, query.Field, query.Descending, query.Filter, stop);
+
+				return new FolderResult (ids.Length, (start, count, cancel) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+					using var phase = ActionTiming.Measure ("cache.page");
+					var rows = new Dictionary<int, object> ();
+					int end = start + count;
+
+					for (int pos = start; pos < end;) {
+						cancel.ThrowIfCancellationRequested ();
+
+						int length = Math.Min (200, end - pos);
+						var batch = folder.ReadRows (ids.AsSpan (pos, length)).ToDictionary (r => r.Uid);
+
+						for (int i = 0; i < length; i++) {
+							if (batch.TryGetValue (ids[pos + i], out var row))
+								rows.Add (pos + i, row);
+						}
+
+						pos += length;
+					}
+
+					return rows;
+				}, cancel), ReadUidsAsync: (_, start, count, _) => Task.FromResult (
+					Array.ConvertAll (ids[start..(start + count)], uid => new UniqueId (folder.UidValidity, checked ((uint) uid))))) { LocalUids = ids };
+			}, stop);
+		}
+
+		/// <summary>
+		/// Opens the original MIME content of an archived message.
+		/// </summary>
+		/// <remarks>
+		/// The row must be an archive row belonging to this folder. Its archive UID locates the original message.
+		/// </remarks>
+		/// <param name="row">Archive row identifying the folder membership.</param>
+		/// <returns>A read-only stream for the caller to dispose.</returns>
+		/// <exception cref="KeyNotFoundException">
+		/// This folder does not contain the row's UID.
+		/// </exception>
+		/// <exception cref="InvalidCastException">
+		/// The supplied row is not an archive row.
+		/// </exception>
+		public Stream OpenContent (IFolderEntry row)
+		{
+			return folder.OpenMessage (((ArchiveRow) row).Uid);
+		}
+
+		/// <summary>
+		/// Prepares an archived message for display in the reader.
+		/// </summary>
+		/// <remarks>
+		/// Waits for queued work before opening the archive stream, then parses the MIME content off the calling thread.
+		/// </remarks>
+		/// <param name="row">Archive row identifying the message in this folder.</param>
+		/// <param name="stop">Cancellation token for waiting and preparing the message.</param>
+		/// <param name="timing">Action that records the body-open milestone.</param>
+		/// <param name="progress">Receiver for parsing and preparation updates.</param>
+		/// <param name="connectionReady">Task signaling that this queued read may proceed.</param>
+		/// <returns>Display headers, rendered body, image mappings, and attachment descriptors.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Waiting or message preparation was canceled.
+		/// </exception>
+		/// <exception cref="KeyNotFoundException">
+		/// The archive row's UID is no longer in this folder.
+		/// </exception>
+		/// <exception cref="FormatException">
+		/// The stored content could not be parsed as a MIME message.
+		/// </exception>
+		public async Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		{
+			await connectionReady.WaitAsync (stop).ConfigureAwait (false);
+
+			return await Task.Run (() => {
+				Stream content;
+
+				using (ActionTiming.Measure ("cache.body-open"))
+					content = OpenContent (row);
+
+				using var stream = content;
+
+				timing.Mark ("body-open", returned: 1, messageBytes: stream.CanSeek ? stream.Length : null);
+
+				using var phase = ActionTiming.Measure ("mime.read-parse");
+
+				return MessageContent.Read (stream, stop, progress);
+			}, stop).ConfigureAwait (false);
+		}
+	}
+
+	/// <summary>
+	/// Combines offline IMAP summaries with server-backed page and body retrieval.
+	/// </summary>
+	/// <remarks>
+	/// The view can display cached IMAP summaries without fetching every MIME body. Opening a message is a separate operation from enumerating its row.
+	/// </remarks>
+	internal sealed class ImapFolderSource : IFolderSource
+	{
+		readonly Func<CancellationToken, Task<ImapClient>> getClient;
+		readonly ReaderConnection connection;
+		readonly Func<Task> serviceRead;
+		readonly MailAccount account;
+		readonly AccountBook book;
+		readonly string name;
+
+		/// <summary>
+		/// Connects a mailbox view to its offline cache and serialized IMAP work queue.
+		/// </summary>
+		/// <remarks>
+		/// Clients are obtained on demand; constructing the source neither selects the mailbox nor initiates sign-in.
+		/// </remarks>
+		/// <param name="account">The account owning the mailbox.</param>
+		/// <param name="name">Full server mailbox name.</param>
+		/// <param name="book">Credential store used if reading requires sign-in.</param>
+		/// <param name="connection">The reusable session for reading messages.</param>
+		/// <param name="getClient">Obtains an authenticated client for a query or page request.</param>
+		/// <param name="serviceRead">Allows pending reader work between sort batches.</param>
+		public ImapFolderSource (MailAccount account, string name, AccountBook book, ReaderConnection connection,
+			Func<CancellationToken, Task<ImapClient>> getClient, Func<Task> serviceRead)
+		{
+			this.account = account;
+			this.name = name;
+			this.book = book;
+			this.connection = connection;
+			this.getClient = getClient;
+			this.serviceRead = serviceRead;
+		}
+
+		/// <summary>
+		/// Gets the full IMAP mailbox name.
+		/// </summary>
+		/// <remarks>
+		/// Preserves the full server name used to locate the same mailbox in the offline cache.
+		/// </remarks>
+		/// <value>The mailbox name supplied when this source was created.</value>
+		public string Name { get { return name; } }
+
+		readonly bool preferHideDeleted = Preferences.User.Get<bool> ("hideDeleted");
+
+		bool HideDeleted {
+			get {
+				return preferHideDeleted && connection.For (account.Id) is { } client && !FolderActions.MarksDeletedInPlace (client);
+			}
+		}
+
+		/// <summary>
+		/// Streams confirmed cached matches without borrowing the reader's IMAP connection.
+		/// </summary>
+		/// <param name="query">Text and membership flags to match against locally available data.</param>
+		/// <param name="progress">Callback on the scanning thread receiving the number examined, newly matched membership keys, and number still undecided.</param>
+		/// <param name="stop">Cancels the cache scan independently of the server query.</param>
+		/// <returns>A task that completes when the local scan finishes, including when no folder cache exists.</returns>
+		internal Task ScanCachedAsync (FolderQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken stop)
+		{
+			return Task.Run (() => ImapInbox.ScanCachedMatches (account, name, query.ToSearchQuery (HideDeleted), progress, stop), stop);
+		}
+
+		/// <summary>
+		/// Creates a paged mailbox view without querying the IMAP server.
+		/// </summary>
+		/// <remarks>
+		/// Unfiltered mailbox order pages over cached summaries; other views first capture matching membership keys in the requested order.
+		/// </remarks>
+		/// <param name="query">Filter and ordering to apply to locally available summaries.</param>
+		/// <param name="stop">Cancellation token for preparing the local view.</param>
+		/// <returns>The local result count and a reader keyed by absolute result position.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The cache query was canceled.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The requested sort field is unsupported.
+		/// </exception>
+		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken stop)
+		{
+			return Task.Run (() => {
+				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
+					return ImapInbox.CachedMailboxOrder (account, name, query.Descending, stop);
+
+				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, stop);
+
+				return new FolderResult (keys.Length, (start, count, cancel) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+					using var phase = ActionTiming.Measure ("cache.page");
+
+					if (count == 0)
+						return new Dictionary<int, object> ();
+
+					var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], cancel).ToDictionary (r => r.Key);
+					var result = new Dictionary<int, object> ();
+
+					for (int i = start; i < start + count; i++) {
+						if (rows.TryGetValue (keys[i], out var row))
+							result.Add (i, row);
+					}
+
+					return result;
+				}, cancel), ReadKnownUidsAsync: (start, count, cancel) => Task.Run (() =>
+					ImapInbox.CachedHitUids (account, name, key, validity, keys[start..(start + count)], cancel), cancel));
+			}, stop);
+		}
+
+		/// <summary>
+		/// Opens a paged server view for the requested filter and order.
+		/// </summary>
+		/// <remarks>
+		/// An unfiltered mailbox-index view can use server positions directly. Other views page through an ordered UID snapshot.
+		/// </remarks>
+		/// <param name="query">Filter and ordering for matching messages.</param>
+		/// <param name="stop">Cancellation token for preparing the view.</param>
+		/// <param name="refreshFirstPage">Whether a mailbox-order view must fetch its leading rows directly from the server.</param>
+		/// <returns>The result size and both online and cache-only page readers.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The query was canceled.
+		/// </exception>
+		public Task<FolderResult> QueryServerAsync (FolderQuery query, CancellationToken stop, bool refreshFirstPage = false)
+		{
+			return Task.Run (async () => {
+				var client = await getClient (stop);
+
+				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
+					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, stop, refreshFirstPage);
+
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, serviceRead, stop);
+
+				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged);
+			}, stop);
+		}
+
+		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool> current, bool flagged)
+		{
+			return new FolderResult (snapshot.Count, (start, count, cancel) => Task.Run (async () =>
+					await ImapInbox.ReadSnapshotAsync (account, await getClient (cancel), snapshot, start, count, cancel), cancel),
+					(start, count, cancel) => Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancel), cancel),
+					(_, start, count, _) => Task.FromResult (uids[start..(start + count)]),
+					(start, count, token) => Task.Run (() => ImapInbox.ResolveSnapshotUids (account, name, snapshot.FolderKey, snapshot.UidValidity,
+						new ArraySegment<UniqueId> (uids, start, count), current (), token), token)) {
+				OrderedUids = uids,
+				WithoutFlagsAsync = !flagged ? null : (removed, stop) => Task.Run (() => {
+					if (removed.Any (id => id.Validity != snapshot.UidValidity))
+						throw new MailboxPositionsChangedException ();
+
+					var kept = uids.Where (id => !removed.Contains (id)).ToArray ();
+					using var lease = ImapInbox.OpenFlagJournal (account, stop);
+					var subset = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, kept);
+
+					return SnapshotResult (subset, kept, current, true);
+				}, stop)
+			};
+		}
+
+		/// <summary>
+		/// Prepares an IMAP message for display, fetching its body on a cache miss.
+		/// </summary>
+		/// <remarks>
+		/// Uses the offline membership key rather than a sequence position. Cached bodies do not require the shared IMAP connection.
+		/// </remarks>
+		/// <param name="row">IMAP row identifying the message in this mailbox.</param>
+		/// <param name="stop">Cancellation token for waiting, fetching, and preparing the message.</param>
+		/// <param name="timing">Action that records cache and download milestones.</param>
+		/// <param name="progress">Receiver for transfer and preparation updates.</param>
+		/// <param name="connectionReady">Task signaling that a cache miss may use the shared connection.</param>
+		/// <returns>Display headers, rendered body, image mappings, and attachment descriptors.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Message retrieval or preparation was canceled.
+		/// </exception>
+		/// <exception cref="FormatException">
+		/// The retrieved content could not be parsed as a MIME message.
+		/// </exception>
+		public Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		{
+			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, ((InboxRow) row).Key, connection, stop, timing, progress, connectionReady), stop);
+		}
+
+		/// <summary>
+		/// Reads a search hit without waiting for the search to release the folder connection.
+		/// </summary>
+		/// <remarks>
+		/// A cache hit needs no connection. On a miss, only this read owns the temporary IMAP session.
+		/// </remarks>
+		/// <param name="row">Search hit identified by its offline membership key in this folder.</param>
+		/// <param name="stop">Cancels the read without canceling the search.</param>
+		/// <param name="timing">Records cache and transfer milestones for the selected message.</param>
+		/// <param name="progress">Receives download and MIME preparation progress.</param>
+		/// <returns>Prepared message content for the reading pane.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The read was canceled.
+		/// </exception>
+		internal Task<MessageContent> ReadDuringSearchAsync (InboxRow row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress)
+		{
+			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, row.Key, null, stop, timing, progress, Task.CompletedTask), stop);
+		}
+
+		/// <summary>
+		/// Opens a previously cached IMAP message as a MIME stream.
+		/// </summary>
+		/// <remarks>
+		/// The IMAP row must identify a downloaded body. This path never requests the missing content from the server.
+		/// </remarks>
+		/// <param name="row">IMAP row whose membership key identifies the cached content.</param>
+		/// <returns>A readable stream for the caller to dispose.</returns>
+		/// <exception cref="FileNotFoundException">
+		/// The message body is not cached.
+		/// </exception>
+		/// <exception cref="InvalidCastException">
+		/// The supplied row is not an IMAP row.
+		/// </exception>
+		public Stream OpenContent (IFolderEntry row)
+		{
+			return ImapInbox.OpenCachedContent (account, ((InboxRow) row).Key);
+		}
+	}
+}

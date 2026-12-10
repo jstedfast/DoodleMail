@@ -1,0 +1,937 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
+using DoodleMail.Storage;
+using MailKit.Net.Imap;
+
+namespace DoodleMail.Desktop {
+	public partial class MainWindow
+	{
+		/// <summary>
+		/// Tracks the result and paging state of one folder search.
+		/// </summary>
+		/// <remarks>
+		/// The state belongs to the folder and query that created it. Work completing after the user changes folders must not populate the new view with the old rows.
+		/// </remarks>
+		sealed class FolderSearch
+		{
+			/// <summary>
+			/// The selected folder for which this result set was requested.
+			/// </summary>
+			public readonly Location Target;
+
+			/// <summary>
+			/// Provides cached and current results for the selected folder.
+			/// </summary>
+			public readonly IFolderSource Folder;
+
+			/// <summary>
+			/// Search text and sort order shared by the cache and server requests.
+			/// </summary>
+			public readonly FolderQuery Query;
+
+			/// <summary>
+			/// Records milestones from queueing the initial query through displaying its results.
+			/// </summary>
+			public readonly ActionTiming Timing;
+
+			/// <summary>
+			/// Tracks which missing message summaries to fetch for this sort order.
+			/// </summary>
+			public readonly SummaryBackfill Backfill;
+
+			/// <summary>
+			/// Visible inbox rows awaiting supplemental summary data, deduplicated by instance.
+			/// </summary>
+			public readonly HashSet<InboxRow> PendingExtras = new HashSet<InboxRow> (ReferenceEqualityComparer.Instance);
+
+			/// <summary>
+			/// Indicates that work has already been queued to drain pending rows.
+			/// </summary>
+			public bool ExtrasQueued;
+
+			/// <summary>
+			/// Gets the filter applied to this folder listing.
+			/// </summary>
+			/// <remarks>
+			/// The filter is taken from the captured query, even if the search box has since changed.
+			/// </remarks>
+			/// <value>The query text, or an empty string when only sorting.</value>
+			public string Text { get { return Query.Text; } }
+
+			/// <summary>
+			/// Results of the cache query and the subsequent server query, respectively; each is null until available.
+			/// </summary>
+			public FolderResult? Cached, Server;
+
+			/// <summary>
+			/// Selected mailbox and last removal revision covered by the displayed server query.
+			/// </summary>
+			public (MailboxPositions.Epoch? Epoch, long Revision) Removals;
+
+			/// <summary>
+			/// Indicates that the currently displayed cache preview was bound successfully and can provide known offline identities.
+			/// </summary>
+			public bool CacheBound;
+
+			/// <summary>
+			/// Index at which to start reading the next page of hits.
+			/// </summary>
+			public int Offset;
+
+			/// <summary>
+			/// Memberships displayed after the loaded conversation pages until paging reaches their result positions.
+			/// </summary>
+			public readonly HashSet<(Guid, long)> AheadOfPage = new HashSet<(Guid, long)> ();
+
+			/// <summary>
+			/// Indicates that the initial query or a subsequent page request is in progress.
+			/// </summary>
+			public bool Busy = true;
+
+			/// <summary>
+			/// Indicates a retry after mailbox positions changed, to avoid retrying indefinitely.
+			/// </summary>
+			public bool RetriedMailboxWindow;
+
+			/// <summary>
+			/// Folder membership keys confirmed by the cache scan, in discovery order rather than server sort order.
+			/// </summary>
+			public readonly List<Guid> CachedKeys = new List<Guid> ();
+
+			/// <summary>
+			/// Index of the next cached key to resolve. Includes keys already tried even if their memberships disappeared.
+			/// </summary>
+			public int CachedOffset;
+
+			/// <summary>
+			/// Exclusive upper bound on keys to resolve for requested pages. Missing rows extend this limit.
+			/// </summary>
+			public int CachedLimit = PageSize;
+
+			/// <summary>
+			/// Indicates that a page read is already advancing the cached offset for this search.
+			/// </summary>
+			public bool ReadingCachedPage;
+
+			/// <summary>
+			/// Failures reported by the local scan and the server query, respectively. Cached hits remain provisional if the server fails.
+			/// </summary>
+			public string? CacheError, ServerError;
+
+			/// <summary>
+			/// Unfiltered rows to show immediately if this search is cleared.
+			/// </summary>
+			public object[]? FolderPreview;
+
+			/// <summary>
+			/// Captures one folder query and initializes its summary-fetch state.
+			/// </summary>
+			/// <remarks>
+			/// A descending index sort enables backfill for newest-first mailbox positions.
+			/// </remarks>
+			/// <param name="target">The destination selected in the folder tree.</param>
+			/// <param name="folder">The data source for that destination.</param>
+			/// <param name="query">The search text, sort field, and direction to apply.</param>
+			/// <param name="timing">The timing context for the initial query.</param>
+			public FolderSearch (Location target, IFolderSource folder, FolderQuery query, ActionTiming timing)
+			{
+				Target = target;
+				Folder = folder;
+				Query = query;
+				Timing = timing;
+				Backfill = new SummaryBackfill (query.Field == MailSortField.Index && query.Descending);
+			}
+
+			/// <summary>
+			/// Gets the result to use for range reads after the cache query completes.
+			/// </summary>
+			/// <remarks>
+			/// Use this only after a result has arrived; the server snapshot takes precedence for paging.
+			/// </remarks>
+			/// <value>The server result when available, otherwise the cached result.</value>
+			public FolderResult Result { get { return Server ?? Cached!; } }
+
+			/// <summary>
+			/// Gets the number of hits currently known.
+			/// </summary>
+			/// <remarks>
+			/// Unlike range reads, the count can be queried before the cache lookup finishes.
+			/// </remarks>
+			/// <value>The server count, falling back to the cache count or zero before either query completes.</value>
+			public int Count { get { return Server?.Count ?? Cached?.Count ?? 0; } }
+		}
+
+		CancellationTokenSource? searchRequest;
+		CancellationTokenSource? loadingExtras;
+		FolderSearch? search;
+
+		void ResetSearch ()
+		{
+			jumping?.Cancel ();
+			loadingExtras?.Cancel ();
+			Messages.SetSelectableResult (null);
+			Messages.SetSearchFeedback (null);
+			CoveragePanel.Visibility = Visibility.Collapsed;
+			searchRequest?.Cancel ();
+			search = null;
+			SearchBox.Clear ();
+		}
+
+		void OnSearchKey (object sender, KeyEventArgs e)
+		{
+			if (e.Key == Key.Enter)
+				OnSearch (sender, e);
+			else if (e.Key == Key.Escape)
+				OnClearSearch (sender, e);
+			else
+				return;
+
+			e.Handled = true;
+		}
+
+		void OnClearSearch (object sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("MainWindow.ClearSearch");
+
+			SearchBox.Clear ();
+
+			if (search is { Text.Length: > 0 }) {
+				reading?.Cancel ();
+				StartSortedList ("");
+			}
+		}
+
+		void OnSearchIcon (object sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("MainWindow.SearchIcon");
+
+			SearchBox.Focus ();
+
+			if (!string.IsNullOrWhiteSpace (SearchBox.Text))
+				OnSearch (sender, e);
+		}
+
+		void OnSearch (object sender, RoutedEventArgs e)
+		{
+			var text = SearchBox.Text.Trim ();
+
+			if (text.Length == 0) {
+				OnClearSearch (sender, e);
+
+				return;
+			}
+
+			reading?.Cancel ();
+			searchRequest?.Cancel ();
+			StartSortedList (text);
+		}
+
+		/// <summary>
+		/// Refreshes the list affected by a move or expunge without replacing a newer folder or search.
+		/// </summary>
+		/// <remarks>
+		/// A move preview stays visible until fresh server results replace it. If the user has left the
+		/// original view, release its preview instead of starting another query.
+		/// </remarks>
+		void RefreshChangedFolder (Location target, FolderSearch? original, InboxRow[]? movePreview = null)
+		{
+			if (location != target || search != original) {
+				if (movePreview != null)
+					SetMovePreview (movePreview, null);
+			} else if (IsRemote) {
+				StartSortedList (original!.Text, movePreview: movePreview);
+			} else {
+				OnRefreshFolder (this, new RoutedEventArgs ());
+			}
+		}
+
+		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, InboxRow[]? movePreview = null,
+			bool retainDraftRows = false)
+		{
+			jumping?.Cancel ();
+
+			if (location == emptyingFolder) {
+				ShowEmptyingFolder (location);
+				return;
+			}
+
+			loadingExtras?.Cancel ();
+			searchRequest?.Cancel ();
+
+			var query = new FolderQuery (text, Messages.SortField, Messages.Descending, Messages.Filter);
+
+			retainDraftRows &= IsRemote && IsDraftFolder (location) && search?.Target == location && search.Query == query && Messages.ItemsSource != null;
+
+			Messages.BeginFilterQuery (text);
+			Messages.SetSearchFeedback (query.IsFiltered ? "Searching this folder..." : null, query.IsFiltered);
+			CoveragePanel.Visibility = Visibility.Collapsed;
+			timing ??= ActionTiming.Start (query.IsFiltered ? "folder.search" : "folder.open");
+
+			object[]? preview = null;
+
+			if (search is { } previous && previous.Target == location && previous.Query.Field == query.Field && previous.Query.Descending == query.Descending) {
+				if (previous.Query.IsFiltered)
+					preview = previous.FolderPreview;
+				else if (query.IsFiltered)
+					preview = Messages.CaptureLoadedPage (PageSize);
+			}
+
+			bool flagPreview = movePreview == null && IsRemote && query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
+			var flagged = flagPreview && search?.Target == location ? Messages.CaptureLoadedPage (PageSize).OfType<InboxRow> ()
+				.Where (row => row.Flagged && row.PendingMove != true && (!HideDeleted.IsChecked || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
+
+			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
+				FolderPreview = query.IsFiltered ? preview : null,
+				RetriedMailboxWindow = retryingMailboxWindow
+			};
+
+			if (movePreview != null || retainDraftRows) {
+				reading?.Cancel ();
+				Messages.SetSelectableResult (null);
+				UpdateFilingButtons ();
+			} else if (flagPreview) {
+				Messages.ItemsSource = new ObservableCollection<InboxRow> (flagged);
+				Messages.SetSearchFeedback (flagged.Length > 0 ? $"Showing {flagged.Length:N0} loaded flagged messages · Checking IMAP..." : "Checking IMAP for flagged messages...", true);
+				timing.Mark ("loaded-flag-preview", returned: flagged.Length);
+			} else {
+				Messages.ItemsSource = !query.IsFiltered && preview is { Length: > 0 } ? new ObservableCollection<object> (preview) : null;
+			}
+
+			Body.ShowEmpty ();
+			Status.Text = flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
+			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows);
+		}
+
+		/// <summary>
+		/// Schedules the initial folder query or the next page of an existing result.
+		/// </summary>
+		/// <remarks>
+		/// Cached rows can appear while the previous IMAP operation finishes. After a foreground move,
+		/// skip that preview so it cannot put the moved rows back before the server answers.
+		/// </remarks>
+		void QueueSearch (FolderSearch state, bool first, InboxRow[]? movePreview = null, bool retainDraftRows = false)
+		{
+			state.Busy = true;
+
+			var timing = first ? state.Timing : ActionTiming.Start ("list.next-page");
+			var request = searchRequest = new CancellationTokenSource ();
+			var remote = first ? state.Folder as ImapFolderSource : null;
+			bool useCache = remote != null && movePreview == null && !retainDraftRows;
+			bool deferDraftCache = useCache && !state.Query.IsFiltered && IsDraftFolder (state.Target) &&
+				connection.For (state.Target.Account!.Id) != null;
+			bool progressive = useCache && state.Query.IsFiltered;
+			bool deferScan = progressive && state.Query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
+			var scan = progressive ? CancellationTokenSource.CreateLinkedTokenSource (request.Token) : null;
+			var cached = scan != null && !deferScan ? ScanWhileSearchingAsync (state, remote!, scan.Token) : Task.CompletedTask;
+
+			timing.Mark ("queued");
+
+			QueueFolderWork (async previous => {
+				using var context = timing.Activate ();
+				var stop = request.Token;
+
+				try {
+					if (useCache && !progressive && !deferDraftCache) {
+						// Local rows don't need the IMAP connection. Still drain the previous owner
+						// before releasing this queue slot, even if the preview fails or is canceled.
+						try {
+							await ShowCachedFolderAsync (state, stop);
+						} finally {
+							await previous;
+						}
+					} else {
+						await previous;
+					}
+
+					stop.ThrowIfCancellationRequested ();
+					timing.Mark ("dequeued");
+
+					if (remote != null) {
+						try {
+							await SearchServerAsync (state, remote, stop, movePreview != null || IsDraftFolder (state.Target));
+						} catch (Exception ex) when (deferDraftCache && !stop.IsCancellationRequested && IsConnectionError (ex)) {
+							// Don't flash an obsolete revision on an online open. Still show saved mail if the connection fails.
+							await ShowCachedFolderAsync (state, stop);
+							throw;
+						}
+					} else if (first) {
+						await ShowCachedFolderAsync (state, stop);
+					} else {
+						await ShowHitPageAsync (state, false, stop);
+						state.RetriedMailboxWindow = false;
+					}
+
+					timing.Mark ("query-complete");
+				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+					timing.Mark ("canceled");
+				} catch (MailboxPositionsChangedException ex) {
+					timing.Mark ("mailbox-window-invalidated");
+
+					if (!stop.IsCancellationRequested) {
+						state.ServerError = "The mailbox changed during the search";
+						HandleMailboxChange (state, ex);
+					}
+				} catch (Exception ex) when (IsConnectionError (ex)) {
+					timing.Mark ("failed");
+
+					if (!stop.IsCancellationRequested && search == state) {
+						Status.Text = !state.Query.IsFiltered ? $"Couldn't finish loading the sorted list: {ex.Message}" : $"Couldn't finish searching {state.Folder.Name}: {ex.Message}";
+						state.ServerError = "Server search failed";
+
+						if (state.Query.IsFiltered) {
+							Messages.SetSearchFeedback (progressive ? $"Server search failed. Showing available cached matches. {ex.Message}" : Status.Text);
+						} else if (first && state.CacheBound && state.Server == null && state.Cached?.ReadKnownUidsAsync != null) {
+							Messages.SetSelectableResult (state.Cached);
+							Status.Text += " Offline selection includes only identified cached rows, not the whole server mailbox.";
+						}
+					}
+				} finally {
+					if (movePreview != null)
+						SetMovePreview (movePreview, null);
+
+					if (state.Server != null) {
+						scan?.Cancel ();
+
+						if (first && search == state && !stop.IsCancellationRequested && state.Query.IsFiltered)
+							Messages.SetSearchFeedback (state.Count == 0 ? "No matches in this folder." : null);
+					}
+
+					state.Busy = false;
+
+					if (deferScan && state.Server == null && state.ServerError != null && search == state && !stop.IsCancellationRequested)
+						cached = ScanWhileSearchingAsync (state, remote!, scan!.Token);
+
+					FinishSearchAsync (state, first, request, scan, cached);
+				}
+			});
+		}
+
+		/// <summary>
+		/// Releases the request and cache-scan cancellation sources after pending cache work finishes.
+		/// </summary>
+		/// <remarks>
+		/// Cleanup does not hold the IMAP queue. Only the current initial request may publish final feedback.
+		/// </remarks>
+		async void FinishSearchAsync (FolderSearch state, bool first, CancellationTokenSource request, CancellationTokenSource? scan, Task cached)
+		{
+			// A failed server search must release the IMAP queue even if the cache scan is still running.
+			try {
+				await cached;
+
+				if (!first || search != state || searchRequest != request || request.IsCancellationRequested || !state.Query.IsFiltered)
+					return;
+
+				if (state.ServerError != null && scan != null) {
+					Messages.SetSearchFeedback ($"{state.ServerError}. {state.CachedKeys.Count:N0} cached matches (partial); select individual rows only. {state.CacheError}".TrimEnd ());
+					ReadCachedSearchPage (state);
+				} else if (state.Folder is LocalFolderSource && state.ServerError == null) {
+					Messages.SetSearchFeedback (state.Count == 0 ? "No matches in this folder." : null);
+				}
+			} finally {
+				if (searchRequest == request)
+					searchRequest = null;
+
+				scan?.Dispose ();
+				request.Dispose ();
+			}
+		}
+
+		/// <summary>
+		/// Publishes locally confirmed matches to the message list in batches while the server searches the same folder.
+		/// </summary>
+		/// <remarks>
+		/// Dispatcher callbacks check the request before publishing so a canceled scan cannot overwrite a newer view.
+		/// </remarks>
+		async Task ScanWhileSearchingAsync (FolderSearch state, ImapFolderSource remote, CancellationToken stop)
+		{
+			var pending = new List<Guid> ();
+			var interval = new Stopwatch ();
+			Task published = Task.CompletedTask;
+
+			Messages.ItemsSource = new ObservableCollection<InboxRow> ();
+
+			try {
+				await remote.ScanCachedAsync (state.Query, (examined, keys, unknown) => {
+					stop.ThrowIfCancellationRequested ();
+
+					pending.AddRange (keys);
+
+					if (interval.IsRunning && interval.ElapsedMilliseconds < 100)
+						return;
+
+					var batch = pending.ToArray ();
+
+					pending.Clear ();
+					interval.Restart ();
+
+					published = Dispatcher.InvokeAsync (() => {
+						if (search != state || stop.IsCancellationRequested)
+							return;
+
+						state.CachedKeys.AddRange (batch);
+						Messages.SetSearchFeedback ($"{state.ServerError ?? "Searching IMAP"} · {state.CachedKeys.Count:N0} cached matches · {examined:N0} checked", true);
+						ReadCachedSearchPage (state);
+					}, DispatcherPriority.Normal, stop).Task;
+				}, stop);
+
+				await published;
+
+				if (search == state && !stop.IsCancellationRequested) {
+					state.CachedKeys.AddRange (pending);
+					ReadCachedSearchPage (state);
+
+					if (state.ServerError == null)
+						Messages.SetSearchFeedback ($"Searching IMAP · {state.CachedKeys.Count:N0} cached matches", true);
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				// The server snapshot or another query superseded the partial results.
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				state.CacheError = $"Cache search failed: {ex.Message}";
+
+				if (search == state && state.Server == null && !stop.IsCancellationRequested)
+					Messages.SetSearchFeedback ($"{state.CacheError} · {state.ServerError ?? "Searching IMAP"}", true);
+			}
+		}
+
+		/// <summary>
+		/// Resolves requested provisional rows by membership key and discards the page if the displayed result changes.
+		/// </summary>
+		async void ReadCachedSearchPage (FolderSearch state)
+		{
+			if (state.Server != null || state.ReadingCachedPage || state.CachedOffset >= Math.Min (state.CachedLimit, state.CachedKeys.Count) || state.Target.Account == null ||
+				Messages.ItemsSource is not ObservableCollection<InboxRow> rows)
+				return;
+
+			state.ReadingCachedPage = true;
+
+			var stop = searchRequest?.Token ?? CancellationToken.None;
+
+			try {
+				while (state.CachedOffset < Math.Min (state.CachedLimit, state.CachedKeys.Count)) {
+					var keys = state.CachedKeys.GetRange (state.CachedOffset, Math.Min (PageSize, Math.Min (state.CachedLimit, state.CachedKeys.Count) - state.CachedOffset));
+					var page = await Task.Run (() => ImapInbox.CachedHits (state.Target.Account, state.Target.Folder, keys, stop), stop);
+
+					if (stop.IsCancellationRequested || search != state || state.Server != null || Messages.ItemsSource != rows)
+						return;
+
+					state.CachedOffset += keys.Count;
+					state.CachedLimit += keys.Count - page.Length;
+
+					foreach (var row in page)
+						rows.Add (row);
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				// A new query replaced this page.
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				if (search == state && state.Server == null)
+					ReportRangeError (ex);
+			} finally {
+				state.ReadingCachedPage = false;
+			}
+		}
+
+		async Task<ImapClient> SearchClientAsync (Location target, CancellationToken stop)
+		{
+			var account = target.Account!;
+
+			if (connection.For (account.Id) is { } client)
+				return client;
+
+			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, stop,
+				interactive: false, folderName: target.Folder, connection: connection).ConfigureAwait (false);
+
+			return connection.For (account.Id) ?? throw new InvalidOperationException ("Cannot connect to IMAP.");
+		}
+
+		async Task ShowCachedFolderAsync (FolderSearch state, CancellationToken stop)
+		{
+			var target = state.Target;
+
+			stop.ThrowIfCancellationRequested ();
+
+			using (ActionTiming.Measure ("cache.query"))
+				state.Cached = await state.Folder.QueryCachedAsync (state.Query, stop);
+
+			state.Timing.Mark ("cached-results", returned: state.Cached.Count);
+
+			stop.ThrowIfCancellationRequested ();
+
+			if (Messages.IsThreaded) {
+				await ShowHitPageAsync (state, true, stop);
+			} else if (state.Folder is LocalFolderSource && Messages.ItemsSource == null) {
+				// Local reads need no connection queue. Re-read evicted rows to pick up local flag changes.
+				Messages.SetVirtualSource (state.Count, state.Result.ReadRangeAsync, ReportRangeError, () => state.Timing.Mark ("local-page-shown"));
+			} else {
+				// Prime the first cached window before server sorting occupies the shared IMAP queue.
+				var seed = await state.Result.ReadRangeAsync (0, Math.Min (PageSize, state.Count), stop);
+
+				stop.ThrowIfCancellationRequested ();
+
+				ShowVirtualResults (state, seed);
+			}
+
+			if (state.Folder is not ImapFolderSource) {
+				Messages.SetSelectableResult (state.Result);
+				Status.Text = FolderListStatus (state);
+
+				return;
+			}
+
+			state.CacheBound = true;
+			Status.Text = !state.Query.IsFiltered && state.Query.Field == MailSortField.Index ?
+				$"Loading a page from {target.Folder}..." : $"{state.Cached.Count:N0} cached messages. Sorting all of {target.Folder}...";
+
+		}
+
+		/// <summary>
+		/// Replaces provisional rows with the ordered IMAP result and enables selection of the complete result set.
+		/// </summary>
+		async Task SearchServerAsync (FolderSearch state, ImapFolderSource remote, CancellationToken stop, bool refreshFirstPage = false)
+		{
+			var target = state.Target;
+			var client = await Task.Run (() => SearchClientAsync (target, stop), stop);
+
+			stop.ThrowIfCancellationRequested ();
+
+			UpdateDeletedVisibilityOption ();
+
+			if (state.Query.Filter != FolderFilter.All && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), stop)) {
+				// The server must see journaled flag edits before it decides which UIDs match.
+				var pending = await ReplayMarksAsync (target, client, stop);
+
+				client = connection.For (target.Account!.Id) ?? client;
+
+				if (pending != null && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), stop))
+					throw new InvalidOperationException (pending);
+			}
+
+			var folder = await client.GetFolderAsync (target.Folder, stop);
+			var epoch = MailboxPositions.Epoch.Observe (folder);
+			state.Removals = (epoch, epoch.RemovalRevision);
+
+			var hits = await remote.QueryServerAsync (state.Query, stop, refreshFirstPage);
+			state.Timing.Mark ("server-results", returned: hits.Count);
+
+			stop.ThrowIfCancellationRequested ();
+
+			if (IsDraftFolder (target))
+				await Task.Run (() => ImapInbox.ReconcileDraftCacheAsync (target.Account!, folder, stop), stop);
+
+			await ServicePendingReadAsync (target);
+
+			stop.ThrowIfCancellationRequested ();
+
+			var cachedOffset = state.Offset;
+			state.Server = hits;
+			state.Offset = 0;
+
+			try {
+				if (Messages.IsThreaded) {
+					await ShowHitPageAsync (state, true, stop);
+				} else {
+					int count = Math.Min (PageSize, state.Count);
+					var seed = refreshFirstPage || hits.ReadCachedRangeAsync == null ? null : await hits.ReadCachedRangeAsync (0, count, stop);
+
+					if (seed == null || seed.Count == 0)
+						seed = await hits.ReadRangeAsync (0, count, stop);
+
+					stop.ThrowIfCancellationRequested ();
+
+					await ServicePendingReadAsync (target);
+
+					stop.ThrowIfCancellationRequested ();
+
+					// Replacing the list may move the open message outside the new viewport.
+					keepReader = Messages.SelectedItem is InboxRow;
+
+					try {
+						if (SelectedSearchAnchor (state) is { } anchor) {
+							var anchored = new Dictionary<int, object> (seed);
+
+							anchored.TryAdd (anchor.Index, anchor.Row);
+							Messages.ReplaceSelectedSearchResults (anchor.Row, () => ShowVirtualResults (state, anchored), anchor.Index);
+						} else {
+							ShowVirtualResults (state, seed);
+						}
+					} finally {
+						keepReader = false;
+					}
+
+					Status.Text = FolderListStatus (state);
+				}
+			} catch {
+				state.Server = null;
+				state.Offset = cachedOffset;
+
+				throw;
+			}
+
+			state.Cached = null;
+			state.CachedKeys.Clear ();
+			state.CachedKeys.TrimExcess ();
+
+			if (!state.Query.IsFiltered && !HideDeleted.IsChecked)
+				SetFolderTotals (target, total: hits.Count);
+
+			Messages.SetSelectableResult (hits);
+			UpdateFilingButtons ();
+			UpdateBranches (target.Account!);
+		}
+
+		void ReportRangeError (Exception error)
+		{
+			Status.Text = $"Cannot load message rows: {error.Message}";
+		}
+
+		void HandleMailboxChange (FolderSearch state, MailboxPositionsChangedException error)
+		{
+			if (state != search || !Equals (state.Target, location))
+				return;
+
+			// A viewport FETCH can receive EXISTS before the watcher does. Let the watcher
+			// verify the boundary before discarding selections anchored to the old result.
+			if (state.Server is { AppendAsync: not null } previous && Messages.SelectableResult == previous &&
+				connection.For (state.Target.Account!.Id)?.Inbox is { IsOpen: true } inbox && inbox.Count > previous.Count)
+				return;
+
+			Messages.SetSelectableResult (null);
+
+			// A fresh positional list starts at row zero. Don't discard the user's
+			// selected message when the old positions genuinely cannot be reused.
+			if (state.RetriedMailboxWindow || Messages.SelectedItem != null) {
+				ReportRangeError (error);
+				return;
+			}
+
+			searchRequest?.Cancel ();
+			StartSortedList (state.Text, retryingMailboxWindow: true, retainDraftRows: IsDraftFolder (state.Target));
+		}
+
+		/// <summary>
+		/// Locates the selected search hit in the completed result without loading additional summaries.
+		/// </summary>
+		/// <param name="state">Search whose ordered UID snapshot will replace the preview.</param>
+		/// <returns>The selected membership and its zero-based position, or null if its UID and generation cannot be matched.</returns>
+		(InboxRow Row, int Index)? SelectedSearchAnchor (FolderSearch state)
+		{
+			if (!state.Query.IsFiltered || Messages.SelectedItem is not InboxRow { Uid.IsValid: true, Uid.Validity: not 0 } selected ||
+				state.Server?.OrderedUids is not { } ids)
+				return null;
+
+			// UniqueId equality compares only the number, not the mailbox generation.
+			for (int i = 0; i < ids.Count; i++) {
+				if (ids[i].Validity == selected.Uid.Validity && ids[i].Id == selected.Uid.Id)
+					return (selected, i);
+			}
+
+			return null;
+		}
+
+		void ShowVirtualResults (FolderSearch state, IReadOnlyDictionary<int, object> seed)
+		{
+			var snapshot = state.Server;
+			var result = state.Result;
+
+			if (snapshot == null) {
+				Messages.SetVirtualSource (state.Count, result.ReadRangeAsync, ReportRangeError,
+					() => state.Timing.Mark ("cached-page-shown"), seed);
+				return;
+			}
+
+			Messages.SetVirtualSource (state.Count, async (start, count, stop) => {
+				var loaded = new TaskCompletionSource<IReadOnlyDictionary<int, object>> (TaskCreationOptions.RunContinuationsAsynchronously);
+				using var registration = stop.Register (() => loaded.TrySetCanceled (stop));
+
+				QueueFolderWork (async previous => {
+					try {
+						await previous;
+
+						stop.ThrowIfCancellationRequested ();
+
+						await ServicePendingReadAsync (state.Target);
+
+						stop.ThrowIfCancellationRequested ();
+
+						if (state != search || state.Server != snapshot) {
+							loaded.TrySetCanceled ();
+							return;
+						}
+
+						loaded.TrySetResult (await result.ReadRangeAsync (start, count, stop));
+					} catch (OperationCanceledException) {
+						loaded.TrySetCanceled ();
+					} catch (Exception ex) {
+						loaded.TrySetException (ex);
+					}
+				});
+
+				var rows = await loaded.Task;
+
+				// Re-arm only after paging past the seed; reseeding alone could loop.
+				if (snapshot != null && !stop.IsCancellationRequested)
+					state.RetriedMailboxWindow = false;
+
+				return rows;
+			}, error => {
+				if (state != search || state.Server != snapshot)
+					return;
+
+				if (error is MailboxPositionsChangedException changed)
+					HandleMailboxChange (state, changed);
+				else
+					ReportRangeError (error);
+			}, () => state.Timing.Mark ("server-page-shown"), seed, result.ReadCachedRangeAsync);
+
+			if (Messages.ItemsSource is VirtualMessageList list) {
+				list.RowsShown = rows => QueueExtras (state, rows);
+				QueueExtras (state, seed.Values);
+			}
+		}
+
+		void QueueExtras (FolderSearch state, IEnumerable<object> page)
+		{
+			if (state != search || state.Server == null || state.Target.Account == null || deliveryStop.IsCancellationRequested)
+				return;
+
+			foreach (var row in page.OfType<InboxRow> ()) {
+				if (!row.ExtrasLoaded && row.Uid.IsValid && row.Uid.Validity != 0)
+					state.PendingExtras.Add (row);
+			}
+
+			if (state.ExtrasQueued || state.PendingExtras.Count == 0)
+				return;
+
+			state.ExtrasQueued = true;
+			var request = loadingExtras = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
+			QueueFolderWork (async previous => {
+				var stop = request.Token;
+
+				try {
+					await previous;
+
+					if (search != state)
+						return;
+
+					while (search == state && state.PendingExtras.Count > 0) {
+						stop.ThrowIfCancellationRequested ();
+						await ServicePendingReadAsync (state.Target);
+
+						stop.ThrowIfCancellationRequested ();
+
+						var batch = state.PendingExtras.Take (128).ToArray ();
+
+						state.PendingExtras.ExceptWith (batch);
+
+						if (Messages.ItemsSource is VirtualMessageList list)
+							batch = batch.Where (row => !row.ExtrasLoaded && list.Contains (row)).ToArray ();
+
+						if (batch.Length == 0)
+							continue;
+
+						var client = await SearchClientAsync (state.Target, stop);
+						var extras = await Task.Run (() => ImapInbox.LoadExtrasAsync (state.Target.Account, client, state.Target.Folder, batch, stop), stop);
+
+						if (search != state)
+							break;
+
+						foreach (var row in batch) {
+							if (extras.TryGetValue (row.Key, out var preview))
+								row.ApplyExtras (preview);
+						}
+
+					}
+				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+					// Closing the window or replacing the list cancels obsolete preview work.
+				} catch (Exception ex) when (IsConnectionError (ex)) {
+					if (search == state)
+						Status.Text = $"Cannot load additional message details: {ex.Message}";
+				} finally {
+					if (loadingExtras == request)
+						loadingExtras = null;
+
+					request.Dispose ();
+
+					state.PendingExtras.Clear ();
+					state.ExtrasQueued = false;
+				}
+			});
+		}
+
+		async Task ShowHitPageAsync (FolderSearch state, bool replace, CancellationToken stop)
+		{
+			int offset = state.Offset;
+			object[] page = [];
+
+			while (offset < state.Count && page.Length == 0) {
+				int start = offset;
+
+				offset += Math.Min (PageSize, state.Count - offset);
+
+				var rows = await state.Result.ReadRangeAsync (start, offset - start, stop);
+
+				page = rows.OrderBy (p => p.Key).Select (p => p.Value).ToArray ();
+
+				// A provisional threaded preview must not walk a sparse mailbox before asking for the server's first page.
+				if (replace && state.Server == null && state.Folder is ImapFolderSource)
+					break;
+			}
+
+			stop.ThrowIfCancellationRequested ();
+
+			state.Offset = offset;
+
+			if (state.Folder is LocalFolderSource) {
+				if (replace) {
+					Messages.ItemsSource = new ObservableCollection<ArchiveRow> (page.Cast<ArchiveRow> ());
+				} else if (Messages.ItemsSource is ObservableCollection<ArchiveRow> local) {
+					AppendThreadPage (state, local, page.Cast<ArchiveRow> ());
+				}
+			} else if (replace) {
+				if (SelectedSearchAnchor (state) is { } anchor) {
+					var result = new ObservableCollection<InboxRow> (page.Cast<InboxRow> ());
+
+					if (anchor.Index >= offset) {
+						result.Add (anchor.Row);
+						state.AheadOfPage.Add (ConversationRow.Key (anchor.Row));
+					}
+
+					Messages.ReplaceSelectedSearchResults (anchor.Row, () => Messages.ItemsSource = result);
+				} else {
+					SetRemotePage (page.Cast<InboxRow> ().ToArray ());
+				}
+			} else if (Messages.ItemsSource is ObservableCollection<InboxRow> rows) {
+				AppendThreadPage (state, rows, page.Cast<InboxRow> ());
+			}
+
+			if (state.Folder is ImapFolderSource)
+				QueueExtras (state, page);
+
+			if (replace && (page.Length != 0 || state.Server != null || state.Folder is LocalFolderSource))
+				state.Timing.Mark (state.Server != null ? "server-page-shown" : state.Folder is LocalFolderSource ? "local-page-shown" : "cached-page-shown");
+
+			Status.Text = FolderListStatus (state);
+		}
+
+		/// <summary>
+		/// Formats partial results, search matches, or Outbox status without repeating ordinary folder totals.
+		/// </summary>
+		static string FolderListStatus (FolderSearch state)
+		{
+			if (state.Server == null && state.Folder is ImapFolderSource)
+				return $"{state.Count:N0} cached {(state.Query.IsFiltered ? "matches" : "messages")} (partial) in {state.Folder.Name}.";
+
+			if (state.Query.IsFiltered)
+				return $"{state.Count:N0} matches in {state.Folder.Name}.";
+
+			if (state.Target.Kind == Destination.Outbox)
+				return $"Outbox | {state.Count:N0} pending. Select a message to see its delivery status.";
+
+			return string.Empty;
+		}
+	}
+}

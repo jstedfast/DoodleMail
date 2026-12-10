@@ -1,0 +1,429 @@
+# DoodleMail
+
+DoodleMail is a desktop email client. DoodleMail is licensed under the GNU
+General Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE)
+for the full terms. Third-party dependencies retain their own licenses.
+
+## First release checklist
+
+- [x] Fresh account databases (`accounts.db`) and local mail archives (`archive.db`)
+  start at `PRAGMA user_version=1` with the full schema. Pre-release layouts are
+  not upgraded automatically. Back up existing data and verify the schema before
+  converting it; a version number alone does not identify a compatible layout.
+
+## Future idea: optional AI assistance
+
+These are design notes, not implemented features or release requirements.
+
+- **Summarize this message** would be the first milestone. On request, use
+  MimeKit to extract readable text from the selected message only. Exclude
+  attachments, remote images, and neighboring messages. Show the summary
+  separately from the original and discard it if the selection changes.
+- **Suggest a reply** would offer editable text in the composer. The user
+  chooses whether to insert it and retains control of recipients, sending
+  account, and delivery. A suggestion must never queue mail or set `\Answered`.
+- **Privacy and performance:** Make AI opt-in, name the provider, and explain
+  what leaves the device. Treat instructions in received mail as quoted content,
+  not commands. Never log prompts or message bodies. Do not run AI on folder
+  open or scroll; neither feature needs a mailbox index or archive schema change.
+- **Provider choice:** Start by evaluating a text-generation API with a
+  user-supplied key protected like account credentials. Do not embed a shared
+  key. Revisit the [Copilot SDK](https://github.com/github/copilot-sdk) if the
+  assistant later needs tools. [Microsoft 365 Copilot Chat](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/ai-services/chat/overview)
+  is a separate work-account option; check licensing before choosing it.
+
+## Future idea: calendars and native mail APIs
+
+Calendars do not require a change of mail backend. A first milestone could be
+an opt-in, read-only **Agenda** using Microsoft Graph for Office 365 and the
+Google Calendar API for Gmail, while MailKit continues to handle mail. Start
+with one provider and request read-only calendar access through desktop OAuth
+only when enabled. Fetch a bounded date range with recurring events expanded
+by the provider; check all-day events and time zones before adding editing,
+invitations, or offline writes.
+
+Consider a native mail backend separately: Graph could serve organizations
+that disable IMAP, while the Gmail API could expose labels and threads directly.
+Neither is a drop-in replacement for IMAP:
+
+- **Graph:** Use [immutable message IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id)
+  and track [changes per folder](https://learn.microsoft.com/en-us/graph/delta-query-messages).
+  Define how the Outbox handles `sendMail` returning `202 Accepted` without
+  treating it as confirmation of delivery.
+- **Gmail:** Model labels on a message rather than independent folder copies.
+  Plan for [resynchronization when a history ID expires](https://developers.google.com/workspace/gmail/api/guides/sync)
+  and decide how to represent replies without an IMAP `\Answered` flag.
+
+For either backend, keep MimeKit for MIME content, show cached rows before
+fetching updates, and store provider-specific message identities for pending
+actions and reply targets. Only one mail backend per account should replay
+queued writes or submit outgoing messages.
+
+## Desktop preferences
+
+In **Settings → Mail**, choose separate fonts and point sizes for reading plain
+text and composing messages. HTML mail keeps its own typography unless you
+enable the reading font or size override. The composition font is included in
+formatted HTML mail; for plain-text mail it changes only the editor.
+
+Desktop preferences are stored in `%LOCALAPPDATA%\DoodleMail\settings.json`,
+including window sizes, reading pane layout, threading, sorting, column widths,
+and trusted image hosts. DoodleMail no longer reads the pre-release `.txt`
+preference files. Accounts, credentials, and mail are not stored in
+`settings.json`.
+
+**Settings > Mail > Sender photos** can replace initials in the message list and reader with
+Gravatar photos. This is off by default: when enabled, DoodleMail sends Gravatar
+a SHA-256 hash of each displayed sender's email address. Photos and misses are
+cached in memory; disabling the setting clears the cache and restores initials.
+Hover over a sender badge to see whether Gravatar returned a photo, had no
+G-rated photo for that address, or could not complete the lookup.
+
+For a Microsoft or Google OAuth mailbox, open **Settings > Accounts > Manage**,
+select **Use contact photos**, and choose **Apply photo permissions**. The browser
+requests read-only access for that account. **Also search my organization directory**
+is a separate opt-in. Both the list and reader try the mailbox's contacts first,
+then its directory if enabled, then Gravatar only if independently enabled.
+Local folders and password-based accounts never send addresses to Graph or Google.
+To stop provider lookups and forget the saved photo credential, uncheck **Use
+contact photos** and apply. This does not revoke the provider's server-side grant.
+
+Sort field and direction are saved per folder. IMAP folders default to Index
+descending; local folders and POP3 downloads default to Date descending. Choose
+**Sort → Use folder default** to clear just the current folder's override.
+The old global sort preference is ignored.
+
+Ctrl-click to add or remove individual messages, or Shift-click to select a range,
+including messages between pages. Right-click a selected message to mark the group read or unread.
+The checkbox beside the folder name selects the entire current list, including
+off-screen messages and collapsed conversations. In a search it selects only
+matching messages, and becomes available once the results are complete.
+Uncheck it to clear the selection, or select a row to read one message.
+Bulk selection does not mark messages as read or run a filing action.
+A single unread message is marked as read after it stays selected for five seconds.
+Under **Settings > Mail > Mark as read**, choose immediate marking, a delay, or no automatic marking.
+
+**Mark as read** and **Mark as unread** update the selected IMAP rows immediately,
+without clearing the list. DoodleMail saves the change locally before sending it.
+The folder badge and unread total follow the server's count as it confirms batches,
+not the number of messages selected. They keep the last confirmed count while offline.
+If the server is offline, the edit survives a restart and is retried when the
+account reconnects. If the server opens the folder read-only, the previous state
+is restored. A bulk command reports how many messages it skipped because their
+UIDs were not yet known; it never guesses a UID from a list position.
+
+While watching an IMAP folder, DoodleMail also picks up read and unread changes
+from other clients. It updates cached and visible messages in place, preserving
+your selection, scroll position, and any newer local edit still waiting to sync.
+
+While an IMAP folder is open and idle, DoodleMail fills its on-disk message list
+cache in small batches. In Index order it starts at the top and works down the
+list (newest first by default); other sorts use ascending mailbox order. It
+reuses an ordered `UID SEARCH ALL` snapshot collected after the initial page is
+displayed. Even rows without summaries then have known identities. Idle batches
+use `UID FETCH` only for UIDs without cached envelopes. Foreground work takes
+priority after the current batch. This does not download full messages or
+attachments. If the connection drops during background sync (for example,
+after sleep), DoodleMail retries the active folder using saved credentials.
+Retry delays start at two seconds and grow to at most one minute. Switching
+folders cancels the pending retry; already cached summaries are kept.
+
+When scrolling, DoodleMail reads locally available summaries before fetching
+missing rows. For IMAP Index order it keeps verified server positions in
+`positions.db` alongside the account cache. Positions from a different mailbox
+generation, message count, or next UID are not reused. Older caches without
+position data are indexed as pages are visited or filled in the background.
+
+## Local action timings
+
+DoodleMail writes tab-separated timings to
+`%LOCALAPPDATA%\DoodleMail\Logs\actions-*.tsv` in both Debug and Release.
+Nothing is uploaded. The columns are UTC time, action ID (within the process),
+action, stage, milliseconds since that action began, and the duration of the
+measured phase (blank for milestones). Group by action ID to distinguish queue
+wait, cache lookup, IMAP search/fetch batches, local sorting, MIME
+reading/parsing, and rendering. `imap-cache.*` measures a compound offline
+library call including network and cache work, not pure wire time. Phases can
+nest (for example `cache.open` inside `cache.query`); don't sum nested
+durations. When known, `folder_count` is the selected mailbox's message count;
+`requested` and `returned` distinguish page or FETCH batch sizes from result
+counts. `message_bytes` on `selected` is the size reported in the IMAP summary,
+if known. On `body-open` it is the length of the original MIME stream opened for
+reading, not decoded text length or TCP traffic. A `cache-miss` followed by
+`downloaded` and `body-open` shows the size of the downloaded message. Blank
+means unknown or not applicable; gathering diagnostics never fetches extra mail.
+For `message.open`, compare `dequeued`, `cache-hit` or `downloaded`,
+`body-ready`, and `visible`. For `folder.open` and `folder.search`, look for
+`cached-page-shown`, `local-page-shown`, or `server-page-shown`;
+`query-complete` is not necessarily when the virtual list displays its rows.
+Empty result views also report a page. Command `end` means the handler returned,
+not necessarily that a dialog was accepted.
+
+Logs contain operation names and timings, not search strings, message contents,
+account or mailbox names, credentials, or keystrokes. The writer runs off the UI
+thread, rolls files at about 1 MiB, and keeps the newest eight. If its bounded
+queue fills, it drops timing records rather than delaying the UI.
+
+## Local parser diagnostics
+
+When a mail library throws a format, argument, or protocol exception, DoodleMail
+writes a separate `parser-errors-*.tsv` file in `%LOCALAPPDATA%\DoodleMail\Logs`.
+These first-chance records include handled exceptions; a record alone does not
+mean the operation failed. By default each row contains a UTC timestamp,
+exception type, and method names, never exception messages, arguments, source
+paths, headers, or addresses. Nothing is uploaded.
+
+The default Visual Studio launch profile sets `DOODLEMAIL_DEVELOPER=1`.
+`dotnet run` uses the same profile; use `--no-launch-profile` to skip it.
+When launching the executable directly, developer diagnostics are off unless
+you set the variable yourself.
+
+In developer mode, parser logs include exception messages (up to 4096
+characters) and MimeKit parse-error byte offsets. Messages can contain private
+mail data; don't share these logs without reviewing them. The original header
+is not captured unless the exception message includes it. Turning developer
+mode off does not redact existing files.
+
+The log is created only when needed. It keeps the first 128 distinct records per
+run and the eight newest parser logs, independently of the action timings. If
+the writer falls behind, entries can be dropped rather than blocking mail work.
+
+## Local IMAP protocol transcripts
+
+To capture a wire transcript for a reproduction, launch DoodleMail from PowerShell:
+
+```powershell
+$env:DOODLEMAIL_DEVELOPER = '1'
+$env:DOODLEMAIL_IMAP_PROTOCOL_LOG = '1'
+dotnet run --project src\DoodleMail.Desktop
+```
+
+Both switches must be `1`. Developer mode alone does not capture IMAP traffic.
+Each IMAP client writes a timestamped `imap-*.log` in `%LOCALAPPDATA%\DoodleMail\Logs`,
+capped at 8 MiB per file. POP3 and SMTP are not recorded. MailKit redacts
+authentication secrets, **not addresses, search terms, headers, message bodies,
+or attachments**. Do not share an unreviewed transcript.
+
+After reproducing the issue, close the app and run `Remove-Item Env:DOODLEMAIL_IMAP_PROTOCOL_LOG`
+before the next launch. Existing files are not erased; delete them when no longer needed.
+
+## Connecting accounts
+
+DoodleMail pins a revision of MailKit's `offline-imap` branch in
+`submodules\MailKit`. Clone DoodleMail with `--recurse-submodules`, or run
+`git submodule update --init --recursive` from an existing checkout to obtain
+the pinned MailKit and MimeKit revisions. To test a different MailKit checkout,
+set the `MailKitSourceRoot` MSBuild property.
+
+On Windows with the .NET 10 SDK and Visual Studio's .NET desktop development
+workload, open `DoodleMail.slnx`, set `DoodleMail.Desktop` as the startup
+project, and press F5. Alternatively, run
+`dotnet run --project src\DoodleMail.Desktop`. On first launch enter an email
+address, or cancel to use the local archive. Use
+**More options (⋯) → Account info → Add account** for additional mailboxes.
+Open **More options** with **Alt+F** to refresh, find in the current folder, or
+import local `.eml` files (queue in Outbox). Under **View**, place the reading
+pane to the right of the list or below it. **Settings** lists the configured
+accounts and provides the same reading-pane preference under **Mail**. Choose
+**Save as** to export the displayed message as an original `.eml`, or **Print**
+to print its headers and body. Select an IMAP folder to see messages in reverse mailbox
+order (last added first) unless you have saved a different sort. This loads the
+visible page without sorting the whole IMAP folder. Choose **Date** for exact
+receipt-time order, which may differ for imported mail. On servers without SORT,
+DoodleMail can open a selected message between sort batches. DoodleMail reads
+summaries from the offline cache and fills gaps from IMAP. Selecting a message
+shows its headers and body. IMAP bodies are downloaded on demand and remain
+available offline. The reading pane uses the Microsoft Edge WebView2 Runtime to
+render sanitized HTML. Plain text, including `format=flowed`, is converted to
+HTML by MimeKit. Embedded raster images are displayed from the message itself;
+scripts, remote resources, and link navigation are blocked.
+
+Open the **⋯** on a folder row to see its total and unread counts. The menu
+includes folder operations, **Mark all as read**, favorites, and **Move up**
+and **Move down**. Reordering changes the sidebar, not the mailbox hierarchy;
+**Move** changes the parent folder. Selecting Junk or Trash also shows an
+**Empty folder** toolbar button. Emptying requires confirmation and removes
+the folder's messages, not the folder or its subfolders.
+
+**New mail** opens the composer. Choose a sending account, add recipients and
+attachments, and use **Send** to save the message in the local **Outbox** and
+start SMTP delivery. **Schedule Send** in the same menu opens a custom local date
+and time picker. DoodleMail must be open to send; overdue messages are picked
+up the next time it opens. After SMTP accepts a message, IMAP accounts file it
+in the account's **Sent** folder. If the server saves sent mail itself (the
+default setting for Gmail), DoodleMail does not append a second copy. POP3
+uses local **Sent** instead. **Save draft** stages IMAP drafts durably in
+local **Drafts**, then uploads them to the account's **Drafts** folder. If
+offline, the local copy remains until upload succeeds. POP3 and drafts without
+an account stay local. In HTML mode, the toolbar offers font, size, emphasis,
+strikethrough, and paragraph styles. Type a URL followed by a space or Enter to
+turn it into a link, or select text and press Ctrl+K to set its destination.
+HTML messages also include a plain-text alternative. Set the
+default format in **Settings**, or change it for just the current message.
+Attached files appear below the subject; each card has a menu to remove it.
+The **Security** menu lists OpenPGP and S/MIME signing and encryption, which
+are not yet available.
+
+**Reply** and **Reply All** quote the selected text in the reader, or the
+original body when nothing is selected. **Forward** lets you include the
+original text inline or attach the original message as an `.eml` file.
+
+Enter text in the title-bar search box and press **Enter** or click the
+magnifying glass to find messages by subject, sender, or body in the selected
+folder. Use **Filter** beside the sort control to choose **All**, **Unread**, or
+**Flagged**. The filter combines with the search text. Flagged means marked for
+follow-up; sorting by **Importance** uses the message's priority headers instead.
+For IMAP, cached matches appear in discovery order while the server
+searches the whole folder, without marking mail read. The message list shows
+search progress, then switches to the server results in the selected sort order.
+Scroll to load more matches. If IMAP is unavailable, the cached results remain
+usable and are labeled partial. The **×** icon, or **Esc**
+in the search box, clears the text without changing the filter. Choose **All**
+to clear the flag filter. All local folder searches run entirely
+offline. Use **More options → New local folder** to create a destination. Choose
+**Local Folders** as the parent for a top-level folder, or choose an existing
+folder to create a subfolder. With a local message selected, **More options** can
+copy, move, or permanently delete that folder entry. Copies share the original
+`.eml` bytes but have independent read status. Deleting the last copy reclaims
+the file; files held open by another Windows application are retried when the
+store next opens. The **Archive**, **Junk**, and **Delete** toolbar actions move
+local messages to Archive, Junk Mail, and Trash. They do not change server
+mailboxes or remove queued Outbox entries. To queue an existing `.eml`, use
+**Send .eml** in Outbox and confirm delivery to the recipients in the file.
+
+`DoodleMail.Storage.LocalStore` and `LocalFolder` implement MailKit's
+`IMailStore` and `IMailFolder`. The constructor chooses the archive directory.
+Call `Connect("localhost")` (or `ConnectAsync`) to start an
+already-authenticated local session; no server is contacted. `Authenticate` does
+not check or save a password. Neither the SQLite index nor the `.eml` files are
+encrypted by DoodleMail. Open a folder read-only for browsing or read-write for
+changing flags and filing messages. Protocol-specific features such as quotas,
+ACLs and modification sequences throw `NotSupportedException`.
+
+The local folder API can rename a folder or move it under a new parent without
+changing folder IDs or message UIDs. Delete removes a folder and its messages
+only if it has no children; the namespace root and the built-in Inbox, Outbox,
+Drafts, Sent, Archive, Junk Mail, and Trash folders cannot be renamed or deleted.
+Existing top-level folders with matching names are reused. Filing in Archive,
+Junk Mail, or Trash is manual and preserves read status. Reading a message does
+not archive it, and **Permanently delete** does not move it to Trash.
+Batch append is all-or-nothing. Replace accepts a UID or a zero-based index and
+assigns a new UID in the same or another local folder without changing other
+copies. Both operations accept explicit internal dates independent of the MIME
+`Date` header.
+
+Continue looks up only the email domain in
+[Thunderbird's ISPDB](https://autoconfig.thunderbird.net/). DoodleMail caches
+successful provider profiles for 30 days and fills in the server settings and
+usernames locally. Supported Google and Microsoft OAuth2 profiles offer browser
+sign-in. If there is no usable profile, DoodleMail looks up IMAP and SMTP
+submission SRV records and checks the services without sending credentials.
+Review the incoming and outgoing settings, fill in any missing hostnames, and
+continue to verify IMAP sign-in before saving. An SMTP password is optional;
+setup does not send mail. Select browser sign-in on the first page for OAuth.
+
+For OAuth, configure DoodleMail's application registration before launching it;
+mailbox users sign in through their default browser, not by pasting a token.
+
+| Provider | Registration |
+|---|---|
+| Microsoft 365 | Register a public mobile/desktop client with a system-browser redirect of `http://localhost` and delegated Exchange Online `IMAP.AccessAsUser.All` and `SMTP.Send`. SMTP AUTH must be enabled for the mailbox. Set `DOODLEMAIL_MICROSOFT_CLIENT_ID`; for a single-tenant app also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. |
+| Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to test Gmail sign-in, IMAP, and SMTP. |
+| Other IMAP / POP3 | Choose a protocol and enter an email address. **Find server using DNS** looks up that domain's SRV records, preferring implicit TLS. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
+
+Optional photos use the same desktop client registrations but separate tokens
+from mail. For Microsoft Graph, configure delegated `Contacts.Read`; organization
+photos additionally require `ProfilePhoto.Read.All` and may require admin consent.
+The directory lookup uses the sender address as the Microsoft user principal name;
+an alias that is not also a saved contact may not have a match.
+For Google, enable the **People API** and configure `openid`, `email`, and
+`https://www.googleapis.com/auth/contacts.readonly`. Workspace directory photos
+also need `https://www.googleapis.com/auth/directory.readonly` and a directory
+that permits access. No extra scopes are requested during normal mail sign-in.
+
+After IMAP sign-in, DoodleMail suggests Sent and Drafts using the server's
+SPECIAL-USE roles (or XLIST), then unambiguous folder names. Choose other
+folders manually when the server doesn't advertise roles. Roles can remain
+unassigned for reading, but sending requires a Sent mapping and saving an IMAP
+draft requires a Drafts mapping. To change them later, select the
+account, click **Account settings**, and check
+**Review Sent and Drafts folders**. If either mapping is missing, the composer
+also offers **Choose filing folders** without discarding the message.
+POP3 has no server-side folders. In
+**Account settings** for a saved POP3 account, select
+**Download new messages to Local Inbox** to keep an offline copy. DoodleMail
+leaves originals on the server and remembers each account's UIDLs across
+restarts. Reliable incremental downloads require distinct UIDLs.
+
+Outbox marks affected messages **Delivery on hold**. Hover over the label or
+select the message to read the saved error, including after restarting.
+Select a scheduled message to see its send time.
+Failed or interrupted deliveries stay on hold until you choose **Retry delivery**.
+Once SMTP acceptance is recorded, a message still in Outbox needs only
+filing. DoodleMail retries the move to Sent, including after restart, without
+sending again or blocking other messages. If DoodleMail stops before recording
+the server's reply, the outcome is unknown and the message stays on hold.
+If the connection dropped after submission, check whether the server already
+accepted the message before retrying. To cancel a pending schedule, remove
+the Outbox entry before sending starts. The account ID and schedule are stored
+in SQLite, not in the MIME message. Back up the entire closed archive, not just
+its `.eml` files.
+
+**Reply** and **Reply All** mark the original message as answered only after
+the sending server accepts the reply. Saving a draft or scheduling a send
+does not set the reply arrow. Changing the sending account does not change
+which message gets the arrow. If the original IMAP account is offline,
+DoodleMail retries the flag update without resending the reply.
+
+The link from a reply draft to the original is private to this installation.
+An uploaded draft carries an opaque `X-DoodleMail-Filing-Id`, not the original
+account, folder, or UID. Without a matching local record, DoodleMail does not
+guess which message to mark.
+
+Double-click a message in local Drafts or the account’s mapped Drafts folder to
+continue editing it. You can also select it and press **Enter** or choose **Edit** next to **New mail**. **Save draft** or **Ctrl+S**
+saves without closing the composer. Changed drafts also autosave every 30 seconds;
+typing can continue during autosave. Closing with unsaved edits lets you save
+them, discard just those edits, or keep writing. Sending or scheduling retires
+the saved draft once the Outbox entry is safely queued. Rich drafts reopen in the
+formatted editor. DoodleMail keeps a rich-text alternative in its drafts to restore
+editor formatting; this alternative is not sent. Drafts with body structures
+the editor cannot preserve (such as signed messages) remain available in the reader.
+
+### Register a Google OAuth desktop client
+
+1. **Choose who can sign in.** For one Gmail account, sign in with that
+   account and follow Google's [Quick setup for personal use (Personal mode)](https://support.google.com/cloud/answer/15544987?hl=en).
+   Only the account that creates the app can authorize it. Personal mode avoids
+   the seven-day test-token expiry and cannot be converted to a public app;
+   use a separate project for release. To test multiple accounts instead,
+   choose **External** and leave the app in **Testing**. Under **Audience → Test
+   users**, add each test address. Under **Data Access**, add
+   `https://mail.google.com/`. With this scope, External Testing refresh tokens
+   expire after seven days.
+2. **Create the client.** Choose **Desktop app** (not **Web application**) and
+   name it `DoodleMail Development`. The browser redirects back to the desktop
+   app on a local port; no hosted redirect URL is needed. Download the client
+   JSON when Google displays the credentials and keep it outside the repository.
+3. **Launch DoodleMail.** From the repository root, run the following in
+   PowerShell, replacing the path with your downloaded file. The variables
+   apply to this shell and the app it launches.
+
+   ```powershell
+   $client = (Get-Content -Raw 'C:\path\to\doodlemail-client.json' | ConvertFrom-Json).installed
+   $env:DOODLEMAIL_GOOGLE_CLIENT_ID = $client.client_id
+   $env:DOODLEMAIL_GOOGLE_CLIENT_SECRET = $client.client_secret
+   dotnet run --project src\DoodleMail.Desktop\DoodleMail.Desktop.csproj
+   ```
+
+4. **Verify reading and sending.** In **Add account**, choose Google / Gmail
+   and use browser sign-in with the authorized account. DoodleMail requests
+   `https://mail.google.com/` for IMAP and SMTP; neither Calendar nor Contacts
+   access is needed. Open the Inbox, then send yourself a message and confirm
+   it arrives.
+
+DoodleMail verifies mailbox access before saving a profile. OAuth credentials
+and generic mail passwords are encrypted with Windows current-user DPAPI;
+profile names and server addresses are not encrypted. Profiles live in
+`%LOCALAPPDATA%\DoodleMail\accounts.db`, separately from local messages. Do not
+commit registration secrets or account data.

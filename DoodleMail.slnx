@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Solution>
+  <Folder Name="/Dependencies/">
+    <Project Path="submodules/MailKit/MailKit/MailKit.csproj" />
+    <Project Path="submodules/MailKit/MailKit.Net.Imap.Offline/MailKit.Net.Imap.Offline.csproj" />
+    <Project Path="submodules/MailKit/submodules/MimeKit/MimeKit/MimeKit.csproj" />
+    <Project Path="submodules/MailKit/submodules/MimeKit/MimeKit.Cryptography/MimeKit.Cryptography.csproj" />
+  </Folder>
+  <Project Path="src/DoodleMail.Storage/DoodleMail.Storage.csproj" />
+  <Project Path="src/DoodleMail.Desktop/DoodleMail.Desktop.csproj" />
+  <Project Path="tests/DoodleMail.Storage.Tests/DoodleMail.Storage.Tests.csproj" />
+</Solution>

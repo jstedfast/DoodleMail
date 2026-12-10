@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "DoodleMail.Desktop": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "DOODLEMAIL_DEVELOPER": "1"
+      }
+    }
+  }
+}

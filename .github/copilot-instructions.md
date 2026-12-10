@@ -1,0 +1,32 @@
+# DoodleMail
+
+## Build and test
+
+Use PowerShell from the repository root on Windows with the .NET 10 SDK. For Visual Studio, install the **.NET desktop development** workload. The WPF reader uses the Edge WebView2 Runtime.
+
+```powershell
+git submodule update --init --recursive
+dotnet build DoodleMail.slnx
+dotnet run --project src\DoodleMail.Desktop\DoodleMail.Desktop.csproj
+
+$tests = 'tests\DoodleMail.Storage.Tests\DoodleMail.Storage.Tests.csproj'
+dotnet test $tests
+dotnet test $tests --filter 'FullyQualifiedName=DoodleMail.Storage.Tests.OutboxSubmissionTests.FilingFailureRollsBackTheDequeueWithoutResending'
+```
+
+MailKit's offline IMAP library and MimeKit build from pinned submodules. To try a different MailKit checkout, pass `-p:MailKitSourceRoot=C:\src\MailKit` to a **project** build. For edits inside either dependency, follow its own `.github\copilot-instructions.md`. The DoodleMail NUnit project also links non-WPF desktop code: composer serialization, filing, scheduling and cache behavior can be exercised there without opening a window or using a real mailbox.
+
+## Architecture
+
+- **Local mail:** `LocalStore` and `LocalFolder` expose a SQLite-backed archive through MailKit's store/folder APIs. `Connect("localhost")` establishes a local session, not a network connection. Each archived message has immutable `.eml` bytes and an archive-wide ID; each folder membership has its own UID and flags. A copy shares the bytes, not the read state. Keep both identities distinct from the MIME `Message-Id`.
+- **IMAP reading:** `MainWindow` coordinates folder work; `IFolderSource` separates local and IMAP reads from the WPF list. Reader operations borrow the authenticated IMAP client through the serialized folder-work queue. `VirtualMessageList` indexes must not perform I/O: page requests load cached summaries first, fetch missing rows, and leave full MIME bodies for the reader. IMAP sequence positions are valid only for the mailbox snapshot they came from.
+- **Composition and filing:** `ComposerMessage` serializes with MimeKit; `OutboxDispatcher` starts from a committed Outbox entry, not from the composer window. Persist SMTP acceptance **before** filing. After restart, retry filing for accepted mail, never SMTP; hold an interrupted send with unknown outcome for explicit review. IMAP uses mapped remote Sent/Drafts folders; skip a duplicate Sent append when the server saves its own copy. IMAP drafts stay staged locally until upload succeeds. POP3 uses local folders.
+- **Rendering and diagnostics:** `MessageContent` prepares sanitized HTML and MIME resources for WebView2. Keep embedded resources distinct from external URLs. Preferences live in `settings.json`, profiles and caller-protected credentials in `accounts.db`, and mail in the archive or per-account IMAP cache. Use `ActionTiming` for local performance measurements without logging addresses, subjects or message content. See the README before sharing parser diagnostics: the default launch profile enables developer mode.
+
+## C# and documentation conventions
+
+Follow `.editorconfig`: tabs, block-scoped namespaces and a space before method call/declaration parentheses. Use ordinary constructors on classes, spell out the type in `new` expressions, and put named helpers on the containing type rather than declaring local functions.
+
+Use blank lines to group a method into logical steps. Keep related local declarations together (including `using var`), then leave one blank line before the statements that use them. Keep statements that perform one step adjacent; add a blank line when the purpose changes. For example, `AccountBook.ReadCredential` groups the database and command declarations, separates them from the SQL and parameter setup, then leaves a blank line before executing the query and returning its result.
+
+DoodleMail is intended to showcase MailKit and MimeKit. Document public and internal methods and properties, including those on nested types. Write self-contained documentation for overrides and interface implementations; do not use `<inheritdoc/>`. A developer reading the implementation should not have to open the base declaration to learn its contract. Use remarks to explain stream or client ownership, UID versus index, cache validity, and what survives cancellation or restart. Document each partial type once. Put `<remarks>` immediately after `<summary>`, before parameter, return or value tags. Put the opening and closing `summary`, `remarks` and `exception` tags on their own `///` lines.

@@ -1,0 +1,25 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<TextBox x:Class="DoodleMail.Desktop.PortBox"
+         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+         MaxLength="5" MinHeight="24" AllowDrop="False" InputMethod.IsInputMethodEnabled="False"
+         VerticalContentAlignment="Center">
+  <TextBox.Template>
+    <ControlTemplate TargetType="TextBox">
+      <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Background="{TemplateBinding Background}">
+        <DockPanel>
+          <UniformGrid DockPanel.Dock="Right" Columns="1" Width="18">
+            <RepeatButton Click="OnIncrement" Focusable="False" AutomationProperties.Name="Increase port">
+              <Path Data="M0,4 L4,0 8,4 Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RepeatButton}}"/>
+            </RepeatButton>
+            <RepeatButton Click="OnDecrement" Focusable="False" AutomationProperties.Name="Decrease port">
+              <Path Data="M0,0 L4,4 8,0 Z" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RepeatButton}}"/>
+            </RepeatButton>
+          </UniformGrid>
+          <ScrollViewer x:Name="PART_ContentHost" Margin="2,0" VerticalAlignment="Center" Focusable="False"/>
+        </DockPanel>
+      </Border>
+    </ControlTemplate>
+  </TextBox.Template>
+</TextBox>

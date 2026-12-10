@@ -1,0 +1,1037 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using System.ComponentModel;
+using System.Net.Sockets;
+using DoodleMail.Storage;
+using MailKit;
+using MailKit.Net.Imap;
+using MailKit.Net.Imap.Offline;
+using MailKit.Search;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Represents one IMAP folder membership in the message list.
+	/// </summary>
+	/// <remarks>
+	/// The envelope can populate the sender and subject before a preview is available. Updating the preview notifies the bound list without requiring a replacement row.
+	/// </remarks>
+	/// <param name="Key">Offline cache key for this membership.</param>
+	/// <param name="Uid">Server UID scoped to the mailbox and its UIDVALIDITY, or an invalid UID if not yet known.</param>
+	/// <param name="Headers">Display headers derived from the envelope.</param>
+	/// <param name="Received">Local-time representation of IMAP INTERNALDATE, if available.</param>
+	/// <param name="Unread">Whether cached flags are known and do not contain Seen.</param>
+	/// <param name="Preview">Initially available preview text, or null.</param>
+	internal sealed record InboxRow (Guid Key, UniqueId Uid, MessageHeaders Headers, DateTimeOffset? Received, bool Unread, string? Preview) : IFolderEntry, INotifyPropertyChanged
+	{
+		/// <summary>
+		/// Gets the projected unread state, including local flag edits not yet confirmed by the server.
+		/// </summary>
+		public bool Unread { get; private set; } = Unread;
+
+		bool deleted;
+
+		/// <summary>
+		/// Gets whether a pending Delete should hide this row (move), strike it through (flag), or leave it unchanged (null).
+		/// </summary>
+		public bool? PendingMove {
+			get;
+			internal set {
+				if (field != value) {
+					field = value;
+					PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (PendingMove)));
+				}
+			}
+		}
+
+		/// <summary>
+		/// Indicates that the message is flagged for deletion but still belongs to this mailbox.
+		/// </summary>
+		public bool Deleted {
+			get {
+				return deleted;
+			}
+			internal set {
+				if (deleted != value) {
+					deleted = value;
+					PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Deleted)));
+				}
+			}
+		}
+
+		(bool Value, CancellationToken Owner)? followUpPreview;
+		bool flagged;
+
+		/// <summary>
+		/// Gets whether this IMAP membership is flagged, including a pending user edit.
+		/// </summary>
+		public bool Flagged {
+			get {
+				return followUpPreview?.Value ?? flagged;
+			}
+
+			internal set {
+				if (flagged != value) {
+					flagged = value;
+					PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Flagged)));
+				}
+			}
+		}
+
+		/// <summary>
+		/// Shows a flag edit before journaling, or reveals the latest stored state when that edit finishes.
+		/// A superseded edit cannot clear a newer preview.
+		/// </summary>
+		/// <param name="value">Flagged state to display, or null to release this edit's preview.</param>
+		/// <param name="owner">Token identifying the edit that owns the preview.</param>
+		internal void PreviewFollowUp (bool? value, CancellationToken owner)
+		{
+			if (value == null && followUpPreview?.Owner != owner)
+				return;
+
+			var before = Flagged;
+
+			followUpPreview = value.HasValue ? (value.Value, owner) : null;
+
+			if (before != Flagged)
+				PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Flagged)));
+		}
+
+		/// <summary>
+		/// Gets whether this IMAP membership has been marked as answered.
+		/// </summary>
+		public bool Answered {
+			get;
+			internal set {
+				if (field != value) {
+					field = value;
+					PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Answered)));
+				}
+			}
+		}
+
+		/// <summary>
+		/// Updates the read state without replacing the selected item or opening its body.
+		/// </summary>
+		internal void SetUnread (bool unread)
+		{
+			if (Unread != unread) {
+				Unread = unread;
+				PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Unread)));
+			}
+		}
+
+		/// <summary>
+		/// Gets the cached preview without downloading the message body.
+		/// </summary>
+		/// <remarks>
+		/// Null is not a reliable indicator that a fetch is still needed: a completed request may have no preview.
+		/// </remarks>
+		/// <value>Preview text if available; otherwise null. It may arrive after the row is displayed.</value>
+		public string? Preview { get; private set; } = Preview;
+
+		/// <summary>
+		/// Indicates whether this row's supplemental summary data has been loaded.
+		/// </summary>
+		/// <remarks>
+		/// Tracked separately from the text so an unavailable preview need not trigger repeated loads.
+		/// </remarks>
+		/// <value>True when the row is considered up to date for extras.</value>
+		internal bool ExtrasLoaded { get; set; }
+
+		/// <summary>
+		/// Occurs when the displayed preview or read state changes.
+		/// </summary>
+		/// <remarks>
+		/// Loading an unchanged value does not notify bindings.
+		/// </remarks>
+		public event PropertyChangedEventHandler? PropertyChanged;
+
+		/// <summary>
+		/// Applies the result of a supplemental summary fetch.
+		/// </summary>
+		/// <remarks>
+		/// Always marks extras loaded; notifies bindings only if the displayed preview changes.
+		/// </remarks>
+		/// <param name="preview">Fetched preview text, or null if none was supplied.</param>
+		internal void ApplyExtras (string? preview)
+		{
+			ExtrasLoaded = true;
+
+			if (Preview != preview) {
+				Preview = preview;
+				PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Preview)));
+			}
+		}
+
+		// WPF may keep the row in a hash table while its preview is being filled.
+		/// <summary>
+		/// Computes a stable hash code for this mailbox row.
+		/// </summary>
+		/// <remarks>
+		/// Only the offline key contributes, so filling in a preview does not change the hash.
+		/// </remarks>
+		/// <returns>The hash code of the offline membership key.</returns>
+		public override int GetHashCode ()
+		{
+			return Key.GetHashCode ();
+		}
+
+		/// <summary>
+		/// Gets the subject shown in the message list.
+		/// </summary>
+		/// <remarks>
+		/// Uses the display subject derived from the cached envelope without opening the message body.
+		/// </remarks>
+		/// <value>The formatted subject from the row's display headers.</value>
+		public string Subject {
+			get {
+				return Headers.Subject;
+			}
+		}
+
+		/// <summary>
+		/// Gets the sender text shown in the message list.
+		/// </summary>
+		/// <remarks>
+		/// Displays the formatted From list; it is not necessarily a single mailbox address.
+		/// </remarks>
+		/// <value>The From text from the row's display headers.</value>
+		public string Sender {
+			get {
+				return Headers.From;
+			}
+		}
+
+		/// <summary>
+		/// Gets the message identifier used for conversation matching.
+		/// </summary>
+		/// <remarks>
+		/// Comes from the envelope's Message-ID header, not the mailbox UID or cache membership key.
+		/// </remarks>
+		/// <value>The Internet message identifier, or null if unavailable.</value>
+		public string? MessageId { get; init; }
+
+		/// <summary>
+		/// Gets the size reported by the IMAP summary.
+		/// </summary>
+		/// <remarks>
+		/// The server can supply this metadata even when the full message has never been downloaded.
+		/// </remarks>
+		/// <value>The message length in bytes, or null when not fetched.</value>
+		public long? Size { get; init; }
+
+		/// <summary>
+		/// Gets the ancestor message identifiers used to build the conversation.
+		/// </summary>
+		/// <remarks>
+		/// These are message header identifiers, not mailbox UIDs; moving a message need not change its thread references.
+		/// </remarks>
+		/// <value>The References chain, falling back to In-Reply-To or an empty array.</value>
+		public string[] ThreadReferences { get; init; } = [];
+	}
+
+	/// <summary>
+	/// Bridges IMAP folder operations and the per-account offline cache for the desktop reader.
+	/// </summary>
+	/// <remarks>
+	/// Cache membership keys identify local content; remote UIDs identify messages only within a particular mailbox generation.
+	/// </remarks>
+	internal static partial class ImapInbox
+	{
+		const int PageSize = 50;
+
+		/// <summary>
+		/// Builds the per-account path for the offline IMAP cache.
+		/// </summary>
+		/// <remarks>
+		/// Uses the stable account ID rather than the login or server name. Resolving the path does not create the directory.
+		/// </remarks>
+		/// <param name="account">Owner of the cache.</param>
+		/// <returns>The account's directory under local application data.</returns>
+		internal static string DirectoryFor (MailAccount account)
+		{
+			return Path.Combine (
+				Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Imap", account.Id.ToString ("N"));
+		}
+
+		static ImapCacheLease Open (MailAccount account, bool? previews = null, bool baseOnly = false, CancellationToken stop = default)
+		{
+			using var phase = ActionTiming.Measure ("cache.open");
+
+			return ImapCacheLease.Acquire (DirectoryFor (account), account.Id.ToString ("N"), new OfflineImapSummaryPolicy (
+				MessageSummaryItems.Envelope | MessageSummaryItems.InternalDate | MessageSummaryItems.References | MessageSummaryItems.Size,
+				previews == true, baseOnly ? null : new HeaderSet (ImportanceHeaders)), previews.HasValue || baseOnly, stop);
+		}
+
+		/// <summary>
+		/// Prunes expunged draft revisions from the selected mailbox without loading other folders' messages.
+		/// </summary>
+		internal static async Task ReconcileDraftCacheAsync (MailAccount account, IMailFolder remote, CancellationToken stop)
+		{
+			using var lease = Open (account, stop: stop);
+			var folder = Find (lease.Account, remote.FullName);
+
+			if (folder != null)
+				await SummaryBackfill.PruneMissingAsync (lease.Account, folder, remote, stop).ConfigureAwait (false);
+		}
+
+		static OfflineImapFolder? Find (OfflineImapAccount cache, string name)
+		{
+			return cache.GetFolders ().SingleOrDefault (offlineFolder => offlineFolder.FullName.Equals (name, name.Equals ("INBOX", StringComparison.OrdinalIgnoreCase) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+		}
+
+		/// <summary>
+		/// Borrows the local cache for a sequence of flag edits without selecting a server folder.
+		/// </summary>
+		internal static ImapCacheLease OpenFlagJournal (MailAccount account, CancellationToken stop)
+		{
+			return Open (account, stop: stop);
+		}
+
+		/// <summary>
+		/// Refreshes changed memberships by UID and returns their read state with pending local edits applied.
+		/// </summary>
+		/// <remarks>
+		/// Runs on the folder-work queue. Only the notified UIDs are refreshed; no message bodies or previews are requested.
+		/// </remarks>
+		internal static async Task<Dictionary<UniqueId, bool>> RefreshSeenAsync (MailAccount account, ImapClient client, IMailFolder folder,
+			ImapFlagChanges changes, uint validity, CancellationToken stop)
+		{
+			using var lease = Open (account, baseOnly: true, stop: stop);
+			var local = Find (lease.Account, folder.FullName);
+
+			return await changes.RefreshAsync (lease.Account, local, client, folder, validity, stop).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Resolves a captured mailbox name to its stable local journal key.
+		/// </summary>
+		internal static Guid FlagFolder (OfflineImapAccount cache, string name)
+		{
+			return Find (cache, name)?.Key ?? throw new MailboxPositionsChangedException ();
+		}
+
+		/// <summary>
+		/// Checks whether the offline cache has journal entries awaiting replay.
+		/// </summary>
+		/// <remarks>
+		/// An absent cache directory has no pending changes. An existing directory without the database is not treated as safe to discard.
+		/// </remarks>
+		/// <param name="account">Account whose journal to inspect.</param>
+		/// <returns>True if the cache contains journal entries.</returns>
+		/// <exception cref="IOException">
+		/// The cache directory exists but its account database cannot be verified.
+		/// </exception>
+		internal static bool HasPendingChanges (MailAccount account)
+		{
+			string path = DirectoryFor (account);
+
+			if (!Directory.Exists (path))
+				return false;
+
+			if (!File.Exists (Path.Combine (path, "account.db")))
+				throw new IOException ("Cannot verify the contents of the offline cache.");
+
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+
+			return cache.HasJournalEntries;
+		}
+
+		/// <summary>
+		/// Lists folders known to the offline cache without contacting the server.
+		/// </summary>
+		/// <remarks>
+		/// Names are ordered ordinally. The list reflects past discovery, not necessarily the current server hierarchy.
+		/// </remarks>
+		/// <param name="account">The account whose cache to inspect.</param>
+		/// <returns>Folders sorted by full name, or an empty array if no database exists.</returns>
+		public static OfflineImapFolder[] Folders (MailAccount account)
+		{
+			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
+				return [];
+
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+
+			return cache.GetFolders ().OrderBy (offlineFolder => offlineFolder.FullName, StringComparer.Ordinal).ToArray ();
+		}
+
+		static InboxRow Row (MailAccount account, OfflineImapMessageSummary summary)
+		{
+			return new InboxRow (summary.Key, summary.UniqueId, MessageHeaders.FromEnvelope (summary.Envelope) with { AccountId = account.Id },
+				summary.InternalDate?.ToLocalTime (), summary.IsSeen == false, summary.PreviewText) {
+				Deleted = (summary.Flags & MessageFlags.Deleted) == MessageFlags.Deleted,
+				Flagged = (summary.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
+				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
+				ExtrasLoaded = (summary.Fields & MessageSummaryItems.PreviewText) != 0 && ImportanceHeaders.All (summary.FetchedHeaders.Contains),
+				Size = summary.Size, MessageId = summary.Envelope?.MessageId, ThreadReferences = References (summary.References, summary.Envelope)
+			};
+		}
+
+		/// <summary>
+		/// Empties a remote Junk or Trash mailbox and reconciles its offline summaries.
+		/// </summary>
+		/// <remarks>
+		/// The caller serializes access to the authenticated reader connection. Refresh the cache
+		/// from the server rather than assuming there were no arrivals during the expunge.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Authenticated IMAP connection for the account.</param>
+		/// <param name="name">Confirmed full mailbox name.</param>
+		/// <param name="stop">Cancellation token for selection, deletion, and synchronization.</param>
+		/// <returns>A task that completes after synchronization.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The mailbox is unknown or is not a writable Junk or Trash folder.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The operation was canceled.
+		/// </exception>
+		internal static async Task EmptyFolderAsync (MailAccount account, ImapClient client, string name, CancellationToken stop)
+		{
+			using var lease = Open (account);
+			var cache = lease.Account;
+			var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
+			var folder = await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+
+			await FolderEmptying.EmptyAsync (folder, stop).ConfigureAwait (false);
+			await cache.RefreshFolderAsync (client, local.Key, stop).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Reconciles a server-side hierarchy or flag change with the offline cache.
+		/// </summary>
+		/// <remarks>
+		/// Hierarchy edits rediscover mailbox names without fetching all their messages. Flag
+		/// changes synchronize the affected folder before its cached rows are displayed again.
+		/// </remarks>
+		/// <param name="account">Owner of the affected mailbox.</param>
+		/// <param name="client">Authenticated connection borrowed from the serialized folder queue.</param>
+		/// <param name="name">Mailbox whose flags changed, or null for a hierarchy change.</param>
+		/// <param name="stop">Cancellation for cache synchronization.</param>
+		/// <returns>A task that completes once the updated cache is available.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The mailbox whose flags changed is not present in the cache.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The operation was canceled.
+		/// </exception>
+		internal static async Task RefreshFolderCacheAsync (MailAccount account, ImapClient client, string? name, CancellationToken stop)
+		{
+			using var lease = Open (account);
+			var cache = lease.Account;
+
+			if (name == null) {
+				await cache.DiscoverFoldersAsync (client, stop).ConfigureAwait (false);
+			} else {
+				var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
+				await cache.RefreshFolderAsync (client, local.Key, stop).ConfigureAwait (false);
+			}
+		}
+
+		/// <summary>
+		/// Updates only the acknowledged source memberships, without synchronizing the mailbox or opening Trash.
+		/// </summary>
+		internal static async Task UpdateDeletedBatchAsync (MailAccount account, ImapClient client, string name, UniqueId[] batch, bool moved, CancellationToken stop)
+		{
+			using var lease = Open (account, baseOnly: !moved, stop: stop);
+			var cache = lease.Account;
+			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
+
+			if (moved)
+				cache.RemoveExpungedUids (folder.Key, batch, stop);
+			else
+				await cache.RefreshUidPageAsync (client, folder.Key, batch, stop).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Refreshes supplemental summary fields for the specified mailbox rows.
+		/// </summary>
+		/// <remarks>
+		/// MailKit uses the server's PREVIEW extension when available. Otherwise it generates missing
+		/// previews for the requested rows from a bounded portion of a text or HTML body part.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Authenticated IMAP client for this account.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="rows">Nonempty page of rows from the same mailbox generation.</param>
+		/// <param name="stop">Cancels cache acquisition and the IMAP preview fetch.</param>
+		/// <returns>Cached membership keys mapped to the resulting, possibly absent, preview text.</returns>
+		/// <exception cref="MailboxPositionsChangedException">
+		/// The named mailbox is no longer present in the cache.
+		/// </exception>
+		internal static async Task<Dictionary<Guid, string?>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken stop)
+		{
+			using var lease = Open (account, previews: true, stop: stop);
+			var cache = lease.Account;
+			var folder = Find (cache, name) ?? throw new MailboxPositionsChangedException ();
+			var ids = rows.Select (row => row.Uid).Distinct ().ToArray ();
+			var snapshot = cache.CreateQuerySnapshot (folder.Key, ids[0].Validity, ids);
+
+			await cache.RefreshCachedPageExtrasAsync (client, folder.Key, ids, stop).ConfigureAwait (false);
+
+			return snapshot.GetCachedPage (cache, 0, ids.Length).Rows.ToDictionary (row => row.Summary.Key, row => row.Summary.PreviewText);
+		}
+
+		static string[] References (IEnumerable<string>? ids, Envelope? envelope)
+		{
+			return ids?.ToArray () is { Length: > 0 } chain ? chain : envelope?.InReplyTo is { } parent ? [parent] : [];
+		}
+
+		static async Task ReadUnreadAsync (IMailFolder folder, Dictionary<string, int> counts, CancellationToken stop)
+		{
+			try {
+				await folder.StatusAsync (StatusItems.Unread, stop).ConfigureAwait (false);
+				counts[folder.FullName] = folder.Unread;
+			} catch (Exception ex) when (ex is ImapCommandException or FolderNotFoundException) {
+				// Keep the cached count if STATUS is denied or the folder disappeared.
+			}
+		}
+
+		/// <summary>
+		/// Collects available unread counts from selectable mailboxes and INBOX.
+		/// </summary>
+		/// <remarks>
+		/// Uses LIST-STATUS when advertised, otherwise STATUS per mailbox. An unavailable count is omitted rather than reported as zero.
+		/// </remarks>
+		/// <param name="client">Authenticated client whose namespaces to enumerate.</param>
+		/// <param name="stop">Cancellation token for IMAP commands.</param>
+		/// <returns>Unread counts keyed by full mailbox name; empty if STATUS is unsupported.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The operation was canceled.
+		/// </exception>
+		public static async Task<Dictionary<string, int>> UnreadCountsAsync (ImapClient client, CancellationToken stop)
+		{
+			var counts = new Dictionary<string, int> (StringComparer.Ordinal);
+
+			if (!client.Capabilities.Contains (ImapCapability.Status))
+				return counts;
+
+			bool batch = client.Capabilities.Contains (ImapCapability.ListStatus);
+
+			foreach (var ns in client.PersonalNamespaces.Concat (client.SharedNamespaces).Concat (client.OtherNamespaces)) {
+				IList<IMailFolder> folders;
+
+				try {
+					folders = await client.GetFoldersAsync (ns, batch ? StatusItems.Unread : StatusItems.None, false, stop).ConfigureAwait (false);
+				} catch (ImapCommandException) {
+					// Optional status discovery must not prevent opening a folder.
+					continue;
+				}
+
+				foreach (var folder in folders) {
+					if ((folder.Attributes & (FolderAttributes.NoSelect | FolderAttributes.NonExistent)) != 0)
+						continue;
+
+					if (batch)
+						counts[folder.FullName] = folder.Unread;
+					else if (!counts.ContainsKey (folder.FullName))
+						await ReadUnreadAsync (folder, counts, stop).ConfigureAwait (false);
+				}
+			}
+
+			// INBOX need not be under a listed namespace.
+			if (!counts.ContainsKey (client.Inbox.FullName))
+				await ReadUnreadAsync (client.Inbox, counts, stop).ConfigureAwait (false);
+
+			return counts;
+		}
+
+		/// <summary>
+		/// Refreshes unread counts only for the specified folders.
+		/// </summary>
+		/// <remarks>
+		/// A missing entry means no count was obtained, not zero unread messages. Disappeared folders and denied STATUS commands are skipped.
+		/// </remarks>
+		/// <param name="client">Authenticated IMAP client.</param>
+		/// <param name="names">Full mailbox names visible to the user.</param>
+		/// <param name="stop">Cancellation token for the poll.</param>
+		/// <returns>Counts successfully obtained, keyed by full name; deleted folders are omitted.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The poll was canceled.
+		/// </exception>
+		public static async Task<Dictionary<string, int>> VisibleUnreadAsync (ImapClient client, string[] names, CancellationToken stop)
+		{
+			var counts = new Dictionary<string, int> (StringComparer.Ordinal);
+
+			if (!client.Capabilities.Contains (ImapCapability.Status))
+				return counts;
+
+			foreach (var name in names) {
+				stop.ThrowIfCancellationRequested ();
+
+				try {
+					var folder = await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+					await ReadUnreadAsync (folder, counts, stop).ConfigureAwait (false);
+				} catch (FolderNotFoundException) {
+					// The folder tree can change between discovery and the next poll.
+				}
+			}
+
+			return counts;
+		}
+
+		/// <summary>
+		/// Reads a descending page of cached folder summaries.
+		/// </summary>
+		/// <remarks>
+		/// Continuations exclude the anchor. If it disappears, do not interpret a restarted first page as the next page.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="name">Full folder name.</param>
+		/// <param name="after">Exclusive cached membership anchor, or null to begin at the newest row.</param>
+		/// <param name="contiguousOnly">Whether a continuation must stop at a gap in the cache.</param>
+		/// <returns>Up to one page of rows; empty when the folder or continuation is unavailable.</returns>
+		public static InboxRow[] Cached (MailAccount account, string name = "INBOX", Guid? after = null, bool contiguousOnly = false)
+		{
+			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
+				return [];
+
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+			var folder = Find (cache, name);
+
+			if (folder == null)
+				return [];
+
+			if (after.HasValue && contiguousOnly)
+				return cache.GetNextPage (folder.Key, after.Value, PageSize, SortOrder.Descending)
+					.TakeWhile (summary => summary.Envelope != null).Select (summary => Row (account, summary)).ToArray ();
+
+			var rows = new List<InboxRow> (PageSize);
+			int available = cache.GetCachedEnvelopeCount (folder.Key);
+			int remoteRows = 0;
+
+			do {
+				int skip = after.HasValue ? 1 : 0;
+				var page = cache.GetSummaries (folder.Key, 0, PageSize + skip, SortOrder.Descending, after);
+
+				// An expunged anchor makes GetSummaries restart at the beginning.
+				if (page.Count <= skip || (after.HasValue && page[0].Key != after.Value))
+					break;
+
+				foreach (var summary in page.Skip (skip)) {
+					if (summary.Envelope != null) {
+						rows.Add (Row (account, summary));
+
+						if (summary.UniqueId.IsValid)
+							remoteRows++;
+					}
+
+					if (rows.Count == PageSize)
+						break;
+				}
+
+				if (page.Count < PageSize + skip)
+					break;
+
+				after = page[^1].Key;
+			} while (rows.Count < PageSize && remoteRows < available);
+
+			return rows.ToArray ();
+		}
+
+		/// <summary>
+		/// Searches the local message index rather than issuing an IMAP SEARCH.
+		/// </summary>
+		/// <remarks>
+		/// Results identify cached memberships, not remote UIDs. Missing summaries or body text can leave a match unknown until the server responds.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="name">Full folder name.</param>
+		/// <param name="query">MailKit search expression evaluated against indexed data.</param>
+		/// <param name="progress">Receives the examined count, newly matched keys and unknown count on the scanning thread.</param>
+		/// <param name="stop">Cancellation token for the search.</param>
+		/// <exception cref="OperationCanceledException">
+		/// The search was canceled.
+		/// </exception>
+		public static void ScanCachedMatches (MailAccount account, string name, SearchQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken stop)
+		{
+			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
+				return;
+
+			using var cacheLease = Open (account, stop: stop);
+			var cache = cacheLease.Account;
+			var folder = Find (cache, name);
+
+			if (folder != null)
+				cache.SearchIndex (folder.Key, query, progress, stop);
+		}
+
+		/// <summary>
+		/// Counts cached envelopes for a specific mailbox generation.
+		/// </summary>
+		/// <remarks>
+		/// A count from a previous UIDVALIDITY cannot establish backfill progress for the current mailbox.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Authenticated session with the selected mailbox.</param>
+		/// <param name="remote">Selected server folder defining the generation and live membership count.</param>
+		/// <param name="stop">Cancellation for membership reconciliation.</param>
+		/// <returns>The cached envelope count, or zero if the folder or generation does not match.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Cancellation was requested.
+		/// </exception>
+		internal static async Task<int> CachedEnvelopeCountAsync (MailAccount account, ImapClient client, IMailFolder remote, CancellationToken stop)
+		{
+			using var lease = Open (account);
+			var folder = Find (lease.Account, remote.FullName);
+
+			return folder == null ? 0 : await SummaryBackfill.CountCachedAsync (lease.Account, folder, client, remote, stop).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Fetches at most one batch of missing envelopes for a selected mailbox.
+		/// </summary>
+		/// <remarks>
+		/// Skips already cached pages and checks UIDVALIDITY, count, and UIDNEXT before advancing after a fetch.
+		/// An in-flight background command has a short grace period to finish before foreground work interrupts it.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Authenticated client owning the selected folder.</param>
+		/// <param name="remote">Open server folder whose summaries to backfill.</param>
+		/// <param name="progress">Cursor retained across batches.</param>
+		/// <param name="stop">Cancellation token checked between commands.</param>
+		/// <param name="identitiesOnly">Whether to stop before envelope backfill and omit its coverage count.</param>
+		/// <returns>The total number of cached envelopes, or zero when only preparing the UID inventory.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The selected mailbox has not been discovered in the cache.
+		/// </exception>
+		/// <exception cref="TimeoutException">
+		/// A background search or fetch exceeded its deadline.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Backfill was canceled.
+		/// </exception>
+		internal static async Task<int> BackfillPageAsync (MailAccount account, ImapClient client, IMailFolder remote, SummaryBackfill progress, CancellationToken stop, bool identitiesOnly = false)
+		{
+			int batch = OfflineImapAccount.SummaryFetchBatchSize;
+			uint validity = remote.UidValidity;
+			int total = remote.Count;
+			var next = remote.UidNext;
+			using var timing = ActionTiming.Begin ("folder.cache-summaries");
+			using var cacheLease = Open (account, client.Capabilities.Contains (ImapCapability.Preview), stop: stop);
+			var cache = cacheLease.Account;
+			var folder = Find (cache, remote.FullName) ?? throw new InvalidOperationException ("The folder is missing from the offline cache.");
+			var epoch = MailboxPositions.Epoch.Observe (remote);
+			long revision = epoch.Revision;
+			var map = new MailboxPositions (DirectoryFor (account), folder.Key, validity, total, epoch.CanReuse ? next?.Id ?? 0 : 0);
+
+			stop.ThrowIfCancellationRequested ();
+
+			if (!progress.NeedsPage (remote))
+				return cache.GetCachedEnvelopeCount (folder.Key);
+
+			if (folder.UidValidity == 0) {
+				await cache.OpenReadOnlyFolderAsync (client, folder.Key, stop).ConfigureAwait (false);
+
+				if (remote.UidValidity != validity || remote.Count != total || remote.UidNext != next)
+					return cache.GetCachedEnvelopeCount (folder.Key);
+
+				revision = epoch.Revision;
+			}
+
+			var seeded = await progress.DiscoverAsync (map,
+				() => ActionTiming.MeasureAsync ("imap.search-all-uids", () => ImapWatchRecovery.WithDeadlineAsync (token => remote.SearchAsync (SearchQuery.All, token), stop),
+					total, returned: values => values.Count),
+				() => epoch.Revision == revision && remote.UidValidity == validity && remote.Count == total && remote.UidNext == next,
+				ids => cache.SeedMessageUids (folder.Key, validity, ids, stop), stop).ConfigureAwait (false);
+
+			if (identitiesOnly || !seeded)
+				return identitiesOnly ? 0 : cache.GetCachedEnvelopeCount (folder.Key);
+
+			while (progress.Offset < total) {
+				stop.ThrowIfCancellationRequested ();
+
+				var ids = progress.HasInventory ? progress.Page (batch) :
+					map.ReadSnapshot (progress.Offset, Math.Min (batch, total - progress.Offset), progress.Descending) ?? throw new MailboxPositionsChangedException ();
+				var snapshot = cache.CreateQuerySnapshot (folder.Key, validity, ids);
+				var missing = snapshot.GetMissingEnvelopeUids (cache, stop);
+
+				if (missing.Count > 0) {
+					stop.ThrowIfCancellationRequested ();
+
+					var fetched = await ImapWatchRecovery.WithDeadlineAsync (token => cache.RefreshUidPageAsync (client, folder.Key, missing, token), stop).ConfigureAwait (false);
+
+					timing.Mark ("imap-cache.summary-page", total, missing.Count, fetched.Count);
+
+					if (remote.UidValidity != validity || remote.Count != total || remote.UidNext != next)
+						break;
+
+					progress.ObserveUidFetch (remote);
+				}
+
+				progress.Advance (ids.Length);
+
+				if (missing.Count > 0)
+					break;
+			}
+
+			return cache.GetCachedEnvelopeCount (folder.Key);
+		}
+
+		/// <summary>
+		/// Resolves result keys to cached display rows in input order.
+		/// </summary>
+		/// <remarks>
+		/// Missing memberships and keys belonging to another mailbox are omitted, so the result may be shorter than the input.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="name">Full name of the expected folder.</param>
+		/// <param name="keys">Membership keys to resolve.</param>
+		/// <param name="stop">Cancellation token for row lookup.</param>
+		/// <returns>Rows still present in the requested folder; missing or moved entries are skipped.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Lookup was canceled.
+		/// </exception>
+		public static InboxRow[] CachedHits (MailAccount account, string name, IEnumerable<Guid> keys, CancellationToken stop)
+		{
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+			var folder = Find (cache, name);
+			var rows = new List<InboxRow> ();
+
+			foreach (var key in keys) {
+				stop.ThrowIfCancellationRequested ();
+
+				if (cache.GetCachedMembership (key) is not { Envelope: not null } offlineMessage || folder == null || offlineMessage.FolderKey != folder.Key)
+					continue;
+
+				var envelope = offlineMessage.Envelope != null && Envelope.TryParse (offlineMessage.Envelope, out var env) ? env : null;
+
+				rows.Add (new InboxRow (offlineMessage.Key, offlineMessage.Uid == 0 ? UniqueId.Invalid : new UniqueId (folder.UidValidity, offlineMessage.Uid), MessageHeaders.FromEnvelope (envelope) with { AccountId = account.Id },
+					offlineMessage.InternalDate?.ToLocalTime (), offlineMessage.IsSeen == false, offlineMessage.PreviewText) {
+					Deleted = (offlineMessage.Flags & MessageFlags.Deleted) != 0,
+					Flagged = (offlineMessage.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
+					Answered = (offlineMessage.Flags & MessageFlags.Answered) == MessageFlags.Answered,
+					Size = offlineMessage.Size, MessageId = envelope?.MessageId, ThreadReferences = References (offlineMessage.References, envelope)
+				});
+			}
+
+			return rows.ToArray ();
+		}
+
+		/// <summary>
+		/// Opens a mailbox read-only and searches it on the server.
+		/// </summary>
+		/// <remarks>
+		/// Returned UIDs are stamped with the verified UIDVALIDITY and ordered by decreasing numeric UID, not by the message's Date header.
+		/// </remarks>
+		/// <param name="client">Authenticated IMAP client.</param>
+		/// <param name="name">Full server mailbox name.</param>
+		/// <param name="query">MailKit search expression.</param>
+		/// <param name="stop">Cancellation token for mailbox selection and search.</param>
+		/// <returns>Matching UIDs in descending order, stamped with the selected mailbox's UIDVALIDITY.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The mailbox generation was unknown or changed during search.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The operation was canceled.
+		/// </exception>
+		public static async Task<UniqueId[]> ServerMatchesAsync (ImapClient client, string name, SearchQuery query, CancellationToken stop)
+		{
+			var folder = await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+
+			await folder.OpenAsync (FolderAccess.ReadOnly, stop).ConfigureAwait (false);
+
+			var validity = folder.UidValidity;
+			var hits = await folder.SearchAsync (query, stop).ConfigureAwait (false);
+
+			if (validity == 0 || folder.UidValidity != validity)
+				throw new InvalidOperationException ("Mailbox identity changed during search.");
+
+			return hits.OrderByDescending (uid => uid.Id).Select (uid => new UniqueId (validity, uid.Id)).ToArray ();
+		}
+
+		static MessageContent ReadCached (MailAccount account, Guid key, CancellationToken stop, ActionTiming timing, MessageReadProgress progress)
+		{
+			using var stream = OpenCachedContent (account, key);
+			timing.Mark ("body-open", returned: 1, messageBytes: stream.CanSeek ? stream.Length : null);
+
+			using var phase = ActionTiming.Measure ("mime.read-parse");
+
+			return MessageContent.Read (stream, stop, progress);
+		}
+
+		/// <summary>
+		/// Opens a cached MIME message without making a network request.
+		/// </summary>
+		/// <remarks>
+		/// A summary alone does not imply the content is present. Dispose the returned stream after parsing or extraction.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="key">Offline membership key.</param>
+		/// <returns>A readable message stream owned by the caller.</returns>
+		/// <exception cref="FileNotFoundException">
+		/// The message content is not cached.
+		/// </exception>
+		public static Stream OpenCachedContent (MailAccount account, Guid key)
+		{
+			using var phase = ActionTiming.Measure ("cache.body-open");
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+
+			return cache.OpenContent (key);
+		}
+
+		/// <summary>
+		/// Prepares the cached message for display, downloading its body on a cache miss.
+		/// </summary>
+		/// <remarks>
+		/// A cache hit bypasses the IMAP queue. A miss tries the retained client before signing in noninteractively.
+		/// </remarks>
+		/// <param name="book">The account and credential store.</param>
+		/// <param name="account">The account owning the message.</param>
+		/// <param name="folder">Full server mailbox name.</param>
+		/// <param name="key">Offline membership key.</param>
+		/// <param name="connection">Owner of the reusable reader client, or null to use an independent session on a cache miss.</param>
+		/// <param name="stop">Cancellation token for waiting, downloading, and parsing.</param>
+		/// <param name="timing">Receives cache and transfer milestones.</param>
+		/// <param name="progress">Receives download and parse progress.</param>
+		/// <param name="connectionReady">Signals when the shared connection may be used.</param>
+		/// <returns>Display headers, rendered body, image references, and attachments.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Reading was canceled.
+		/// </exception>
+		public static async Task<MessageContent> ReadAsync (AccountBook book, MailAccount account, string folder, Guid key, ReaderConnection? connection, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		{
+			try {
+				var content = ReadCached (account, key, stop, timing, progress);
+
+				timing.Mark ("cache-hit");
+				return content;
+			} catch (FileNotFoundException) {
+				timing.Mark ("cache-miss");
+				progress.Update ("Waiting for IMAP connection");
+				// A missing body needs a download, not a new sign-in.
+			}
+
+			// Cached bodies do not need the shared IMAP connection. Only a miss joins the queue.
+			await connectionReady.WaitAsync (stop).ConfigureAwait (false);
+
+			stop.ThrowIfCancellationRequested ();
+			timing.Mark ("reader-connection-granted");
+			progress.Update ("Downloading message");
+
+			if (connection == null) {
+				using var reader = ImapDiagnostics.CreateClient ();
+
+				await AccountSignIn.ConnectIndependentClientAsync (book, account, reader, stop).ConfigureAwait (false);
+				await DownloadAsync (account, reader, folder, key, stop, progress).ConfigureAwait (false);
+				timing.Mark ("downloaded-during-search");
+
+				return ReadCached (account, key, stop, timing, progress);
+			}
+
+			if (connection.For (account.Id) is ImapClient client) {
+				try {
+					await DownloadAsync (account, client, folder, key, stop, progress).ConfigureAwait (false);
+					timing.Mark ("downloaded");
+
+					return ReadCached (account, key, stop, timing, progress);
+				} catch (Exception ex) when (!client.IsConnected && !stop.IsCancellationRequested &&
+					ex is IOException or ServiceNotConnectedException or ImapProtocolException or SocketException) {
+					connection.Dispose (); // The server closed our idle connection. Retry this read once.
+				}
+			}
+
+			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, stop,
+				interactive: false, folderName: folder, downloadMessage: key, connection: connection, progress: progress).ConfigureAwait (false);
+			timing.Mark ("downloaded-after-connect");
+
+			return ReadCached (account, key, stop, timing, progress);
+		}
+
+		/// <summary>
+		/// Downloads a message into the offline content store.
+		/// </summary>
+		/// <remarks>
+		/// MailKit resolves the mailbox on the supplied session; the offline membership key, not a display index, identifies the body to cache.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="client">Authenticated IMAP client for that account.</param>
+		/// <param name="folder">Full mailbox name to resolve before the download.</param>
+		/// <param name="key">Offline membership key identifying the message.</param>
+		/// <param name="stop">Cancellation token for resolving and downloading.</param>
+		/// <param name="progress">Optional MailKit transfer progress receiver.</param>
+		/// <returns>A task completing when the body is cached.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The download was canceled.
+		/// </exception>
+		public static async Task DownloadAsync (MailAccount account, ImapClient client, string folder, Guid key, CancellationToken stop, MessageReadProgress? progress)
+		{
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+
+			using (ActionTiming.Measure ("imap.resolve-folder"))
+				await client.GetFolderAsync (folder, stop).ConfigureAwait (false);
+
+			using (ActionTiming.Measure ("imap-cache.download-body"))
+				await cache.DownloadMessageAsync (client, key, stop, progress).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Refreshes the leading rows of a known mailbox in reverse mailbox order.
+		/// </summary>
+		/// <remarks>
+		/// Requests at least one standard page of base summaries; previews and extra headers can be loaded afterward.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="client">Authenticated IMAP client.</param>
+		/// <param name="name">Full name of a previously discovered folder.</param>
+		/// <param name="count">Number of rows requested; at least one standard page is requested.</param>
+		/// <param name="stop">Cancellation token for fetching summaries.</param>
+		/// <returns>Display rows for the refreshed first page.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The folder is unknown to the cache.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The refresh was canceled.
+		/// </exception>
+		public static async Task<InboxRow[]> RefreshVisibleAsync (MailAccount account, ImapClient client, string name, int count, CancellationToken stop)
+		{
+			using var cacheLease = Open (account, baseOnly: true);
+			var cache = cacheLease.Account;
+			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
+			var page = await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], Math.Max (PageSize, count), stop).ConfigureAwait (false);
+
+			return page.Select (summary => Row (account, summary)).ToArray ();
+		}
+
+		/// <summary>
+		/// Refreshes the newest page or a continuation page of mailbox summaries.
+		/// </summary>
+		/// <remarks>
+		/// A first-page refresh discovers folders before querying; a continuation uses the existing mailbox and its UID anchor.
+		/// </remarks>
+		/// <param name="account">The account owning the cache.</param>
+		/// <param name="client">Authenticated IMAP client.</param>
+		/// <param name="stop">Cancellation token for discovery and fetch.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="before">Exclusive UID anchor for an older page, or null to rediscover folders and fetch the first page.</param>
+		/// <returns>Display rows for the requested page in descending mailbox order.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The named folder is absent from the cached folder list.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The refresh was canceled.
+		/// </exception>
+		public static async Task<InboxRow[]> RefreshAsync (MailAccount account, ImapClient client, CancellationToken stop, string name, UniqueId? before = null)
+		{
+			using var cacheLease = Open (account, baseOnly: true, stop: stop);
+			var cache = cacheLease.Account;
+
+			if (before.HasValue)
+				await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+			else
+				await cache.DiscoverFoldersAsync (client, stop).ConfigureAwait (false);
+
+			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"The IMAP server did not list {name}.");
+			var page = before.HasValue ? await cache.RefreshNextPageAsync (client, folder.Key, before.Value, PageSize, SortOrder.Descending, stop).ConfigureAwait (false) :
+				await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], PageSize, stop).ConfigureAwait (false);
+
+			return page.Select (summary => Row (account, summary)).ToArray ();
+		}
+	}
+}

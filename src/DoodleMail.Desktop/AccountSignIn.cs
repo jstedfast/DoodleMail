@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using DoodleMail.Storage;
+using Google.Apis.Auth.OAuth2;
+using Google.Apis.Auth.OAuth2.Flows;
+using Google.Apis.Auth.OAuth2.Responses;
+using Google.Apis.Util.Store;
+using MailKit;
+using MailKit.Net.Imap;
+using MailKit.Net.Pop3;
+using MailKit.Net.Smtp;
+using MailKit.Security;
+using Microsoft.Identity.Client;
+using MimeKit;
+
+namespace DoodleMail.Desktop {
+	// Access is serialized by the window's folder-work queue.
+	/// <summary>
+	/// Owns an authenticated IMAP client between serialized reader operations.
+	/// </summary>
+	/// <remarks>
+	/// The folder-work queue serializes access; callers borrow the client rather than disposing it.
+	/// </remarks>
+	internal sealed class ReaderConnection : IDisposable
+	{
+		ImapClient? client;
+		Guid owner;
+
+		/// <summary>
+		/// Looks up the live reader session for an account.
+		/// </summary>
+		/// <remarks>
+		/// This lookup checks the retained client's state without contacting the IMAP server or reconnecting.
+		/// The returned client is borrowed; callers must not dispose it or use it concurrently with other reader operations.
+		/// </remarks>
+		/// <param name="account">The requested account identifier.</param>
+		/// <returns>The retained client, or null if the account differs or the client is no longer connected and authenticated.</returns>
+		public ImapClient? For (Guid account)
+		{
+			return account == owner && client is { IsConnected: true, IsAuthenticated: true } ? client : null;
+		}
+
+		/// <summary>
+		/// Disposes the previous session and takes ownership of its replacement.
+		/// </summary>
+		/// <remarks>
+		/// Pass a replacement client, not the already retained instance. Subsequent reads borrow it from this owner.
+		/// </remarks>
+		/// <param name="account">The account that authenticated the client.</param>
+		/// <param name="authenticated">The connected, authenticated IMAP client to retain.</param>
+		public void Keep (Guid account, ImapClient authenticated)
+		{
+			Dispose ();
+			owner = account;
+			client = authenticated;
+		}
+
+		/// <summary>
+		/// Disposes and forgets the retained client, if any.
+		/// </summary>
+		/// <remarks>
+		/// A subsequent lookup cannot reuse this session; a new connection can still be retained.
+		/// </remarks>
+		public void Dispose ()
+		{
+			client?.Dispose ();
+			client = null;
+		}
+	}
+
+	/// <summary>
+	/// Authenticates mail accounts and coordinates incoming mail, submission, and filing.
+	/// </summary>
+	/// <remarks>
+	/// Provider tokens or passwords are protected for the current Windows user before being saved.
+	/// </remarks>
+	internal static partial class AccountSignIn
+	{
+		const string ExchangeScope = "https://outlook.office.com/IMAP.AccessAsUser.All";
+		const string SubmissionScope = "https://outlook.office.com/SMTP.Send";
+		const string GmailScope = "https://mail.google.com/";
+
+		/// <summary>
+		/// Signals a failed IMAP greeting on port 993 when implicit TLS was not selected.
+		/// </summary>
+		/// <remarks>
+		/// A missing IMAP greeting on port 993 can indicate that the client is waiting for plaintext while the server is waiting for a TLS handshake. This diagnostic does not establish that the password was rejected.
+		/// </remarks>
+		internal sealed class ImapSecurityMismatchException : InvalidOperationException
+		{
+			/// <summary>
+			/// Describes the suspected security mismatch without losing the connection failure.
+			/// </summary>
+			/// <remarks>
+			/// The inner exception preserves the original transport diagnostic for troubleshooting.
+			/// </remarks>
+			/// <param name="message">The diagnostic and suggested setting.</param>
+			/// <param name="cause">The exception raised during connection.</param>
+			public ImapSecurityMismatchException (string message, Exception cause) : base (message, cause)
+			{
+			}
+		}
+
+		static bool IsGreetingFailure (Exception error)
+		{
+			for (Exception? ex = error; ex != null; ex = ex.InnerException) {
+				if (ex is SocketException socket)
+					return socket.SocketErrorCode is SocketError.ConnectionReset or SocketError.TimedOut or SocketError.ConnectionAborted;
+			}
+
+			return error is ProtocolException or TimeoutException ||
+				error is IOException && !error.Message.StartsWith ("Failed to resolve host:", StringComparison.Ordinal);
+		}
+
+		static string? RegistrationSetting (string suffix)
+		{
+			return Environment.GetEnvironmentVariable ("DOODLEMAIL_" + suffix) is { Length: > 0 } value
+				? value : null;
+		}
+
+		static string Setting (string suffix)
+		{
+			return RegistrationSetting (suffix) is { Length: > 0 } value
+				? value : throw new InvalidOperationException ($"Set DOODLEMAIL_{suffix} for DoodleMail's desktop app registration, then restart DoodleMail.");
+		}
+
+		// Google must not fall back to a plaintext FileDataStore.
+		/// <summary>
+		/// Adapts the Google authorization library's token store to a single sign-in session.
+		/// </summary>
+		/// <remarks>
+		/// The library can retrieve the token during authorization without creating its own plaintext token file. DoodleMail handles credential persistence separately.
+		/// </remarks>
+		sealed class GoogleSession : IDataStore
+		{
+			object? token;
+
+			/// <summary>
+			/// Replaces the token held for the current authorization flow.
+			/// </summary>
+			/// <remarks>
+			/// The flow owns a single in-memory slot; nothing is persisted by key.
+			/// </remarks>
+			/// <typeparam name="T">Type of value supplied by the Google authorization library.</typeparam>
+			/// <param name="key">Store key supplied by the library; ignored.</param>
+			/// <param name="value">Token value to retain.</param>
+			/// <returns>An already completed task.</returns>
+			public Task StoreAsync<T> (string key, T value)
+			{
+				token = value;
+
+				return Task.CompletedTask;
+			}
+
+			/// <summary>
+			/// Gets the token held for the current authorization flow.
+			/// </summary>
+			/// <remarks>
+			/// Returns the slot only if its value has the requested type; the key is not used.
+			/// </remarks>
+			/// <typeparam name="T">Requested token type.</typeparam>
+			/// <param name="key">Store key supplied by the library; ignored.</param>
+			/// <returns>A completed task containing the retained value, or the default of <typeparamref name="T"/> when absent or incompatible.</returns>
+			public Task<T> GetAsync<T> (string key)
+			{
+				return Task.FromResult (token is T value ? value : default!);
+			}
+
+			/// <summary>
+			/// Deletes the retained token for this authorization flow.
+			/// </summary>
+			/// <remarks>
+			/// Clears the single slot regardless of key or type.
+			/// </remarks>
+			/// <typeparam name="T">Token type supplied by the library; ignored.</typeparam>
+			/// <param name="key">Store key supplied by the library; ignored.</param>
+			/// <returns>An already completed task.</returns>
+			public Task DeleteAsync<T> (string key)
+			{
+				return ClearAsync ();
+			}
+
+			/// <summary>
+			/// Empties the sign-in session's token store.
+			/// </summary>
+			/// <remarks>
+			/// Removes the in-memory authorization token without changing the account book.
+			/// </remarks>
+			/// <returns>An already completed task.</returns>
+			public Task ClearAsync ()
+			{
+				token = null;
+
+				return Task.CompletedTask;
+			}
+		}
+
+		static async Task<(string Login, string Token, byte[] Cache)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
+			bool interactive, bool submission, CancellationToken stop)
+		{
+			string login = account.Login;
+			byte[]? next = null;
+
+			try {
+				switch (account.Provider) {
+				case MailHost.Gmail:
+					using (var flow = new GoogleAuthorizationCodeFlow (new GoogleAuthorizationCodeFlow.Initializer () {
+						ClientSecrets = new ClientSecrets { ClientId = Setting ("GOOGLE_CLIENT_ID"), ClientSecret = Setting ("GOOGLE_CLIENT_SECRET") },
+						Scopes = [GmailScope], LoginHint = login, DataStore = new GoogleSession ()
+					})) {
+						UserCredential credential;
+
+						if (saved != null) {
+							credential = new UserCredential (flow, login, new TokenResponse { RefreshToken = Encoding.UTF8.GetString (saved) });
+
+							try {
+								await credential.RefreshTokenAsync (stop);
+							} catch (TokenResponseException ex) when (interactive && ex.Error?.Error == "invalid_grant") {
+								credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, stop);
+							}
+						} else if (interactive) {
+							credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, stop);
+						} else {
+							throw new InvalidOperationException ("Reconnect this account to renew browser sign-in.");
+						}
+
+						return (login, credential.Token.AccessToken, Encoding.UTF8.GetBytes (credential.Token.RefreshToken ??
+							throw new InvalidOperationException ("Google did not grant offline access. Revoke the old DoodleMail grant and sign in again.")));
+					}
+				case MailHost.Microsoft365:
+					var app = PublicClientApplicationBuilder.Create (Setting ("MICROSOFT_CLIENT_ID"))
+						.WithAuthority (AzureCloudInstance.AzurePublic, RegistrationSetting ("MICROSOFT_TENANT") ?? "common")
+						.WithRedirectUri ("http://localhost").Build ();
+					next = saved;
+
+					app.UserTokenCache.SetBeforeAccess (args => args.TokenCache.DeserializeMsalV3 (next));
+					app.UserTokenCache.SetAfterAccess (args => {
+						if (args.HasStateChanged)
+							next = args.TokenCache.SerializeMsalV3 ();
+					});
+
+					AuthenticationResult result;
+					string[] scopes = interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
+
+					try {
+						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (stop);
+					} catch (MsalUiRequiredException) when (interactive) {
+						result = await app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false).ExecuteAsync (stop);
+					}
+
+					if (saved != null && !StringComparer.OrdinalIgnoreCase.Equals (login, result.Account.Username))
+						throw new InvalidOperationException ("Choose the identity belonging to this saved account.");
+
+					return (result.Account.Username, result.AccessToken, next ?? throw new InvalidOperationException ("Microsoft did not return a reusable token cache."));
+				default: throw new NotSupportedException ("Unknown OAuth provider.");
+				}
+			} catch {
+				if (next != null && next != saved)
+					CryptographicOperations.ZeroMemory (next);
+				throw;
+			}
+		}
+
+		/// <summary>
+		/// Signs in, performs the requested incoming-mail operation, and saves the resulting account settings.
+		/// </summary>
+		/// <remarks>
+		/// For IMAP, a status request takes precedence over a body download, and both bypass summary paging.
+		/// For POP3 the message count comes from the maildrop, independently of whether messages are downloaded.
+		/// </remarks>
+		/// <param name="book">The account and protected credential store.</param>
+		/// <param name="account">The account settings to authenticate.</param>
+		/// <param name="password">The incoming password for a new password-based account.</param>
+		/// <param name="existing">Whether to load the saved incoming credential.</param>
+		/// <param name="chooseFolders">Optional callback to confirm IMAP filing folders; returning null cancels the operation.</param>
+		/// <param name="downloadTo">Optional local destination for POP3 messages.</param>
+		/// <param name="stop">Cancellation token for sign-in and mail operations.</param>
+		/// <param name="interactive">Whether browser-based authorization may prompt the user.</param>
+		/// <param name="folderName">Full IMAP folder name for paging or body download.</param>
+		/// <param name="before">Optional UID anchor for an older page.</param>
+		/// <param name="downloadMessage">Optional offline membership key of a message body to download.</param>
+		/// <param name="connection">Optional owner to retain the authenticated IMAP client after success.</param>
+		/// <param name="statusFolders">Optional IMAP folder names for an unread-status-only operation.</param>
+		/// <param name="smtpPassword">Optional separate submission password to protect and save.</param>
+		/// <param name="progress">Optional body transfer progress receiver.</param>
+		/// <returns>The saved settings, folder or maildrop count (zero for status or body requests), and IMAP summary page if requested.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Cancellation was requested or folder selection was declined.
+		/// </exception>
+		/// <exception cref="NotSupportedException">
+		/// The incoming provider is not recognized.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// Required credentials or provider settings are unavailable or incompatible.
+		/// </exception>
+		/// <exception cref="ImapSecurityMismatchException">
+		/// The greeting failed on port 993 without implicit TLS.
+		/// </exception>
+		public static async Task<(MailAccount Account, int Messages, InboxRow[]? Page)> ConnectAsync (AccountBook book, MailAccount account,
+			string? password, bool existing, Func<MailAccount, FolderChoices, MailAccount?>? chooseFolders, LocalStore? downloadTo, CancellationToken stop,
+			bool interactive = true, string folderName = "INBOX", UniqueId? before = null, Guid? downloadMessage = null,
+			ReaderConnection? connection = null, string[]? statusFolders = null, string? smtpPassword = null, MessageReadProgress? progress = null)
+		{
+			byte[]? saved = existing ? ProtectedData.Unprotect (book.ReadCredential (account.Id), account.Id.ToByteArray (), DataProtectionScope.CurrentUser) : null;
+			MailService? client = null;
+			string login = account.Login;
+			string? accessToken = null;
+			byte[]? next = null;
+
+			try {
+				switch (account.Provider) {
+				case MailHost.Gmail:
+				case MailHost.Microsoft365:
+					(login, accessToken, next) = await AcquireOAuthAsync (account, saved, interactive, false, stop);
+					break;
+				case MailHost.Other:
+				case MailHost.Pop3:
+					next = saved ?? Encoding.UTF8.GetBytes (password ?? throw new InvalidOperationException ("Enter the IMAP password."));
+					break;
+				default: throw new NotSupportedException ("Unknown mail provider.");
+				}
+
+				string host = IncomingHost (account);
+				bool generic = account.Provider is MailHost.Other or MailHost.Pop3;
+				var port = existing || generic ? account.Port : 993;
+
+				client = account.Provider == MailHost.Pop3 ? new Pop3Client () : ImapDiagnostics.CreateClient ();
+				await ConnectIncomingAsync (client, account, host, port, login, next, accessToken, stop);
+
+				Dictionary<string, int>? unread = null;
+				FolderChoices? folders = null;
+				InboxRow[]? page = null;
+				int count;
+
+				if (client is ImapClient monitor && statusFolders != null) {
+					unread = await ImapInbox.VisibleUnreadAsync (monitor, statusFolders, stop);
+					count = 0;
+				} else if (client is ImapClient reader && downloadMessage.HasValue) {
+					await ImapInbox.DownloadAsync (account, reader, folderName, downloadMessage.Value, stop, progress);
+					count = 0;
+				} else if (client is ImapClient imap) {
+					if (!before.HasValue)
+						unread = await ImapInbox.UnreadCountsAsync (imap, stop);
+
+					page = await ImapInbox.RefreshAsync (account, imap, stop, folderName, before);
+					count = (await imap.GetFolderAsync (folderName, stop)).Count;
+
+					if (chooseFolders != null)
+						folders = await MailDiscovery.FoldersAsync (imap, account, stop);
+				} else {
+					var pop = (Pop3Client) client;
+					count = pop.Count;
+
+					if (downloadTo != null)
+						await DownloadPopAsync (pop, downloadTo, account.Id, stop);
+				}
+
+				if (connection == null || client is not ImapClient)
+					await client.DisconnectAsync (true, stop);
+
+				account = account with { Host = host, Port = port, Login = login };
+
+				stop.ThrowIfCancellationRequested ();
+
+				if (folders != null && chooseFolders != null)
+					account = chooseFolders (account, folders) ?? throw new OperationCanceledException ();
+
+				book.Save (account, ProtectedData.Protect (next, account.Id.ToByteArray (), DataProtectionScope.CurrentUser), unread,
+					string.IsNullOrEmpty (smtpPassword) ? null : ProtectPassword (smtpPassword, account.Id));
+
+				if (connection != null && client is ImapClient authenticated) {
+					connection.Keep (account.Id, authenticated);
+					client = null;
+				}
+
+				return (account, count, page);
+			} finally {
+				client?.Dispose ();
+
+				if (saved != null)
+					CryptographicOperations.ZeroMemory (saved);
+
+				if (next != null)
+					CryptographicOperations.ZeroMemory (next);
+			}
+		}
+
+		static string IncomingHost (MailAccount account)
+		{
+			return account.Provider switch {
+				MailHost.Gmail => "imap.gmail.com",
+				MailHost.Microsoft365 => "outlook.office365.com",
+				_ => account.Host
+			};
+		}
+
+		static async Task ConnectIncomingAsync (MailService client, MailAccount account, string host, int port,
+			string login, byte[] credential, string? token, CancellationToken stop)
+		{
+			bool oauth = account.Provider is MailHost.Gmail or MailHost.Microsoft365;
+
+			if (oauth && account.Security == ConnectionSecurity.None)
+				throw new InvalidOperationException ("Browser sign-in requires an encrypted connection.");
+
+			try {
+				using (ActionTiming.Measure ("mail.connect"))
+					await client.ConnectAsync (host, port, SocketOptions (account.Security), stop).ConfigureAwait (false);
+			} catch (Exception ex) when (client is ImapClient && port == 993 && account.Security != ConnectionSecurity.SslTls &&
+				!stop.IsCancellationRequested && IsGreetingFailure (ex)) {
+				throw new ImapSecurityMismatchException ("No IMAP greeting was received. Port 993 normally requires SSL/TLS; select SSL/TLS and try again.", ex);
+			}
+
+			using (ActionTiming.Measure ("mail.authenticate")) {
+				if (oauth) {
+					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")
+						? new SaslMechanismOAuthBearer (login, token!) : new SaslMechanismOAuth2 (login, token!);
+					await client.AuthenticateAsync (mechanism, stop).ConfigureAwait (false);
+				} else {
+					await client.AuthenticateAsync (login, Encoding.UTF8.GetString (credential), stop).ConfigureAwait (false);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Files a sent message or draft in its account's IMAP mailbox.
+		/// </summary>
+		/// <remarks>
+		/// Authenticates without prompting and checks the filing marker before appending. Supply a separate MIME copy because filing may change its headers.
+		/// </remarks>
+		/// <param name="book">Source of saved settings and incoming credentials.</param>
+		/// <param name="account">Account settings selected for this filing operation.</param>
+		/// <param name="folderName">Full destination mailbox name.</param>
+		/// <param name="message">MIME copy reserved for filing.</param>
+		/// <param name="emailId">Stable local identifier reused on filing retries.</param>
+		/// <param name="draft">Whether to append with the IMAP draft flag.</param>
+		/// <param name="stop">Cancellation token for authentication and filing.</param>
+		/// <returns>A task that completes when the copy is found or appended.</returns>
+		/// <exception cref="ArgumentException">
+		/// The destination name is null or empty.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// The account does not support IMAP filing, settings changed, or saved credentials cannot authenticate.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Filing was canceled.
+		/// </exception>
+		internal static async Task FileImapAsync (AccountBook book, MailAccount account, string folderName, MimeMessage message,
+			Guid emailId, bool draft, CancellationToken stop)
+		{
+			await FileImapAsync (book, account, folderName, message, emailId, draft, true, stop).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Files the caller's MIME copy through an independently authenticated connection to the pinned mailbox.
+		/// </summary>
+		/// <remarks>
+		/// A draft's APPENDUID is returned only when the server supplied it; a recovered retry match is not a deletion receipt.
+		/// </remarks>
+		internal static async Task<UniqueId?> FileImapAsync (AccountBook book, MailAccount account, string folderName, MimeMessage message,
+			Guid emailId, bool draft, bool retry, CancellationToken stop)
+		{
+			ArgumentException.ThrowIfNullOrEmpty (folderName);
+
+			using var client = ImapDiagnostics.CreateClient ();
+			await ConnectIndependentClientAsync (book, account, client, stop).ConfigureAwait (false);
+
+			var folder = await client.GetFolderAsync (folderName, stop).ConfigureAwait (false);
+
+			if (draft)
+				return await AppendDraftAsync (folder, message, emailId, retry, stop).ConfigureAwait (false);
+
+			await AppendCopyAsync (folder, message, emailId, draft, stop).ConfigureAwait (false);
+
+			return null;
+		}
+
+		/// <summary>
+		/// Authenticates a caller-owned IMAP session without replacing the folder connection.
+		/// </summary>
+		/// <remarks>
+		/// Sign-in is noninteractive. The caller disposes the client even if authentication fails.
+		/// </remarks>
+		/// <param name="book">Store containing the current incoming account settings and protected credentials.</param>
+		/// <param name="account">Account whose saved endpoint and login must still match.</param>
+		/// <param name="client">Disconnected client to connect and authenticate.</param>
+		/// <param name="stop">Cancels connection or authentication.</param>
+		/// <returns>A task that completes when the client is authenticated.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The account is not IMAP, its incoming settings changed, or its credentials cannot authenticate noninteractively.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Sign-in was canceled.
+		/// </exception>
+		internal static async Task ConnectIndependentClientAsync (AccountBook book, MailAccount account, ImapClient client, CancellationToken stop)
+		{
+			stop.ThrowIfCancellationRequested ();
+
+			if (account.Provider is not (MailHost.Other or MailHost.Gmail or MailHost.Microsoft365))
+				throw new InvalidOperationException ("This operation requires an IMAP account.");
+
+			var encrypted = book.ReadCredential (account.Id);
+
+			// Read settings after the credential so a changed endpoint never receives its replacement's secret.
+			if (book.List ().FirstOrDefault (a => a.Id == account.Id) is not { } current ||
+				current.Provider != account.Provider || current.Login != account.Login || current.Host != account.Host ||
+				current.Port != account.Port || current.Security != account.Security)
+				throw new InvalidOperationException ("The incoming account settings changed. Retry with the updated account.");
+
+			var saved = ProtectedData.Unprotect (encrypted, account.Id.ToByteArray (), DataProtectionScope.CurrentUser);
+			byte[]? cache = null;
+
+			try {
+				string login = account.Login;
+				string? token = null;
+
+				if (account.Provider != MailHost.Other)
+					(login, token, cache) = await AcquireOAuthAsync (account, saved, false, false, stop).ConfigureAwait (false);
+
+				await ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, stop).ConfigureAwait (false);
+			} catch (Exception ex) when (ex is MsalUiRequiredException or TokenResponseException) {
+				throw new InvalidOperationException ("Reconnect this account to renew IMAP access.");
+			} catch (Exception ex) when (ex is AuthenticationException or SaslException or MsalException) {
+				throw new InvalidOperationException ("IMAP authentication failed. Check the incoming credentials and provider settings.");
+			} finally {
+				CryptographicOperations.ZeroMemory (saved);
+
+				if (cache != null && cache != saved)
+					CryptographicOperations.ZeroMemory (cache);
+			}
+		}
+
+		static SecureSocketOptions SocketOptions (ConnectionSecurity security)
+		{
+			return security switch {
+				ConnectionSecurity.SslTls => SecureSocketOptions.SslOnConnect,
+				ConnectionSecurity.StartTls => SecureSocketOptions.StartTls,
+				ConnectionSecurity.None => SecureSocketOptions.None,
+				_ => throw new NotSupportedException ("Unknown connection security.")
+			};
+		}
+
+		/// <summary>
+		/// Connects to the configured submission server and authenticates and submits the message.
+		/// </summary>
+		/// <remarks>
+		/// Success means SMTP acceptance, not delivery to the recipient's inbox. A socket close error after acceptance does not reverse that outcome.
+		/// </remarks>
+		/// <param name="book">Store containing current settings and protected credentials.</param>
+		/// <param name="account">Account selected for submission.</param>
+		/// <param name="message">Message whose addresses supply the SMTP envelope.</param>
+		/// <param name="stop">Cancellation token for connection and submission.</param>
+		/// <returns>A task that completes after the server accepts the message.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// Submission settings are unusable or changed, authentication failed, or an SMTP command was rejected.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Submission was canceled.
+		/// </exception>
+		internal static async Task SendSmtpAsync (AccountBook book, MailAccount account, MimeMessage message, CancellationToken stop)
+		{
+			stop.ThrowIfCancellationRequested ();
+
+			var smtp = SubmissionSettings (account);
+			var options = SocketOptions (smtp.Security);
+			var encrypted = book.ReadSmtpCredential (account.Id);
+
+			// Settings may have changed after the dispatcher selected this account. Never pair
+			// a new outgoing password with the previous destination.
+			if (book.List ().FirstOrDefault (a => a.Id == account.Id) is not { } current || current.Smtp != account.Smtp)
+				throw new InvalidOperationException ("The outgoing account settings changed. Review them before retrying.");
+
+			bool oauth = UseSubmissionToken (account.Provider, smtp, encrypted != null);
+
+			var client = new SmtpClient ();
+			bool accepted = false;
+
+			try {
+				await client.ConnectAsync (smtp.Host, smtp.Port, options, stop).ConfigureAwait (false);
+				await AuthenticateSubmissionAsync (client, account, smtp, encrypted ?? book.ReadCredential (account.Id), oauth, stop).ConfigureAwait (false);
+				await SubmitAsync (client, message, stop).ConfigureAwait (false);
+				accepted = true;
+			} finally {
+				try {
+					client.Dispose ();
+				} catch (Exception ex) when (accepted && ex is (IOException or SocketException)) {
+					// Closing the socket cannot undo the final positive DATA/BDAT response.
+				}
+			}
+		}
+
+		static async Task AuthenticateSubmissionAsync (SmtpClient client, MailAccount account, SmtpSettings smtp, byte[] encrypted,
+			bool oauth, CancellationToken stop)
+		{
+			var saved = ProtectedData.Unprotect (encrypted, account.Id.ToByteArray (), DataProtectionScope.CurrentUser);
+			byte[]? cache = null;
+
+			try {
+				if (oauth) {
+					string token;
+
+					(_, token, cache) = await AcquireOAuthAsync (account, saved, false, true, stop).ConfigureAwait (false);
+
+					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")
+						? new SaslMechanismOAuthBearer (smtp.Username, token) : new SaslMechanismOAuth2 (smtp.Username, token);
+
+					await client.AuthenticateAsync (mechanism, stop).ConfigureAwait (false);
+				} else {
+					await client.AuthenticateAsync (smtp.Username, Encoding.UTF8.GetString (saved), stop).ConfigureAwait (false);
+				}
+			} catch (Exception ex) when (ex is MsalUiRequiredException or TokenResponseException) {
+				throw new InvalidOperationException ("Reconnect this account to grant or renew SMTP access.");
+			} catch (Exception ex) when (ex is AuthenticationException or SaslException or MsalException or SmtpCommandException or SmtpProtocolException) {
+				throw new InvalidOperationException ("SMTP authentication failed. Check the outgoing credentials and provider settings.");
+			} finally {
+				CryptographicOperations.ZeroMemory (saved);
+
+				if (cache != null && cache != saved)
+					CryptographicOperations.ZeroMemory (cache);
+			}
+		}
+
+		/// <summary>
+		/// Protects an account password for storage under the current Windows user.
+		/// </summary>
+		/// <remarks>
+		/// The account ID supplies additional DPAPI entropy and must match when decrypting.
+		/// </remarks>
+		/// <param name="password">Plaintext password to protect.</param>
+		/// <param name="id">Account identifier associated with the credential.</param>
+		/// <returns>Protected password bytes suitable for the account book.</returns>
+		/// <exception cref="CryptographicException">
+		/// Windows could not protect the credential.
+		/// </exception>
+		internal static byte[] ProtectPassword (string password, Guid id)
+		{
+			var bytes = Encoding.UTF8.GetBytes (password);
+
+			try {
+				return ProtectedData.Protect (bytes, id.ToByteArray (), DataProtectionScope.CurrentUser);
+			} finally {
+				CryptographicOperations.ZeroMemory (bytes);
+			}
+		}
+
+		/// <summary>
+		/// Recovers the saved account password for the current Windows user.
+		/// </summary>
+		/// <remarks>
+		/// The intermediate plaintext bytes are cleared, but the returned string still contains the credential.
+		/// </remarks>
+		/// <param name="encrypted">DPAPI-protected credential.</param>
+		/// <param name="id">Account identifier used to protect the password.</param>
+		/// <returns>The decoded plaintext password.</returns>
+		/// <exception cref="CryptographicException">
+		/// The credential cannot be decrypted with the supplied account ID and user context.
+		/// </exception>
+		internal static string UnprotectPassword (byte[] encrypted, Guid id)
+		{
+			var bytes = ProtectedData.Unprotect (encrypted, id.ToByteArray (), DataProtectionScope.CurrentUser);
+
+			try {
+				return Encoding.UTF8.GetString (bytes);
+			} finally {
+				CryptographicOperations.ZeroMemory (bytes);
+			}
+		}
+
+		static async Task DownloadPopAsync (Pop3Client pop, LocalStore archive, Guid account, CancellationToken stop)
+		{
+			var ids = await pop.GetMessageUidsAsync (stop).ConfigureAwait (false);
+
+			if (ids.Count != pop.Count || ids.Any (string.IsNullOrEmpty) || ids.Distinct (StringComparer.Ordinal).Count () != ids.Count)
+				throw new InvalidOperationException ("Cannot download reliably: the POP3 server did not supply distinct message IDs.");
+
+			var known = archive.GetPopReceipts (account);
+
+			for (int i = 0; i < ids.Count; i++) {
+				stop.ThrowIfCancellationRequested ();
+
+				if (known.Contains (ids[i]))
+					continue;
+
+				using var stream = await pop.GetStreamAsync (i, cancellationToken: stop).ConfigureAwait (false);
+				archive.ImportPop (account, ids[i], stream);
+			}
+		}
+	}
+}

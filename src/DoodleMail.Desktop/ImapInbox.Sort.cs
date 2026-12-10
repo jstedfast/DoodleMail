@@ -1,0 +1,802 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using DoodleMail.Storage;
+using MailKit;
+using MailKit.Net.Imap;
+using MailKit.Net.Imap.Offline;
+using MailKit.Search;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Indicates that a page can no longer safely use the mailbox positions captured for its view.
+	/// </summary>
+	/// <remarks>
+	/// Refresh the view instead of retrying the same range: an expunge can shift every later sequence index.
+	/// </remarks>
+	internal sealed class MailboxPositionsChangedException : InvalidOperationException
+	{
+		/// <summary>
+		/// Creates an error instructing the caller to refresh the folder.
+		/// </summary>
+		/// <remarks>
+		/// A new mailbox view is needed because retrying the old position might display a different message.
+		/// </remarks>
+		public MailboxPositionsChangedException () : base ("Mailbox positions changed. Refresh the folder before loading another page.")
+		{
+		}
+	}
+
+	internal static partial class ImapInbox
+	{
+		static readonly string[] ImportanceHeaders = ["Importance", "X-Priority", "X-MSMail-Priority", "Priority"];
+		const int MetadataBatchSize = 256;
+
+		// Keep just the selected sort value, not every fetched envelope/header list.
+		/// <summary>
+		/// Holds just the values needed to sort a matching message without retaining its full summary.
+		/// </summary>
+		/// <remarks>
+		/// Only the active sort value and message identifiers are retained. The UID breaks ties without keeping the entire MailKit summary in memory.
+		/// </remarks>
+		/// <typeparam name="T">Offline membership key or server UID returned to the caller.</typeparam>
+		/// <param name="Key">Identity returned after sorting.</param>
+		/// <param name="Uid">Numeric mailbox UID for breaking ties in ascending mailbox order.</param>
+		/// <param name="Number">Numeric sort value used when there is no text sort value.</param>
+		/// <param name="Text">Case-insensitive text sort value, or null for numeric ordering.</param>
+		readonly record struct SortHit<T> (T Key, uint Uid, long Number, string? Text);
+
+		static SortHit<T> SortValue<T> (T key, IMessageSummary summary, MailSortField field)
+		{
+			uint uid = summary.UniqueId.Id;
+
+			switch (field) {
+			case MailSortField.Index:
+				return new SortHit<T> (key, uid, uid, null);
+			case MailSortField.Date:
+				return new SortHit<T> (key, uid, summary.InternalDate?.UtcTicks ?? 0, null);
+			case MailSortField.From:
+				// RFC 5256 FROM uses the mailbox (local part) of the first address.
+				return new SortHit<T> (key, uid, 0, summary.Envelope?.From.Mailboxes.FirstOrDefault ()?.LocalPart ?? "");
+			case MailSortField.Subject:
+				return new SortHit<T> (key, uid, 0, summary.NormalizedSubject);
+			case MailSortField.Size:
+				return new SortHit<T> (key, uid, summary.Size ?? 0, null);
+			case MailSortField.Importance:
+				return new SortHit<T> (key, uid, MailImportance.Parse (summary.Headers), null);
+			default:
+				throw new ArgumentOutOfRangeException (nameof (field));
+			}
+		}
+
+		static T[] SortedKeys<T> (List<SortHit<T>> hits, bool descending, CancellationToken stop)
+		{
+			stop.ThrowIfCancellationRequested ();
+
+			hits.Sort ((x, y) => {
+				int cmp = x.Text != null ? StringComparer.OrdinalIgnoreCase.Compare (x.Text, y.Text) : x.Number.CompareTo (y.Number);
+
+				if (cmp != 0)
+					return descending ? -Math.Sign (cmp) : cmp;
+
+				// Native SORT breaks ties by ascending mailbox index even for REVERSE.
+				cmp = x.Uid.CompareTo (y.Uid);
+
+				return cmp != 0 ? cmp : Comparer<T>.Default.Compare (x.Key, y.Key);
+			});
+
+			stop.ThrowIfCancellationRequested ();
+
+			return hits.Select (h => h.Key).ToArray ();
+		}
+
+		/// <summary>
+		/// Filters and sorts cached summaries without selecting a server mailbox.
+		/// </summary>
+		/// <remarks>
+		/// Equal primary keys are ordered by ascending UID even for reverse sorts, matching IMAP SORT tie-breaking.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="query">Search expression applied to the local index.</param>
+		/// <param name="field">Primary summary field to compare.</param>
+		/// <param name="descending">Whether to reverse the primary comparison.</param>
+		/// <param name="stop">Cancellation token for searching and sorting.</param>
+		/// <returns>The captured folder key, generation, and ordered membership keys for displayable summaries; empty for an unknown folder.</returns>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The requested sort field is unsupported.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The operation was canceled.
+		/// </exception>
+		public static (Guid FolderKey, uint Validity, Guid[] Keys) CachedSorted (MailAccount account, string name, SearchQuery query, MailSortField field, bool descending, CancellationToken stop)
+		{
+			stop.ThrowIfCancellationRequested ();
+
+			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
+				return (Guid.Empty, 0, []);
+
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+			var folder = Find (cache, name);
+
+			if (folder == null)
+				return (Guid.Empty, 0, []);
+
+			var matches = query == SearchQuery.All ? null : cache.SearchIndex (folder.Key, query, cancellationToken: stop).Matches.ToHashSet ();
+			var hits = new List<SortHit<Guid>> ();
+
+			for (int offset = 0; matches == null || matches.Count != 0;) {
+				stop.ThrowIfCancellationRequested ();
+
+				var page = cache.GetSummaries (folder.Key, offset, MetadataBatchSize, SortOrder.Ascending);
+
+				foreach (var summary in page) {
+					if ((matches == null || matches.Remove (summary.Key)) && summary.Envelope != null)
+						hits.Add (SortValue (summary.Key, summary, field));
+				}
+
+				if (page.Count < MetadataBatchSize)
+					break;
+
+				offset += page.Count;
+			}
+
+			return (folder.Key, folder.UidValidity, SortedKeys (hits, descending, stop));
+		}
+
+		/// <summary>
+		/// Resolves cached search hits by their captured membership keys, omitting deleted, moved, or unbound rows.
+		/// </summary>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="key">Folder key captured by the search.</param>
+		/// <param name="validity">UIDVALIDITY captured by the search.</param>
+		/// <param name="hits">Selected membership keys in result order.</param>
+		/// <param name="stop">Cancels cache access and membership lookup.</param>
+		/// <returns>Known UIDs in hit order, or an empty list if the mailbox generation no longer matches.</returns>
+		internal static IList<UniqueId> CachedHitUids (MailAccount account, string name, Guid key, uint validity, IEnumerable<Guid> hits, CancellationToken stop)
+		{
+			using var lease = Open (account, stop: stop);
+			var cache = lease.Account;
+			var folder = Find (cache, name);
+
+			if (validity == 0 || folder == null || folder.Key != key || folder.UidValidity != validity)
+				return [];
+
+			var ids = new UniqueIdSet (validity, SortOrder.None);
+
+			foreach (var hit in hits) {
+				stop.ThrowIfCancellationRequested ();
+
+				if (cache.GetCachedMembership (hit) is { Uid: > 0 } row && row.FolderKey == key)
+					ids.Add (new UniqueId (validity, row.Uid));
+			}
+
+			return ids;
+		}
+
+		static OrderBy? NativeSort (MailSortField field, bool descending)
+		{
+			switch (field) {
+			case MailSortField.Index: return descending ? OrderBy.ReverseIndex : OrderBy.Index;
+			case MailSortField.Date: return descending ? OrderBy.ReverseArrival : OrderBy.Arrival;
+			case MailSortField.From: return descending ? OrderBy.ReverseFrom : OrderBy.From;
+			case MailSortField.Subject: return descending ? OrderBy.ReverseSubject : OrderBy.Subject;
+			case MailSortField.Size: return descending ? OrderBy.ReverseSize : OrderBy.Size;
+			case MailSortField.Importance: return null;
+			default: throw new ArgumentOutOfRangeException (nameof (field));
+			}
+		}
+
+		static void CheckValidity (IMailFolder folder, uint validity)
+		{
+			if (validity == 0 || folder.UidValidity != validity)
+				throw new InvalidOperationException ("Mailbox identity changed during sort.");
+		}
+
+		/// <summary>
+		/// Creates a mailbox-order view over locally available summaries only.
+		/// </summary>
+		/// <remarks>
+		/// A matching, fully seeded inventory supplies immutable historical UIDs for offline paging.
+		/// Otherwise offsets address cached summaries, not server sequence numbers; only observed memberships can be selected safely.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="descending">Whether to show the newest position first.</param>
+		/// <param name="stop">Cancellation token for opening the cache.</param>
+		/// <returns>The cached row count and an indexed local page reader.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The cache lookup was canceled.
+		/// </exception>
+		public static FolderResult CachedMailboxOrder (MailAccount account, string name, bool descending, CancellationToken stop)
+		{
+			var order = descending ? SortOrder.Descending : SortOrder.Ascending;
+			var observed = new Dictionary<int, Guid> ();
+			Guid key = Guid.Empty;
+			uint validity = 0;
+			int count = 0;
+
+			if (File.Exists (Path.Combine (DirectoryFor (account), "account.db"))) {
+				using var cacheLease = Open (account, stop: stop);
+				var cache = cacheLease.Account;
+
+				if (Find (cache, name) is { } folder) {
+					key = folder.Key;
+					validity = folder.UidValidity;
+
+					stop.ThrowIfCancellationRequested ();
+
+					if (cache.GetSummaries (key, 0, 1, SortOrder.Descending).FirstOrDefault () is { } newest) {
+						// Even a descending page reports zero-based ascending cache indices, not IMAP sequence numbers.
+						count = checked (newest.Index + 1);
+
+						if (MailboxPositions.FindSeededPreview (DirectoryFor (account), key, validity, count, newest.UniqueId) is { } map)
+							return CachedInventory (account, name, key, validity, count, descending, map);
+					}
+				}
+			}
+
+			static FolderResult CachedInventory (MailAccount account, string name, Guid key, uint validity, int count, bool descending, MailboxPositions map)
+			{
+				// Both display and selection use the immutable historical UID order, not offsets into today's cache.
+				return new FolderResult (count, (start, length, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+					var ids = map.ReadSnapshot (start, length, descending);
+
+					if (ids == null)
+						return new Dictionary<int, object> ();
+
+					using var lease = Open (account, stop: token);
+					var cache = lease.Account;
+					var folder = Find (cache, name);
+
+					if (folder == null || folder.Key != key || folder.UidValidity != validity)
+						return new Dictionary<int, object> ();
+
+					var snapshot = cache.CreateQuerySnapshot (key, validity, ids);
+
+					return snapshot.GetCachedPage (cache, 0, ids.Length, token).Rows.Where (row => row.Summary.Envelope != null)
+						.ToDictionary (row => start + row.ResultIndex, row => (object) Row (account, row.Summary));
+				}, token), ReadKnownUidsAsync: (start, length, token) => Task.Run (() =>
+					ResolveSnapshotUids (account, name, key, validity, map.ReadSnapshot (start, length, descending) ?? [], false, token), token));
+			}
+
+			return new FolderResult (count, (start, length, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				using var phase = ActionTiming.Measure ("cache.page");
+
+				if (length == 0)
+					return new Dictionary<int, object> ();
+
+				using var cacheLease = Open (account);
+				var cache = cacheLease.Account;
+				var folder = Find (cache, name);
+
+				if (folder == null || folder.Key != key || folder.UidValidity != validity)
+					return new Dictionary<int, object> ();
+
+				var page = cache.GetSummaries (folder.Key, start, length, order);
+				var rows = new Dictionary<int, object> ();
+
+				lock (observed) {
+					for (int i = 0; i < page.Count; i++) {
+						var summary = page[i];
+
+						if (summary.UniqueId.IsValid && summary.UniqueId.Validity != 0)
+							observed[start + i] = summary.Key;
+						else
+							observed.Remove (start + i);
+
+						if (summary.Envelope != null)
+							rows.Add (start + i, Row (account, summary));
+					}
+				}
+
+				return rows;
+			}, token), ReadKnownUidsAsync: (start, length, token) => Task.Run (() => {
+				token.ThrowIfCancellationRequested ();
+
+				// Cache offsets can shift between reads; never resolve a selection by re-reading those offsets.
+				Guid[] keys;
+
+				lock (observed)
+					keys = Enumerable.Range (start, length).Where (observed.ContainsKey).Select (i => observed[i]).ToArray ();
+
+				return CachedHitUids (account, name, key, validity, keys, token);
+			}, token));
+		}
+
+		static void CheckMailboxWindow (IMailFolder folder, uint validity, int total, UniqueId? next)
+		{
+			if (!folder.IsOpen || !MailboxPositions.Epoch.Observe (folder).CanReuse || folder.UidValidity != validity || folder.Count != total || folder.UidNext != next)
+				throw new MailboxPositionsChangedException ();
+		}
+
+		/// <summary>
+		/// Captures the selected mailbox's position range for on-demand paging.
+		/// </summary>
+		/// <remarks>
+		/// Page readers check UIDVALIDITY, count, and UIDNEXT before trusting positions.
+		/// They may throw <see cref="MailboxPositionsChangedException"/> when the range cannot be verified.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="getClient">Obtains an authenticated IMAP client for selection and later page reads.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="descending">Whether display position zero denotes the last server position.</param>
+		/// <param name="stop">Cancellation token for opening the view.</param>
+		/// <param name="refreshFirstPage">Whether to fetch the leading page from the selected mailbox even when its positions were cached.</param>
+		/// <returns>The server count and range readers for fetching or probing cached rows.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The folder has not been discovered in the cache.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Selection was canceled.
+		/// </exception>
+		public static async Task<FolderResult> OpenMailboxOrderAsync (MailAccount account, Func<CancellationToken, Task<ImapClient>> getClient, string name, bool descending, CancellationToken stop, bool refreshFirstPage = false)
+		{
+			var client = await getClient (stop).ConfigureAwait (false);
+			using var cacheLease = Open (account, baseOnly: true);
+			var cache = cacheLease.Account;
+			var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
+			var folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, local.Key, stop)).ConfigureAwait (false);
+			var epoch = MailboxPositions.Epoch.Observe (folder);
+			long membershipRevision = epoch.MembershipRevision;
+			long initialRevision = epoch.Revision;
+			int total = folder.Count;
+
+			ActionTiming.FolderSelected (total);
+
+			uint validity = folder.UidValidity;
+			var next = folder.UidNext;
+			var map = new MailboxPositions (DirectoryFor (account), local.Key, validity, total, next?.Id ?? 0);
+			var transient = new Dictionary<int, UniqueId> ();
+			InboxUidWindow? original = null;
+
+			return new FolderResult (total, (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (async () => {
+				if (count == 0)
+					return new Dictionary<int, object> ();
+
+				var current = await getClient (token).ConfigureAwait (false);
+
+				if (current != client || !folder.IsOpen) {
+					// Count alone cannot rule out an expunge followed by an arrival while disconnected.
+					if (!next.HasValue)
+						throw new MailboxPositionsChangedException ();
+
+					using var reopenedLease = Open (account, baseOnly: true, stop: token);
+					var reopened = reopenedLease.Account;
+					var selected = await ActionTiming.MeasureAsync ("imap.reopen-page-folder",
+						() => reopened.OpenReadOnlyFolderAsync (current, local.Key, token)).ConfigureAwait (false);
+
+					CheckMailboxWindow (selected, validity, total, next);
+					client = current;
+					folder = selected;
+				}
+
+				CheckMailboxWindow (folder, validity, total, next);
+
+				if (!next.HasValue && epoch.Revision != initialRevision)
+					throw new MailboxPositionsChangedException ();
+
+				var mapped = map.ReadSnapshot (start, count, descending);
+
+				if (start == 0 && (refreshFirstPage || mapped == null && next.HasValue)) {
+					using var pageCacheLease = Open (account, baseOnly: true, stop: token);
+					var pageCache = pageCacheLease.Account;
+					var first = await ActionTiming.MeasureAsync ("imap-cache.first-page", () => pageCache.RefreshFirstPageAsync (client, local.Key,
+						[descending ? OrderBy.ReverseIndex : OrderBy.Index], count, token), total, count, rows => rows.Count).ConfigureAwait (false);
+
+					CheckMailboxWindow (folder, validity, total, next);
+
+					map.Save (first.Select (summary => new MailboxPositions.Entry (summary.Index, summary.UniqueId.Id, summary.Key)));
+
+					return first.Where (summary => summary.Envelope != null)
+						.ToDictionary (summary => descending ? total - 1 - summary.Index : summary.Index, summary => (object) Row (account, summary));
+				}
+
+				Dictionary<UniqueId, int> positions;
+
+				if (mapped == null) {
+					int min = descending ? total - start - count : start;
+					var summaries = await ActionTiming.MeasureAsync ("imap.fetch-uids", () => folder.FetchAsync (min, min + count - 1, MessageSummaryItems.UniqueId, token), total, count, rows => rows.Count).ConfigureAwait (false);
+
+					CheckMailboxWindow (folder, validity, total, next);
+
+					if (!next.HasValue && epoch.Revision != initialRevision)
+						throw new MailboxPositionsChangedException ();
+
+					positions = summaries.Where (summary => summary.UniqueId.IsValid && summary.Index >= min && summary.Index < min + count)
+						.ToDictionary (summary => new UniqueId (validity, summary.UniqueId.Id), summary => descending ? total - 1 - summary.Index : summary.Index);
+				} else {
+					positions = mapped.Select ((uid, index) => (uid, index)).ToDictionary (pair => pair.uid, pair => start + pair.index);
+				}
+
+				using var localCacheLease = Open (account, baseOnly: true, stop: token);
+				var localCache = localCacheLease.Account;
+				var uids = positions.Keys.ToArray ();
+				var known = localCache.CreateQuerySnapshot (local.Key, validity, uids).GetCachedPage (localCache, 0, uids.Length, token);
+				var page = known.Rows.Where (row => row.Summary.Envelope != null).Select (row => Row (account, row.Summary)).ToList ();
+				var missing = uids.Except (page.Select (row => row.Uid)).ToArray ();
+
+				if (missing.Length > 0) {
+					var fetched = await ActionTiming.MeasureAsync ("imap-cache.fetch-page", () =>
+						localCache.RefreshUidPageAsync (client, local.Key, missing, token), total, missing.Length, rows => rows.Count).ConfigureAwait (false);
+					page.AddRange (fetched.Where (summary => summary.Envelope != null).Select (summary => Row (account, summary)));
+				}
+
+				CheckMailboxWindow (folder, validity, total, next);
+
+				if (mapped == null) {
+					map.Save (page.Select (row => new MailboxPositions.Entry (
+						descending ? total - 1 - positions[row.Uid] : positions[row.Uid], row.Uid.Id, row.Key)));
+
+					if (!next.HasValue) {
+						lock (transient) {
+							foreach (var row in page)
+								transient[positions[row.Uid]] = row.Uid;
+						}
+					}
+				}
+
+				return page.ToDictionary (row => positions[row.Uid], row => (object) row);
+			}, token), (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				// A disconnect does not change the captured UID snapshot. Only display known
+				// memberships from it; the network reader still verifies the window on reopen.
+				if (folder.IsOpen)
+					CheckMailboxWindow (folder, validity, total, next);
+				else if (client.IsConnected || !next.HasValue || epoch.MembershipRevision != membershipRevision)
+					return new Dictionary<int, object> ();
+
+				if (map.ReadSnapshot (start, count, descending) is { } mapped) {
+					using var lease = Open (account);
+					var range = lease.Account.CreateQuerySnapshot (local.Key, validity, mapped);
+					var known = range.GetCachedPage (lease.Account, 0, count, token);
+
+					if (folder.IsOpen)
+						CheckMailboxWindow (folder, validity, total, next);
+					else if (epoch.MembershipRevision != membershipRevision)
+						return new Dictionary<int, object> ();
+
+					return known.Rows.Where (row => row.Summary.Envelope != null)
+						.ToDictionary (row => start + row.ResultIndex, row => (object) Row (account, row.Summary));
+				}
+
+				if (!folder.IsOpen)
+					return new Dictionary<int, object> ();
+
+				var entries = map.Read (start, count, descending);
+				var rows = new Dictionary<int, object> ();
+
+				if (entries.Count > 0) {
+					using var pageCacheLease = Open (account);
+					var pageCache = pageCacheLease.Account;
+					var uids = entries.Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
+					var range = pageCache.CreateQuerySnapshot (local.Key, validity, uids);
+
+					foreach (var hit in range.GetCachedPage (pageCache, 0, uids.Length, token).Rows) {
+						var entry = entries[hit.ResultIndex];
+
+						if (hit.Summary.Key == entry.Key && hit.Summary.Envelope != null)
+							rows.Add (entry.Index, Row (account, hit.Summary));
+					}
+				}
+
+				CheckMailboxWindow (folder, validity, total, next);
+
+				return rows;
+			}, token), async (current, start, count, token) => {
+				if (!next.HasValue || validity == 0)
+					throw new MailboxPositionsChangedException ();
+
+				CheckMailboxWindow (current, validity, total, next);
+
+				if (map.ReadSnapshot (start, count, descending) is { } captured)
+					return captured;
+
+				int min = descending ? total - start - count : start;
+				var page = await current.FetchAsync (min, min + count - 1, MessageSummaryItems.UniqueId, token).ConfigureAwait (false);
+
+				CheckMailboxWindow (current, validity, total, next);
+
+				var ids = page.Where (summary => summary.Index >= min && summary.Index < min + count && summary.UniqueId.IsValid)
+					.Select (summary => new UniqueId (validity, summary.UniqueId.Id)).Distinct ().ToArray ();
+
+				if (ids.Length != count)
+					throw new MailboxPositionsChangedException ();
+
+				return ids;
+			}, (start, count, token) => Task.Run (() => {
+				token.ThrowIfCancellationRequested ();
+
+				if (!next.HasValue) {
+					UniqueId[] known;
+
+					lock (transient)
+						known = Enumerable.Range (start, count).Where (transient.ContainsKey).Select (i => transient[i]).ToArray ();
+
+					return ResolveSnapshotUids (account, name, local.Key, validity, known, false, token);
+				}
+
+				var captured = original?.Read (start, count, descending) ?? map.ReadSnapshot (start, count, descending) ??
+					map.Read (start, count, descending).OrderBy (entry => entry.Index).Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
+
+				return ResolveSnapshotUids (account, name, local.Key, validity, captured,
+					CanSeedWindow (folder, validity, total, next) || (!client.IsConnected && ReferenceEquals (epoch, MailboxPositions.Epoch.Observe (folder)) && epoch.MembershipRevision == membershipRevision), token);
+			}, token)) {
+				MailboxOrder = next.HasValue ? (new UniqueId (validity, next.Value.Id), descending) : null,
+				AppendAsync = next.HasValue && name.Equals ("INBOX", StringComparison.OrdinalIgnoreCase) ? async (remote, token) => {
+					original ??= await OriginalInboxAsync (map, remote, validity, total, next.Value.Id, token).ConfigureAwait (false);
+
+					return original == null ? null : await AppendInboxAsync (account, getClient, remote, local.Key, validity,
+						next.Value.Id, descending, original, token).ConfigureAwait (false);
+				} : null
+			};
+		}
+
+		static bool CanSeedWindow (IMailFolder folder, uint validity, int total, UniqueId? next)
+		{
+			return folder.IsOpen && folder.UidValidity == validity && folder.Count == total && next.HasValue &&
+				folder.UidNext == next && MailboxPositions.Epoch.Observe (folder).CanReuse;
+		}
+
+		/// <summary>
+		/// Resolves captured UIDs in their original mailbox generation, omitting missing memberships unless the window is still current.
+		/// </summary>
+		/// <remarks>
+		/// Treat the returned list as read-only: a current window can return a slice backed by the original snapshot.
+		/// Cache-filtered batches preserve result order and store adjacent UIDs as ranges.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="name">Full mailbox name captured by the query.</param>
+		/// <param name="key">Expected offline folder key.</param>
+		/// <param name="validity">UIDVALIDITY of the captured mailbox.</param>
+		/// <param name="ids">UIDs from the selected range, in result order.</param>
+		/// <param name="maySeed">True if the snapshot is still current and previously uncached memberships may be seeded by the caller.</param>
+		/// <param name="stop">Cancels cache access and batch resolution.</param>
+		/// <returns>The captured UIDs if seeding is safe; otherwise only those still known to the cache.</returns>
+		/// <exception cref="MailboxPositionsChangedException">
+		/// The cached mailbox no longer matches the captured folder key and UIDVALIDITY.
+		/// </exception>
+		internal static IList<UniqueId> ResolveSnapshotUids (MailAccount account, string name, Guid key, uint validity, IList<UniqueId> ids, bool maySeed, CancellationToken stop)
+		{
+			stop.ThrowIfCancellationRequested ();
+
+			if (ids.Count == 0)
+				return ids;
+
+			using var lease = Open (account, stop: stop);
+			var cache = lease.Account;
+			var folder = Find (cache, name);
+
+			if (folder == null || folder.Key != key || folder.UidValidity != validity)
+				throw new MailboxPositionsChangedException ();
+
+			if (maySeed)
+				return ids;
+
+			var known = new UniqueIdSet (validity, SortOrder.None);
+
+			foreach (var batch in ids.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
+				stop.ThrowIfCancellationRequested ();
+
+				// A later expunge may have removed a membership; never recreate it from stale evidence.
+				var page = cache.CreateQuerySnapshot (key, validity, batch).GetCachedPage (cache, 0, batch.Length, stop);
+				known.AddRange (page.Rows.Select (row => row.Summary.UniqueId));
+			}
+
+			return known;
+		}
+
+		/// <summary>
+		/// Captures a filtered, ordered set of server UIDs for later paging.
+		/// </summary>
+		/// <remarks>
+		/// Uses the native IMAP order when supported. Otherwise SEARCH supplies the candidates and batched FETCH commands retrieve sort keys without downloading bodies.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Authenticated client for the account.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="query">Server search criteria.</param>
+		/// <param name="field">Primary sort field.</param>
+		/// <param name="descending">Whether to reverse the primary order.</param>
+		/// <param name="serviceRead">Services pending reader work before each fallback fetch batch.</param>
+		/// <param name="stop">Cancellation token for selection, search, and fetch.</param>
+		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The folder is unknown or its UID generation cannot be verified.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The sort field is unsupported.
+		/// </exception>
+		/// <exception cref="ImapProtocolException">
+		/// The server omitted a required sort key other than importance.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The operation was canceled.
+		/// </exception>
+		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client, string name, SearchQuery query, MailSortField field, bool descending, Func<Task> serviceRead, CancellationToken stop)
+		{
+			var order = NativeSort (field, descending);
+			IMailFolder folder;
+			Func<bool> current;
+			Guid folderKey;
+
+			using (var cacheLease = Open (account, baseOnly: true)) {
+				var cache = cacheLease.Account;
+
+				folderKey = (Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}")).Key;
+				folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, folderKey, stop)).ConfigureAwait (false);
+				current = ObserveSnapshot (client, folder);
+
+				if (order != null && (field == MailSortField.Index || client.Capabilities.Contains (ImapCapability.Sort))) {
+					uint generation = folder.UidValidity;
+					var result = await ActionTiming.MeasureAsync ("imap-cache.open-query", () => folder.SortAsync (query, [order], stop), returned: ids => ids.Count).ConfigureAwait (false);
+
+					CheckValidity (folder, generation);
+
+					var ids = result.Select (uid => new UniqueId (generation, uid.Id)).ToArray ();
+
+					return SelectionSnapshot (cache, folderKey, generation, ids, current, stop);
+				}
+			}
+
+			uint validity = folder.UidValidity;
+
+			CheckValidity (folder, validity);
+
+			var matches = await ActionTiming.MeasureAsync ("imap.search", () => folder.SearchAsync (query, stop), folder.Count, returned: ids => ids.Count).ConfigureAwait (false);
+
+			CheckValidity (folder, validity);
+
+			FetchRequest request;
+
+			switch (field) {
+			case MailSortField.Date:
+				request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate);
+				break;
+			case MailSortField.Size:
+				request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.Size);
+				break;
+			case MailSortField.Importance:
+				request = new FetchRequest (MessageSummaryItems.UniqueId, ImportanceHeaders);
+				break;
+			default:
+				request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.Envelope);
+				break;
+			}
+
+			var required = request.Items | (request.Headers != null ? MessageSummaryItems.Headers : MessageSummaryItems.None);
+			var envelopes = field is MailSortField.From or MailSortField.Subject ? new List<IMessageSummary> (matches.Count) : null;
+			var hits = new List<SortHit<UniqueId>> (envelopes == null ? matches.Count : 0);
+
+			foreach (var batch in matches.Chunk (MetadataBatchSize)) {
+				// No IMAP command or cache owner is active here. Resume at the same batch after the read.
+				stop.ThrowIfCancellationRequested ();
+
+				await serviceRead ().ConfigureAwait (false);
+
+				CheckValidity (folder, validity);
+
+				var wanted = batch.ToHashSet ();
+				var summaries = await ActionTiming.MeasureAsync ("imap.fetch-sort-batch", () => folder.FetchAsync (batch, request, stop), folder.Count, batch.Length, rows => rows.Count).ConfigureAwait (false);
+
+				CheckValidity (folder, validity);
+
+				foreach (var summary in summaries) {
+					// Ignore unsolicited FETCH updates and UIDs expunged after SEARCH.
+					if (!wanted.Remove (summary.UniqueId))
+						continue;
+
+					if ((summary.Fields & required) != required) {
+						if (field == MailSortField.Importance)
+							continue;
+
+						throw new ImapProtocolException ("The server omitted a requested sort key.");
+					}
+
+					var uid = new UniqueId (validity, summary.UniqueId.Id);
+
+					if (envelopes != null)
+						envelopes.Add (summary);
+					else
+						hits.Add (SortValue (uid, summary, field));
+				}
+			}
+
+			stop.ThrowIfCancellationRequested ();
+
+			UniqueId[] sorted;
+
+			using (ActionTiming.Measure ("sort.local")) {
+				if (envelopes != null) {
+					envelopes.Sort ([order!, OrderBy.Index]);
+					sorted = envelopes.Select (summary => new UniqueId (validity, summary.UniqueId.Id)).ToArray ();
+				} else {
+					sorted = SortedKeys (hits, descending, stop);
+				}
+			}
+
+			using var reopenedLease = Open (account, baseOnly: true);
+			var reopened = reopenedLease.Account;
+
+			if (sorted.Length != 0 && Find (reopened, name)?.UidValidity == 0)
+				await reopened.OpenReadOnlyFolderAsync (client, folderKey, stop).ConfigureAwait (false);
+
+			return SelectionSnapshot (reopened, folderKey, validity, sorted, current, stop);
+		}
+
+		static Func<bool> ObserveSnapshot (ImapClient client, IMailFolder folder)
+		{
+			var epoch = MailboxPositions.Epoch.Observe (folder);
+			long membershipRevision = epoch.MembershipRevision;
+			long revision = epoch.Revision;
+			uint validity = folder.UidValidity;
+			int total = folder.Count;
+			var next = folder.UidNext;
+
+			return () => (folder.IsOpen && folder.UidValidity == validity && (epoch.Revision == revision || CanSeedWindow (folder, validity, total, next))) ||
+				(!client.IsConnected && epoch.MembershipRevision == membershipRevision);
+		}
+
+		static (OfflineImapQuerySnapshot, UniqueId[], Func<bool>) SelectionSnapshot (
+			OfflineImapAccount cache, Guid key, uint validity, UniqueId[] ids, Func<bool> current, CancellationToken stop)
+		{
+			var snapshot = cache.CreateQuerySnapshot (key, validity, ids);
+
+			if (ids.Length > 0 && current ())
+				cache.SeedMessageUids (key, validity, new ArraySegment<UniqueId> (ids, 0, Math.Min (ids.Length, OfflineImapAccount.SummaryFetchBatchSize)), stop);
+
+			return (snapshot, ids, current);
+		}
+
+		/// <summary>
+		/// Resolves a page of an ordered UID snapshot to message-list rows.
+		/// </summary>
+		/// <remarks>
+		/// Uses the snapshot's display order even if some summaries must be fetched. Reading this page does not download message bodies.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Authenticated client for retrieving missing summaries.</param>
+		/// <param name="snapshot">Snapshot defining the order and mailbox generation.</param>
+		/// <param name="start">Zero-based result position of the first requested row.</param>
+		/// <param name="count">Number of positions to read.</param>
+		/// <param name="stop">Cancellation token for the page read.</param>
+		/// <returns>Available rows keyed by absolute result position, not by page offset or UID.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The read was canceled.
+		/// </exception>
+		public static async Task<IReadOnlyDictionary<int, object>> ReadSnapshotAsync (MailAccount account, ImapClient client,
+			OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken stop)
+		{
+			using var cacheLease = Open (account, baseOnly: true);
+			var cache = cacheLease.Account;
+			var page = await ActionTiming.MeasureAsync ("imap-cache.snapshot-page", () => snapshot.GetPageAsync (cache, client, start, count, stop), requested: count, returned: page => page.Rows.Count).ConfigureAwait (false);
+
+			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary));
+		}
+
+		/// <summary>
+		/// Resolves an ordered snapshot page using only cached envelopes.
+		/// </summary>
+		/// <remarks>
+		/// Unavailable envelopes leave gaps at their absolute snapshot positions rather than shifting the remaining rows.
+		/// </remarks>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="snapshot">Snapshot defining the order and mailbox generation.</param>
+		/// <param name="start">Zero-based position of the first requested row.</param>
+		/// <param name="count">Number of positions to inspect.</param>
+		/// <param name="stop">Cancellation token for the cache read.</param>
+		/// <returns>Available rows keyed by absolute result position.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// The page read was canceled.
+		/// </exception>
+		internal static IReadOnlyDictionary<int, object> ReadCachedSnapshot (MailAccount account, OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken stop)
+		{
+			using var cacheLease = Open (account);
+			var cache = cacheLease.Account;
+			var page = snapshot.GetCachedPage (cache, start, count, stop);
+
+			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary));
+		}
+	}
+}

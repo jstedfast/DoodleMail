@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Window x:Class="DoodleMail.Desktop.FolderWindow" x:ClassModifier="internal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="DoodleMail | Folder assignments" SizeToContent="Height"
+  Width="460" WindowStartupLocation="CenterOwner">
+  <StackPanel Margin="16">
+    <TextBlock TextWrapping="Wrap" Text="Choose filing folders for this IMAP account. Sent and Drafts can be left unassigned; Archive defaults to the server's archive folder."/>
+    <Label Target="{Binding ElementName=SentList}">_Sent messages</Label><ComboBox x:Name="SentList"/>
+    <CheckBox x:Name="ServerCopies" Margin="0,8,0,3" Content="My server automatically saves a copy in Sent"/>
+    <TextBlock TextWrapping="Wrap" Text="If checked, DoodleMail won't upload a second copy after sending."/>
+    <Label Target="{Binding ElementName=DraftList}">_Drafts</Label><ComboBox x:Name="DraftList"/>
+    <Label Target="{Binding ElementName=ArchiveList}">_Archive</Label><ComboBox x:Name="ArchiveList"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+      <Button Content="_Save" IsDefault="True" Padding="12,4" Click="OnSave"/>
+      <Button Content="_Cancel" IsCancel="True" Padding="12,4"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Window x:Class="DoodleMail.Desktop.MoveFolderWindow" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Move folder" Width="490" Height="580" MinWidth="340" MinHeight="320"
+    WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=Filter}">
+  <Grid Margin="22,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="20" FontWeight="SemiBold"/>
+    <TextBlock Grid.Row="1" Text="Choose a destination folder." Margin="0,8,0,12"/>
+    <Grid Grid.Row="2" Margin="0,0,0,10">
+      <TextBox x:Name="Filter" Padding="7,5" AutomationProperties.Name="Filter destination folders" TextChanged="OnFilterChanged"/>
+      <TextBlock Text="Type a folder name" Margin="9,0" VerticalAlignment="Center" IsHitTestVisible="False"
+          Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock">
+            <Setter Property="Visibility" Value="Collapsed"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding Text, ElementName=Filter}" Value="">
+                <Setter Property="Visibility" Value="Visible"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+    </Grid>
+    <TreeView Grid.Row="3" x:Name="Destinations" Padding="6" AutomationProperties.Name="Destination folders"
+        SelectedItemChanged="OnSelectionChanged">
+      <TreeView.Resources>
+        <Style TargetType="TreeViewItem"><Setter Property="Padding" Value="3,4"/></Style>
+      </TreeView.Resources>
+    </TreeView>
+    <DockPanel Grid.Row="4" Margin="0,10,0,0" LastChildFill="False">
+      <Button x:Name="NewFolder" DockPanel.Dock="Left" Padding="12,4" Content="_New folder" Click="OnNewFolder"/>
+      <Button DockPanel.Dock="Right" MinWidth="78" Padding="12,4" IsCancel="True" Content="_Cancel"/>
+      <Button x:Name="Move" DockPanel.Dock="Right" MinWidth="78" Padding="12,4" Margin="6,0"
+          IsEnabled="False" IsDefault="True" Content="_Move" Click="OnMove"/>
+    </DockPanel>
+  </Grid>
+</Window>

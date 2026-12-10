@@ -1,0 +1,4 @@
+[submodule "submodules/MailKit"]
+	path = submodules/MailKit
+	url = https://github.com/jstedfast/MailKit.git
+	branch = offline-imap

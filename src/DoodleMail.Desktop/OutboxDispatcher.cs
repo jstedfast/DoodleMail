@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using System.Diagnostics;
+
+using DoodleMail.Storage;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Dispatches due messages and retries outstanding folder filing for one archive.
+	/// </summary>
+	/// <remarks>
+	/// SMTP acceptance and filing are separate durable steps. Recovering an accepted message retries the Sent copy, not SMTP submission.
+	/// </remarks>
+	internal sealed class OutboxDispatcher
+	{
+		static readonly TimeSpan rescan = TimeSpan.FromSeconds (30);
+
+		readonly Func<Guid, Guid, CancellationToken, Task<(uint Validity, uint Uid)?>>? uploadDraft;
+		readonly Func<Guid, Guid, bool, CancellationToken, Task<bool>>? fileRemote;
+		readonly Func<ReplyTarget, CancellationToken, Task<bool>>? answerRemote;
+		readonly Func<DraftRevision, CancellationToken, Task>? deleteDraft;
+		readonly Func<OutboxSubmission, CancellationToken, Task> send;
+		readonly SemaphoreSlim signal = new SemaphoreSlim (0, 1);
+		readonly Func<Exception, bool> expectedFailure;
+		readonly Action<ReplyTarget>? answered;
+		readonly Action<string, bool> report;
+		readonly LocalStore store;
+		readonly string lockPath;
+
+		/// <summary>
+		/// Configures dispatch and filing callbacks for a single local archive.
+		/// </summary>
+		/// <remarks>
+		/// The archive directory supplies a cross-process ownership lock. Construction does not start delivery; run the dispatcher to begin claiming due work.
+		/// </remarks>
+		/// <param name="store">Local store containing submissions and filing state.</param>
+		/// <param name="archiveDirectory">Directory shared by instances using the same archive.</param>
+		/// <param name="send">Submits a claimed item and completes successfully only after acceptance.</param>
+		/// <param name="report">Receives a status message and whether it reports success.</param>
+		/// <param name="expectedFailure">Classifies failures that should be reported and handled by the dispatcher.</param>
+		/// <param name="fileRemote">Optional callback taking message ID, account ID, draft flag and cancellation token; returns true after remote filing.</param>
+		/// <param name="answerRemote">Marks the original IMAP membership, returning false if the captured target no longer exists.</param>
+		/// <param name="answered">Notifies the list after the original membership has been marked.</param>
+		/// <param name="uploadDraft">Uploads to the pinned destination; returns null for canceled work or (0,0) if filed without APPENDUID.</param>
+		/// <param name="deleteDraft">Removes only the supplied UID in its captured mailbox generation.</param>
+		internal OutboxDispatcher (LocalStore store, string archiveDirectory, Func<OutboxSubmission, CancellationToken, Task> send,
+			Action<string, bool> report, Func<Exception, bool> expectedFailure,
+			Func<Guid, Guid, bool, CancellationToken, Task<bool>>? fileRemote = null,
+			Func<ReplyTarget, CancellationToken, Task<bool>>? answerRemote = null, Action<ReplyTarget>? answered = null,
+			Func<Guid, Guid, CancellationToken, Task<(uint Validity, uint Uid)?>>? uploadDraft = null,
+			Func<DraftRevision, CancellationToken, Task>? deleteDraft = null)
+		{
+			lockPath = Path.Combine (archiveDirectory, "outbox.lock");
+
+			this.store = store;
+			this.send = send;
+			this.fileRemote = fileRemote;
+			this.answerRemote = answerRemote;
+			this.answered = answered;
+			this.uploadDraft = uploadDraft;
+			this.deleteDraft = deleteDraft;
+			this.report = report;
+			this.expectedFailure = expectedFailure;
+		}
+
+		void OnQueued (object? sender, EventArgs e)
+		{
+			lock (signal) {
+				if (signal.CurrentCount == 0)
+					signal.Release ();
+			}
+		}
+
+		FileStream? TryOwnQueue ()
+		{
+			try {
+				return new FileStream (lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+			} catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) {
+				return null; // Another DoodleMail instance is responsible for this archive.
+			}
+		}
+
+		/// <summary>
+		/// Processes due submissions and pending filing until the dispatcher is stopped.
+		/// </summary>
+		/// <remarks>
+		/// Only the archive lock owner dispatches. A known SMTP acceptance is recorded before filing; an unconfirmed send is left for review rather than automatically retried.
+		/// </remarks>
+		/// <param name="stop">Cancellation token for dispatch, filing, and waits between queue scans.</param>
+		/// <returns>A task that normally completes when cancellation stops the loop.</returns>
+		internal async Task RunAsync (CancellationToken stop)
+		{
+			store.SubmissionQueued += OnQueued;
+
+			try {
+				while (!stop.IsCancellationRequested) {
+					try {
+						using var owner = TryOwnQueue ();
+
+						if (owner != null) {
+							store.RecoverSubmissions ();
+							await DispatchAsync (stop).ConfigureAwait (false);
+						}
+					} catch (Exception ex) when (expectedFailure (ex) && !stop.IsCancellationRequested) {
+						report ("Cannot process Outbox: " + ex.Message, false);
+					}
+
+					await signal.WaitAsync (rescan, stop).ConfigureAwait (false);
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+			} finally {
+				store.SubmissionQueued -= OnQueued;
+			}
+		}
+
+		async Task DispatchAsync (CancellationToken stop)
+		{
+			var attemptedCleanup = new HashSet<DraftRevision> ();
+			var attemptedDrafts = new HashSet<Guid> ();
+			long lastScan = 0;
+
+			while (true) {
+				stop.ThrowIfCancellationRequested ();
+
+				if (lastScan == 0 || Stopwatch.GetElapsedTime (lastScan) >= rescan) {
+					lastScan = Stopwatch.GetTimestamp ();
+					attemptedCleanup.Clear ();
+					attemptedDrafts.Clear ();
+
+					foreach (var pending in store.GetPendingAnswered ()) {
+						stop.ThrowIfCancellationRequested ();
+						await AnswerAsync (pending.EmailId, pending.Target, stop).ConfigureAwait (false);
+					}
+
+					foreach (var id in store.GetAcceptedSubmissions ()) {
+						stop.ThrowIfCancellationRequested ();
+
+						if (store.GetSubmission (id) is { } accepted)
+							await FileAsync (id, accepted.AccountId, false, stop).ConfigureAwait (false);
+					}
+				}
+
+				var item = store.ClaimDueSubmission (DateTimeOffset.UtcNow);
+
+				if (item == null) {
+					foreach (var draft in store.GetRemoteDrafts ()) {
+						stop.ThrowIfCancellationRequested ();
+
+						if (attemptedDrafts.Add (draft.EmailId))
+							await FileAsync (draft.EmailId, draft.AccountId, true, stop).ConfigureAwait (false);
+					}
+
+					if (deleteDraft != null) {
+						foreach (var revision in store.GetDraftCleanup ()) {
+							stop.ThrowIfCancellationRequested ();
+
+							if (!attemptedCleanup.Add (revision))
+								continue;
+
+							try {
+								await deleteDraft (revision, stop).ConfigureAwait (false);
+								store.CompleteDraftCleanup (revision);
+								report ("Previous draft removed.", true);
+							} catch (Exception ex) when (!stop.IsCancellationRequested && expectedFailure (ex)) {
+								report ("Previous draft cleanup will be retried: " + ex.Message, false);
+							}
+						}
+					}
+
+					// Recheck periodically for clock changes, wake from sleep and other instances' inserts.
+					var delay = store.NextSubmissionTime () - DateTimeOffset.UtcNow ?? rescan;
+
+					if (delay > TimeSpan.Zero)
+						await signal.WaitAsync (delay < rescan ? delay : rescan, stop).ConfigureAwait (false);
+
+					continue;
+				}
+
+				try {
+					await send (item, stop).ConfigureAwait (false);
+				} catch (Exception ex) when (expectedFailure (ex) || ex is OperationCanceledException) {
+					store.FailSubmission (item.EmailId, ex is OperationCanceledException
+						? "Delivery was interrupted. Check whether the message arrived before retrying." : ex.Message);
+					report ("Delivery not confirmed. Review the message in Outbox before retrying.", false);
+					continue;
+				}
+
+				// Do not abandon the known outcome on a transient write failure or try SMTP again.
+				ReplyTarget? target;
+
+				while (true) {
+					try {
+						target = store.AcceptSubmission (item.EmailId);
+						break;
+					} catch (Exception ex) when (expectedFailure (ex)) {
+						report ("SMTP accepted a message, but recording acceptance failed: " + ex.Message, false);
+						await Task.Delay (rescan, stop).ConfigureAwait (false);
+					}
+				}
+
+				if (target?.LocalMailboxId != null)
+					answered?.Invoke (target);
+				else if (target != null)
+					await AnswerAsync (item.EmailId, target, stop).ConfigureAwait (false);
+
+				await FileAsync (item.EmailId, item.AccountId, false, stop).ConfigureAwait (false);
+			}
+		}
+
+		async Task AnswerAsync (Guid id, ReplyTarget target, CancellationToken stop)
+		{
+			try {
+				if (answerRemote == null)
+					throw new InvalidOperationException ("No IMAP flag writer is available.");
+
+				bool applied = await answerRemote (target, stop).ConfigureAwait (false);
+				store.CompleteAnswered (id);
+
+				if (applied)
+					answered?.Invoke (target);
+				else
+					report ("Reply sent; the original message is no longer available to mark as answered.", false);
+			} catch (Exception ex) when (!stop.IsCancellationRequested && expectedFailure (ex)) {
+				report ("Reply sent; marking the original as answered will be retried: " + ex.Message, false);
+			}
+		}
+
+		async Task FileAsync (Guid id, Guid accountId, bool draft, CancellationToken stop)
+		{
+			try {
+				if (draft && uploadDraft != null) {
+					var receipt = await uploadDraft (id, accountId, stop).ConfigureAwait (false);
+					if (receipt == null)
+						return;
+
+					while (true) {
+						try {
+							store.CompleteDraftUpload (id, receipt.Value.Validity, receipt.Value.Uid);
+							break;
+						} catch (Exception ex) when (expectedFailure (ex)) {
+							report ("Draft uploaded, but recording its receipt failed: " + ex.Message, false);
+							await Task.Delay (rescan, stop).ConfigureAwait (false);
+						}
+					}
+				} else if (fileRemote != null && await fileRemote (id, accountId, draft, stop).ConfigureAwait (false))
+					store.CompleteRemoteFiling (id, draft);
+				else if (!draft)
+					store.CompleteSubmission (id);
+				else
+					throw new InvalidOperationException ("No remote Drafts destination is available.");
+			} catch (Exception ex) when (!stop.IsCancellationRequested && expectedFailure (ex)) {
+				report ((draft ? "Draft remains in local Drafts; upload failed: " : "Message sent, but filing in Sent failed: ") + ex.Message, false);
+				return;
+			}
+
+			report (draft ? "Draft saved to the account's Drafts folder." : "Message sent.", true);
+		}
+	}
+}

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Windows.Data;
+using System.Windows.Media;
+using DoodleMail.Storage;
+using MimeKit;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Keys a sender photo by its originating mailbox and normalized address.
+	/// </summary>
+	internal sealed record SenderPhotoKey (Guid? AccountId, string Address);
+
+	/// <summary>
+	/// Formats a sender address as a display name, initials, or badge color.
+	/// </summary>
+	/// <remarks>
+	/// For a formatted address list, MimeKit's <see cref="InternetAddressList"/> parser
+	/// handles quoted display names and groups. The badge uses the first mailbox, preferring
+	/// its display name to its address; unparseable sender text is displayed as supplied.
+	/// </remarks>
+	public sealed class SenderBadge : IValueConverter
+	{
+		static readonly Brush[] Palette = [Brushes.Teal, Brushes.SteelBlue, Brushes.DarkSlateBlue, Brushes.DarkMagenta,
+			Brushes.Sienna, Brushes.DarkGreen, Brushes.Indigo, Brushes.Brown];
+		readonly ConditionalWeakTable<IFolderEntry, Display> displayed = new ConditionalWeakTable<IFolderEntry, Display> ();
+
+		/// <summary>
+		/// Selects the sender label for a parsed MIME mailbox.
+		/// </summary>
+		/// <remarks>
+		/// A missing display name is common in From headers; in that case the address itself identifies the sender.
+		/// </remarks>
+		/// <param name="mailbox">Mailbox parsed by MimeKit.</param>
+		/// <returns>The nonblank display name, or the address.</returns>
+		internal static string NameOf (MailboxAddress mailbox)
+		{
+			return string.IsNullOrWhiteSpace (mailbox.Name) ? mailbox.Address : mailbox.Name;
+		}
+
+		static Display ParseSender (string sender)
+		{
+			if (InternetAddressList.TryParse (sender, out var addresses) && addresses.Mailboxes.FirstOrDefault () is { } mailbox)
+				return new Display (NameOf (mailbox), mailbox.Address);
+
+			return new Display (sender, null);
+		}
+
+		/// <summary>
+		/// Caches the sender name and the initials used for its avatar.
+		/// </summary>
+		/// <remarks>
+		/// The name and initials are different presentations of the same sender. The cached initials are recomputed when the formatting culture changes.
+		/// </remarks>
+		sealed class Display
+		{
+			readonly string name;
+			string? initials;
+			CultureInfo? initialsCulture;
+
+			/// <summary>
+			/// Gets the parsed mailbox address, never the unparsed sender label.
+			/// </summary>
+			public string? Address { get; }
+
+			/// <summary>
+			/// Gets the background used for this sender's initials.
+			/// </summary>
+			/// <remarks>
+			/// The same sender identity maps to the same palette entry across app restarts.
+			/// </remarks>
+			public Brush Background { get; }
+
+			/// <summary>
+			/// Retains the sender label from which avatar initials will be derived.
+			/// </summary>
+			/// <remarks>
+			/// Initials are computed only if an avatar is requested, not when the name is first cached.
+			/// </remarks>
+			/// <param name="name">Display name, address, or empty string for an unknown sender.</param>
+			/// <param name="address">The mailbox address, or null for unparsed sender text.</param>
+			public Display (string name, string? address)
+			{
+				var identity = address ?? name;
+
+				Address = address;
+				this.name = name;
+
+				uint hash = 2166136261;
+
+				foreach (char c in identity.AsSpan ().Trim ())
+					hash = unchecked ((hash ^ char.ToUpperInvariant (c)) * 16777619);
+
+				Background = string.IsNullOrWhiteSpace (identity) ? Brushes.DimGray : Palette[hash % Palette.Length];
+			}
+
+			/// <summary>
+			/// Formats the label as a full sender name or as avatar initials.
+			/// </summary>
+			/// <remarks>
+			/// Initials are taken from Unicode text elements rather than individual UTF-16 code units and are uppercased using the requested culture.
+			/// </remarks>
+			/// <param name="avatar">True to use the first text elements of the first and last words.</param>
+			/// <param name="culture">Culture used to uppercase the initials.</param>
+			/// <returns>The name or initials; an empty name yields “(unknown sender)” or “?” respectively.</returns>
+			public string Format (bool avatar, CultureInfo culture)
+			{
+				if (!avatar)
+					return name.Length == 0 ? "(unknown sender)" : name;
+
+				if (initials == null || !culture.Equals (initialsCulture)) {
+					var words = name.Split (' ', StringSplitOptions.RemoveEmptyEntries);
+
+					initials = words.Length == 0 ? "?" : (StringInfo.GetNextTextElement (words[0]) +
+						(words.Length > 1 ? StringInfo.GetNextTextElement (words[^1]) : "")).ToUpper (culture);
+					initialsCulture = culture;
+				}
+
+				return initials;
+			}
+		}
+
+		/// <summary>
+		/// Builds the sender label or initials shown beside a message.
+		/// </summary>
+		/// <remarks>
+		/// Both avatar bindings share the parsed identity with the sender label.
+		/// </remarks>
+		/// <param name="value">The folder entry, thread row, reader headers, placeholder or sender text.</param>
+		/// <param name="targetType">Binding target type; unused.</param>
+		/// <param name="parameter">Use <c>initials</c>, <c>background</c>, or <c>address</c> for the avatar; otherwise the full name is used.</param>
+		/// <param name="culture">Culture for formatting the label.</param>
+		/// <returns>The formatted label, initials, background brush, or account-scoped photo key (empty if unavailable).</returns>
+		public object Convert (object value, Type targetType, object parameter, CultureInfo culture)
+		{
+			if (value is VirtualMessageList.Placeholder placeholder)
+				return Equals (parameter, "background") ? Brushes.DimGray : Equals (parameter, "address") ? "" : placeholder.Sender;
+
+			if (value is ConversationRow thread)
+				value = thread.Message;
+
+			Display display;
+
+			if (value is IFolderEntry entry) {
+				display = displayed.GetValue (entry, static row => row is InboxRow { Headers: { SenderName: { } name, SenderAddress: { } address } }
+					? new Display (name, address) : ParseSender (row.Sender));
+			} else if (value is MessageHeaders headers) {
+				display = ParseSender (headers.From);
+			} else {
+				display = ParseSender (value as string ?? "");
+			}
+
+			if (Equals (parameter, "address")) {
+				var id = (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId;
+				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant ()) : "";
+			}
+
+			return Equals (parameter, "background") ? display.Background : display.Format (Equals (parameter, "initials"), culture);
+		}
+
+		/// <summary>
+		/// Rejects conversion from the display value back to the source.
+		/// </summary>
+		/// <remarks>
+		/// Sender initials and display names are not unique and cannot be converted back into mailbox addresses.
+		/// </remarks>
+		/// <param name="value">The displayed value; ignored.</param>
+		/// <param name="targetType">Binding target type; unused.</param>
+		/// <param name="parameter">Optional binding parameter; unused.</param>
+		/// <param name="culture">Binding culture; unused.</param>
+		/// <returns>This one-way converter does not return a source value.</returns>
+		/// <exception cref="NotSupportedException">
+		/// This converter only supports display bindings.
+		/// </exception>
+		public object ConvertBack (object value, Type targetType, object parameter, CultureInfo culture)
+		{
+			throw new NotSupportedException ();
+		}
+	}
+}

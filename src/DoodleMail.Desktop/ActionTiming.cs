@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Threading.Channels;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Records elapsed times and row counts for stages of one desktop action.
+	/// </summary>
+	/// <remarks>
+	/// Stage names describe code paths, not message or account data. Records are queued without blocking the action.
+	/// </remarks>
+	internal sealed class ActionTiming : IDisposable
+	{
+		static readonly Channel<string> lines = Channel.CreateBounded<string> (1024);
+		static readonly Task writer = Task.Run (WriteAsync);
+		static readonly AsyncLocal<ActionTiming?> current = new AsyncLocal<ActionTiming?> ();
+		static long nextId, dropped;
+		readonly long id = Interlocked.Increment (ref nextId);
+		readonly long started = Stopwatch.GetTimestamp ();
+		readonly string action;
+		IDisposable? context;
+
+		ActionTiming (string action)
+		{
+			this.action = action;
+			Mark ("start");
+		}
+
+		// Names must describe code paths, never user input or mail data.
+		/// <summary>
+		/// Starts a diagnostic action without changing the active timing scope.
+		/// </summary>
+		/// <remarks>
+		/// Use this for an action passed explicitly between operations. Action names are logged and must not contain mail or user data.
+		/// </remarks>
+		/// <param name="action">Code-path label for the action.</param>
+		/// <returns>The action to mark and dispose when finished.</returns>
+		internal static ActionTiming Start (string action)
+		{
+			return new ActionTiming (action);
+		}
+
+		/// <summary>
+		/// Starts an action and makes it current for asynchronous work.
+		/// </summary>
+		/// <remarks>
+		/// Dispose in the same logical scope to restore its predecessor.
+		/// </remarks>
+		/// <param name="action">Diagnostic label without user or message data.</param>
+		/// <returns>The active action scope.</returns>
+		internal static ActionTiming Begin (string action)
+		{
+			var timing = Start (action);
+			timing.context = timing.Activate ();
+			return timing;
+		}
+
+		/// <summary>
+		/// Restores the previous timing context when a scoped action ends.
+		/// </summary>
+		/// <remarks>
+		/// Nested operations can record timings against the active action without losing the enclosing action when control returns to it.
+		/// </remarks>
+		sealed class Context : IDisposable
+		{
+			readonly ActionTiming? previous;
+
+			/// <summary>
+			/// Remembers which timing scope to restore on exit.
+			/// </summary>
+			/// <remarks>
+			/// The previous action is borrowed, not ended when the nested scope exits.
+			/// </remarks>
+			/// <param name="previous">The enclosing asynchronous scope, or null if none was active.</param>
+			public Context (ActionTiming? previous)
+			{
+				this.previous = previous;
+			}
+
+			/// <summary>
+			/// Restores the previous timing scope in this asynchronous context.
+			/// </summary>
+			/// <remarks>
+			/// Dispose nested contexts in reverse activation order so subsequent marks reach the enclosing action.
+			/// </remarks>
+			public void Dispose ()
+			{
+				current.Value = previous;
+			}
+		}
+
+		/// <summary>
+		/// Makes this action current in the calling asynchronous context.
+		/// </summary>
+		/// <remarks>
+		/// The scope controls where implicit measurements go; it does not control the lifetime of the action itself.
+		/// </remarks>
+		/// <returns>A scope that restores the previous action on disposal.</returns>
+		internal IDisposable Activate ()
+		{
+			var scope = new Context (current.Value);
+			current.Value = this;
+			return scope;
+		}
+
+		/// <summary>
+		/// Measures a named phase of an action.
+		/// </summary>
+		/// <remarks>
+		/// The interval begins when the phase is created and ends on disposal, so a using scope can include time spent awaiting asynchronous work.
+		/// </remarks>
+		sealed class Phase : IDisposable
+		{
+			readonly ActionTiming owner;
+			readonly string name;
+			readonly long begin = Stopwatch.GetTimestamp ();
+
+			/// <summary>
+			/// Starts measuring a named part of an action.
+			/// </summary>
+			/// <remarks>
+			/// The phase remains attached to this owner even if the active timing scope changes.
+			/// </remarks>
+			/// <param name="owner">The action that will receive the elapsed time.</param>
+			/// <param name="name">A diagnostic code-path label without user or message data.</param>
+			public Phase (ActionTiming owner, string name)
+			{
+				this.owner = owner;
+				this.name = name;
+			}
+
+			/// <summary>
+			/// Records the phase duration against its owning action.
+			/// </summary>
+			/// <remarks>
+			/// Dispose once at the end of the measured work; each call emits a measurement.
+			/// </remarks>
+			public void Dispose ()
+			{
+				owner.Record (name, Stopwatch.GetElapsedTime (begin).TotalMilliseconds);
+			}
+		}
+
+		/// <summary>
+		/// Starts a timed phase of the current action, if one is active.
+		/// </summary>
+		/// <remarks>
+		/// A using scope includes time spent awaiting work before disposal.
+		/// </remarks>
+		/// <param name="name">Diagnostic phase name without user data.</param>
+		/// <returns>A phase to dispose, or null outside an active action.</returns>
+		internal static IDisposable? Measure (string name)
+		{
+			return current.Value is { } owner ? new Phase (owner, name) : null;
+		}
+
+		/// <summary>
+		/// Records the message count observed when selecting a mailbox.
+		/// </summary>
+		/// <remarks>
+		/// No record is emitted when mailbox selection runs outside an active action.
+		/// </remarks>
+		/// <param name="count">Number of messages in the selected mailbox.</param>
+		internal static void FolderSelected (int count)
+		{
+			current.Value?.Mark ("mailbox-selected", folderCount: count);
+		}
+
+		/// <summary>
+		/// Awaits a unit of work and records its elapsed time against the current action.
+		/// </summary>
+		/// <remarks>
+		/// The work runs even without an active action. Failures propagate; an active action still records elapsed time when work fails.
+		/// </remarks>
+		/// <typeparam name="T">Type produced by the measured operation.</typeparam>
+		/// <param name="name">Diagnostic phase name without user data.</param>
+		/// <param name="work">Operation to invoke once.</param>
+		/// <param name="folderCount">Optional size of the mailbox.</param>
+		/// <param name="requested">Optional number of rows requested.</param>
+		/// <param name="returned">Optional function counting rows in a successful result.</param>
+		/// <returns>The result of the measured operation.</returns>
+		internal static async Task<T> MeasureAsync<T> (string name, Func<Task<T>> work, int? folderCount = null,
+			int? requested = null, Func<T, int>? returned = null)
+		{
+			var owner = current.Value;
+			var begin = Stopwatch.GetTimestamp ();
+			int? rows = null;
+
+			try {
+				var result = await work ().ConfigureAwait (false);
+
+				rows = returned?.Invoke (result);
+
+				return result;
+			} finally {
+				owner?.Record (name, Stopwatch.GetElapsedTime (begin).TotalMilliseconds, folderCount, requested, rows);
+			}
+		}
+
+		/// <summary>
+		/// Records a milestone and any known counts for this action.
+		/// </summary>
+		/// <remarks>
+		/// A milestone records elapsed time since the action began, not a separate phase duration. Leave unknown counts unset.
+		/// </remarks>
+		/// <param name="stage">Code-path label without user or message data.</param>
+		/// <param name="folderCount">Number of messages in the mailbox.</param>
+		/// <param name="requested">Number of rows requested.</param>
+		/// <param name="returned">Number of rows obtained.</param>
+		/// <param name="messageBytes">Size of the message in bytes, if known.</param>
+		internal void Mark (string stage, int? folderCount = null, int? requested = null, int? returned = null, long? messageBytes = null)
+		{
+			Record (stage, null, folderCount, requested, returned, messageBytes);
+		}
+
+		void Record (string stage, double? phaseMs, int? folderCount = null, int? requested = null, int? returned = null, long? messageBytes = null)
+		{
+			var line = string.Create (CultureInfo.InvariantCulture,
+				$"{DateTime.UtcNow:O}\t{id}\t{action}\t{stage}\t{Stopwatch.GetElapsedTime (started).TotalMilliseconds:F1}\t{phaseMs:F1}\t{folderCount}\t{requested}\t{returned}\t{messageBytes}");
+
+			if (!lines.Writer.TryWrite (line))
+				Interlocked.Increment (ref dropped);
+		}
+
+		/// <summary>
+		/// Restores any enclosing context and records the end of the action.
+		/// </summary>
+		/// <remarks>
+		/// Only actions created by <see cref="Begin"/> own an implicit activation scope.
+		/// </remarks>
+		public void Dispose ()
+		{
+			context?.Dispose ();
+			Mark ("end");
+		}
+
+		/// <summary>
+		/// Stops accepting timing records and waits briefly for the writer.
+		/// </summary>
+		/// <remarks>
+		/// Intended for application shutdown; draining the queue is limited to two seconds.
+		/// </remarks>
+		internal static void Shutdown ()
+		{
+			lines.Writer.TryComplete ();
+			writer.Wait (TimeSpan.FromSeconds (2));
+		}
+
+		static async Task WriteAsync ()
+		{
+			var dir = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Logs");
+			StreamWriter? file = null;
+			try {
+				Directory.CreateDirectory (dir);
+				while (await lines.Reader.WaitToReadAsync ().ConfigureAwait (false)) {
+					if (file == null || file.BaseStream.Length >= 1024 * 1024) {
+						file?.Dispose ();
+						var path = Path.Combine (dir, $"actions-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}-{Environment.ProcessId}.tsv");
+						file = new StreamWriter (new FileStream (path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+						file.WriteLine ("utc\tid\taction\tstage\telapsed_ms\tphase_ms\tfolder_count\trequested\treturned\tmessage_bytes");
+						foreach (var old in Directory.GetFiles (dir, "actions-*.tsv").OrderDescending (StringComparer.Ordinal).Skip (8)) {
+							try {
+								File.Delete (old);
+							} catch (IOException ex) {
+								Trace.TraceWarning ("DoodleMail timing log retention: {0}", ex.GetType ().Name);
+							}
+						}
+					}
+					long lost = Interlocked.Exchange (ref dropped, 0);
+					if (lost != 0)
+						file.WriteLine (FormattableString.Invariant ($"# dropped {lost} timing records"));
+					for (int i = 0; i < 128 && lines.Reader.TryRead (out var line); i++) {
+						Debug.WriteLine (line);
+						file.WriteLine (line);
+					}
+					file.Flush ();
+				}
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				Trace.TraceWarning ("DoodleMail timing log unavailable: {0}", ex.GetType ().Name);
+			} finally {
+				lines.Writer.TryComplete ();
+				try {
+					file?.Dispose ();
+				} catch (IOException ex) {
+					Trace.TraceWarning ("DoodleMail timing log flush failed: {0}", ex.GetType ().Name);
+				}
+			}
+		}
+	}
+}

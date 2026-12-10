@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using System.Net;
+using Ganss.Xss;
+using MailKit;
+using MimeKit;
+using MimeKit.Text;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Holds formatted message headers for the reader and its print view.
+	/// </summary>
+	/// <remarks>
+	/// An IMAP envelope supplies display headers before the body is downloaded. These formatted strings are intended for presentation, not reconstruction of the original MIME headers.
+	/// </remarks>
+	/// <param name="Subject">Display subject, including any fallback for a missing header.</param>
+	/// <param name="From">Formatted From address list.</param>
+	/// <param name="To">Formatted primary recipient list.</param>
+	/// <param name="Cc">Formatted copy recipient list.</param>
+	/// <param name="Date">Message date with its offset, or null if unavailable.</param>
+	internal sealed record MessageHeaders (string Subject, string From, string To, string Cc, DateTimeOffset? Date)
+	{
+		/// <summary>
+		/// Identifies the mailbox that supplied these headers; local mail has no provider photo context.
+		/// </summary>
+		internal Guid? AccountId { get; init; }
+
+		/// <summary>
+		/// Gets the sender label used for a mailbox badge.
+		/// </summary>
+		/// <remarks>
+		/// Envelope conversion derives this from the first From mailbox, rather than using the entire formatted address list.
+		/// </remarks>
+		/// <value>The badge name, or null if no name was derived.</value>
+		internal string? SenderName { get; private init; }
+
+		/// <summary>
+		/// Gets the first From mailbox's address for sender badge coloring.
+		/// </summary>
+		/// <remarks>
+		/// The address remains independent of the sender's display name.
+		/// </remarks>
+		internal string? SenderAddress { get; private init; }
+
+		/// <summary>
+		/// Formats display headers from an IMAP envelope without downloading MIME content.
+		/// </summary>
+		/// <remarks>
+		/// Formats MailKit address lists for presentation; these strings are not the original header bytes.
+		/// </remarks>
+		/// <param name="envelope">Envelope returned with the summary, or null if not available.</param>
+		/// <returns>Headers with a fallback subject and empty strings for unavailable address lists.</returns>
+		public static MessageHeaders FromEnvelope (Envelope? envelope)
+		{
+			var from = envelope?.From;
+			var mailbox = from is { Count: > 0 } ? from[0] as MailboxAddress ?? from.Mailboxes.FirstOrDefault () : null;
+
+			return new MessageHeaders (envelope?.Subject ?? "(no subject)",
+				from?.ToString () ?? "", envelope?.To.ToString () ?? "", envelope?.Cc.ToString () ?? "", envelope?.Date) {
+				SenderName = mailbox == null ? null : SenderBadge.NameOf (mailbox),
+				SenderAddress = mailbox?.Address
+			};
+		}
+
+		/// <summary>
+		/// Gets the nonempty header details in display order.
+		/// </summary>
+		/// <remarks>
+		/// Dates are converted to local time for display. Omitted headers produce no empty detail rows.
+		/// </remarks>
+		/// <value>Label/value pairs for From, To, Cc, and the locally formatted Date; the subject is shown separately.</value>
+		public IEnumerable<(string Label, string Value)> Details {
+			get {
+				return new[] { ("From", From), ("To", To), ("Cc", Cc), ("Date", Date?.ToLocalTime ().ToString ("f") ?? "") }
+					.Where (pair => pair.Item2.Length > 0);
+			}
+		}
+	}
+
+	/// <summary>
+	/// An embedded image decoded for use by the reader.
+	/// </summary>
+	/// <remarks>
+	/// The payload contains decoded image bytes, not the base64 text of a MIME part. Embedded images can therefore be displayed without an external request.
+	/// </remarks>
+	/// <param name="MimeType">The accepted image media type.</param>
+	/// <param name="Bytes">The image data after MIME transfer decoding.</param>
+	internal sealed record ReaderImage (string MimeType, byte[] Bytes);
+
+	/// <summary>
+	/// Contains the rendered message and the resources referenced by its reader document.
+	/// </summary>
+	/// <remarks>
+	/// The reader keeps embedded images separate from external URLs so displaying a MIME body does not implicitly authorize network requests.
+	/// </remarks>
+	/// <param name="Headers">Formatted message headers.</param>
+	/// <param name="Html">Reader HTML with print headers and opaque image keys.</param>
+	/// <param name="Images">Decoded embedded images indexed by their keys in the document.</param>
+	/// <param name="RemoteImages">Eligible remote image addresses indexed by document key, not fetched during rendering.</param>
+	/// <param name="Attachments">Descriptions of parts that may be saved from the original message.</param>
+	internal sealed record MessageContent (MessageHeaders Headers, string Html, IReadOnlyDictionary<string, ReaderImage> Images, IReadOnlyDictionary<string, Uri> RemoteImages, IReadOnlyList<ReaderAttachment> Attachments)
+	{
+		/// <summary>
+		/// Parses a MIME message and prepares a standalone reader document and attachment list.
+		/// </summary>
+		/// <remarks>
+		/// MimeKit's source-backed parsing avoids eagerly copying every attachment. The reader
+		/// decodes referenced inline images but records attachment part paths so saving can reopen the source later.
+		/// </remarks>
+		/// <param name="source">Readable stream containing the full MIME message.</param>
+		/// <param name="stop">Cancellation token for parsing, traversal, and resource decoding.</param>
+		/// <param name="progress">Optional receiver for parsing and preparation updates.</param>
+		/// <returns>The display headers, prepared HTML, image mappings, and attachment descriptors.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Message preparation was canceled.
+		/// </exception>
+		/// <exception cref="FormatException">
+		/// The stream could not be parsed as a MIME message.
+		/// </exception>
+		public static MessageContent Read (Stream source, CancellationToken stop, MessageReadProgress? progress = null)
+		{
+			progress?.Update ("Parsing cached message");
+
+			using var measured = progress != null && source.CanSeek ? new MessageReadProgress.ParseStream (source, source.Length, progress) : null;
+			using var message = MimeMessage.Load (measured ?? source, MimeContentStorage.Source, stop);
+
+			if (measured != null)
+				measured.Parsing = false;
+
+			progress?.Update ("Preparing message");
+
+			var preview = new HtmlPreview (stop, Preferences.User.Typography);
+			var html = preview.Render (message);
+
+			stop.ThrowIfCancellationRequested ();
+
+			var headers = new MessageHeaders (message.Subject ?? "(no subject)", message.From.ToString (), message.To.ToString (), message.Cc.ToString (),
+				message.Date == DateTimeOffset.MinValue ? null : message.Date);
+			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
+				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
+
+			return new MessageContent (headers,
+				"<!doctype html><meta charset=utf-8><style>body{font:1rem 'Segoe UI',sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}" +
+				"blockquote{margin:.25em 0;padding-inline-start:.65em;border-inline-start:3px solid #637b96}" +
+				"@media screen{#doodlemail-print-headers{display:none}}</style><header id=\"doodlemail-print-headers\">" + printHeaders + "</header>" +
+				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, ReaderAttachment.List (message, stop));
+		}
+	}
+
+	/// <summary>
+	/// Selects a displayable MIME body and prepares HTML and image mappings for the reader.
+	/// </summary>
+	/// <remarks>
+	/// For multipart/alternative the last supported child wins. For multipart/related only the root is a body candidate; siblings can supply inline resources.
+	/// </remarks>
+	internal sealed class HtmlPreview
+	{
+		static readonly HtmlSanitizer sanitizer = CreateSanitizer ();
+		readonly CancellationToken stop;
+		readonly MailTypography typography;
+
+		/// <summary>
+		/// Creates a renderer for a message and its embedded resources.
+		/// </summary>
+		/// <remarks>
+		/// Use a fresh renderer per message: its image dictionaries accumulate the resources referenced by the resulting document.
+		/// </remarks>
+		/// <param name="stop">Cancellation token checked during traversal and image decoding.</param>
+		/// <param name="typography">Preferred reader fonts and overrides for authored HTML.</param>
+		public HtmlPreview (CancellationToken stop, MailTypography typography)
+		{
+			this.stop = stop;
+			this.typography = typography;
+		}
+
+		/// <summary>
+		/// Gets the embedded images prepared while rendering the body.
+		/// </summary>
+		/// <remarks>
+		/// Keys correspond to image references substituted into the HTML, rather than arbitrary MIME attachment names.
+		/// </remarks>
+		/// <value>Decoded inline images indexed by reader document key.</value>
+		internal Dictionary<string, ReaderImage> Images { get; } = new Dictionary<string, ReaderImage> ();
+		/// <summary>
+		/// Gets the external image locations referenced by the rendered body.
+		/// </summary>
+		/// <remarks>
+		/// Rendering records eligible addresses without contacting them. Fetching a remote image is a separate reader operation.
+		/// </remarks>
+		/// <value>Eligible addresses indexed by reader document key.</value>
+		internal Dictionary<string, Uri> RemoteImages { get; } = new Dictionary<string, Uri> ();
+
+		/// <summary>
+		/// Identifies the multipart/related context of a candidate message body.
+		/// </summary>
+		/// <remarks>
+		/// Content-ID and location references are resolved against the enclosing related parts, so an unrelated image elsewhere in the message is not the first lookup target.
+		/// </remarks>
+		sealed class Scope
+		{
+			/// <summary>
+			/// The related multipart whose content IDs and locations are searched first.
+			/// </summary>
+			public readonly MultipartRelated Group;
+			/// <summary>
+			/// The enclosing resource scope, or null at the outermost level.
+			/// </summary>
+			public readonly Scope? Outer;
+
+			/// <summary>
+			/// Nests a related MIME resource group inside its enclosing lookup scope.
+			/// </summary>
+			/// <remarks>
+			/// References in the related root are looked up in this group before searching enclosing groups.
+			/// </remarks>
+			/// <param name="group">Multipart supplying resources for its root.</param>
+			/// <param name="outer">Fallback scope for resources absent from this group.</param>
+			public Scope (MultipartRelated group, Scope? outer)
+			{
+				Group = group;
+				Outer = outer;
+			}
+		}
+
+		/// <summary>
+		/// Tracks body candidates during traversal of a MIME container.
+		/// </summary>
+		/// <remarks>
+		/// In multipart/alternative the order expresses the sender's preference. A later supported representation can supersede an earlier one without selecting an attachment as the body.
+		/// </remarks>
+		sealed class Frame
+		{
+			/// <summary>
+			/// Whether later supported alternatives supersede earlier candidates.
+			/// </summary>
+			public readonly bool PreferLast;
+			/// <summary>
+			/// The related multipart's root entity, or null if unavailable or not applicable.
+			/// </summary>
+			public readonly MimeEntity? Root;
+			/// <summary>
+			/// Whether traversal must restrict body selection to the related root.
+			/// </summary>
+			public readonly bool IsRelated;
+			/// <summary>
+			/// The resource scope inherited by body candidates in this multipart.
+			/// </summary>
+			public readonly Scope? Related;
+			/// <summary>
+			/// The selected text part and its lookup scope, or null until a usable body is found.
+			/// </summary>
+			public (TextPart Part, Scope? Related)? Candidate;
+
+			/// <summary>
+			/// Establishes body selection rules for a multipart during depth-first traversal.
+			/// </summary>
+			/// <remarks>
+			/// A related container introduces a resource scope but only its root competes for the body; an alternative container prefers the last supported child.
+			/// </remarks>
+			/// <param name="container">Multipart being entered by the MIME iterator.</param>
+			/// <param name="outer">Related resource scope inherited from its parent.</param>
+			public Frame (Multipart container, Scope? outer)
+			{
+				PreferLast = container is MultipartAlternative;
+				Root = (container as MultipartRelated)?.Root;
+				IsRelated = container is MultipartRelated;
+				Related = container is MultipartRelated group ? new Scope (group, outer) : outer;
+			}
+		}
+
+		/// <summary>
+		/// Selects a supported MIME body and produces HTML for the message reader.
+		/// </summary>
+		/// <remarks>
+		/// Skips attachments and attached messages when selecting body text. HTML is sanitized and its eligible image references are mapped to reader resources.
+		/// </remarks>
+		/// <param name="message">Parsed MIME message to traverse.</param>
+		/// <returns>Rendered HTML, or null if no supported plain-text or HTML body was found.</returns>
+		/// <exception cref="OperationCanceledException">
+		/// Rendering was canceled through the renderer's token.
+		/// </exception>
+		internal string? Render (MimeMessage message)
+		{
+			(TextPart Part, Scope? Related)? selected = null;
+			using var iter = new MimeIterator (message);
+			var frames = new Stack<Frame> ();
+
+			while (iter.MoveNext ()) {
+				stop.ThrowIfCancellationRequested ();
+
+				while (frames.Count > iter.Depth)
+					FinishFrame (frames, ref selected);
+
+				var part = iter.Current;
+				frames.TryPeek (out var parent);
+
+				if (part.IsAttachment || part is MessagePart ||
+					(parent != null && ((parent.IsRelated && part != parent.Root) || (!parent.PreferLast && parent.Candidate != null)))) {
+					iter.SkipChildren ();
+				} else if (part is Multipart multipart) {
+					frames.Push (new Frame (multipart, parent?.Related));
+				} else if (part is TextPart text && (text.IsHtml || text.IsPlain)) {
+					if (parent == null)
+						selected = (text, null);
+					else
+						parent.Candidate = (text, parent.Related);
+				}
+			}
+
+			while (frames.Count > 0)
+				FinishFrame (frames, ref selected);
+
+			if (selected is not { } body)
+				return null;
+
+			var css = typography.ReaderCss (body.Part.IsHtml);
+			var html = body.Part.IsHtml ? SanitizeHtml (body.Part.Text, body.Related, css) : PlainHtml (body.Part);
+
+			if (css.Length == 0)
+				return html;
+
+			return "<style>.mail-body,.mail-body *{" + css + "}</style><article class=\"mail-body\">" + html + "</article>";
+		}
+
+		static void FinishFrame (Stack<Frame> frames, ref (TextPart Part, Scope? Related)? selected)
+		{
+			// In forward order alternatives retain the last supported child; mixed
+			// containers stop considering siblings after their first usable child.
+			var candidate = frames.Pop ().Candidate;
+
+			if (candidate == null)
+				return;
+
+			if (frames.TryPeek (out var parent))
+				parent.Candidate = candidate;
+			else
+				selected = candidate;
+		}
+
+		static MimePart? FindImage (string src, Scope? related)
+		{
+			if (!Uri.TryCreate (src, UriKind.RelativeOrAbsolute, out var uri))
+				return null;
+
+			for (var scope = related; scope != null; scope = scope.Outer) {
+				var group = scope.Group;
+				int index = group.IndexOf (uri);
+
+				if (index < 0)
+					continue;
+
+				if (group[index] is MimePart { Content: not null } part && part.ContentType.MimeType.ToLowerInvariant () is
+					("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif"))
+					return part;
+
+				break;
+			}
+
+			return null;
+		}
+
+		static HtmlSanitizer CreateSanitizer ()
+		{
+			var result = new HtmlSanitizer ();
+
+			result.AllowedTags.Clear ();
+			result.AllowedTags.UnionWith ("a abbr b blockquote br caption center code col colgroup dd del div dl dt em font h1 h2 h3 h4 h5 h6 hr i ins li ol p pre s section small span strong sub sup table tbody td tfoot th thead tr u ul".Split (' '));
+			result.AllowedAttributes.Clear ();
+			result.AllowedAttributes.UnionWith ("align bgcolor border cellpadding cellspacing color colspan dir face height lang rowspan size start style valign width".Split (' '));
+			result.AllowedTags.Add ("img");
+			result.AllowedAttributes.UnionWith (["src", "alt"]);
+			result.AllowedSchemes.Add ("cid");
+
+			return result;
+		}
+
+		string SanitizeHtml (string html, Scope? related, string css)
+		{
+			using var dom = sanitizer.SanitizeDom (html);
+			var names = new Dictionary<MimePart, string> ();
+			var remoteNames = new Dictionary<Uri, string> ();
+
+			// An inline !important declaration takes precedence over the reader stylesheet.
+			if (css.Length != 0) {
+				foreach (var element in dom.QuerySelectorAll ("[style]")) {
+					stop.ThrowIfCancellationRequested ();
+					var style = element.GetAttribute ("style")!;
+					if (style.Contains ('!'))
+						element.SetAttribute ("style", style + ";" + css);
+				}
+			}
+
+			foreach (var element in dom.QuerySelectorAll ("img[src]")) {
+				stop.ThrowIfCancellationRequested ();
+
+				string src = element.GetAttribute ("src")!;
+				var part = FindImage (src, related);
+
+				if (part == null) {
+					if (Uri.TryCreate (src, UriKind.Absolute, out var uri) && RemoteImageDownload.IsEligible (uri)) {
+						if (!remoteNames.TryGetValue (uri, out var key) && remoteNames.Count < 64) {
+							key = Guid.NewGuid ().ToString ("N");
+							remoteNames.Add (uri, key);
+							RemoteImages.Add (key, uri);
+						}
+
+						if (key != null) {
+							element.SetAttribute ("src", key);
+							continue;
+						}
+					}
+
+					element.RemoveAttribute ("src");
+					continue;
+				}
+
+				if (!names.TryGetValue (part, out var path)) {
+					using var stream = new MemoryStream ();
+
+					path = Guid.NewGuid ().ToString ("N");
+					part.Content!.DecodeTo (stream, stop);
+					Images.Add (path, new ReaderImage (part.ContentType.MimeType.ToLowerInvariant (), stream.ToArray ()));
+					names.Add (part, path);
+				}
+
+				element.SetAttribute ("src", path);
+			}
+
+			return dom.Body!.InnerHtml;
+		}
+
+		static string PlainHtml (TextPart part)
+		{
+			TextConverter converter = part.IsFlowed ? new FlowedToHtml {
+				OutputHtmlFragment = true,
+				DeleteSpace = string.Equals (part.ContentType.Parameters["delsp"], "yes", StringComparison.OrdinalIgnoreCase)
+			} : new TextToHtml { OutputHtmlFragment = true };
+
+			return converter.Convert (part.Text);
+		}
+	}
+}

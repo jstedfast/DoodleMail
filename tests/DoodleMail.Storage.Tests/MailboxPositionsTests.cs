@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using DoodleMail.Desktop;
+using MailKit;
+using Microsoft.Data.Sqlite;
+using NUnit.Framework;
+
+namespace DoodleMail.Storage.Tests {
+	[TestFixture]
+	public class MailboxPositionsTests
+	{
+		[Test]
+		public async Task DiscoveryResumesOnlyCommittedSeedBatchesAndReusesCompletedWindow ()
+		{
+			var dir = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
+			try {
+				var folder = Guid.NewGuid ();
+				var ids = Enumerable.Range (0, 450).Select (i => new UniqueId (7, (uint) (2 * i + 1))).ToArray ();
+				var next = new UniqueId (7, 901);
+				var map = new MailboxPositions (dir.FullName, folder, 7, ids.Length, next.Id);
+				var cursor = new SummaryBackfill ();
+				using var cancel = new CancellationTokenSource ();
+				var seeded = new List<UniqueId> ();
+
+				cursor.NeedsPage (7, ids.Length, next);
+				Assert.ThrowsAsync<OperationCanceledException> (async () => await cursor.DiscoverAsync (map,
+					() => Task.FromResult<IList<UniqueId>> (ids.Reverse ().ToArray ()), () => true, page => {
+						seeded.AddRange (page);
+						cancel.Cancel ();
+					}, cancel.Token));
+				Assert.That (seeded.Count, Is.InRange (1, ids.Length - 1));
+				Assert.That (map.ReadSeedProgress (), Is.EqualTo (seeded.Count));
+				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, ids[^1]), Is.Null);
+
+				for (int i = 0; i < 2; i++) {
+					var reopened = new SummaryBackfill ();
+					reopened.NeedsPage (7, ids.Length, next);
+					Assert.That (await reopened.DiscoverAsync (map, () => throw new AssertionException ("Repeated UID SEARCH ALL."),
+						() => true, seeded.AddRange, CancellationToken.None), Is.True);
+				}
+
+				Assert.That (seeded, Is.EqualTo (ids));
+				var preview = MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, ids[^1]);
+				Assert.That (preview?.ReadSnapshot (225, 2, false), Is.EqualTo (ids[225..227]));
+				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, new UniqueId (7, 905)), Is.Null);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 7, ids.Length, 902).ReadSeedProgress (), Is.Zero);
+			} finally {
+				SqliteConnection.ClearAllPools ();
+				dir.Delete (true);
+			}
+		}
+
+		[Test]
+		public async Task SearchFinishingAfterMailboxChurnDoesNotPublishOrSeed ()
+		{
+			var dir = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
+			try {
+				var map = new MailboxPositions (dir.FullName, Guid.NewGuid (), 3, 2, 10);
+				var cursor = new SummaryBackfill ();
+				cursor.NeedsPage (3, 2, new UniqueId (3, 10));
+
+				Assert.That (await cursor.DiscoverAsync (map, () => Task.FromResult<IList<UniqueId>> ([new UniqueId (3), new UniqueId (9)]),
+					() => false, _ => Assert.Fail ("Stale membership was seeded."), CancellationToken.None), Is.False);
+				Assert.That (map.ReadSnapshot (0, 2, false), Is.Null);
+				Assert.That (map.ReadSeedProgress (), Is.Zero);
+			} finally {
+				SqliteConnection.ClearAllPools ();
+				dir.Delete (true);
+			}
+		}
+
+		[Test]
+		public void SnapshotMapsUncachedRowsInBothOrdersOnlyInTheCapturedWindow ()
+		{
+			var dir = Directory.CreateTempSubdirectory ();
+			try {
+				var folder = Guid.NewGuid ();
+				var progress = new SummaryBackfill ();
+				progress.NeedsPage (9, 4, new UniqueId (93));
+				progress.Capture ([new UniqueId (3), new UniqueId (41), new UniqueId (78), new UniqueId (92)]);
+				var map = new MailboxPositions (dir.FullName, folder, 9, 4, 93);
+				map.SaveSnapshot (progress.Snapshot!);
+				var reopened = new MailboxPositions (dir.FullName, folder, 9, 4, 93);
+				Assert.That (reopened.ReadSnapshot (0, 2, false)!.Select (u => u.Id), Is.EqualTo (new uint[] { 3, 41 }));
+				Assert.That (reopened.ReadSnapshot (1, 2, true)!.Select (u => u.Id), Is.EqualTo (new uint[] { 78, 41 }));
+				Assert.That (new MailboxPositions (dir.FullName, folder, 9, 4, 94).ReadSnapshot (0, 1, false), Is.Null);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 10, 4, 93).ReadSnapshot (0, 1, false), Is.Null);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 9, 3, 93).ReadSnapshot (0, 1, false), Is.Null);
+			} finally {
+				SqliteConnection.ClearAllPools ();
+				dir.Delete (true);
+			}
+		}
+
+		[Test]
+		public void SparsePositionsSurviveReopenButNotAMailboxChange ()
+		{
+			var dir = Directory.CreateTempSubdirectory ();
+			try {
+				var folder = Guid.NewGuid ();
+				var map = new MailboxPositions (dir.FullName, folder, 1, 1000, 2000);
+				var first = new MailboxPositions.Entry (120, 1300, Guid.NewGuid ());
+				var third = new MailboxPositions.Entry (122, 1400, Guid.NewGuid ());
+				map.Save ([first, third]);
+
+				var reopened = new MailboxPositions (dir.FullName, folder, 1, 1000, 2000);
+				Assert.That (reopened.Read (120, 3, false), Is.EquivalentTo (new[] { first, third }));
+				Assert.That (reopened.Read (877, 3, true), Is.EquivalentTo (new[] { first with { Index = 879 }, third with { Index = 877 } }));
+				Assert.That (new MailboxPositions (dir.FullName, folder, 1, 1001, 2001).Read (120, 3, false), Is.Empty);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 1, 1000, 2001).Read (120, 3, false), Is.Empty);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 2, 1000, 2000).Read (120, 3, false), Is.Empty);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 1, 1000, 0).Read (120, 3, false), Is.Empty);
+				Assert.That (new MailboxPositions (dir.FullName, Guid.NewGuid (), 1, 1000, 2000).Read (120, 3, false), Is.Empty);
+			} finally {
+				SqliteConnection.ClearAllPools ();
+				dir.Delete (true);
+			}
+		}
+	}
+}

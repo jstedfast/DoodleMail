@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Text;
+using DoodleMail.Storage;
+using MailKit;
+using Microsoft.Data.Sqlite;
+using MimeKit;
+using NUnit.Framework;
+
+namespace DoodleMail.Storage.Tests {
+	public class LocalArchiveTests
+	{
+		[Test]
+		public void DateJumpReturnsNearestEarlierMembershipInFilteredResultOrder ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+			try {
+				using var store = new LocalStore (root.FullName);
+				using var message = new MimeMessage { Subject = "Date jump", Body = new TextPart ("plain") { Text = "test" } };
+				var cutoff = new DateTimeOffset (2026, 12, 10, 0, 0, 0, TimeSpan.FromHours (-5));
+
+				store.Connect ("localhost");
+				var folder = store.Inbox;
+				var nearest = folder.Append (message, MessageFlags.None, cutoff.AddDays (-3))!.Value;
+				var older = folder.Append (message, MessageFlags.None, cutoff.AddMonths (-1))!.Value;
+				folder.Append (message, MessageFlags.None, cutoff.AddMinutes (-1));
+				var later = folder.Append (message, MessageFlags.None, cutoff)!.Value;
+
+				long[] displayed = [later.Id, older.Id, nearest.Id];
+				Assert.That (store.FindReceivedPosition (LocalMailbox.Inbox, displayed, cutoff, default), Is.EqualTo (2));
+				Assert.That (store.FindReceivedPosition (LocalMailbox.Inbox, displayed, cutoff.AddYears (-1), default), Is.EqualTo (-1));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void SubfoldersSurviveReopenAndNamesAreScopedToTheirParent ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-hierarchy-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+				var first = store.CreateFolder ("Projects");
+				var child = store.CreateFolder ("Archive", first.Id);
+				var other = store.CreateFolder ("Archive", LocalMailbox.Inbox);
+				var nested = store.CreateFolder ("Inbox", child.Id);
+				Assert.Throws<InvalidOperationException> (() => store.CreateFolder (" archive ", first.Id));
+				Assert.Throws<InvalidOperationException> (() => store.CreateFolder ("Inbox"));
+				Assert.Throws<SqliteException> (() => store.CreateFolder ("Missing parent", long.MaxValue));
+				using var stream = new MemoryStream ("Subject: nested\r\n\r\nbody"u8.ToArray ());
+				var row = nested.Import (stream);
+				var reopened = new LocalStore (root.FullName);
+				var folders = reopened.GetFolders ().ToDictionary (f => f.Id);
+				Assert.That (folders[first.Id].ParentId, Is.Null);
+				Assert.That (folders[child.Id].ParentId, Is.EqualTo (first.Id));
+				Assert.That (folders[other.Id].ParentId, Is.EqualTo (LocalMailbox.Inbox));
+				Assert.That (reopened.GetFolder (nested.Id).ParentId, Is.EqualTo (child.Id));
+				Assert.That (folders[nested.Id].ReadRows ([row.Uid]).Single (), Is.EqualTo (row));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void FilingChangesMembershipNotMessageBytes ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-filing-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+				var inbox = store.GetFolder (LocalMailbox.Inbox);
+				var saved = store.CreateFolder ("Saved");
+				Assert.Throws<InvalidOperationException> (() => store.CreateFolder (" saved "));
+				var bytes = "Subject: separate copies\r\n\r\none\ntwo\r\nlast"u8.ToArray ();
+				using var input = new MemoryStream (bytes);
+				var original = inbox.Import (input);
+				var a = inbox.CopyTo (original.Uid, saved);
+				var b = saved.CopyTo (a, saved);
+				Assert.That (a, Is.EqualTo (original.Uid), "UIDs are scoped to a folder");
+				Assert.That (b, Is.Not.EqualTo (a));
+				saved.SetUnread (a, false);
+				Assert.That (inbox.UnreadCount, Is.EqualTo (1));
+				Assert.That (saved.UnreadCount, Is.EqualTo (1));
+				Assert.That (saved.ReadRows ([a, b]).Select (row => row.EmailId).Distinct (), Is.EqualTo (new[] { original.EmailId }));
+				Assert.That (Directory.GetFiles (root.FullName, "*.eml", SearchOption.AllDirectories), Has.Length.EqualTo (1));
+				Assert.Throws<KeyNotFoundException> (() => inbox.MoveTo (42, saved));
+				Assert.Throws<InvalidOperationException> (() => inbox.MoveTo (original.Uid, store.Outbox));
+				var moved = inbox.MoveTo (original.Uid, saved);
+				Assert.That (moved, Is.EqualTo (b + 1), "failed move rolled back UID allocation");
+				Assert.Throws<KeyNotFoundException> (() => inbox.OpenMessage (original.Uid));
+				saved.Delete (a);
+				saved.Delete (b);
+
+				var reopened = new LocalStore (root.FullName).GetFolder (saved.Id);
+				Assert.That (reopened.Name, Is.EqualTo ("Saved"));
+				Assert.That (reopened.Query ("last", MailSortField.Date, false, default), Is.EqualTo (new[] { moved }));
+
+				using (var file = reopened.OpenMessage (moved)) {
+					using var copy = new MemoryStream ();
+					file.CopyTo (copy);
+					Assert.That (copy.ToArray (), Is.EqualTo (bytes));
+				}
+
+				reopened.Delete (moved);
+				Assert.That (Directory.GetFiles (root.FullName, "*.eml", SearchOption.AllDirectories), Is.Empty);
+				input.Position = 0;
+				Assert.That (reopened.Import (input).Uid, Is.EqualTo (moved + 1));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		[Platform ("Win")]
+		public void RestartRetriesCommittedBlockedDeletionButDoesNotSweepUnknownFiles ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-deferred-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+				using var message = new MemoryStream ("Subject: keep receipt\r\n\r\nmail"u8.ToArray ());
+				var account = Guid.NewGuid ();
+				var row = store.ImportPop (account, "unique", message)!;
+				string path = Directory.GetFiles (root.FullName, "*.eml", SearchOption.AllDirectories).Single ();
+				string unknown = Path.Combine (Path.GetDirectoryName (path)!, "unknown.eml");
+				File.Copy (path, unknown);
+
+				using (File.Open (path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+					store.GetFolder (LocalMailbox.Inbox).Delete (row.Uid);
+					Assert.That (store.GetFolder (LocalMailbox.Inbox).Query ("", MailSortField.Date, true, default), Is.Empty);
+					Assert.That (File.Exists (path), Is.True);
+				}
+
+				var reopened = new LocalStore (root.FullName);
+				Assert.That (File.Exists (path), Is.False);
+				Assert.That (File.Exists (unknown), Is.True);
+				Assert.That (reopened.GetPopReceipts (account), Does.Contain ("unique"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void ResultWindowKeepsItsOrderAfterAnArrival ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-window-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+
+				var last = Import (store, "Z");
+				var first = Import (store, "A");
+				var ids = store.GetResultUids (LocalMailbox.Inbox, "needle", MailSortField.Subject, false, default);
+				Assert.That (ids, Is.EqualTo (new[] { first.Uid, last.Uid }));
+				Import (store, "B");
+				Assert.That (store.ReadResultRows (LocalMailbox.Inbox, ids.AsSpan (1, 1)).Single (), Is.EqualTo (last));
+				Assert.That (store.ReadResultRows (LocalMailbox.Outbox, ids), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		static ArchiveRow Import (LocalStore store, string subject)
+		{
+			using var stream = new MemoryStream (Encoding.ASCII.GetBytes ($"Subject: {subject}\r\n\r\nneedle"));
+
+			return store.Import (stream);
+		}
+
+		[Test]
+		public void FolderFiltersUseMembershipFlagsBeforeSearchingBodies ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-filters-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var inbox = store.GetFolder (LocalMailbox.Inbox);
+				var saved = store.CreateFolder ("Saved");
+				var z = Import (store, "Memo Z");
+				var a = Import (store, "Memo A");
+				var other = Import (store, "Other");
+				var copy = inbox.CopyTo (z.Uid, saved);
+
+				store.Connect ("localhost");
+				inbox.Open (FolderAccess.ReadWrite);
+				inbox.AddFlags (new UniqueId ((uint) z.Uid), MessageFlags.Seen | MessageFlags.Flagged, true);
+				inbox.AddFlags (new UniqueId ((uint) a.Uid), MessageFlags.Flagged, true);
+
+				Assert.That (inbox.Query ("NEEDLE", MailSortField.Subject, false, FolderFilter.Flagged, default),
+					Is.EqualTo (new[] { a.Uid, z.Uid }));
+				Assert.That (inbox.Query ("memo", MailSortField.Subject, false, FolderFilter.Unread, default),
+					Is.EqualTo (new[] { a.Uid }));
+				Assert.That (saved.Query ("", MailSortField.Index, false, FolderFilter.Unread, default), Is.EqualTo (new[] { copy }));
+				Assert.That (saved.Query ("", MailSortField.Index, false, FolderFilter.Flagged, default), Is.Empty);
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (inbox.Query ("", MailSortField.Subject, false, FolderFilter.All, default),
+					Is.EqualTo (inbox.Query ("", MailSortField.Subject, false, default)));
+				Assert.That (inbox.Query ("", MailSortField.Index, true, FolderFilter.Unread, default),
+					Is.EqualTo (new[] { other.Uid, a.Uid }));
+				Assert.That (inbox.Query ("memo", MailSortField.Subject, true, FolderFilter.Flagged, default),
+					Is.EqualTo (new[] { z.Uid, a.Uid }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[TestCase ("Importance: normal\r\nX-Priority: 1", 0)]
+		[TestCase ("Importance: unknown\r\nX-Priority: 4 (Low)\r\nX-MSMail-Priority: High", -1)]
+		[TestCase ("X-Priority: 1 (Highest)", 1)]
+		[TestCase ("X-Priority: 10\r\nX-MSMail-Priority: LOW\r\nPriority: urgent", -1)]
+		[TestCase ("Priority: Urgent", 1)]
+		[TestCase ("Priority: non-urgent", -1)]
+		[TestCase ("Severity: high", 0)]
+		[TestCase (null, 0)]
+		public void ImportanceUsesFirstRecognizedPriorityHeader (string? raw, int expected)
+		{
+			using var stream = new MemoryStream (Encoding.ASCII.GetBytes (raw + "\r\n\r\n"));
+			Assert.That (MailImportance.Parse (raw == null ? null : HeaderList.Load (stream)), Is.EqualTo (expected));
+		}
+
+		[Test]
+		public void PagesUseFolderWideMetadataWithoutOpeningMessages ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-sort-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+
+				var a = Import (store, "zulu", "bravo", "high", 0, 2020);
+				var b = Import (store, "Alpha", "Zulu", "low", 500, 2010);
+				var c = Import (store, "alpha", "alpha", "normal", 200, 2000);
+				using var outbox = new MemoryStream ("Subject: alpha\r\n\r\nneedle"u8.ToArray ());
+				store.Queue (Guid.NewGuid (), outbox);
+
+				store = new LocalStore (root.FullName);
+				Assert.That (store.Search (LocalMailbox.Inbox, "needle", default, MailSortField.Size, true),
+					Is.EqualTo (new[] { b, c, a }));
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				store = new LocalStore (root.FullName);
+
+				CheckPages (store, MailSortField.Date, a, b, c);
+				CheckPages (store, MailSortField.Index, a, b, c);
+				CheckPages (store, MailSortField.From, c, a, b);
+				CheckPages (store, MailSortField.Size, a, c, b);
+				CheckPages (store, MailSortField.Importance, b, c, a);
+				CheckPages (store, MailSortField.Subject, b, c, a);
+				Assert.That (store.Search (LocalMailbox.Inbox, "example.org", default, MailSortField.Importance, false),
+					Is.EqualTo (new[] { b, c, a }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		static ArchiveRow Import (LocalStore store, string subject, string sender, string priority, int bodySize, int year)
+		{
+			var raw = $"Subject: {subject}\r\nFrom: {sender}@example.org\r\nImportance: {priority}\r\n" +
+				$"Date: 1 Jan {year} 00:00:00 +0000\r\n\r\nneedle" + new string ('x', bodySize);
+			using var stream = new MemoryStream (Encoding.ASCII.GetBytes (raw));
+
+			return store.Import (stream);
+		}
+
+		static void CheckPages (LocalStore store, MailSortField field, params ArchiveRow[] expected)
+		{
+			var first = store.ReadSortedPage (LocalMailbox.Inbox, field, false, 0, 1);
+			var rest = store.ReadSortedPage (LocalMailbox.Inbox, field, false, 1, 2);
+			Assert.That (first.Concat (rest), Is.EqualTo (expected), field.ToString ());
+			Assert.That (store.ReadSortedPage (LocalMailbox.Inbox, field, true, 0, 10),
+				Is.EqualTo (expected.AsEnumerable ().Reverse ()), field.ToString ());
+		}
+
+		[TestCase ("References: <root@example.org>\r\n\t<parent@example.org>\r\nIn-Reply-To: <ignored@example.org>\r\n", "root@example.org,parent@example.org")]
+		[TestCase ("In-Reply-To: <parent@example.org>\r\n", "parent@example.org")]
+		[TestCase ("References: (no usable id)\r\nIn-Reply-To: <parent@example.org>\r\n", "parent@example.org")]
+		[TestCase ("", "")]
+		public void ThreadReferencesSurviveImportPagingAndBodySearch (string headers, string expected)
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-thread-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+				using var stream = new MemoryStream (Encoding.ASCII.GetBytes (
+					"Message-ID: <child@example.org>\r\n" + headers + "Subject: test\r\n\r\nneedle"));
+				var imported = store.Import (stream);
+				Assert.That (imported.MessageId, Is.EqualTo ("child@example.org"));
+				Assert.That (imported.ThreadReferences, Is.EqualTo (expected.Split (',', StringSplitOptions.RemoveEmptyEntries)));
+				using var rootMessage = new MemoryStream ("Subject: unrelated\r\n\r\nbody"u8.ToArray ());
+				var unrelated = store.Import (rootMessage);
+				Assert.That (unrelated.MessageId, Is.Null);
+				Assert.That (unrelated.ThreadReferences, Is.Empty);
+
+				var reopened = new LocalStore (root.FullName);
+				Assert.That (reopened.ReadPage (unrelated.Uid, 1).Single (), Is.EqualTo (imported));
+				Assert.That (reopened.Search (LocalMailbox.Inbox, "needle", default).Single (), Is.EqualTo (imported));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void VersionOneReopensWithoutChangingMessagesOrUserFolders ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-archive-");
+			try {
+				long archiveId, nestedTrashId;
+				uint validity;
+				ArchiveRow row;
+				using (var store = new LocalStore (root.FullName)) {
+					store.Connect ("localhost");
+					var saved = (LocalFolder) store.GetFolder (SpecialFolder.Archive)!;
+					archiveId = saved.Id;
+					validity = saved.UidValidity;
+					nestedTrashId = store.CreateFolder ("Trash", saved.Id).Id;
+					using var input = new MemoryStream ("Subject: retained\r\n\r\nmail"u8.ToArray ());
+					row = saved.Import (input);
+					saved.SetUnread (row.Uid, false);
+				}
+
+				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False")) {
+					db.Open ();
+					using var cmd = db.CreateCommand ();
+					cmd.CommandText = "PRAGMA application_id";
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
+					cmd.CommandText = "PRAGMA user_version";
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (1));
+				}
+
+				using var reopened = new LocalStore (root.FullName);
+				reopened.Connect ("localhost");
+				var archive = (LocalFolder) reopened.GetFolder (SpecialFolder.Archive)!;
+				Assert.That ((archive.Id, archive.UidValidity, archive.Name), Is.EqualTo ((archiveId, validity, "Archive")));
+				var retained = archive.ReadRows ([row.Uid]).Single ();
+				Assert.That ((retained.EmailId, retained.Unread, retained.Flagged, retained.Answered), Is.EqualTo ((row.EmailId, false, false, false)));
+				archive.Open (FolderAccess.ReadWrite);
+				archive.AddFlags (new UniqueId (validity, (uint) row.Uid), MessageFlags.Flagged, true);
+				Assert.That (archive.ReadRows ([row.Uid]).Single ().Flagged, Is.True);
+				archive.RemoveFlags (new UniqueId (validity, (uint) row.Uid), MessageFlags.Flagged, true);
+				Assert.That (archive.ReadRows ([row.Uid]).Single ().Flagged, Is.False);
+				Assert.That (reopened.GetFolder (nestedTrashId).Attributes.HasFlag (FolderAttributes.Trash), Is.False);
+				Assert.That (reopened.GetFolder (SpecialFolder.Trash)!.Name, Is.EqualTo ("Trash"));
+				Assert.That (reopened.GetFolder (SpecialFolder.Junk)!.Name, Is.EqualTo ("Junk Mail"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[TestCase (1, 0, typeof (InvalidDataException))]
+		[TestCase (1, 0x42524348, typeof (InvalidDataException))] // BRCH
+		[TestCase (1, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (2, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (3, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (4, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (5, 0, typeof (NotSupportedException))]
+		[TestCase (10, 0, typeof (NotSupportedException))]
+		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-old-archive-");
+
+			try {
+				using var db = new SqliteConnection (new SqliteConnectionStringBuilder {
+					DataSource = Path.Combine (root.FullName, "archive.db"), Pooling = false
+				}.ToString ());
+				db.Open ();
+				using var cmd = db.CreateCommand ();
+				cmd.CommandText = $"PRAGMA user_version={version}; PRAGMA application_id={applicationId}";
+				cmd.ExecuteNonQuery ();
+				db.Close ();
+				Assert.Throws (expectedError, () => new LocalStore (root.FullName));
+				db.Open ();
+				cmd.CommandText = "PRAGMA user_version";
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo (version));
+				cmd.CommandText = "PRAGMA application_id";
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo (applicationId));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void SearchFindsDecodedBodyAndHeadersOnlyInSelectedMailbox ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-search-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+				using var body = new MemoryStream ("Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\nbmVlZGxl"u8.ToArray ());
+				using var header = new MemoryStream ("From: Needle <n@example.org>\r\nSubject: winter\r\n\r\nhello"u8.ToArray ());
+				var first = store.Import (body);
+				var second = store.Import (header);
+				body.Position = 0;
+				var queued = store.Queue (Guid.NewGuid (), body);
+				Assert.That (store.Search (LocalMailbox.Inbox, "NEEDLE", default), Is.EqualTo (new[] { second, first }));
+				Assert.That (store.Search (LocalMailbox.Inbox, "winter", default).Single (), Is.EqualTo (second));
+				Assert.That (store.Search (LocalMailbox.Outbox, "needle", default).Single (), Is.EqualTo (queued));
+				Assert.That (store.InboxUnreadCount (), Is.EqualTo (2));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void OutboxRoutingAndPopReceiptsSurviveRestart ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-queue-");
+
+			try {
+				var store = new LocalStore (root.FullName);
+				var a = Guid.NewGuid ();
+				var b = Guid.NewGuid ();
+				var bytes = Encoding.ASCII.GetBytes ("From: other@example.org\r\nSubject: test\r\n\r\nunchanged");
+				using var stream = new MemoryStream (bytes);
+				var queued = store.Queue (a, stream);
+				stream.Position = 0;
+				store.ImportPop (a, "1", stream);
+				var reopened = new LocalStore (root.FullName);
+				stream.Position = 0;
+				Assert.That (reopened.ImportPop (a, "1", stream), Is.Null);
+				stream.Position = 0;
+				Assert.That (reopened.ImportPop (b, "1", stream), Is.Not.Null);
+				Assert.That (reopened.GetPopReceipts (a), Does.Contain ("1"));
+				Assert.That (reopened.ReadPage (), Has.Count.EqualTo (2));
+				Assert.That (reopened.InboxUnreadCount (), Is.EqualTo (2));
+				var newest = reopened.ReadPage ()[0];
+				Assert.That (newest.Unread, Is.True);
+				reopened.MarkInboxRead (newest.Uid);
+				Assert.That (reopened.InboxUnreadCount (), Is.EqualTo (1));
+				Assert.That (reopened.ReadPage ()[0].Unread, Is.False);
+				Assert.That (reopened.ReadPage (mailbox: LocalMailbox.Outbox).Single (), Is.EqualTo (queued));
+				Assert.That (reopened.GetSendingAccount (queued.EmailId), Is.EqualTo (a));
+				using var raw = reopened.OpenMessage (queued.EmailId);
+				using var copy = new MemoryStream ();
+				raw.CopyTo (copy);
+				Assert.That (copy.ToArray (), Is.EqualTo (bytes));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void OriginalBytesAndIndependentImportsSurviveReopen ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-test-");
+
+			try {
+				var bytes = Encoding.ASCII.GetBytes ("From: DoodleMail <test@example.com>\r\nSubject: winter\r\n\r\none\ntwo\r\nthree");
+				var store = new LocalStore (root.FullName);
+				using var input = new MemoryStream (bytes);
+				var first = store.Import (input);
+				input.Position = 0;
+				var second = store.Import (input);
+				var reopened = new LocalStore (root.FullName);
+				Assert.That (second.EmailId, Is.Not.EqualTo (first.EmailId));
+				Assert.That (reopened.ReadPage (limit: 1).Single (), Is.EqualTo (second));
+				Assert.That (reopened.ReadPage (second.Uid).Single (), Is.EqualTo (first));
+				Assert.That (first.Subject, Is.EqualTo ("winter"));
+				using var eml = reopened.OpenMessage (first.EmailId);
+				using var saved = new MemoryStream ();
+				eml.CopyTo (saved);
+				Assert.That (saved.ToArray (), Is.EqualTo (bytes));
+			} finally {
+				root.Delete (true);
+			}
+		}
+	}
+}

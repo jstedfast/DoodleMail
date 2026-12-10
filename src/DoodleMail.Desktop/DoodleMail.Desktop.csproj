@@ -1,0 +1,27 @@
+﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <ApplicationIcon>Assets\Icons\DoodleMail.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Icons\DoodleMail.ico" />
+    <None Update="Assets\Fluent\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="Assets\Providers\*.png" />
+    <ProjectReference Include="..\DoodleMail.Storage\DoodleMail.Storage.csproj" />
+    <ProjectReference Include="$(MailKitSourceRoot)\MailKit.Net.Imap.Offline\MailKit.Net.Imap.Offline.csproj" />
+    <PackageReference Include="Google.Apis.Auth" Version="1.78.0" />
+    <PackageReference Include="DnsClient" Version="1.7.0" />
+    <PackageReference Include="HtmlSanitizer" Version="11.0.26" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <PackageReference Include="Microsoft.Identity.Client" Version="4.92.0" />
+  </ItemGroup>
+</Project>

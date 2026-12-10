@@ -1,0 +1,36 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\DoodleMail.Desktop\AccountSignIn.Submission.cs" Link="AccountSignIn.Submission.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\AccountSignIn.Filing.cs" Link="AccountSignIn.Filing.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\DeveloperMode.cs" Link="DeveloperMode.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ImapDiagnostics.cs" Link="ImapDiagnostics.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\FolderEmptying.cs" Link="FolderEmptying.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\FolderActions.cs" Link="FolderActions.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\OutboxDispatcher.cs" Link="OutboxDispatcher.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\MessageResponse.cs" Link="MessageResponse.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ComposerMessage.cs" Link="ComposerMessage.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ParserErrorLog.cs" Link="ParserErrorLog.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\IspDatabase.cs" Link="IspDatabase.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Preferences.cs" Link="Preferences.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ProviderPhotoApi.cs" Link="ProviderPhotoApi.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\SummaryBackfill.cs" Link="SummaryBackfill.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\InboxUidWindow.cs" Link="InboxUidWindow.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\MailboxPositions.cs" Link="MailboxPositions.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ImapCacheLease.cs" Link="ImapCacheLease.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ImapFlagChanges.cs" Link="ImapFlagChanges.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ImapWatchRecovery.cs" Link="ImapWatchRecovery.cs" />
+    <ProjectReference Include="$(MailKitSourceRoot)\MailKit.Net.Imap.Offline\MailKit.Net.Imap.Offline.csproj" />
+    <ProjectReference Include="..\..\src\DoodleMail.Storage\DoodleMail.Storage.csproj" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.5.1" />
+    <PackageReference Include="NUnit" Version="4.5.1" />
+    <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
+  </ItemGroup>
+</Project>

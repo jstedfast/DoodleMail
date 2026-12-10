@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using MailKit;
+using Microsoft.Data.Sqlite;
+
+namespace DoodleMail.Desktop {
+	// Positions are ascending server sequence indexes, never offsets into the sparse local cache.
+	/// <summary>
+	/// Persists server sequence positions and UID snapshots for a particular mailbox window.
+	/// </summary>
+	/// <remarks>
+	/// An index into a sparse local cache is not an IMAP sequence position. Saved positions are reused only for the same UIDVALIDITY, count, and known UIDNEXT.
+	/// </remarks>
+	internal sealed class MailboxPositions
+	{
+		/// <summary>
+		/// Tracks membership changes even when an expunge and arrival leave the count unchanged.
+		/// </summary>
+		internal sealed class Epoch
+		{
+			static readonly ConditionalWeakTable<IMailFolder, Epoch> epochs = new ConditionalWeakTable<IMailFolder, Epoch> ();
+			long revision;
+			long membershipRevision;
+			long removalRevision;
+			bool changedSinceOpen;
+
+			Epoch (IMailFolder folder)
+			{
+				folder.CountChanged += Changed;
+				folder.MessageExpunged += Removed;
+				folder.MessagesVanished += Removed;
+				folder.Closed += (_, _) => {
+					Volatile.Write (ref changedSinceOpen, true);
+					Interlocked.Increment (ref revision);
+				};
+				folder.Opened += (_, _) => {
+					Volatile.Write (ref changedSinceOpen, false);
+					Interlocked.Increment (ref revision);
+				};
+			}
+
+			void Changed (object? sender, EventArgs args)
+			{
+				Volatile.Write (ref changedSinceOpen, true);
+				Interlocked.Increment (ref revision);
+				Interlocked.Increment (ref membershipRevision);
+			}
+
+			void Removed (object? sender, EventArgs args)
+			{
+				Interlocked.Increment (ref removalRevision);
+				Changed (sender, args);
+			}
+
+			/// <summary>
+			/// Tracks removals even when a foreground FETCH, rather than IDLE, consumed the notification.
+			/// </summary>
+			internal long RemovalRevision {
+				get { return Interlocked.Read (ref removalRevision); }
+			}
+
+			/// <summary>
+			/// Gets the live revision of this folder object, which changes even on same-count churn.
+			/// </summary>
+			internal long Revision {
+				get { return Interlocked.Read (ref revision); }
+			}
+
+			/// <summary>
+			/// Tracks actual membership notifications, separately from closing the network connection.
+			/// </summary>
+			internal long MembershipRevision {
+				get { return Interlocked.Read (ref membershipRevision); }
+			}
+
+			/// <summary>
+			/// Indicates whether the SELECT-time UIDNEXT can still identify a persistent position window.
+			/// </summary>
+			internal bool CanReuse {
+				get { return !Volatile.Read (ref changedSinceOpen); }
+			}
+
+			/// <summary>
+			/// Observes one folder object's selection and membership events without extending its lifetime.
+			/// </summary>
+			internal static Epoch Observe (IMailFolder folder)
+			{
+				return epochs.GetValue (folder, static selected => new Epoch (selected));
+			}
+		}
+
+		/// <summary>
+		/// Associates a mailbox position with its remote UID and local membership key.
+		/// </summary>
+		/// <remarks>
+		/// An index is a position in one mailbox snapshot, not a durable message identifier. The UID maps that position to the message within the current UID validity epoch.
+		/// </remarks>
+		/// <param name="Index">Zero-based ascending server position when saving; display position when reading.</param>
+		/// <param name="Uid">The numeric UID in the captured mailbox generation.</param>
+		/// <param name="Key">The offline membership key.</param>
+		internal readonly record struct Entry (int Index, uint Uid, Guid Key);
+
+		readonly string directory;
+		readonly Guid folder;
+		readonly uint validity;
+		readonly int total;
+		readonly uint next;
+
+		/// <summary>
+		/// Selects a mailbox window for subsequent position reads and writes.
+		/// </summary>
+		/// <remarks>
+		/// Construct a new window after mailbox changes. Sequence positions are not durable identifiers and can shift after expunges.
+		/// </remarks>
+		/// <param name="directory">Account cache directory containing the positions database.</param>
+		/// <param name="folder">The cached folder key.</param>
+		/// <param name="validity">The selected mailbox's UIDVALIDITY.</param>
+		/// <param name="total">Number of messages in the selected mailbox.</param>
+		/// <param name="next">Advertised UIDNEXT, or zero to disable position reuse.</param>
+		public MailboxPositions (string directory, Guid folder, uint validity, int total, uint next)
+		{
+			this.directory = directory;
+			this.folder = folder;
+			this.validity = validity;
+			this.total = total;
+			this.next = next;
+		}
+
+		SqliteConnection Open ()
+		{
+			var db = new SqliteConnection (new SqliteConnectionStringBuilder {
+				DataSource = Path.Combine (directory, "positions.db")
+			}.ToString ());
+
+			db.Open ();
+
+			try {
+				using var cmd = db.CreateCommand ();
+
+				cmd.CommandText = "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('positions','uid_snapshots','uid_seed_progress')";
+				if ((long) cmd.ExecuteScalar ()! == 3)
+					return db;
+
+				using var transaction = db.BeginTransaction ();
+				cmd.Transaction = transaction;
+
+				if ((long) cmd.ExecuteScalar ()! == 3) {
+					transaction.Commit ();
+					return db;
+				}
+
+				cmd.CommandText = "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1";
+				if (cmd.ExecuteScalar () != null)
+					throw new InvalidDataException ("Unrecognized mailbox positions schema; preserve the cache for recovery.");
+
+				cmd.CommandText = """
+					CREATE TABLE positions (
+					    folder TEXT NOT NULL, pos INTEGER NOT NULL, validity INTEGER NOT NULL, total INTEGER NOT NULL,
+					    next INTEGER NOT NULL, uid INTEGER NOT NULL, member TEXT NOT NULL, PRIMARY KEY(folder,pos)
+					) WITHOUT ROWID;
+					CREATE TABLE uid_snapshots (
+					    folder TEXT NOT NULL UNIQUE, validity INTEGER NOT NULL, total INTEGER NOT NULL, next INTEGER NOT NULL, uids BLOB NOT NULL
+					);
+					CREATE TABLE uid_seed_progress (
+					    folder TEXT PRIMARY KEY, validity INTEGER NOT NULL, total INTEGER NOT NULL, next INTEGER NOT NULL, seeded INTEGER NOT NULL
+					) WITHOUT ROWID;
+					""";
+
+				cmd.ExecuteNonQuery ();
+				transaction.Commit ();
+
+				return db;
+			} catch {
+				db.Dispose ();
+				throw;
+			}
+		}
+
+		void BindWindow (SqliteCommand cmd)
+		{
+			cmd.Parameters.AddWithValue ("$folder", folder.ToString ("D"));
+			cmd.Parameters.AddWithValue ("$validity", (long) validity);
+			cmd.Parameters.AddWithValue ("$total", total);
+			cmd.Parameters.AddWithValue ("$next", (long) next);
+		}
+
+		/// <summary>
+		/// Opens the last fully seeded historical snapshot for an offline preview, never as proof of current server positions.
+		/// </summary>
+		/// <remarks>
+		/// Readers must resolve the captured UIDs against current local memberships and omit missing rows.
+		/// A different cached count, generation, or highest UID leaves the existing sparse-cache view in place.
+		/// </remarks>
+		internal static MailboxPositions? FindSeededPreview (string directory, Guid folder, uint validity, int count, UniqueId latest)
+		{
+			if (validity == 0 || count == 0 || !latest.IsValid || latest.Validity != validity || !File.Exists (Path.Combine (directory, "positions.db")))
+				return null;
+
+			var probe = new MailboxPositions (directory, folder, validity, count, 0);
+			using var db = probe.Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = """
+				SELECT s.next FROM uid_snapshots s JOIN uid_seed_progress p USING(folder,validity,total,next)
+				WHERE s.folder=$folder AND s.validity=$validity AND s.total=$total AND s.next>$next AND p.seeded=s.total
+				""";
+			probe.BindWindow (cmd);
+
+			if (cmd.ExecuteScalar () is not long next)
+				return null;
+
+			var map = new MailboxPositions (directory, folder, validity, count, checked ((uint) next));
+
+			return map.ReadSnapshot (0, 1, true) is { Length: 1 } last && last[0] == latest ? map : null;
+		}
+
+		/// <summary>
+		/// Reads how many ascending snapshot positions have durable membership keys for this exact window.
+		/// </summary>
+		internal int ReadSeedProgress ()
+		{
+			if (validity == 0 || next == 0)
+				return 0;
+
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "SELECT seeded FROM uid_seed_progress WHERE folder=$folder AND validity=$validity AND total=$total AND next=$next";
+			BindWindow (cmd);
+
+			return cmd.ExecuteScalar () is long seeded ? checked ((int) seeded) : 0;
+		}
+
+		/// <summary>
+		/// Checkpoints the contiguous prefix only after its membership transaction has committed.
+		/// </summary>
+		internal void SaveSeedProgress (int seeded)
+		{
+			if (validity == 0 || next == 0)
+				return;
+
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "INSERT OR REPLACE INTO uid_seed_progress(folder,validity,total,next,seeded) VALUES($folder,$validity,$total,$next,$seeded)";
+			BindWindow (cmd);
+			cmd.Parameters.AddWithValue ("$seeded", seeded);
+
+			cmd.ExecuteNonQuery ();
+		}
+
+		/// <summary>
+		/// Replaces the folder's stored UID snapshot with one for the current window.
+		/// </summary>
+		/// <remarks>
+		/// Saving is skipped when UIDNEXT is unknown because the window cannot later be verified.
+		/// </remarks>
+		/// <param name="uids">One little-endian 32-bit UID per position in ascending mailbox order.</param>
+		/// <exception cref="InvalidDataException">
+		/// The snapshot size or its final ascending UID contradicts the selected window.
+		/// </exception>
+		internal void SaveSnapshot (byte[] uids)
+		{
+			if (validity == 0 || next == 0)
+				return;
+
+			if (uids.LongLength != (long) total * sizeof (uint))
+				throw new InvalidDataException ("Incomplete mailbox UID snapshot.");
+
+			if (total > 0 && BinaryPrimitives.ReadUInt32LittleEndian (uids.AsSpan (uids.Length - sizeof (uint))) >= next)
+				throw new InvalidDataException ("A mailbox UID is outside the advertised UIDNEXT window.");
+
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "INSERT OR REPLACE INTO uid_snapshots(folder,validity,total,next,uids) VALUES ($folder,$validity,$total,$next,$uids)";
+
+			BindWindow (cmd);
+
+			cmd.Parameters.AddWithValue ("$uids", uids);
+			cmd.ExecuteNonQuery ();
+		}
+
+		/// <summary>
+		/// Reads a display range from the saved mailbox UID snapshot.
+		/// </summary>
+		/// <remarks>
+		/// Reads only the requested slice of the stored bytes. A change to UIDVALIDITY, count, or UIDNEXT prevents reuse.
+		/// </remarks>
+		/// <param name="start">Zero-based display position within this window.</param>
+		/// <param name="count">Number of positions to read, within the window.</param>
+		/// <param name="descending">Whether display position zero is the last mailbox position.</param>
+		/// <returns>UIDs in display order, or null if no verifiable matching snapshot exists.</returns>
+		internal UniqueId[]? ReadSnapshot (int start, int count, bool descending)
+		{
+			if (validity == 0 || next == 0)
+				return null;
+
+			using var db = Open ();
+			using var tx = db.BeginTransaction (deferred: true);
+			using var cmd = db.CreateCommand ();
+
+			cmd.Transaction = tx;
+			cmd.CommandText = "SELECT rowid FROM uid_snapshots WHERE folder=$folder AND validity=$validity AND total=$total AND next=$next";
+
+			BindWindow (cmd);
+
+			if (cmd.ExecuteScalar () is not long row)
+				return null;
+
+			using var blob = new SqliteBlob (db, "uid_snapshots", "uids", row, readOnly: true);
+
+			blob.Position = (long) (descending ? total - start - count : start) * sizeof (uint);
+
+			var bytes = new byte[checked (count * sizeof (uint))];
+
+			blob.ReadExactly (bytes);
+
+			return SummaryBackfill.Decode (bytes, validity, descending);
+		}
+
+		/// <summary>
+		/// Reads known position-to-membership mappings for a display range.
+		/// </summary>
+		/// <remarks>
+		/// Mappings may be sparse. Use each entry's display index rather than its position in the returned list.
+		/// </remarks>
+		/// <param name="start">Zero-based display position at which to begin.</param>
+		/// <param name="count">Number of display positions to inspect.</param>
+		/// <param name="descending">Whether display order reverses mailbox order.</param>
+		/// <returns>Available mappings from the matching window; empty when UIDNEXT is unknown.</returns>
+		internal List<Entry> Read (int start, int count, bool descending)
+		{
+			var rows = new List<Entry> ();
+
+			if (validity == 0 || next == 0 || count == 0)
+				return rows;
+
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = """
+				SELECT pos,uid,member FROM positions WHERE folder=$folder AND pos >= $start AND pos < $end
+				AND validity=$validity AND total=$total AND next=$next
+				""";
+
+			BindWindow (cmd);
+
+			int first = descending ? total - start - count : start;
+
+			cmd.Parameters.AddWithValue ("$start", first);
+			cmd.Parameters.AddWithValue ("$end", first + count);
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				int index = reader.GetInt32 (0);
+				rows.Add (new Entry (descending ? total - index - 1 : index, (uint) reader.GetInt64 (1), reader.GetGuid (2)));
+			}
+
+			return rows;
+		}
+
+		/// <summary>
+		/// Stores fetched position mappings for reuse in this mailbox window.
+		/// </summary>
+		/// <remarks>
+		/// Writes the batch in one transaction and skips it if UIDNEXT is unknown. Supply ascending mailbox indexes even for a descending view.
+		/// </remarks>
+		/// <param name="rows">Mailbox indexes paired with UIDs and offline membership keys.</param>
+		/// <exception cref="InvalidDataException">
+		/// A row to be saved has an index outside the window or a zero UID.
+		/// </exception>
+		internal void Save (IEnumerable<Entry> rows)
+		{
+			if (validity == 0 || next == 0)
+				return;
+
+			using var db = Open ();
+			using var transaction = db.BeginTransaction ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.Transaction = transaction;
+			cmd.CommandText = "INSERT OR REPLACE INTO positions (folder,pos,validity,total,next,uid,member) VALUES ($folder,$pos,$validity,$total,$next,$uid,$member)";
+
+			BindWindow (cmd);
+
+			var pos = cmd.Parameters.Add ("$pos", SqliteType.Integer);
+			var uid = cmd.Parameters.Add ("$uid", SqliteType.Integer);
+			var key = cmd.Parameters.Add ("$member", SqliteType.Text);
+
+			foreach (var row in rows) {
+				if ((uint) row.Index >= total || row.Uid == 0)
+					throw new InvalidDataException ("Invalid IMAP mailbox position.");
+
+				pos.Value = row.Index;
+				uid.Value = (long) row.Uid;
+				key.Value = row.Key.ToString ("D");
+				cmd.ExecuteNonQuery ();
+			}
+
+			transaction.Commit ();
+		}
+	}
+}

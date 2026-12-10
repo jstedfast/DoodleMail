@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Windows;
+using DoodleMail.Storage;
+using MailKit;
+
+namespace DoodleMail.Desktop {
+	public partial class MainWindow
+	{
+		bool changingFolder;
+
+		async Task<string> GetFolderCountsAsync (Location target)
+		{
+			var stop = deliveryStop.Token;
+
+			if (target is not { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 })
+				return await FolderActions.CountsAsync (GetLocalFolder (target), stop);
+
+			var counts = new TaskCompletionSource<string> (TaskCreationOptions.RunContinuationsAsynchronously);
+
+			QueueFolderWork (async previous => {
+				try {
+					await previous;
+
+					stop.ThrowIfCancellationRequested ();
+
+					var client = await SearchClientAsync (target, stop);
+					var folder = await client.GetFolderAsync (target.Folder, stop);
+
+					counts.SetResult (await FolderActions.CountsAsync (folder, stop, client));
+				} catch (Exception ex) {
+					counts.SetException (ex);
+				}
+			});
+
+			return await counts.Task;
+		}
+
+		void OnFolderAction (Location target, string action)
+		{
+			if (archive == null || changingFolder || emptyingFolder != null || !FolderTree.ContainsLocation (target))
+				return;
+
+			if (action == "empty") {
+				ConfirmEmptyFolder (target);
+				return;
+			}
+
+			try {
+				PromptFolderAction (target, action);
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
+				MessageBox.Show (this, ex.Message, "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		void PromptFolderAction (Location target, string action)
+		{
+			bool remote = target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 };
+			string path = remote ? target.Folder : GetLocalFolder (target).FullName;
+			string label = $"{path} ({target.Account?.Login ?? "Local Folders"})";
+			Location? parent = null;
+			string name = "";
+
+			if (action == "delete") {
+				if (MessageBox.Show (this, $"Permanently delete the folder {label} and all messages in it?",
+					"Delete folder", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+			} else if (action == "move") {
+				var dialog = new MoveFolderWindow (FolderTree.MoveTree (target)) { Owner = this };
+
+				if (dialog.ShowDialog () != true)
+					return;
+
+				parent = dialog.Choice.Parent;
+				name = dialog.Choice.NewFolder;
+
+				if (parent != null && (parent.Account?.Id != target.Account?.Id || !FolderTree.ContainsLocation (parent)))
+					throw new InvalidOperationException ("The selected destination is no longer available in this folder's store.");
+			} else if (action != "read") {
+				var dialog = new NewLocalFolderWindow { Owner = this };
+				string leaf = FolderTree.FolderLabel (target);
+
+				dialog.ConfigureAction (action, label, leaf);
+
+				if (dialog.ShowDialog () != true)
+					return;
+
+				name = dialog.FolderName;
+			}
+
+			changingFolder = true;
+
+			if (FolderTree.SelectedLocation == target) {
+				reading?.Cancel ();
+				searchRequest?.Cancel ();
+			}
+
+			var stop = deliveryStop.Token;
+
+			QueueFolderWork (async previous => {
+				try {
+					await previous;
+
+					stop.ThrowIfCancellationRequested ();
+
+					Location next;
+
+					if (remote) {
+						next = await ApplyRemoteFolderActionAsync (target, action, name, parent, stop);
+					} else {
+						var folder = GetLocalFolder (target);
+						var destination = action != "move" ? null : parent != null ? GetLocalFolder (parent) :
+							archive!.GetFolder (archive.PersonalNamespaces[0]);
+						var result = await FolderActions.ApplyAsync (folder, action, name, destination, stop);
+
+						next = action == "read" ? target : result is LocalFolder local ?
+							new Location (Destination.Local, Folder: local.Name, LocalId: local.Id) : new Location (Destination.Inbox);
+					}
+
+					stop.ThrowIfCancellationRequested ();
+
+					var selected = FolderTree.SelectedLocation;
+
+					if (action != "read") {
+						if (remote)
+							UpdateBranches (target.Account!, action == "move" ? next.Folder : null);
+						else
+							Populate (book.List ());
+					} else if (!remote) {
+						FolderTree.SetUnread (target, GetLocalFolder (target).UnreadCount);
+						UpdateLocalCounts ();
+					}
+
+					var wanted = selected == target ? next : selected;
+
+					if (wanted != null && FolderTree.ContainsLocation (wanted)) {
+						if (FolderTree.SelectedLocation != wanted)
+							FolderTree.Select (wanted);
+						else if (selected == target || location != wanted)
+							OnFolderSelected (wanted);
+					}
+
+				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
+					MessageBox.Show (this, $"{label}: {ex.Message}", "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
+
+					if (FolderTree.SelectedLocation == target || (action == "move" && FolderTree.SelectedLocation != location))
+						OnFolderSelected (FolderTree.SelectedLocation);
+				} finally {
+					changingFolder = false;
+					UpdateEmptyButton ();
+				}
+			});
+		}
+
+		/// <summary>
+		/// Applies a folder action on the shared IMAP connection and reconciles the affected cache.
+		/// </summary>
+		/// <remarks>
+		/// A move changes the server path before hierarchy discovery runs. If discovery fails, report
+		/// the new path rather than implying the server rolled back the move.
+		/// </remarks>
+		async Task<Location> ApplyRemoteFolderActionAsync (Location target, string action, string name, Location? parent, CancellationToken stop)
+		{
+			const string refreshing = "Folder moved. Refreshing the folder list...";
+			var account = target.Account!;
+			var client = await SearchClientAsync (target, stop);
+			var folder = await client.GetFolderAsync (target.Folder, stop);
+			IMailFolder? destination = null;
+
+			if (action is "rename" or "move" or "delete") {
+				string prefix = folder.FullName + folder.DirectorySeparator;
+
+				if (new[] { account.Sent, account.Drafts, account.Archive }.Any (mapped => mapped == folder.FullName ||
+					mapped?.StartsWith (prefix, StringComparison.Ordinal) == true))
+					throw new InvalidOperationException ("This folder contains or is a configured filing destination.");
+			}
+
+			if (action == "move") {
+				destination = parent != null ? await client.GetFolderAsync (parent.Folder, stop) :
+					client.PersonalNamespaces.Count > 0 ? client.GetFolder (client.PersonalNamespaces[0]) :
+					throw new InvalidOperationException ("This account has no personal namespace root.");
+			}
+
+			var result = await FolderActions.ApplyAsync (folder, action, name, destination, stop);
+
+			if (action == "read") {
+				acknowledgedFolders.Add (target);
+				await RefreshMarkedCountsAsync (target, client, stop);
+			}
+
+			if (action == "move") {
+				FolderTree.ShowMovedBranch (target, folder.FullName);
+				Status.Text = refreshing;
+			}
+
+			try {
+				await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (account, client, action == "read" ? folder.FullName : null, stop), stop);
+			} catch (Exception ex) when (action == "move" && !stop.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException)) {
+				throw new InvalidOperationException ($"The server moved the folder to {folder.FullName}, but the local folder cache could not be refreshed: {ex.Message}", ex);
+			} finally {
+				if (action == "move" && Status.Text == refreshing)
+					Status.Text = string.Empty;
+			}
+
+			return target with { Folder = result?.FullName ?? "INBOX" };
+		}
+	}
+}
