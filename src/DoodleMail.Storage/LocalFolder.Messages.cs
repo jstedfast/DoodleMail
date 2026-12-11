@@ -538,9 +538,9 @@ namespace DoodleMail.Storage {
 		}
 
 		IList<UniqueId> WriteRequests (FormatOptions options, IList<IAppendRequest> requests, LocalFolder target,
-			Selection? replace, CancellationToken token)
+			Selection? replace, CancellationToken cancellationToken)
 		{
-			target.RequireDestination (token);
+			target.RequireDestination (cancellationToken);
 			ArgumentNullException.ThrowIfNull (options);
 			ArgumentNullException.ThrowIfNull (requests);
 
@@ -581,17 +581,17 @@ namespace DoodleMail.Storage {
 				var assigned = new List<UniqueId> (batch.Length);
 
 				foreach (var request in batch) {
-					token.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
-					var row = store.Append (tx, paths, file => request.Message.WriteTo (options, file, token), target.Id,
+					var row = store.Append (tx, paths, file => request.Message.WriteTo (options, file, cancellationToken), target.Id,
 						null, null, !request.Flags.HasFlag (MessageFlags.Seen), request.Flags.HasFlag (MessageFlags.Deleted),
-						request.InternalDate, token, request.Flags.HasFlag (MessageFlags.Flagged), request.Flags.HasFlag (MessageFlags.Answered))!;
+						request.InternalDate, cancellationToken, request.Flags.HasFlag (MessageFlags.Flagged), request.Flags.HasFlag (MessageFlags.Answered))!;
 
 					assigned.Add (target.ToUid (row.Uid));
 				}
 
 				return assigned;
-			}, token);
+			}, cancellationToken);
 
 			if (removed >= 0) {
 				RefreshAfterMutation (() => OnMessageExpunged (new MessageEventArgs (removed)));
@@ -607,7 +607,7 @@ namespace DoodleMail.Storage {
 			return uids;
 		}
 
-		UniqueId ReplaceSelected (FormatOptions options, Selection selection, IReplaceRequest request, CancellationToken token)
+		UniqueId ReplaceSelected (FormatOptions options, Selection selection, IReplaceRequest request, CancellationToken cancellationToken)
 		{
 			ArgumentNullException.ThrowIfNull (request);
 
@@ -616,7 +616,7 @@ namespace DoodleMail.Storage {
 			if (destination is not LocalFolder target || !ReferenceEquals (target.store, store))
 				throw new ArgumentException ("Select a destination in the same store.", nameof (request));
 
-			return WriteRequests (options, new IAppendRequest[] { request }, target, selection, token)[0];
+			return WriteRequests (options, new IAppendRequest[] { request }, target, selection, cancellationToken)[0];
 		}
 
 		/// <summary>
@@ -659,11 +659,11 @@ namespace DoodleMail.Storage {
 			return Task.Run (() => Append (options, request, cancellationToken), cancellationToken);
 		}
 
-		(Func<long, bool> Matches, long Min, long Max) UidFilter (IList<UniqueId> uids, CancellationToken token)
+		(Func<long, bool> Matches, long Min, long Max) UidFilter (IList<UniqueId> uids, CancellationToken cancellationToken)
 		{
 			ArgumentNullException.ThrowIfNull (uids);
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			// All and other compressed sets may describe billions of absent UIDs.
 			if (uids is UniqueIdRange range) {
@@ -681,7 +681,7 @@ namespace DoodleMail.Storage {
 			var ids = new HashSet<long> ();
 
 			foreach (var uid in uids) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				ids.Add (ToLocalUid (uid));
 			}
@@ -728,7 +728,7 @@ namespace DoodleMail.Storage {
 			/// </remarks>
 			/// <param name="folder">The folder that supplies the UID validity and membership data.</param>
 			/// <param name="uids">The requested UIDs, range, or compressed UID set.</param>
-			/// <param name="token">Cancellation for preparing and reading the selection.</param>
+			/// <param name="cancellationToken">Cancellation for preparing and reading the selection.</param>
 			/// <exception cref="ArgumentNullException">
 			/// <paramref name="uids"/> is null.
 			/// </exception>
@@ -738,12 +738,12 @@ namespace DoodleMail.Storage {
 			/// <exception cref="OperationCanceledException">
 			/// Cancellation was requested.
 			/// </exception>
-			public Selection (LocalFolder folder, IList<UniqueId> uids, CancellationToken token)
+			public Selection (LocalFolder folder, IList<UniqueId> uids, CancellationToken cancellationToken)
 			{
 				this.folder = folder;
-				this.token = token;
+				this.token = cancellationToken;
 				Uids = uids;
-				(matches, minUid, maxUid) = folder.UidFilter (uids, token);
+				(matches, minUid, maxUid) = folder.UidFilter (uids, cancellationToken);
 				last = -1;
 			}
 
@@ -755,7 +755,7 @@ namespace DoodleMail.Storage {
 			/// </remarks>
 			/// <param name="folder">The folder whose message order defines the indexes.</param>
 			/// <param name="requested">The nonnegative message indexes.</param>
-			/// <param name="token">Cancellation for preparing and reading the selection.</param>
+			/// <param name="cancellationToken">Cancellation for preparing and reading the selection.</param>
 			/// <exception cref="ArgumentNullException">
 			/// <paramref name="requested"/> is null.
 			/// </exception>
@@ -765,17 +765,17 @@ namespace DoodleMail.Storage {
 			/// <exception cref="OperationCanceledException">
 			/// Cancellation was requested while processing indexes.
 			/// </exception>
-			public Selection (LocalFolder folder, IList<int> requested, CancellationToken token)
+			public Selection (LocalFolder folder, IList<int> requested, CancellationToken cancellationToken)
 			{
 				ArgumentNullException.ThrowIfNull (requested);
 
 				this.folder = folder;
-				this.token = token;
+				this.token = cancellationToken;
 				Indexes = requested;
 				indexes = [];
 
 				foreach (var index in requested) {
-					token.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 					ArgumentOutOfRangeException.ThrowIfNegative (index);
 
 					indexes.Add (index);
@@ -878,7 +878,7 @@ namespace DoodleMail.Storage {
 			return envelope;
 		}
 
-		IList<IMessageSummary> ReadSummaries (List<LocalStore.Member> members, IFetchRequest request, CancellationToken token)
+		IList<IMessageSummary> ReadSummaries (List<LocalStore.Member> members, IFetchRequest request, CancellationToken cancellationToken)
 		{
 			var result = new List<IMessageSummary> (members.Count);
 			var fields = request.Items;
@@ -887,7 +887,7 @@ namespace DoodleMail.Storage {
 				fields |= MessageSummaryItems.Headers;
 
 			foreach (var member in members) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var summary = new LocalSummary (member.Index, fields);
 
@@ -904,7 +904,7 @@ namespace DoodleMail.Storage {
 
 				if ((fields & (MessageSummaryItems.Envelope | MessageSummaryItems.Headers | MessageSummaryItems.References)) != 0) {
 					using var file = store.OpenMessage (member.Email);
-					var headers = HeaderList.Load (file, token);
+					var headers = HeaderList.Load (file, cancellationToken);
 					using var message = new MimeMessage (headers);
 
 					if (fields.HasFlag (MessageSummaryItems.Envelope))
@@ -934,13 +934,13 @@ namespace DoodleMail.Storage {
 			return result;
 		}
 
-		IList<IMessageSummary> FetchSelected (Selection selection, IFetchRequest request, CancellationToken token)
+		IList<IMessageSummary> FetchSelected (Selection selection, IFetchRequest request, CancellationToken cancellationToken)
 		{
-			RequireOpen (false, token);
+			RequireOpen (false, cancellationToken);
 			ValidateFetch (request);
 
 			selection.Notify (request.OnStarted, request.OnStarted);
-			var result = ReadSummaries (selection.Read (), request, token);
+			var result = ReadSummaries (selection.Read (), request, cancellationToken);
 			selection.Notify (request.OnCompleted, request.OnCompleted);
 
 			return result;
@@ -1179,11 +1179,11 @@ namespace DoodleMail.Storage {
 			return Task.Run (() => Fetch (min, max, request, cancellationToken), cancellationToken);
 		}
 
-		void StoreSelected (Selection selection, IStoreFlagsRequest request, CancellationToken token)
+		void StoreSelected (Selection selection, IStoreFlagsRequest request, CancellationToken cancellationToken)
 		{
 			ArgumentNullException.ThrowIfNull (request);
 
-			RequireOpen (true, token);
+			RequireOpen (true, cancellationToken);
 
 			var flags = request.Flags;
 			var action = request.Action;
@@ -1196,7 +1196,7 @@ namespace DoodleMail.Storage {
 
 			selection.Notify (request.OnStarted, request.OnStarted);
 
-			var changed = store.UpdateFlags (Id, selection.Read, action, flags, token);
+			var changed = store.UpdateFlags (Id, selection.Read, action, flags, cancellationToken);
 
 			RefreshAfterMutation (() => {
 				if (!request.Silent) {
@@ -1289,9 +1289,9 @@ namespace DoodleMail.Storage {
 			return Array.Empty<int> ();
 		}
 
-		void RequireDestination (CancellationToken token)
+		void RequireDestination (CancellationToken cancellationToken)
 		{
-			store.RequireSession (token);
+			store.RequireSession (cancellationToken);
 
 			if (!Exists)
 				throw new FolderNotFoundException (FullName);
@@ -1300,26 +1300,26 @@ namespace DoodleMail.Storage {
 				throw new InvalidOperationException ("The namespace root is not a message folder.");
 
 			if (IsOpen)
-				RequireOpen (true, token);
+				RequireOpen (true, cancellationToken);
 		}
 
 		UniqueIdMap FileSelected (Selection selection, IMailFolder destination, bool move,
 			Action<IMailFolder, IList<UniqueId>> startUids, Action<IMailFolder, IList<int>> startIndexes,
 			Action<IMailFolder, UniqueIdMap> finishMap, Action<IMailFolder, IList<int>> finishIndexes,
-			Action<IMailFolder, long?, long?> progress, CancellationToken token)
+			Action<IMailFolder, long?, long?> progress, CancellationToken cancellationToken)
 		{
 			ArgumentNullException.ThrowIfNull (destination);
 
-			RequireOpen (move, token);
+			RequireOpen (move, cancellationToken);
 
 			if (destination is not LocalFolder target || !ReferenceEquals (store, target.store))
 				throw new ArgumentException ("Select a destination from the same local store.", nameof (destination));
 
-			target.RequireDestination (token);
+			target.RequireDestination (cancellationToken);
 
 			selection.Notify (startUids, startIndexes);
 
-			var filed = store.FileMembers (Id, target.Id, move, selection.Read, token);
+			var filed = store.FileMembers (Id, target.Id, move, selection.Read, cancellationToken);
 			var map = new UniqueIdMap (filed.Select (pair => ToUid (pair.Source.Uid)).ToArray (),
 				filed.Select (pair => target.ToUid (pair.Destination)).ToArray ());
 
@@ -1514,11 +1514,11 @@ namespace DoodleMail.Storage {
 				request.OnStarted, request.OnStarted, request.OnCompleted, request.OnCompleted, request.OnProgress, cancellationToken);
 		}
 
-		Func<long, MessageFlags, string, string, bool> CompileFilter (SearchQuery query, CancellationToken token, int depth = 0)
+		Func<long, MessageFlags, string, string, bool> CompileFilter (SearchQuery query, CancellationToken cancellationToken, int depth = 0)
 		{
 			ArgumentNullException.ThrowIfNull (query);
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (depth > 64)
 				throw new NotSupportedException ("The local search expression is too deeply nested.");
@@ -1534,18 +1534,18 @@ namespace DoodleMail.Storage {
 			case SearchTerm.Deleted: return (_, flags, _, _) => flags.HasFlag (MessageFlags.Deleted);
 			case SearchTerm.NotDeleted: return (_, flags, _, _) => !flags.HasFlag (MessageFlags.Deleted);
 			case SearchTerm.Uid when query is UidSearchQuery uid:
-				var include = UidFilter (uid.Uids, token).Matches;
+				var include = UidFilter (uid.Uids, cancellationToken).Matches;
 				return (id, _, _, _) => include (id);
 			case SearchTerm.SubjectContains when query is TextSearchQuery subject:
 				return (_, _, value, _) => value.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
 				return (_, _, _, value) => value.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.Not when query is UnarySearchQuery unary:
-				var operand = CompileFilter (unary.Operand, token, depth + 1);
+				var operand = CompileFilter (unary.Operand, cancellationToken, depth + 1);
 				return (id, unread, s, f) => !operand (id, unread, s, f);
 			case SearchTerm.And or SearchTerm.Or when query is BinarySearchQuery binary:
-				var left = CompileFilter (binary.Left, token, depth + 1);
-				var right = CompileFilter (binary.Right, token, depth + 1);
+				var left = CompileFilter (binary.Left, cancellationToken, depth + 1);
+				var right = CompileFilter (binary.Right, cancellationToken, depth + 1);
 
 				if (query.Term == SearchTerm.And)
 					return (id, unread, s, f) => left (id, unread, s, f) && right (id, unread, s, f);
@@ -1555,18 +1555,18 @@ namespace DoodleMail.Storage {
 			}
 		}
 
-		SearchResults SearchOrdered (SearchOptions options, SearchQuery query, string order, CancellationToken token)
+		SearchResults SearchOrdered (SearchOptions options, SearchQuery query, string order, CancellationToken cancellationToken)
 		{
-			RequireOpen (false, token);
+			RequireOpen (false, cancellationToken);
 
 			if ((options & ~(SearchOptions.All | SearchOptions.Count | SearchOptions.Min | SearchOptions.Max)) != 0)
 				throw new NotSupportedException ("Unsupported local search options.");
 
-			var matches = CompileFilter (query, token);
+			var matches = CompileFilter (query, cancellationToken);
 			var ids = new List<UniqueId> ();
 			var result = new SearchResults (UidValidity) { UniqueIds = ids };
 
-			foreach (var id in store.SearchMembers (Id, order, matches, token)) {
+			foreach (var id in store.SearchMembers (Id, order, matches, cancellationToken)) {
 				var uid = ToUid (id);
 				result.Count++;
 

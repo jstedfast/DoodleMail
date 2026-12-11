@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -61,6 +63,97 @@ namespace DoodleMail.Desktop {
 		internal static bool Allowed (Uri uri)
 		{
 			return uri.Scheme is "https" or "http" or "mailto" or "ftp";
+		}
+
+		/// <summary>
+		/// Finds the link containing the given text position.
+		/// </summary>
+		internal static Hyperlink? LinkAt (TextPointer position)
+		{
+			for (var element = position.Parent as TextElement; element != null; element = element.Parent as TextElement) {
+				if (element is Hyperlink link)
+					return link;
+			}
+
+			return null;
+		}
+
+		/// <summary>
+		/// Moves the insertion point past the link so subsequent typing is unlinked.
+		/// </summary>
+		internal static void AfterLink (RichTextBox editor, Hyperlink link)
+		{
+			editor.CaretPosition = new Run ("", link.ElementEnd).ContentStart;
+		}
+
+		/// <summary>
+		/// Gets the hyperlink containing the caret or entire selection.
+		/// </summary>
+		internal static Hyperlink? SelectedLink (RichTextBox editor)
+		{
+			var selection = editor.Selection;
+			var link = LinkAt (selection.Start);
+
+			if (link == null && !selection.IsEmpty)
+				link = LinkAt (selection.Start.GetInsertionPosition (LogicalDirection.Forward));
+
+			return link != null && selection.End.CompareTo (link.ElementEnd) <= 0 ? link : null;
+		}
+
+		/// <summary>
+		/// Unwraps the selected link while retaining its inline content.
+		/// </summary>
+		internal static void Remove (RichTextBox editor)
+		{
+			if (SelectedLink (editor) is not { } link)
+				return;
+
+			using (editor.DeclareChangeBlock ()) {
+				var siblings = link.SiblingInlines;
+				var contents = link.Inlines.ToArray ();
+
+				foreach (var inline in contents) {
+					link.Inlines.Remove (inline);
+					siblings.InsertBefore (link, inline);
+				}
+
+				siblings.Remove (link);
+
+				if (contents.Length > 0)
+					editor.Selection.Select (contents[0].ContentStart, contents[^1].ContentEnd);
+			}
+
+			editor.Focus ();
+		}
+
+		/// <summary>
+		/// Opens the link dialog to edit the current link or insert one at the selection.
+		/// </summary>
+		internal static void Edit (RichTextBox editor)
+		{
+			var selection = editor.Selection;
+			var existing = SelectedLink (editor);
+			var text = existing == null ? selection.Text : new TextRange (existing.ContentStart, existing.ContentEnd).Text;
+			var dialog = new ComposerLinkWindow (text, existing?.NavigateUri?.AbsoluteUri ?? (Uri.TryCreate (text, UriKind.Absolute, out var uri) ? uri.AbsoluteUri : "")) { Owner = Window.GetWindow (editor) };
+
+			if (dialog.ShowDialog () != true)
+				return;
+
+			using (editor.DeclareChangeBlock ()) {
+				if (existing == null) {
+					selection.Text = "";
+
+					var position = LinkAt (selection.Start)?.ElementEnd ?? selection.Start;
+					existing = new Hyperlink (new Run (), position);
+				}
+
+				existing.Inlines.Clear ();
+				existing.Inlines.Add (new Run (dialog.DisplayText));
+				existing.NavigateUri = dialog.Destination;
+				AfterLink (editor, existing);
+			}
+
+			editor.Focus ();
 		}
 
 		void OnApply (object sender, RoutedEventArgs e)

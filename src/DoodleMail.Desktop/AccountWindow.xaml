@@ -27,8 +27,12 @@
     </StackPanel>
     <StackPanel x:Name="IdentityDetails" Visibility="Collapsed">
       <TextBlock x:Name="ServerTitle" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,6"/>
-      <Label Target="{Binding ElementName=SenderName}">_Display name</Label>
-      <TextBox x:Name="SenderName"/>
+      <Label Target="{Binding ElementName=AccountDescription}">Account _description</Label>
+      <TextBox x:Name="AccountDescription"/>
+      <StackPanel x:Name="SenderIdentity">
+        <Label Target="{Binding ElementName=SenderName}">Display _name for outgoing mail</Label>
+        <TextBox x:Name="SenderName"/>
+      </StackPanel>
     </StackPanel>
     <StackPanel x:Name="ServerPage" Visibility="Collapsed">
       <Button x:Name="ProviderSignIn" Visibility="Collapsed" HorizontalAlignment="Left" Click="OnProviderSignIn"/>

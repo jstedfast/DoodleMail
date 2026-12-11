@@ -8,7 +8,7 @@ namespace DoodleMail.Storage.Tests {
 	public class AccountBookTests
 	{
 		[Test]
-		public void VersionOneStoresSentCopyDefaultsAndExplicitOverrides ()
+		public void StoresSentCopyDefaultsAndExplicitOverrides ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-sent-");
 			try {
@@ -22,7 +22,7 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (1));
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (2));
 				}
 
 				var accounts = book.List ();
@@ -38,6 +38,34 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (reopened.Single (a => a.Id == other.Id), Is.EqualTo (reviewed));
 				Assert.That (reopened.Single (a => a.Id == gmail.Id).ServerSavesSent, Is.False);
 				Assert.That (reopened.Single (a => a.Id == gmail.Id).Archive, Is.EqualTo ("Saved"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void VersionOneNameCanBeEditedIndependentlyAfterUpgrade ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-identity-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Pop3, "user", "pop.example.org", 995) { DisplayName = "Original name" };
+
+				book.Save (account, [1]);
+				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "accounts.db")};Pooling=False")) {
+					db.Open ();
+					using var cmd = db.CreateCommand ();
+					cmd.CommandText = "ALTER TABLE sender_names DROP COLUMN description; PRAGMA user_version=1;";
+					cmd.ExecuteNonQuery ();
+				}
+
+				var migrated = book.List ().Single ();
+				Assert.That (migrated, Is.EqualTo (account with { Description = "Original name" }));
+
+				var edited = migrated with { Description = "Private mailbox", DisplayName = "" };
+				book.UpdateSettings (edited, null, null, false);
+				Assert.That (new AccountBook (root.FullName).List ().Single (), Is.EqualTo (edited));
 			} finally {
 				root.Delete (true);
 			}
@@ -95,7 +123,7 @@ namespace DoodleMail.Storage.Tests {
 					Smtp = new SmtpSettings ("smtp.example.org", 465, ConnectionSecurity.SslTls, "login")
 				};
 				book.Save (a, [1], protectedSmtpPassword: [2]);
-				var edited = a with { Port = 143, Security = ConnectionSecurity.StartTls, DisplayName = "DoodleMail Tester" };
+				var edited = a with { Port = 143, Security = ConnectionSecurity.StartTls, DisplayName = "DoodleMail Tester", Description = "Personal mail" };
 				book.UpdateSettings (edited, null, null, false);
 				Assert.That (book.List ().Single (), Is.EqualTo (edited));
 				Assert.That (book.ReadCredential (a.Id), Is.EqualTo (new byte[] { 1 }));

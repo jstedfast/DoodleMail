@@ -22,13 +22,13 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">Microsoft or Google mailbox whose login must match the authorized identity.</param>
 		/// <param name="directory">Whether to request directory photo access in addition to contacts.</param>
 		/// <param name="credential">The protected photo grant for this mailbox, or null for interactive consent.</param>
-		/// <param name="stop">Cancels authorization or token renewal.</param>
+		/// <param name="cancellationToken">Cancels authorization or token renewal.</param>
 		/// <returns>The access token, its expiration, and the protected credential to save for the next renewal.</returns>
 		/// <exception cref="NotSupportedException">
 		/// The mailbox provider does not support contact photo authorization.
 		/// </exception>
 		internal static async Task<(string Token, DateTimeOffset Expires, byte[] Credential)> PhotoAccessAsync (
-			MailAccount account, bool directory, byte[]? credential, CancellationToken stop)
+			MailAccount account, bool directory, byte[]? credential, CancellationToken cancellationToken)
 		{
 			var entropy = account.Id.ToByteArray ();
 			byte[]? cache = credential == null ? null : ProtectedData.Unprotect (credential, entropy, DataProtectionScope.CurrentUser);
@@ -51,8 +51,8 @@ namespace DoodleMail.Desktop {
 					});
 
 					var result = credential == null ?
-						await app.AcquireTokenInteractive (scopes).WithLoginHint (account.Login).WithUseEmbeddedWebView (false).ExecuteAsync (stop) :
-						await app.AcquireTokenSilent (scopes, account.Login).ExecuteAsync (stop);
+						await app.AcquireTokenInteractive (scopes).WithLoginHint (account.Login).WithUseEmbeddedWebView (false).ExecuteAsync (cancellationToken) :
+						await app.AcquireTokenSilent (scopes, account.Login).ExecuteAsync (cancellationToken);
 
 					if (!StringComparer.OrdinalIgnoreCase.Equals (result.Account.Username, account.Login))
 						throw new InvalidOperationException ("Choose the Microsoft identity belonging to this mailbox.");
@@ -71,7 +71,7 @@ namespace DoodleMail.Desktop {
 					UserCredential user;
 
 					if (cache == null) {
-						user = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (account.Login, stop);
+						user = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (account.Login, cancellationToken);
 						var identity = await GoogleJsonWebSignature.ValidateAsync (user.Token.IdToken,
 							new GoogleJsonWebSignature.ValidationSettings { Audience = [clientId] });
 
@@ -82,7 +82,7 @@ namespace DoodleMail.Desktop {
 							throw new InvalidOperationException ("Google did not grant the requested photo permissions.");
 					} else {
 						user = new UserCredential (flow, account.Login, new TokenResponse { RefreshToken = Encoding.UTF8.GetString (cache) });
-						await user.RefreshTokenAsync (stop);
+						await user.RefreshTokenAsync (cancellationToken);
 					}
 
 					if (user.Token.RefreshToken != null)
@@ -93,7 +93,7 @@ namespace DoodleMail.Desktop {
 					throw new NotSupportedException ("Contact photos require a Microsoft or Google OAuth mailbox.");
 				}
 
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 				return (access, expires, next != null ? ProtectedData.Protect (next, entropy, DataProtectionScope.CurrentUser) :
 					credential ?? throw new InvalidOperationException ("The provider did not grant offline access to contact photos."));
 			} finally {

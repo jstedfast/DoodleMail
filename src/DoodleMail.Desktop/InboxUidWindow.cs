@@ -47,7 +47,7 @@ namespace DoodleMail.Desktop {
 		/// Reselecting the Inbox can repeat EXISTS without changing membership. If observation was
 		/// interrupted, the same last UID at the same position proves the prefix survived the reselect.
 		/// </remarks>
-		internal async Task<bool> IsCurrentAsync (IMailFolder folder, uint validity, long revision, CancellationToken stop)
+		internal async Task<bool> IsCurrentAsync (IMailFolder folder, uint validity, long revision, CancellationToken cancellationToken)
 		{
 			var epoch = MailboxPositions.Epoch.Observe (folder);
 
@@ -59,10 +59,10 @@ namespace DoodleMail.Desktop {
 
 			long checking = epoch.Revision;
 			int lastIndex = Count - 1;
-			var boundary = await ImapWatchRecovery.WithDeadlineAsync (token => folder.FetchAsync (lastIndex, lastIndex,
-				MessageSummaryItems.UniqueId, token), stop).ConfigureAwait (false);
+			var boundary = await ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken => folder.FetchAsync (lastIndex, lastIndex,
+				MessageSummaryItems.UniqueId, deadlineCancellationToken), cancellationToken).ConfigureAwait (false);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			return epoch.Revision == checking && folder.IsOpen && folder.Count == Count && folder.UidValidity == validity &&
 				boundary.Any (row => row.Index == lastIndex && row.UniqueId.Id == Last);
@@ -72,7 +72,7 @@ namespace DoodleMail.Desktop {
 		/// Checks the old boundary and fetches only appended UIDs. Returns null on expunge, generation
 		/// change, incomplete response or any membership change during verification.
 		/// </summary>
-		internal async Task<InboxUidWindow?> AppendAsync (IMailFolder folder, uint validity, uint firstNewUid, CancellationToken stop)
+		internal async Task<InboxUidWindow?> AppendAsync (IMailFolder folder, uint validity, uint firstNewUid, CancellationToken cancellationToken)
 		{
 			int total = folder.Count;
 			var epoch = MailboxPositions.Epoch.Observe (folder);
@@ -88,12 +88,12 @@ namespace DoodleMail.Desktop {
 			for (int start = Math.Max (0, Count - 1); start < total;) {
 				int length = Math.Min (OfflineImapAccount.SummaryFetchBatchSize, total - start);
 
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
-				var fetched = await ImapWatchRecovery.WithDeadlineAsync (token => folder.FetchAsync (start, start + length - 1,
-					MessageSummaryItems.UniqueId, token), stop).ConfigureAwait (false);
+				var fetched = await ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken => folder.FetchAsync (start, start + length - 1,
+					MessageSummaryItems.UniqueId, deadlineCancellationToken), cancellationToken).ConfigureAwait (false);
 
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var ordered = fetched.Where (s => s.Index >= start && s.Index < start + length).OrderBy (s => s.Index).ToArray ();
 

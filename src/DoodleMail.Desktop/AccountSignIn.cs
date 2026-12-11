@@ -200,7 +200,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		static async Task<(string Login, string Token, byte[] Cache)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
-			bool interactive, bool submission, CancellationToken stop)
+			bool interactive, bool submission, CancellationToken cancellationToken)
 		{
 			string login = account.Login;
 			byte[]? next = null;
@@ -218,12 +218,12 @@ namespace DoodleMail.Desktop {
 							credential = new UserCredential (flow, login, new TokenResponse { RefreshToken = Encoding.UTF8.GetString (saved) });
 
 							try {
-								await credential.RefreshTokenAsync (stop);
+								await credential.RefreshTokenAsync (cancellationToken);
 							} catch (TokenResponseException ex) when (interactive && ex.Error?.Error == "invalid_grant") {
-								credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, stop);
+								credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
 							}
 						} else if (interactive) {
-							credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, stop);
+							credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
 						} else {
 							throw new InvalidOperationException ("Reconnect this account to renew browser sign-in.");
 						}
@@ -247,9 +247,9 @@ namespace DoodleMail.Desktop {
 					string[] scopes = interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
 
 					try {
-						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (stop);
+						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (cancellationToken);
 					} catch (MsalUiRequiredException) when (interactive) {
-						result = await app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false).ExecuteAsync (stop);
+						result = await app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false).ExecuteAsync (cancellationToken);
 					}
 
 					if (saved != null && !StringComparer.OrdinalIgnoreCase.Equals (login, result.Account.Username))
@@ -278,7 +278,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="existing">Whether to load the saved incoming credential.</param>
 		/// <param name="chooseFolders">Optional callback to confirm IMAP filing folders; returning null cancels the operation.</param>
 		/// <param name="downloadTo">Optional local destination for POP3 messages.</param>
-		/// <param name="stop">Cancellation token for sign-in and mail operations.</param>
+		/// <param name="cancellationToken">Cancellation token for sign-in and mail operations.</param>
 		/// <param name="interactive">Whether browser-based authorization may prompt the user.</param>
 		/// <param name="folderName">Full IMAP folder name for paging or body download.</param>
 		/// <param name="before">Optional UID anchor for an older page.</param>
@@ -287,6 +287,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="statusFolders">Optional IMAP folder names for an unread-status-only operation.</param>
 		/// <param name="smtpPassword">Optional separate submission password to protect and save.</param>
 		/// <param name="progress">Optional body transfer progress receiver.</param>
+		/// <param name="checkInbox">Optional notification check using the authenticated incoming client before disconnect.</param>
 		/// <returns>The saved settings, folder or maildrop count (zero for status or body requests), and IMAP summary page if requested.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested or folder selection was declined.
@@ -301,9 +302,10 @@ namespace DoodleMail.Desktop {
 		/// The greeting failed on port 993 without implicit TLS.
 		/// </exception>
 		public static async Task<(MailAccount Account, int Messages, InboxRow[]? Page)> ConnectAsync (AccountBook book, MailAccount account,
-			string? password, bool existing, Func<MailAccount, FolderChoices, MailAccount?>? chooseFolders, LocalStore? downloadTo, CancellationToken stop,
+			string? password, bool existing, Func<MailAccount, FolderChoices, MailAccount?>? chooseFolders, LocalStore? downloadTo, CancellationToken cancellationToken,
 			bool interactive = true, string folderName = "INBOX", UniqueId? before = null, Guid? downloadMessage = null,
-			ReaderConnection? connection = null, string[]? statusFolders = null, string? smtpPassword = null, MessageReadProgress? progress = null)
+			ReaderConnection? connection = null, string[]? statusFolders = null, string? smtpPassword = null, MessageReadProgress? progress = null,
+			Func<MailService, Task>? checkInbox = null)
 		{
 			byte[]? saved = existing ? ProtectedData.Unprotect (book.ReadCredential (account.Id), account.Id.ToByteArray (), DataProtectionScope.CurrentUser) : null;
 			MailService? client = null;
@@ -315,7 +317,7 @@ namespace DoodleMail.Desktop {
 				switch (account.Provider) {
 				case MailHost.Gmail:
 				case MailHost.Microsoft365:
-					(login, accessToken, next) = await AcquireOAuthAsync (account, saved, interactive, false, stop);
+					(login, accessToken, next) = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken);
 					break;
 				case MailHost.Other:
 				case MailHost.Pop3:
@@ -329,7 +331,7 @@ namespace DoodleMail.Desktop {
 				var port = existing || generic ? account.Port : 993;
 
 				client = account.Provider == MailHost.Pop3 ? new Pop3Client () : ImapDiagnostics.CreateClient ();
-				await ConnectIncomingAsync (client, account, host, port, login, next, accessToken, stop);
+				await ConnectIncomingAsync (client, account, host, port, login, next, accessToken, cancellationToken);
 
 				Dictionary<string, int>? unread = null;
 				FolderChoices? folders = null;
@@ -337,34 +339,37 @@ namespace DoodleMail.Desktop {
 				int count;
 
 				if (client is ImapClient monitor && statusFolders != null) {
-					unread = await ImapInbox.VisibleUnreadAsync (monitor, statusFolders, stop);
+					unread = await ImapInbox.VisibleUnreadAsync (monitor, statusFolders, cancellationToken);
 					count = 0;
 				} else if (client is ImapClient reader && downloadMessage.HasValue) {
-					await ImapInbox.DownloadAsync (account, reader, folderName, downloadMessage.Value, stop, progress);
+					await ImapInbox.DownloadAsync (account, reader, folderName, downloadMessage.Value, cancellationToken, progress);
 					count = 0;
 				} else if (client is ImapClient imap) {
 					if (!before.HasValue)
-						unread = await ImapInbox.UnreadCountsAsync (imap, stop);
+						unread = await ImapInbox.UnreadCountsAsync (imap, cancellationToken);
 
-					page = await ImapInbox.RefreshAsync (account, imap, stop, folderName, before);
-					count = (await imap.GetFolderAsync (folderName, stop)).Count;
+					page = await ImapInbox.RefreshAsync (account, imap, cancellationToken, folderName, before);
+					count = (await imap.GetFolderAsync (folderName, cancellationToken)).Count;
 
 					if (chooseFolders != null)
-						folders = await MailDiscovery.FoldersAsync (imap, account, stop);
+						folders = await MailDiscovery.FoldersAsync (imap, account, cancellationToken);
 				} else {
 					var pop = (Pop3Client) client;
 					count = pop.Count;
 
 					if (downloadTo != null)
-						await DownloadPopAsync (pop, downloadTo, account.Id, stop);
+						await DownloadPopAsync (pop, downloadTo, account.Id, cancellationToken);
 				}
 
+				if (checkInbox != null)
+					await checkInbox (client);
+
 				if (connection == null || client is not ImapClient)
-					await client.DisconnectAsync (true, stop);
+					await client.DisconnectAsync (true, cancellationToken);
 
 				account = account with { Host = host, Port = port, Login = login };
 
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (folders != null && chooseFolders != null)
 					account = chooseFolders (account, folders) ?? throw new OperationCanceledException ();
@@ -399,7 +404,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		static async Task ConnectIncomingAsync (MailService client, MailAccount account, string host, int port,
-			string login, byte[] credential, string? token, CancellationToken stop)
+			string login, byte[] credential, string? token, CancellationToken cancellationToken)
 		{
 			bool oauth = account.Provider is MailHost.Gmail or MailHost.Microsoft365;
 
@@ -408,9 +413,9 @@ namespace DoodleMail.Desktop {
 
 			try {
 				using (ActionTiming.Measure ("mail.connect"))
-					await client.ConnectAsync (host, port, SocketOptions (account.Security), stop).ConfigureAwait (false);
+					await client.ConnectAsync (host, port, SocketOptions (account.Security), cancellationToken).ConfigureAwait (false);
 			} catch (Exception ex) when (client is ImapClient && port == 993 && account.Security != ConnectionSecurity.SslTls &&
-				!stop.IsCancellationRequested && IsGreetingFailure (ex)) {
+				!cancellationToken.IsCancellationRequested && IsGreetingFailure (ex)) {
 				throw new ImapSecurityMismatchException ("No IMAP greeting was received. Port 993 normally requires SSL/TLS; select SSL/TLS and try again.", ex);
 			}
 
@@ -418,9 +423,9 @@ namespace DoodleMail.Desktop {
 				if (oauth) {
 					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")
 						? new SaslMechanismOAuthBearer (login, token!) : new SaslMechanismOAuth2 (login, token!);
-					await client.AuthenticateAsync (mechanism, stop).ConfigureAwait (false);
+					await client.AuthenticateAsync (mechanism, cancellationToken).ConfigureAwait (false);
 				} else {
-					await client.AuthenticateAsync (login, Encoding.UTF8.GetString (credential), stop).ConfigureAwait (false);
+					await client.AuthenticateAsync (login, Encoding.UTF8.GetString (credential), cancellationToken).ConfigureAwait (false);
 				}
 			}
 		}
@@ -437,7 +442,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="message">MIME copy reserved for filing.</param>
 		/// <param name="emailId">Stable local identifier reused on filing retries.</param>
 		/// <param name="draft">Whether to append with the IMAP draft flag.</param>
-		/// <param name="stop">Cancellation token for authentication and filing.</param>
+		/// <param name="cancellationToken">Cancellation token for authentication and filing.</param>
 		/// <returns>A task that completes when the copy is found or appended.</returns>
 		/// <exception cref="ArgumentException">
 		/// The destination name is null or empty.
@@ -449,9 +454,9 @@ namespace DoodleMail.Desktop {
 		/// Filing was canceled.
 		/// </exception>
 		internal static async Task FileImapAsync (AccountBook book, MailAccount account, string folderName, MimeMessage message,
-			Guid emailId, bool draft, CancellationToken stop)
+			Guid emailId, bool draft, CancellationToken cancellationToken)
 		{
-			await FileImapAsync (book, account, folderName, message, emailId, draft, true, stop).ConfigureAwait (false);
+			await FileImapAsync (book, account, folderName, message, emailId, draft, true, cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -461,19 +466,19 @@ namespace DoodleMail.Desktop {
 		/// A draft's APPENDUID is returned only when the server supplied it; a recovered retry match is not a deletion receipt.
 		/// </remarks>
 		internal static async Task<UniqueId?> FileImapAsync (AccountBook book, MailAccount account, string folderName, MimeMessage message,
-			Guid emailId, bool draft, bool retry, CancellationToken stop)
+			Guid emailId, bool draft, bool retry, CancellationToken cancellationToken)
 		{
 			ArgumentException.ThrowIfNullOrEmpty (folderName);
 
 			using var client = ImapDiagnostics.CreateClient ();
-			await ConnectIndependentClientAsync (book, account, client, stop).ConfigureAwait (false);
+			await ConnectIndependentClientAsync (book, account, client, cancellationToken).ConfigureAwait (false);
 
-			var folder = await client.GetFolderAsync (folderName, stop).ConfigureAwait (false);
+			var folder = await client.GetFolderAsync (folderName, cancellationToken).ConfigureAwait (false);
 
 			if (draft)
-				return await AppendDraftAsync (folder, message, emailId, retry, stop).ConfigureAwait (false);
+				return await AppendDraftAsync (folder, message, emailId, retry, cancellationToken).ConfigureAwait (false);
 
-			await AppendCopyAsync (folder, message, emailId, draft, stop).ConfigureAwait (false);
+			await AppendCopyAsync (folder, message, emailId, draft, cancellationToken).ConfigureAwait (false);
 
 			return null;
 		}
@@ -487,7 +492,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="book">Store containing the current incoming account settings and protected credentials.</param>
 		/// <param name="account">Account whose saved endpoint and login must still match.</param>
 		/// <param name="client">Disconnected client to connect and authenticate.</param>
-		/// <param name="stop">Cancels connection or authentication.</param>
+		/// <param name="cancellationToken">Cancels connection or authentication.</param>
 		/// <returns>A task that completes when the client is authenticated.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The account is not IMAP, its incoming settings changed, or its credentials cannot authenticate noninteractively.
@@ -495,9 +500,9 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Sign-in was canceled.
 		/// </exception>
-		internal static async Task ConnectIndependentClientAsync (AccountBook book, MailAccount account, ImapClient client, CancellationToken stop)
+		internal static async Task ConnectIndependentClientAsync (AccountBook book, MailAccount account, ImapClient client, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (account.Provider is not (MailHost.Other or MailHost.Gmail or MailHost.Microsoft365))
 				throw new InvalidOperationException ("This operation requires an IMAP account.");
@@ -518,9 +523,9 @@ namespace DoodleMail.Desktop {
 				string? token = null;
 
 				if (account.Provider != MailHost.Other)
-					(login, token, cache) = await AcquireOAuthAsync (account, saved, false, false, stop).ConfigureAwait (false);
+					(login, token, cache) = await AcquireOAuthAsync (account, saved, false, false, cancellationToken).ConfigureAwait (false);
 
-				await ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, stop).ConfigureAwait (false);
+				await ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, cancellationToken).ConfigureAwait (false);
 			} catch (Exception ex) when (ex is MsalUiRequiredException or TokenResponseException) {
 				throw new InvalidOperationException ("Reconnect this account to renew IMAP access.");
 			} catch (Exception ex) when (ex is AuthenticationException or SaslException or MsalException) {
@@ -552,7 +557,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="book">Store containing current settings and protected credentials.</param>
 		/// <param name="account">Account selected for submission.</param>
 		/// <param name="message">Message whose addresses supply the SMTP envelope.</param>
-		/// <param name="stop">Cancellation token for connection and submission.</param>
+		/// <param name="cancellationToken">Cancellation token for connection and submission.</param>
 		/// <returns>A task that completes after the server accepts the message.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// Submission settings are unusable or changed, authentication failed, or an SMTP command was rejected.
@@ -560,9 +565,9 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Submission was canceled.
 		/// </exception>
-		internal static async Task SendSmtpAsync (AccountBook book, MailAccount account, MimeMessage message, CancellationToken stop)
+		internal static async Task SendSmtpAsync (AccountBook book, MailAccount account, MimeMessage message, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			var smtp = SubmissionSettings (account);
 			var options = SocketOptions (smtp.Security);
@@ -579,9 +584,9 @@ namespace DoodleMail.Desktop {
 			bool accepted = false;
 
 			try {
-				await client.ConnectAsync (smtp.Host, smtp.Port, options, stop).ConfigureAwait (false);
-				await AuthenticateSubmissionAsync (client, account, smtp, encrypted ?? book.ReadCredential (account.Id), oauth, stop).ConfigureAwait (false);
-				await SubmitAsync (client, message, stop).ConfigureAwait (false);
+				await client.ConnectAsync (smtp.Host, smtp.Port, options, cancellationToken).ConfigureAwait (false);
+				await AuthenticateSubmissionAsync (client, account, smtp, encrypted ?? book.ReadCredential (account.Id), oauth, cancellationToken).ConfigureAwait (false);
+				await SubmitAsync (client, message, cancellationToken).ConfigureAwait (false);
 				accepted = true;
 			} finally {
 				try {
@@ -593,7 +598,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		static async Task AuthenticateSubmissionAsync (SmtpClient client, MailAccount account, SmtpSettings smtp, byte[] encrypted,
-			bool oauth, CancellationToken stop)
+			bool oauth, CancellationToken cancellationToken)
 		{
 			var saved = ProtectedData.Unprotect (encrypted, account.Id.ToByteArray (), DataProtectionScope.CurrentUser);
 			byte[]? cache = null;
@@ -602,14 +607,14 @@ namespace DoodleMail.Desktop {
 				if (oauth) {
 					string token;
 
-					(_, token, cache) = await AcquireOAuthAsync (account, saved, false, true, stop).ConfigureAwait (false);
+					(_, token, cache) = await AcquireOAuthAsync (account, saved, false, true, cancellationToken).ConfigureAwait (false);
 
 					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")
 						? new SaslMechanismOAuthBearer (smtp.Username, token) : new SaslMechanismOAuth2 (smtp.Username, token);
 
-					await client.AuthenticateAsync (mechanism, stop).ConfigureAwait (false);
+					await client.AuthenticateAsync (mechanism, cancellationToken).ConfigureAwait (false);
 				} else {
-					await client.AuthenticateAsync (smtp.Username, Encoding.UTF8.GetString (saved), stop).ConfigureAwait (false);
+					await client.AuthenticateAsync (smtp.Username, Encoding.UTF8.GetString (saved), cancellationToken).ConfigureAwait (false);
 				}
 			} catch (Exception ex) when (ex is MsalUiRequiredException or TokenResponseException) {
 				throw new InvalidOperationException ("Reconnect this account to grant or renew SMTP access.");
@@ -669,9 +674,9 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static async Task DownloadPopAsync (Pop3Client pop, LocalStore archive, Guid account, CancellationToken stop)
+		static async Task DownloadPopAsync (Pop3Client pop, LocalStore archive, Guid account, CancellationToken cancellationToken)
 		{
-			var ids = await pop.GetMessageUidsAsync (stop).ConfigureAwait (false);
+			var ids = await pop.GetMessageUidsAsync (cancellationToken).ConfigureAwait (false);
 
 			if (ids.Count != pop.Count || ids.Any (string.IsNullOrEmpty) || ids.Distinct (StringComparer.Ordinal).Count () != ids.Count)
 				throw new InvalidOperationException ("Cannot download reliably: the POP3 server did not supply distinct message IDs.");
@@ -679,12 +684,12 @@ namespace DoodleMail.Desktop {
 			var known = archive.GetPopReceipts (account);
 
 			for (int i = 0; i < ids.Count; i++) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (known.Contains (ids[i]))
 					continue;
 
-				using var stream = await pop.GetStreamAsync (i, cancellationToken: stop).ConfigureAwait (false);
+				using var stream = await pop.GetStreamAsync (i, cancellationToken: cancellationToken).ConfigureAwait (false);
 				archive.ImportPop (account, ids[i], stream);
 			}
 		}

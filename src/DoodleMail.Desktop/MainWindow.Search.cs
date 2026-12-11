@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
 using DoodleMail.Storage;
+using MailKit;
 using MailKit.Net.Imap;
 
 namespace DoodleMail.Desktop {
@@ -238,11 +239,14 @@ namespace DoodleMail.Desktop {
 		/// A move preview stays visible until fresh server results replace it. If the user has left the
 		/// original view, release its preview instead of starting another query.
 		/// </remarks>
-		void RefreshChangedFolder (Location target, FolderSearch? original, InboxRow[]? movePreview = null)
+		void RefreshChangedFolder (Location target, FolderSearch? original, InboxRow[]? movePreview = null, object? moved = null, UniqueId? neighbor = null)
 		{
 			if (location != target || search != original) {
 				if (movePreview != null)
 					SetMovePreview (movePreview, null);
+			} else if (original != null && moved != null && ReferenceEquals (Messages.SelectedItem, moved)) {
+				Messages.ClearMovedSelection ();
+				StartSortedList (original.Text, movePreview: movePreview, neighbor: neighbor);
 			} else if (IsRemote) {
 				StartSortedList (original!.Text, movePreview: movePreview);
 			} else {
@@ -251,7 +255,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, InboxRow[]? movePreview = null,
-			bool retainDraftRows = false)
+			bool retainDraftRows = false, UniqueId? neighbor = null)
 		{
 			jumping?.Cancel ();
 
@@ -304,7 +308,7 @@ namespace DoodleMail.Desktop {
 
 			Body.ShowEmpty ();
 			Status.Text = flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
-			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows);
+			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor);
 		}
 
 		/// <summary>
@@ -314,7 +318,7 @@ namespace DoodleMail.Desktop {
 		/// Cached rows can appear while the previous IMAP operation finishes. After a foreground move,
 		/// skip that preview so it cannot put the moved rows back before the server answers.
 		/// </remarks>
-		void QueueSearch (FolderSearch state, bool first, InboxRow[]? movePreview = null, bool retainDraftRows = false)
+		void QueueSearch (FolderSearch state, bool first, InboxRow[]? movePreview = null, bool retainDraftRows = false, UniqueId? neighbor = null)
 		{
 			state.Busy = true;
 
@@ -328,6 +332,16 @@ namespace DoodleMail.Desktop {
 			bool deferScan = progressive && state.Query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
 			var scan = progressive ? CancellationTokenSource.CreateLinkedTokenSource (request.Token) : null;
 			var cached = scan != null && !deferScan ? ScanWhileSearchingAsync (state, remote!, scan.Token) : Task.CompletedTask;
+			Action? selectionChanged = null;
+
+			if (neighbor.HasValue) {
+				selectionChanged = () => {
+					if (Messages.SelectedCount != 0 || Messages.SelectedResult != null)
+						neighbor = null;
+				};
+
+				Messages.MessageSelected += selectionChanged;
+			}
 
 			timing.Mark ("queued");
 
@@ -366,6 +380,9 @@ namespace DoodleMail.Desktop {
 						state.RetriedMailboxWindow = false;
 					}
 
+					if (neighbor is { } uid && search == state && !stop.IsCancellationRequested)
+						await OpenMoveNeighborAsync (state, uid, () => neighbor.HasValue, stop);
+
 					timing.Mark ("query-complete");
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 					timing.Mark ("canceled");
@@ -391,6 +408,9 @@ namespace DoodleMail.Desktop {
 						}
 					}
 				} finally {
+					if (selectionChanged != null)
+						Messages.MessageSelected -= selectionChanged;
+
 					if (movePreview != null)
 						SetMovePreview (movePreview, null);
 
@@ -409,6 +429,59 @@ namespace DoodleMail.Desktop {
 					FinishSearchAsync (state, first, request, scan, cached);
 				}
 			});
+		}
+
+		async Task OpenMoveNeighborAsync (FolderSearch state, UniqueId uid, Func<bool> stillWanted, CancellationToken cancellationToken)
+		{
+			var result = state.Result;
+			int index = -1;
+
+			if (result.LocalUids is { } local) {
+				for (int i = 0; i < local.Count && index < 0; i++) {
+					if (local[i] == uid.Id)
+						index = i;
+				}
+			} else if (result.OrderedUids is { } ids) {
+				for (int i = 0; i < ids.Count && index < 0; i++) {
+					if (ids[i].Validity == uid.Validity && ids[i] == uid)
+						index = i;
+				}
+			} else if (state.Server != null && connection.For (state.Target.Account!.Id) is { } client) {
+				var folder = await client.GetFolderAsync (state.Target.Folder, cancellationToken);
+
+				if (folder.UidValidity != uid.Validity)
+					return;
+
+				var summaries = await folder.FetchAsync (new[] { uid }, MessageSummaryItems.UniqueId, cancellationToken);
+				var match = summaries.FirstOrDefault (row => row.UniqueId == uid);
+
+				if (match != null)
+					index = state.Query.Descending ? result.Count - 1 - match.Index : match.Index;
+			}
+
+			if ((uint) index >= (uint) result.Count || !stillWanted ())
+				return;
+
+			var page = await result.ReadRangeAsync (index, 1, cancellationToken);
+
+			if (!stillWanted () || cancellationToken.IsCancellationRequested || search != state || Messages.SelectableResult != result ||
+				!page.TryGetValue (index, out var hit))
+				return;
+
+			if (hit is InboxRow remote) {
+				if (remote.Uid.Validity != uid.Validity || remote.Uid != uid)
+					return;
+
+				if (Messages.ItemsSource is ObservableCollection<InboxRow> rows)
+					AddThreadJump (state, rows, remote);
+			} else if (hit is ArchiveRow archived && archived.Uid == uid.Id) {
+				if (Messages.ItemsSource is ObservableCollection<ArchiveRow> rows)
+					AddThreadJump (state, rows, archived);
+			} else {
+				return;
+			}
+
+			Messages.OpenMoveNeighbor (index, hit);
 		}
 
 		/// <summary>
@@ -447,7 +520,7 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Dispatcher callbacks check the request before publishing so a canceled scan cannot overwrite a newer view.
 		/// </remarks>
-		async Task ScanWhileSearchingAsync (FolderSearch state, ImapFolderSource remote, CancellationToken stop)
+		async Task ScanWhileSearchingAsync (FolderSearch state, ImapFolderSource remote, CancellationToken cancellationToken)
 		{
 			var pending = new List<Guid> ();
 			var interval = new Stopwatch ();
@@ -457,7 +530,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				await remote.ScanCachedAsync (state.Query, (examined, keys, unknown) => {
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					pending.AddRange (keys);
 
@@ -470,30 +543,30 @@ namespace DoodleMail.Desktop {
 					interval.Restart ();
 
 					published = Dispatcher.InvokeAsync (() => {
-						if (search != state || stop.IsCancellationRequested)
+						if (search != state || cancellationToken.IsCancellationRequested)
 							return;
 
 						state.CachedKeys.AddRange (batch);
 						Messages.SetSearchFeedback ($"{state.ServerError ?? "Searching IMAP"} · {state.CachedKeys.Count:N0} cached matches · {examined:N0} checked", true);
 						ReadCachedSearchPage (state);
-					}, DispatcherPriority.Normal, stop).Task;
-				}, stop);
+					}, DispatcherPriority.Normal, cancellationToken).Task;
+				}, cancellationToken);
 
 				await published;
 
-				if (search == state && !stop.IsCancellationRequested) {
+				if (search == state && !cancellationToken.IsCancellationRequested) {
 					state.CachedKeys.AddRange (pending);
 					ReadCachedSearchPage (state);
 
 					if (state.ServerError == null)
 						Messages.SetSearchFeedback ($"Searching IMAP · {state.CachedKeys.Count:N0} cached matches", true);
 				}
-			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
 				// The server snapshot or another query superseded the partial results.
 			} catch (Exception ex) when (IsConnectionError (ex)) {
 				state.CacheError = $"Cache search failed: {ex.Message}";
 
-				if (search == state && state.Server == null && !stop.IsCancellationRequested)
+				if (search == state && state.Server == null && !cancellationToken.IsCancellationRequested)
 					Messages.SetSearchFeedback ($"{state.CacheError} · {state.ServerError ?? "Searching IMAP"}", true);
 			}
 		}
@@ -535,42 +608,42 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async Task<ImapClient> SearchClientAsync (Location target, CancellationToken stop)
+		async Task<ImapClient> SearchClientAsync (Location target, CancellationToken cancellationToken)
 		{
 			var account = target.Account!;
 
 			if (connection.For (account.Id) is { } client)
 				return client;
 
-			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, stop,
+			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, cancellationToken,
 				interactive: false, folderName: target.Folder, connection: connection).ConfigureAwait (false);
 
 			return connection.For (account.Id) ?? throw new InvalidOperationException ("Cannot connect to IMAP.");
 		}
 
-		async Task ShowCachedFolderAsync (FolderSearch state, CancellationToken stop)
+		async Task ShowCachedFolderAsync (FolderSearch state, CancellationToken cancellationToken)
 		{
 			var target = state.Target;
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			using (ActionTiming.Measure ("cache.query"))
-				state.Cached = await state.Folder.QueryCachedAsync (state.Query, stop);
+				state.Cached = await state.Folder.QueryCachedAsync (state.Query, cancellationToken);
 
 			state.Timing.Mark ("cached-results", returned: state.Cached.Count);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (Messages.IsThreaded) {
-				await ShowHitPageAsync (state, true, stop);
+				await ShowHitPageAsync (state, true, cancellationToken);
 			} else if (state.Folder is LocalFolderSource && Messages.ItemsSource == null) {
 				// Local reads need no connection queue. Re-read evicted rows to pick up local flag changes.
 				Messages.SetVirtualSource (state.Count, state.Result.ReadRangeAsync, ReportRangeError, () => state.Timing.Mark ("local-page-shown"));
 			} else {
 				// Prime the first cached window before server sorting occupies the shared IMAP queue.
-				var seed = await state.Result.ReadRangeAsync (0, Math.Min (PageSize, state.Count), stop);
+				var seed = await state.Result.ReadRangeAsync (0, Math.Min (PageSize, state.Count), cancellationToken);
 
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				ShowVirtualResults (state, seed);
 			}
@@ -591,40 +664,40 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Replaces provisional rows with the ordered IMAP result and enables selection of the complete result set.
 		/// </summary>
-		async Task SearchServerAsync (FolderSearch state, ImapFolderSource remote, CancellationToken stop, bool refreshFirstPage = false)
+		async Task SearchServerAsync (FolderSearch state, ImapFolderSource remote, CancellationToken cancellationToken, bool refreshFirstPage = false)
 		{
 			var target = state.Target;
-			var client = await Task.Run (() => SearchClientAsync (target, stop), stop);
+			var client = await Task.Run (() => SearchClientAsync (target, cancellationToken), cancellationToken);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			UpdateDeletedVisibilityOption ();
 
-			if (state.Query.Filter != FolderFilter.All && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), stop)) {
+			if (state.Query.Filter != FolderFilter.All && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), cancellationToken)) {
 				// The server must see journaled flag edits before it decides which UIDs match.
-				var pending = await ReplayMarksAsync (target, client, stop);
+				var pending = await ReplayMarksAsync (target, client, cancellationToken);
 
 				client = connection.For (target.Account!.Id) ?? client;
 
-				if (pending != null && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), stop))
+				if (pending != null && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), cancellationToken))
 					throw new InvalidOperationException (pending);
 			}
 
-			var folder = await client.GetFolderAsync (target.Folder, stop);
+			var folder = await client.GetFolderAsync (target.Folder, cancellationToken);
 			var epoch = MailboxPositions.Epoch.Observe (folder);
 			state.Removals = (epoch, epoch.RemovalRevision);
 
-			var hits = await remote.QueryServerAsync (state.Query, stop, refreshFirstPage);
+			var hits = await remote.QueryServerAsync (state.Query, cancellationToken, refreshFirstPage);
 			state.Timing.Mark ("server-results", returned: hits.Count);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (IsDraftFolder (target))
-				await Task.Run (() => ImapInbox.ReconcileDraftCacheAsync (target.Account!, folder, stop), stop);
+				await Task.Run (() => ImapInbox.ReconcileDraftCacheAsync (target.Account!, folder, cancellationToken), cancellationToken);
 
 			await ServicePendingReadAsync (target);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			var cachedOffset = state.Offset;
 			state.Server = hits;
@@ -632,19 +705,19 @@ namespace DoodleMail.Desktop {
 
 			try {
 				if (Messages.IsThreaded) {
-					await ShowHitPageAsync (state, true, stop);
+					await ShowHitPageAsync (state, true, cancellationToken);
 				} else {
 					int count = Math.Min (PageSize, state.Count);
-					var seed = refreshFirstPage || hits.ReadCachedRangeAsync == null ? null : await hits.ReadCachedRangeAsync (0, count, stop);
+					var seed = refreshFirstPage || hits.ReadCachedRangeAsync == null ? null : await hits.ReadCachedRangeAsync (0, count, cancellationToken);
 
 					if (seed == null || seed.Count == 0)
-						seed = await hits.ReadRangeAsync (0, count, stop);
+						seed = await hits.ReadRangeAsync (0, count, cancellationToken);
 
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					await ServicePendingReadAsync (target);
 
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					// Replacing the list may move the open message outside the new viewport.
 					keepReader = Messages.SelectedItem is InboxRow;
@@ -743,26 +816,26 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			Messages.SetVirtualSource (state.Count, async (start, count, stop) => {
+			Messages.SetVirtualSource (state.Count, async (start, count, cancellationToken) => {
 				var loaded = new TaskCompletionSource<IReadOnlyDictionary<int, object>> (TaskCreationOptions.RunContinuationsAsynchronously);
-				using var registration = stop.Register (() => loaded.TrySetCanceled (stop));
+				using var registration = cancellationToken.Register (() => loaded.TrySetCanceled (cancellationToken));
 
 				QueueFolderWork (async previous => {
 					try {
 						await previous;
 
-						stop.ThrowIfCancellationRequested ();
+						cancellationToken.ThrowIfCancellationRequested ();
 
 						await ServicePendingReadAsync (state.Target);
 
-						stop.ThrowIfCancellationRequested ();
+						cancellationToken.ThrowIfCancellationRequested ();
 
 						if (state != search || state.Server != snapshot) {
 							loaded.TrySetCanceled ();
 							return;
 						}
 
-						loaded.TrySetResult (await result.ReadRangeAsync (start, count, stop));
+						loaded.TrySetResult (await result.ReadRangeAsync (start, count, cancellationToken));
 					} catch (OperationCanceledException) {
 						loaded.TrySetCanceled ();
 					} catch (Exception ex) {
@@ -773,7 +846,7 @@ namespace DoodleMail.Desktop {
 				var rows = await loaded.Task;
 
 				// Re-arm only after paging past the seed; reseeding alone could loop.
-				if (snapshot != null && !stop.IsCancellationRequested)
+				if (snapshot != null && !cancellationToken.IsCancellationRequested)
 					state.RetriedMailboxWindow = false;
 
 				return rows;
@@ -862,7 +935,7 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
-		async Task ShowHitPageAsync (FolderSearch state, bool replace, CancellationToken stop)
+		async Task ShowHitPageAsync (FolderSearch state, bool replace, CancellationToken cancellationToken)
 		{
 			int offset = state.Offset;
 			object[] page = [];
@@ -872,7 +945,7 @@ namespace DoodleMail.Desktop {
 
 				offset += Math.Min (PageSize, state.Count - offset);
 
-				var rows = await state.Result.ReadRangeAsync (start, offset - start, stop);
+				var rows = await state.Result.ReadRangeAsync (start, offset - start, cancellationToken);
 
 				page = rows.OrderBy (p => p.Key).Select (p => p.Value).ToArray ();
 
@@ -881,7 +954,7 @@ namespace DoodleMail.Desktop {
 					break;
 			}
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			state.Offset = offset;
 

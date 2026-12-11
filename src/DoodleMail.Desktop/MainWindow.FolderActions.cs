@@ -160,12 +160,12 @@ namespace DoodleMail.Desktop {
 		/// A move changes the server path before hierarchy discovery runs. If discovery fails, report
 		/// the new path rather than implying the server rolled back the move.
 		/// </remarks>
-		async Task<Location> ApplyRemoteFolderActionAsync (Location target, string action, string name, Location? parent, CancellationToken stop)
+		async Task<Location> ApplyRemoteFolderActionAsync (Location target, string action, string name, Location? parent, CancellationToken cancellationToken)
 		{
 			const string refreshing = "Folder moved. Refreshing the folder list...";
 			var account = target.Account!;
-			var client = await SearchClientAsync (target, stop);
-			var folder = await client.GetFolderAsync (target.Folder, stop);
+			var client = await SearchClientAsync (target, cancellationToken);
+			var folder = await client.GetFolderAsync (target.Folder, cancellationToken);
 			IMailFolder? destination = null;
 
 			if (action is "rename" or "move" or "delete") {
@@ -177,16 +177,16 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (action == "move") {
-				destination = parent != null ? await client.GetFolderAsync (parent.Folder, stop) :
+				destination = parent != null ? await client.GetFolderAsync (parent.Folder, cancellationToken) :
 					client.PersonalNamespaces.Count > 0 ? client.GetFolder (client.PersonalNamespaces[0]) :
 					throw new InvalidOperationException ("This account has no personal namespace root.");
 			}
 
-			var result = await FolderActions.ApplyAsync (folder, action, name, destination, stop);
+			var result = await FolderActions.ApplyAsync (folder, action, name, destination, cancellationToken);
 
 			if (action == "read") {
 				acknowledgedFolders.Add (target);
-				await RefreshMarkedCountsAsync (target, client, stop);
+				await RefreshMarkedCountsAsync (target, client, cancellationToken);
 			}
 
 			if (action == "move") {
@@ -195,8 +195,8 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (account, client, action == "read" ? folder.FullName : null, stop), stop);
-			} catch (Exception ex) when (action == "move" && !stop.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException)) {
+				await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (account, client, action == "read" ? folder.FullName : null, cancellationToken), cancellationToken);
+			} catch (Exception ex) when (action == "move" && !cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException)) {
 				throw new InvalidOperationException ($"The server moved the folder to {folder.FullName}, but the local folder cache could not be refreshed: {ex.Message}", ex);
 			} finally {
 				if (action == "move" && Status.Text == refreshing)

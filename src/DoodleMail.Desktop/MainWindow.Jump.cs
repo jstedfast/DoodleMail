@@ -129,18 +129,18 @@ namespace DoodleMail.Desktop {
 				list.YieldViewport ();
 		}
 
-		static async Task<int?> FindCachedDateAsync (FolderResult result, FolderQuery query, DateTimeOffset before, CancellationToken stop)
+		static async Task<int?> FindCachedDateAsync (FolderResult result, FolderQuery query, DateTimeOffset before, CancellationToken cancellationToken)
 		{
 			if (result.ReadCachedRangeAsync is not { } read)
 				return null;
 
 			if (result.Count <= 128) {
-				var rows = await read (0, result.Count, stop);
+				var rows = await read (0, result.Count, cancellationToken);
 				var latest = DateTimeOffset.MinValue;
 				int best = -1;
 
 				for (int i = 0; i < result.Count; i++) {
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					if (!rows.TryGetValue (i, out var row) || row is not InboxRow { Received: { } date })
 						return null;
@@ -161,10 +161,10 @@ namespace DoodleMail.Desktop {
 			int low = 0, high = result.Count;
 
 			while (low < high) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				int mid = low + (high - low) / 2;
-				var rows = await read (mid, 1, stop);
+				var rows = await read (mid, 1, cancellationToken);
 
 				if (!rows.TryGetValue (mid, out var row) || row is not InboxRow { Received: { } date })
 					return null;
@@ -214,7 +214,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		static async Task<int> FindImapDateAsync (MailAccount account, IMailFolder folder, FolderResult result, DateTimeOffset before, bool descending,
-			Func<Task> serviceRead, CancellationToken stop)
+			Func<Task> serviceRead, CancellationToken cancellationToken)
 		{
 			var ids = result.OrderedUids;
 			var generation = ids != null ? ids[0].Validity : result.MailboxOrder?.Next.Validity ?? result.ArrivalIds!.Read (0, 1, false)[0].Validity;
@@ -228,7 +228,7 @@ namespace DoodleMail.Desktop {
 
 			if (ids != null) {
 				for (int i = 0; i < ids.Count; i++) {
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 					positions!.Add (ids[i], i);
 				}
 			}
@@ -257,7 +257,7 @@ namespace DoodleMail.Desktop {
 					lower = DateTime.MinValue;
 				} else {
 					using (ActionTiming.Measure ("imap.jump-search"))
-						candidates = await folder.SearchAsync (query, stop).ConfigureAwait (false);
+						candidates = await folder.SearchAsync (query, cancellationToken).ConfigureAwait (false);
 				}
 
 				var best = DateTimeOffset.MinValue;
@@ -267,12 +267,12 @@ namespace DoodleMail.Desktop {
 				foreach (var batch in candidates.Where (uid => positions == null || positions.ContainsKey (uid)).Chunk (128)) {
 					await serviceRead ().ConfigureAwait (false);
 
-					var dated = cache.Read (batch, positions, stop);
+					var dated = cache.Read (batch, positions, cancellationToken);
 					var missing = batch.Where (uid => !dated.ContainsKey (uid)).ToArray ();
 
 					if (missing.Length > 0) {
 						var wanted = missing.ToHashSet ();
-						var summaries = await folder.FetchAsync (missing, MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate, stop).ConfigureAwait (false);
+						var summaries = await folder.FetchAsync (missing, MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate, cancellationToken).ConfigureAwait (false);
 
 						foreach (var row in summaries) {
 							if (wanted.Contains (row.UniqueId) && row.InternalDate is { } received)
@@ -298,7 +298,7 @@ namespace DoodleMail.Desktop {
 
 				if (index >= 0) {
 					if (ids == null) {
-						var verified = await result.ReadUidsAsync! (folder, index, 1, stop).ConfigureAwait (false);
+						var verified = await result.ReadUidsAsync! (folder, index, 1, cancellationToken).ConfigureAwait (false);
 
 						if (verified.Length != 1 || verified[0].Validity != generation || verified[0] != bestUid)
 							throw new MailboxPositionsChangedException ();

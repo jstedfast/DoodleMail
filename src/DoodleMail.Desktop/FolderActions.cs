@@ -32,7 +32,7 @@ namespace DoodleMail.Desktop
 		/// An explicit Archive choice never falls back to another folder. In automatic mode Gmail can use All Mail.
 		/// Only Delete can return null to request flagging in place.
 		/// </remarks>
-		internal static async Task<IMailFolder?> ResolveMoveDestinationAsync (ImapClient client, SpecialFolder role, CancellationToken stop, string? configuredArchive = null)
+		internal static async Task<IMailFolder?> ResolveMoveDestinationAsync (ImapClient client, SpecialFolder role, CancellationToken cancellationToken, string? configuredArchive = null)
 		{
 			var capabilities = client.Capabilities;
 
@@ -49,7 +49,7 @@ namespace DoodleMail.Desktop
 
 			if (role == SpecialFolder.Archive && configuredArchive != null) {
 				try {
-					var selected = await client.GetFolderAsync (configuredArchive, stop).ConfigureAwait (false);
+					var selected = await client.GetFolderAsync (configuredArchive, cancellationToken).ConfigureAwait (false);
 
 					if ((selected.Attributes & (FolderAttributes.NoSelect | FolderAttributes.NonExistent | FolderAttributes.Trash | FolderAttributes.Junk)) != 0)
 						throw new InvalidOperationException ("This mailbox cannot be used for Archive. Choose another in Account settings → Review filing folders.");
@@ -73,14 +73,14 @@ namespace DoodleMail.Desktop
 			if (client.PersonalNamespaces.Count == 0)
 				throw new InvalidOperationException ($"No {role} folder was found for this account.");
 
-			return await client.GetFolder (client.PersonalNamespaces[0]).GetSubfolderAsync (role.ToString (), stop).ConfigureAwait (false);
+			return await client.GetFolder (client.PersonalNamespaces[0]).GetSubfolderAsync (role.ToString (), cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
 		/// Moves captured UIDs to the destination, or marks them for deletion without expunging when the destination is null.
 		/// A failed or interrupted batch must not be retried blindly.
 		/// </summary>
-		internal static async Task MoveSelectionAsync (IMailFolder folder, IMailFolder? destination, List<UniqueId> ids, CancellationToken stop,
+		internal static async Task MoveSelectionAsync (IMailFolder folder, IMailFolder? destination, List<UniqueId> ids, CancellationToken cancellationToken,
 			Func<UniqueId[], Task>? acknowledged = null)
 		{
 			if (folder == destination || destination == null && (folder.Attributes & FolderAttributes.Trash) != 0)
@@ -89,7 +89,7 @@ namespace DoodleMail.Desktop
 			if (destination != null && (destination.Attributes & (FolderAttributes.NoSelect | FolderAttributes.NonExistent)) != 0)
 				throw new InvalidOperationException ("The destination folder cannot hold messages.");
 
-			if (folder.Access != FolderAccess.ReadWrite && await folder.OpenAsync (FolderAccess.ReadWrite, stop).ConfigureAwait (false) != FolderAccess.ReadWrite)
+			if (folder.Access != FolderAccess.ReadWrite && await folder.OpenAsync (FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false) != FolderAccess.ReadWrite)
 				throw new InvalidOperationException ("The selected folder is read-only.");
 
 			if (ids.Count == 0 || ids.Any (id => !id.IsValid || id.Validity == 0 || id.Validity != folder.UidValidity))
@@ -103,15 +103,15 @@ namespace DoodleMail.Desktop
 					throw new InvalidOperationException ("The mailbox generation changed during the move.");
 
 				if (destination == null) {
-					await folder.AddFlagsAsync (batch, MessageFlags.Deleted, true, stop).ConfigureAwait (false);
+					await folder.AddFlagsAsync (batch, MessageFlags.Deleted, true, cancellationToken).ConfigureAwait (false);
 				} else {
 					if (folder is IImapFolder)
-						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: true, stop).ConfigureAwait (false);
+						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: true, cancellationToken).ConfigureAwait (false);
 
-					await folder.MoveToAsync (batch, destination, stop).ConfigureAwait (false);
+					await folder.MoveToAsync (batch, destination, cancellationToken).ConfigureAwait (false);
 
 					if (folder is IImapFolder)
-						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: false, stop).ConfigureAwait (false);
+						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: false, cancellationToken).ConfigureAwait (false);
 				}
 
 				if (acknowledged != null)
@@ -127,7 +127,7 @@ namespace DoodleMail.Desktop
 		/// a partial transfer; never retry it automatically or expunge unrelated deleted messages.
 		/// </remarks>
 		internal static async Task TransferAsync (IMailFolder source, IMailFolder destination, List<UniqueId> ids,
-			bool move, bool append, Func<UniqueId[], Task>? removed, CancellationToken stop)
+			bool move, bool append, Func<UniqueId[], Task>? removed, CancellationToken cancellationToken)
 		{
 			if (move && !append)
 				throw new ArgumentException ("Use the verified move operation within a store.", nameof (move));
@@ -136,12 +136,12 @@ namespace DoodleMail.Desktop
 				throw new InvalidOperationException ("The destination cannot hold messages.");
 
 			if (destination is LocalFolder { Access: FolderAccess.ReadOnly })
-				await destination.OpenAsync (FolderAccess.ReadWrite, stop).ConfigureAwait (false);
+				await destination.OpenAsync (FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false);
 
 			var access = move ? FolderAccess.ReadWrite : FolderAccess.ReadOnly;
 
 			if (!source.IsOpen || move && source.Access != access)
-				await source.OpenAsync (access, stop).ConfigureAwait (false);
+				await source.OpenAsync (access, cancellationToken).ConfigureAwait (false);
 
 			if (move && (source.Access != access || (source.PermanentFlags & MessageFlags.Deleted) == 0))
 				throw new InvalidOperationException ("The source does not permit removing messages. Use Copy instead.");
@@ -150,14 +150,14 @@ namespace DoodleMail.Desktop
 				throw new InvalidOperationException ("The selection no longer identifies messages in this folder.");
 
 			foreach (var batch in ids.Chunk (200)) {
-				var summaries = await source.FetchAsync (batch, MessageSummaryItems.UniqueId | MessageSummaryItems.Flags | MessageSummaryItems.InternalDate, stop).ConfigureAwait (false);
+				var summaries = await source.FetchAsync (batch, MessageSummaryItems.UniqueId | MessageSummaryItems.Flags | MessageSummaryItems.InternalDate, cancellationToken).ConfigureAwait (false);
 				var selected = summaries.Where (item => item.UniqueId.IsValid).ToDictionary (item => item.UniqueId);
 
 				if (source.UidValidity != batch[0].Validity || !batch.All (selected.ContainsKey))
 					throw new InvalidOperationException ("Some selected messages are no longer in the source folder.");
 
 				if (!append) {
-					await source.CopyToAsync (batch, destination, stop).ConfigureAwait (false);
+					await source.CopyToAsync (batch, destination, cancellationToken).ConfigureAwait (false);
 					continue;
 				}
 
@@ -169,14 +169,14 @@ namespace DoodleMail.Desktop
 					if (source.UidValidity != uid.Validity)
 						throw new InvalidOperationException ("The source mailbox generation changed.");
 
-					using var message = await source.GetMessageAsync (uid, stop).ConfigureAwait (false);
+					using var message = await source.GetMessageAsync (uid, cancellationToken).ConfigureAwait (false);
 
 					var request = destination is not LocalFolder && summary.Keywords != null ?
 						new AppendRequest (message, flags, summary.Keywords) : new AppendRequest (message, flags);
 
 					request.InternalDate = summary.InternalDate;
 
-					await destination.AppendAsync (request, stop).ConfigureAwait (false);
+					await destination.AppendAsync (request, cancellationToken).ConfigureAwait (false);
 
 					if (!move)
 						continue;
@@ -184,9 +184,9 @@ namespace DoodleMail.Desktop
 					if (source.UidValidity != uid.Validity)
 						throw new InvalidOperationException ("The source mailbox changed after the copy.");
 
-					await source.AddFlagsAsync (uid, MessageFlags.Deleted, true, stop).ConfigureAwait (false);
-					await source.ExpungeAsync (new[] { uid }, stop).ConfigureAwait (false);
-					await VerifyMoveBatchAsync (source, [uid], null, false, stop).ConfigureAwait (false);
+					await source.AddFlagsAsync (uid, MessageFlags.Deleted, true, cancellationToken).ConfigureAwait (false);
+					await source.ExpungeAsync (new[] { uid }, cancellationToken).ConfigureAwait (false);
+					await VerifyMoveBatchAsync (source, [uid], null, false, cancellationToken).ConfigureAwait (false);
 
 					if (removed != null)
 						await removed ([uid]).ConfigureAwait (false);
@@ -194,9 +194,9 @@ namespace DoodleMail.Desktop
 			}
 		}
 
-		static async Task VerifyMoveBatchAsync (IMailFolder folder, UniqueId[] batch, Func<UniqueId[], Task>? acknowledged, bool beforeMove, CancellationToken stop)
+		static async Task VerifyMoveBatchAsync (IMailFolder folder, UniqueId[] batch, Func<UniqueId[], Task>? acknowledged, bool beforeMove, CancellationToken cancellationToken)
 		{
-			var present = await folder.SearchAsync (batch, SearchQuery.All, stop).ConfigureAwait (false);
+			var present = await folder.SearchAsync (batch, SearchQuery.All, cancellationToken).ConfigureAwait (false);
 
 			if (folder.UidValidity != batch[0].Validity) {
 				throw new InvalidOperationException (beforeMove ? "The mailbox generation changed before the move." :
@@ -226,15 +226,15 @@ namespace DoodleMail.Desktop
 		/// and search for unseen messages; ESEARCH can return just the count instead of all unread UIDs.
 		/// </remarks>
 		/// <param name="folder">The actual mailbox, independent of any filtered message list.</param>
-		/// <param name="stop">Cancellation for the status or search request.</param>
+		/// <param name="cancellationToken">Cancellation for the status or search request.</param>
 		/// <param name="client">Owning IMAP session, or null for the local store.</param>
 		/// <returns>A menu label containing the total and unread count.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The count request was canceled.
 		/// </exception>
-		internal static async Task<string> CountsAsync (IMailFolder folder, CancellationToken stop, ImapClient? client = null)
+		internal static async Task<string> CountsAsync (IMailFolder folder, CancellationToken cancellationToken, ImapClient? client = null)
 		{
-			int unread = await ReadUnreadCountAsync (folder, stop, client).ConfigureAwait (false);
+			int unread = await ReadUnreadCountAsync (folder, cancellationToken, client).ConfigureAwait (false);
 
 			return $"{folder.Count:N0} {(folder.Count == 1 ? "item" : "items")} ({unread:N0} unread)";
 		}
@@ -242,19 +242,19 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Reads the mailbox-wide unread count without changing the selected mailbox or reading messages.
 		/// </summary>
-		internal static async Task<int> ReadUnreadCountAsync (IMailFolder folder, CancellationToken stop, ImapClient? client)
+		internal static async Task<int> ReadUnreadCountAsync (IMailFolder folder, CancellationToken cancellationToken, ImapClient? client)
 		{
 			if (folder.IsOpen && client != null) {
 				if (client.Capabilities.Contains (ImapCapability.ESearch)) {
-					var result = await folder.SearchAsync (SearchOptions.Count, SearchQuery.NotSeen, stop).ConfigureAwait (false);
+					var result = await folder.SearchAsync (SearchOptions.Count, SearchQuery.NotSeen, cancellationToken).ConfigureAwait (false);
 					return result.Count;
 				}
 
-				var unseen = await folder.SearchAsync (SearchQuery.NotSeen, stop).ConfigureAwait (false);
+				var unseen = await folder.SearchAsync (SearchQuery.NotSeen, cancellationToken).ConfigureAwait (false);
 				return unseen.Count;
 			}
 
-			await folder.StatusAsync (StatusItems.Count | StatusItems.Unread, stop).ConfigureAwait (false);
+			await folder.StatusAsync (StatusItems.Count | StatusItems.Unread, cancellationToken).ConfigureAwait (false);
 
 			return folder.Unread;
 		}
@@ -287,7 +287,7 @@ namespace DoodleMail.Desktop
 		/// <param name="action">Command identifier from the folder menu.</param>
 		/// <param name="name">New leaf name for creation or renaming. For a move, an optional child to create under the destination before moving.</param>
 		/// <param name="parent">Destination for a move, or null for other commands.</param>
-		/// <param name="stop">Cancellation for mailbox operations.</param>
+		/// <param name="cancellationToken">Cancellation for mailbox operations.</param>
 		/// <returns>The created, renamed, moved, or updated folder; null after deletion.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The mailbox is protected, the requested hierarchy is invalid, or write access was refused.
@@ -295,22 +295,22 @@ namespace DoodleMail.Desktop
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal static async Task<IMailFolder?> ApplyAsync (IMailFolder folder, string action, string name, IMailFolder? parent, CancellationToken stop)
+		internal static async Task<IMailFolder?> ApplyAsync (IMailFolder folder, string action, string name, IMailFolder? parent, CancellationToken cancellationToken)
 		{
 			if (action == "create") {
-				return await folder.CreateAsync (name, true, stop).ConfigureAwait (false) ??
+				return await folder.CreateAsync (name, true, cancellationToken).ConfigureAwait (false) ??
 					throw new InvalidOperationException ("The store did not create the subfolder.");
 			}
 
 			if (action == "read") {
-				var access = await folder.OpenAsync (FolderAccess.ReadWrite, stop).ConfigureAwait (false);
+				var access = await folder.OpenAsync (FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false);
 
 				try {
 					if (access != FolderAccess.ReadWrite || (folder.PermanentFlags & MessageFlags.Seen) == 0)
 						throw new InvalidOperationException ("This folder does not allow changing the read status.");
 
 					if (folder.Count > 0)
-						await folder.AddFlagsAsync (UniqueIdRange.All, MessageFlags.Seen, true, stop).ConfigureAwait (false);
+						await folder.AddFlagsAsync (UniqueIdRange.All, MessageFlags.Seen, true, cancellationToken).ConfigureAwait (false);
 				} finally {
 					if (folder.IsOpen)
 						await folder.CloseAsync (false, CancellationToken.None).ConfigureAwait (false);
@@ -324,10 +324,10 @@ namespace DoodleMail.Desktop
 
 			switch (action) {
 			case "delete":
-				if ((await folder.GetSubfoldersAsync (false, stop).ConfigureAwait (false)).Count != 0)
+				if ((await folder.GetSubfoldersAsync (false, cancellationToken).ConfigureAwait (false)).Count != 0)
 					throw new InvalidOperationException ("Move or delete the subfolders first.");
 
-				await folder.DeleteAsync (stop).ConfigureAwait (false);
+				await folder.DeleteAsync (cancellationToken).ConfigureAwait (false);
 				return null;
 			case "move":
 			case "rename":
@@ -343,14 +343,14 @@ namespace DoodleMail.Desktop
 				}
 
 				if (action == "move" && name.Length != 0) {
-					parent = await parent.CreateAsync (name, true, stop).ConfigureAwait (false) ??
+					parent = await parent.CreateAsync (name, true, cancellationToken).ConfigureAwait (false) ??
 						throw new InvalidOperationException ("The store did not create the destination folder.");
 				}
 
 				string leaf = action == "move" ? folder.Name : name;
 
 				if (parent != folder.ParentFolder || leaf != folder.Name)
-					await folder.RenameAsync (parent, leaf, stop).ConfigureAwait (false);
+					await folder.RenameAsync (parent, leaf, cancellationToken).ConfigureAwait (false);
 
 				return folder;
 			default:

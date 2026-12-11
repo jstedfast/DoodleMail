@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Text;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using DoodleMail.Desktop;
 using MimeKit;
+using MimeKit.Cryptography;
 using MimeKit.Text;
 using NUnit.Framework;
 
@@ -10,7 +13,7 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class ComposerMessageTests
 	{
-		readonly MailAccount account = new MailAccount (Guid.NewGuid (), MailHost.Other, "alice@example.org", "example.org", 993) { DisplayName = "Alice" };
+		readonly MailAccount account = new MailAccount (Guid.NewGuid (), MailHost.Other, "alice@example.org", "example.org", 993) { DisplayName = "Alice", Description = "Personal mail" };
 		readonly ComposerMessage blank = new ComposerMessage (null, "", "", "", "", "", TextFormat.Plain, [], null);
 
 		static MimeMessage RoundTrip (ComposerMessage composer, bool draft)
@@ -19,6 +22,188 @@ namespace DoodleMail.Storage.Tests {
 			composer.WriteTo (bytes, draft, default);
 			bytes.Position = 0;
 			return MimeMessage.Load (bytes);
+		}
+
+		[TestCase ("I’ve attached the invoice.", true)]
+		[TestCase ("Thanks!\r\nOn Friday, Sam wrote:\r\n> See attached.", false)]
+		[TestCase ("> Earlier message\nPlease find the attachment below.", true)]
+		[TestCase ("FYI\n-----Original Message-----\nSubject: See attached", false)]
+		[TestCase ("See attachmentless examples.", false)]
+		public void AttachmentReminderChecksAuthoredLines (string text, bool expected)
+		{
+			Assert.That (ComposerMessage.MentionsAttachment (text), Is.EqualTo (expected));
+		}
+
+		[TestCase (false, true)]
+		[TestCase (true, false)]
+		[TestCase (true, true)]
+		public void OutgoingProtectionCoversTheCompleteBodyAndFailsClosed (bool sign, bool encrypt)
+		{
+			using var key = RSA.Create (2048);
+			var request = new CertificateRequest ("CN=Alice,E=alice@example.org", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+			request.CertificateExtensions.Add (new X509KeyUsageExtension (System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.KeyEncipherment |
+				System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.DigitalSignature, true));
+			using var cert = request.CreateSelfSigned (DateTimeOffset.UtcNow.AddDays (-1), DateTimeOffset.UtcNow.AddDays (1));
+			using var context = new TemporarySecureMimeContext ();
+			using var pfx = new MemoryStream (cert.Export (X509ContentType.Pfx, "test"));
+			context.Import (pfx, "test");
+			context.Import (Org.BouncyCastle.Security.DotNetUtilities.FromX509Certificate (cert), trusted: true);
+
+			using var attachment = new TextPart ("plain") { Text = "Private attachment" };
+			var composer = blank with { Account = account, To = account.Login, Text = "Private body", Sign = sign, Encrypt = encrypt,
+				Bcc = encrypt ? "" : "hidden@example.org",
+				Attachments = [new ComposerAttachment ("private.txt", null, attachment, 18)] };
+			using var draft = RoundTrip (composer, true);
+			using var bytes = new MemoryStream ();
+			composer.WriteTo (bytes, false, default, context);
+			bytes.Position = 0;
+			using var prepared = MimeMessage.Load (bytes);
+
+			Assert.That (draft.Headers[ComposerMessage.EncryptionDraftHeader], Is.EqualTo (encrypt ? "yes" : "no"));
+			Assert.That (draft.Headers[ComposerMessage.SigningDraftHeader], Is.EqualTo (sign ? "yes" : "no"));
+			Assert.That (prepared.Headers.Contains (ComposerMessage.EncryptionDraftHeader), Is.False);
+			Assert.That (prepared.Headers.Contains (ComposerMessage.SigningDraftHeader), Is.False);
+			using var decrypted = encrypt ? ((ApplicationPkcs7Mime) prepared.Body!).Decrypt (context) : null;
+			var body = decrypted ?? prepared.Body!;
+			if (sign) {
+				var signed = (MultipartSigned) body;
+				var signatures = signed.Verify (context);
+				Assert.That (signatures.Single ().Verify (), Is.True);
+				body = signed[0];
+			}
+			var mixed = (Multipart) body;
+			Assert.That (((TextPart) mixed[0]).Text.TrimEnd (), Is.EqualTo ("Private body"));
+			Assert.That (((TextPart) mixed[1]).Text.TrimEnd (), Is.EqualTo ("Private attachment"));
+
+			bytes.SetLength (0);
+			if (encrypt) {
+				Assert.Throws<InvalidOperationException> (() => (composer with { Cc = "missing@example.org" }).WriteTo (bytes, false, default, context));
+				Assert.Throws<InvalidOperationException> (() => (composer with { Bcc = "hidden@example.org" }).WriteTo (bytes, false, default, context));
+			}
+			if (sign) {
+				using var missingKey = new TemporarySecureMimeContext ();
+				Assert.Throws<InvalidOperationException> (() => composer.WriteTo (bytes, false, default, missingKey));
+			}
+			Assert.That (bytes.Length, Is.Zero);
+		}
+
+		[Test]
+		public void MimeKitAndComposerResolveTheRegisteredWindowsBackend ()
+		{
+			MailSecurity.RegisterBackend ();
+			using var signature = CryptographyContext.Create ("application/pkcs7-signature");
+			using var composer = MailSecurity.CreateContext ();
+
+			Assert.That (signature, Is.TypeOf<OutgoingSecureMimeContext> ());
+			Assert.That (composer, Is.TypeOf<OutgoingSecureMimeContext> ().And.Not.SameAs (signature));
+		}
+
+		[Test]
+		public void ExportBacksUpOnlyTheSelectedKeyAndPreservesTheFileOnFailure ()
+		{
+			using var key = RSA.Create (2048);
+			var request = new CertificateRequest ("CN=Backup Test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+			using var identity = request.CreateSelfSigned (DateTimeOffset.UtcNow.AddDays (-1), DateTimeOffset.UtcNow.AddDays (1));
+			using var publicOnly = X509CertificateLoader.LoadCertificate (identity.RawData);
+			var path = Path.GetTempFileName ();
+
+			try {
+				MailSecurity.ExportDigitalId (identity, path, "test password");
+				Assert.Throws<InvalidDataException> (() => MailSecurity.ExportDigitalId (publicOnly, path, "test password"));
+				Assert.Throws<ArgumentException> (() => MailSecurity.ExportDigitalId (identity, path, " "));
+				Assert.Catch<CryptographicException> (() => X509CertificateLoader.LoadPkcs12FromFile (path, "wrong", X509KeyStorageFlags.EphemeralKeySet));
+
+				using var restored = X509CertificateLoader.LoadPkcs12FromFile (path, "test password", X509KeyStorageFlags.EphemeralKeySet);
+				using var restoredKey = restored.GetRSAPrivateKey ();
+				Assert.That (restored.Thumbprint, Is.EqualTo (identity.Thumbprint));
+				Assert.That (restoredKey, Is.Not.Null);
+			} finally {
+				File.Delete (path);
+			}
+		}
+
+		[Test]
+		public void DigitalIdImportRequiresTheExportPasswordAndAPrivateKey ()
+		{
+			using var key = RSA.Create (2048);
+			var request = new CertificateRequest ("CN=Import Test", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+			using var identity = request.CreateSelfSigned (DateTimeOffset.UtcNow.AddDays (-1), DateTimeOffset.UtcNow.AddDays (1));
+			using var publicOnly = X509CertificateLoader.LoadCertificate (identity.RawData);
+			using var context = new TemporarySecureMimeContext ();
+			var path = Path.GetTempFileName ();
+			try {
+				File.WriteAllBytes (path, identity.Export (X509ContentType.Pfx, "test"));
+				Assert.Catch<CryptographicException> (() => MailSecurity.ImportDigitalId (context, path, "incorrect"));
+				MailSecurity.ImportDigitalId (context, path, "test");
+
+				File.WriteAllBytes (path, publicOnly.Export (X509ContentType.Pfx));
+				Assert.Throws<InvalidDataException> (() => MailSecurity.ImportDigitalId (context, path, ""));
+			} finally {
+				File.Delete (path);
+			}
+		}
+
+		[TestCase (null)]
+		[TestCase ("personal")]
+		[TestCase ("private")]
+		[TestCase ("company-confidential")]
+		public void SensitivitySurvivesSavingAndQueuing (string? value)
+		{
+			var composer = blank with { Sensitivity = value, Account = account, To = "reader@example.org" };
+			using var draft = RoundTrip (composer, true);
+			using var queued = RoundTrip (composer with { Initial = draft }, false);
+			using var cleared = RoundTrip (composer with { Initial = draft, Sensitivity = null }, false);
+
+			Assert.That (draft.Headers[HeaderId.Sensitivity], Is.EqualTo (value));
+			Assert.That (queued.Headers[HeaderId.Sensitivity], Is.EqualTo (value));
+			Assert.That (cleared.Headers.Contains (HeaderId.Sensitivity), Is.False);
+		}
+
+		[Test]
+		public void ReadReceiptRequestSurvivesAccountlessDraftAndUsesCurrentSender ()
+		{
+			using var draft = RoundTrip (blank with { RequestReadReceipt = true }, true);
+			Assert.That (ComposerMessage.RequestsReadReceipt (draft), Is.True);
+			Assert.That (draft.Headers.Contains (HeaderId.DispositionNotificationTo), Is.False);
+
+			var composer = blank with { Account = account, To = "reader@example.org", Initial = draft, RequestReadReceipt = true };
+			using var exported = RoundTrip (composer, true);
+			Assert.That (exported.Headers[HeaderId.DispositionNotificationTo], Is.EqualTo ("alice@example.org"));
+
+			exported.Headers[HeaderId.DispositionNotificationTo] = "old@example.org";
+			using var queued = RoundTrip (composer with { Initial = exported }, false);
+			using var cleared = RoundTrip (composer with { Initial = exported, RequestReadReceipt = false }, false);
+			Assert.That (queued.Headers[HeaderId.DispositionNotificationTo], Is.EqualTo ("alice@example.org"));
+			Assert.That (queued.Headers.Contains ("X-DoodleMail-Request-Read-Receipt"), Is.False);
+			Assert.That (ComposerMessage.RequestsReadReceipt (cleared), Is.False);
+		}
+
+		[Test]
+		public void DeliveryReceiptPersistsIndependentlyOfReadReceipt ()
+		{
+			var composer = blank with { RequestDeliveryReceipt = true, Account = account, To = "reader@example.org" };
+			using var draft = RoundTrip (composer, true);
+			using var queued = RoundTrip (composer with { Initial = draft }, false);
+			using var cleared = RoundTrip (composer with { Initial = draft, RequestDeliveryReceipt = false }, false);
+
+			Assert.That (draft.Headers[AccountSignIn.DeliveryReceiptHeader], Is.EqualTo ("yes"));
+			Assert.That (queued.Headers[AccountSignIn.DeliveryReceiptHeader], Is.EqualTo ("yes"));
+			Assert.That (ComposerMessage.RequestsReadReceipt (queued), Is.False);
+			Assert.That (cleared.Headers.Contains (AccountSignIn.DeliveryReceiptHeader), Is.False);
+		}
+
+		[TestCase (MessageImportance.High, "high")]
+		[TestCase (MessageImportance.Low, "low")]
+		public void ImportanceSurvivesSavingAndQueuingButCanBeCleared (MessageImportance importance, string header)
+		{
+			var composer = blank with { Importance = importance, Account = account, To = "reader@example.org" };
+			using var draft = RoundTrip (composer, true);
+			using var queued = RoundTrip (composer with { Initial = draft }, false);
+			using var normal = RoundTrip (composer with { Initial = draft, Importance = MessageImportance.Normal }, false);
+
+			Assert.That (draft.Importance, Is.EqualTo (importance));
+			Assert.That (queued.Headers[HeaderId.Importance], Is.EqualTo (header));
+			Assert.That (normal.Headers.Contains (HeaderId.Importance), Is.False);
 		}
 
 		[Test]
@@ -44,6 +229,48 @@ namespace DoodleMail.Storage.Tests {
 
 			Assert.That (() => ComposerSchedule.Resolve (new DateTime (2026, month, day), time, zone, DateTimeOffset.UnixEpoch),
 				Throws.TypeOf<FormatException> ().With.Message.Contains (reason));
+		}
+
+		[Test]
+		public void ExportIncludesDraftEditsAndPreservesEarlierFileOnAttachmentFailure ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			var path = Path.Combine (directory.FullName, "draft.eml");
+			var attachment = Path.Combine (directory.FullName, "note.txt");
+
+			try {
+				File.WriteAllText (attachment, "attachment contents");
+				var composer = blank with { Subject = "Unsaved subject", To = "unfinished@", Text = "Current body",
+					Attachments = [ComposerAttachment.FromFile (attachment)] };
+				composer.ExportTo (path, default);
+				using var message = MimeMessage.Load (path);
+				using var decoded = new MemoryStream ();
+				((MimePart) message.Attachments.Single ()).Content!.DecodeTo (decoded);
+
+				Assert.That (message.Subject, Is.EqualTo (composer.Subject));
+				Assert.That (ComposerMessage.DraftAddresses (message, HeaderId.To), Is.EqualTo (composer.To));
+				Assert.That (message.TextBody!.TrimEnd (), Is.EqualTo (composer.Text));
+				Assert.That (Encoding.UTF8.GetString (decoded.ToArray ()), Is.EqualTo ("attachment contents"));
+
+				var original = File.ReadAllBytes (path);
+				File.Delete (attachment);
+				Assert.Throws<FileNotFoundException> (() => composer.ExportTo (path, default));
+				Assert.That (File.ReadAllBytes (path), Is.EqualTo (original));
+				Assert.That (Directory.GetFiles (directory.FullName), Is.EqualTo (new[] { path }));
+			} finally {
+				directory.Delete (true);
+			}
+		}
+
+		[Test]
+		public void DraftKeepsCompletedRecipientAndUnfinishedTail ()
+		{
+			const string value = "\"Sender, Test\" <sender@example.org>, unfinished@";
+			var composer = blank with { Account = account, To = value };
+			using var draft = RoundTrip (composer, true);
+
+			Assert.That (ComposerMessage.DraftAddresses (draft, HeaderId.To), Is.EqualTo (value));
+			Assert.Throws<FormatException> (() => RoundTrip (composer, false));
 		}
 
 		[Test]
@@ -233,6 +460,62 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void EmptyDividerParagraphKeepsItsBorderInHtml ()
+		{
+			var rich = blank with {
+				Text = "First\n\nLast", Format = TextFormat.Html,
+				Rtf = Encoding.ASCII.GetBytes (@"{\rtf1\ansi First\par\par Last\par}"),
+				ParagraphFormats = [(null, null, false, false), (null, null, false, true), (null, null, false, false)]
+			};
+			using var draft = RoundTrip (rich, true);
+
+			Assert.That (draft.HtmlBody, Does.Match (@"(?s)<div>First</div>\s*<div style=""border-bottom:1px solid gray;"">.*?</div>\s*<div>Last</div>"));
+		}
+
+		[Test]
+		public void ParagraphSpacingPreservesAlignmentAndPlainAlternative ()
+		{
+			var rich = blank with {
+				Text = "First\nSecond", Format = TextFormat.Html, DefaultFamily = "Cambria",
+				Rtf = Encoding.ASCII.GetBytes (@"{\rtf1\ansi First\par\qc Second\par}"),
+				ParagraphFormats = [(null, null, false, false), (1.15, null, false, false)]
+			};
+			using var draft = RoundTrip (rich, true);
+
+			Assert.That (draft.HtmlBody, Does.Contain ("<div>First</div>"));
+			Assert.That (draft.HtmlBody, Does.Contain ("<div style=\"line-height:1.15;text-align: center;\">Second</div>"));
+			Assert.That (draft.TextBody!.ReplaceLineEndings ("\n"), Is.EqualTo (rich.Text));
+		}
+
+		[Test]
+		public void ParagraphAlignmentSurvivesWpfWritingAlignmentAfterParagraphText ()
+		{
+			var rich = blank with {
+				Text = "First\nSecond", Format = TextFormat.Html, DefaultFamily = "Cambria",
+				Rtf = Encoding.ASCII.GetBytes (@"{\rtf1\ansi\ql{First\qc\par}{Second\qr\par}}"),
+				ParagraphFormats = [(null, "center", false, false), (1.5, "right", false, false)]
+			};
+			using var draft = RoundTrip (rich, true);
+
+			Assert.That (draft.HtmlBody, Does.Contain ("<div style=\"text-align: center;\">First</div>"));
+			Assert.That (draft.HtmlBody, Does.Contain ("<div style=\"line-height:1.5;text-align: right;\">Second</div>"));
+		}
+
+		[Test]
+		public void RightToLeftParagraphKeepsItsLeftAlignment ()
+		{
+			var rich = blank with {
+				Text = "First\nSecond", Format = TextFormat.Html, DefaultFamily = "Cambria",
+				Rtf = Encoding.ASCII.GetBytes (@"{\rtf1\ansi First\par Second\par}"),
+				ParagraphFormats = [(null, "left", true, false), (null, "left", false, false)]
+			};
+			using var draft = RoundTrip (rich, true);
+
+			Assert.That (draft.HtmlBody, Does.Contain ("<div dir=\"rtl\" style=\"text-align: left;\">First</div>"));
+			Assert.That (draft.HtmlBody, Does.Contain ("<div style=\"text-align: left;\">Second</div>"));
+		}
+
+		[Test]
 		public void RichTextDraftPreservesFormattingAndReadableAlternative ()
 		{
 			var rtf = Encoding.ASCII.GetBytes (@"{\rtf1\ansi Review {\b today}}");
@@ -250,6 +533,36 @@ namespace DoodleMail.Storage.Tests {
 
 			using var sent = RoundTrip (rich with { Initial = draft, Account = account, To = "reader@example.org" }, false);
 			Assert.That (sent.BodyParts.Any (p => p.ContentType.IsMimeType ("text", "rtf")), Is.False);
+		}
+
+		[TestCase ("png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6lxcAAAAASUVORK5CYII=")]
+		[TestCase ("gif", "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")]
+		public void InlinePictureIsSharedByTheDraftSnapshotAndHtmlButNotListedAsAnAttachment (string subtype, string encoded)
+		{
+			var bytes = Convert.FromBase64String (encoded);
+			string name = $"Example image.{subtype}";
+			using var file = new MemoryStream (bytes);
+			var picture = ComposerPicture.Read (Guid.NewGuid (), file, Path.Combine ("private", name));
+			var composer = blank with {
+				Account = account, To = "reader@example.org", Format = TextFormat.Html, Text = "before [Picture] after",
+				Rtf = Encoding.ASCII.GetBytes (@"{\rtf1\ansi before " + picture.Marker + " after}"), Pictures = [picture]
+			};
+
+			using var draft = RoundTrip (composer, true);
+			Assert.That (ComposerMessage.CanEditDraft (draft), Is.True);
+			var restored = ComposerMessage.ReadDraftPictures (draft).Single ();
+			Assert.That (restored.Bytes, Is.EqualTo (bytes));
+			Assert.That (restored.ContentId, Is.EqualTo (picture.ContentId));
+			Assert.That (restored.Name, Is.EqualTo (name));
+			using var sent = RoundTrip (composer with { Pictures = [restored] }, false);
+			var related = (MultipartRelated) ((MultipartAlternative) sent.Body!)[1];
+			Assert.That (sent.HtmlBody, Does.Contain ($"before <img src=\"cid:{picture.ContentId}\" alt=\"Picture\"> after"));
+			Assert.That (related[1].ContentId, Is.EqualTo (picture.ContentId));
+			Assert.That (related[1].ContentType.IsMimeType ("image", subtype), Is.True);
+			Assert.That (related[1].ContentType.Name, Is.EqualTo (name));
+			Assert.That (related[1].ContentDisposition?.Disposition, Is.EqualTo (ContentDisposition.Inline));
+			Assert.That (sent.Attachments, Is.Empty);
+			Assert.That (ComposerMessage.DraftRichText (sent), Is.Null);
 		}
 
 		[Test]

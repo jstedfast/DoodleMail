@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+* { box-sizing: border-box; }
+:root { color-scheme: light dark; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; gap: 7px; color: CanvasText; background: Canvas; font: 14px "Segoe UI", sans-serif; }
+input, button { font: inherit; }
+input { width: 100%; padding: 5px 8px; }
+button { cursor: pointer; color: inherit; background: transparent; border: 0; border-radius: 4px; }
+button:hover { background: ButtonFace; }
+button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+#categories, #results { display: grid; }
+#categories { grid-template-columns: repeat(auto-fit, minmax(27px, 1fr)); gap: 1px; }
+#results { grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); }
+#categories button, #results button { font-family: "Noto Color Emoji", "Segoe UI Emoji", sans-serif; padding: 0; }
+#categories button { min-height: 31px; font-size: 17px; }
+#categories button[aria-pressed="true"] { border-bottom: 2px solid Highlight; }
+#results button { height: 41px; font-size: 25px; }
+main { overflow-y: auto; min-height: 0; flex: 1; }
+#more { margin: 6px 0; width: 100%; padding: 5px; border: 1px solid ButtonBorder; }

@@ -123,9 +123,9 @@ namespace DoodleMail.Storage {
 			FullName = MakePath ((LocalFolder?) ParentFolder, Name);
 		}
 
-		void RequireMutableFolder (CancellationToken token)
+		void RequireMutableFolder (CancellationToken cancellationToken)
 		{
-			store.RequireSession (token);
+			store.RequireSession (cancellationToken);
 
 			if (!Exists)
 				throw new FolderNotFoundException (FullName);
@@ -249,11 +249,11 @@ namespace DoodleMail.Storage {
 		/// <param name="text">The case-insensitive text to match.</param>
 		/// <param name="field">The primary sort key.</param>
 		/// <param name="descending">True to return larger keys first.</param>
-		/// <param name="stop">A token that can cancel the operation.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
 		/// <returns>The matching folder-local UIDs in sort order.</returns>
-		public long[] Query (string text, MailSortField field, bool descending, CancellationToken stop)
+		public long[] Query (string text, MailSortField field, bool descending, CancellationToken cancellationToken)
 		{
-			return Query (text, field, descending, FolderFilter.All, stop);
+			return Query (text, field, descending, FolderFilter.All, cancellationToken);
 		}
 
 		/// <summary>
@@ -268,7 +268,7 @@ namespace DoodleMail.Storage {
 		/// <param name="field">The primary sort key.</param>
 		/// <param name="descending">True to return larger keys first.</param>
 		/// <param name="filter">The required membership state.</param>
-		/// <param name="stop">A token that can cancel the operation.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
 		/// <returns>The matching folder-local UIDs in sort order.</returns>
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The sort field or filter is unsupported.
@@ -276,9 +276,9 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		public long[] Query (string text, MailSortField field, bool descending, FolderFilter filter, CancellationToken stop)
+		public long[] Query (string text, MailSortField field, bool descending, FolderFilter filter, CancellationToken cancellationToken)
 		{
-			return store.GetResultUids (Id, text, field, descending, filter, stop);
+			return store.GetResultUids (Id, text, field, descending, filter, cancellationToken);
 		}
 
 		/// <summary>
@@ -406,7 +406,7 @@ namespace DoodleMail.Storage {
 		/// A read operation accepts either open mode; writes require read-write access.
 		/// </remarks>
 		/// <param name="write">True to require write access.</param>
-		/// <param name="token">A token checked before inspecting folder access.</param>
+		/// <param name="cancellationToken">A token checked before inspecting folder access.</param>
 		/// <exception cref="ObjectDisposedException">
 		/// The archive store has been disposed.
 		/// </exception>
@@ -419,9 +419,9 @@ namespace DoodleMail.Storage {
 		/// <exception cref="FolderNotOpenException">
 		/// The folder is not open with sufficient access.
 		/// </exception>
-		internal void RequireOpen (bool write, CancellationToken token)
+		internal void RequireOpen (bool write, CancellationToken cancellationToken)
 		{
-			store.RequireSession (token);
+			store.RequireSession (cancellationToken);
 
 			if (!IsOpen || write && Access != FolderAccess.ReadWrite)
 				throw new FolderNotOpenException (FullName, write ? FolderAccess.ReadWrite : FolderAccess.ReadOnly);
@@ -637,10 +637,10 @@ namespace DoodleMail.Storage {
 			ExpungeDeleted (UidFilter (uids, cancellationToken).Matches, request, cancellationToken);
 		}
 
-		void ExpungeDeleted (Func<long, bool>? filter, IExpungeRequest? request, CancellationToken token)
+		void ExpungeDeleted (Func<long, bool>? filter, IExpungeRequest? request, CancellationToken cancellationToken)
 		{
 			foreach (var (uid, index) in store.DeletedMemberships (Id)) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (filter != null && !filter (uid))
 					continue;

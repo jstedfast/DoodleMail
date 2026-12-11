@@ -54,10 +54,10 @@ namespace DoodleMail.Desktop {
 				!(bytes[0] == 192 && bytes[1] is 0 or 168) && !(bytes[0] == 198 && bytes[1] is 18 or 19);
 		}
 
-		static async ValueTask<Stream> ConnectAsync (SocketsHttpConnectionContext context, CancellationToken stop)
+		static async ValueTask<Stream> ConnectAsync (SocketsHttpConnectionContext context, CancellationToken cancellationToken)
 		{
 			// Connect to the checked addresses, rather than doing a second DNS lookup.
-			var addresses = await Dns.GetHostAddressesAsync (context.DnsEndPoint.Host, stop);
+			var addresses = await Dns.GetHostAddressesAsync (context.DnsEndPoint.Host, cancellationToken);
 			var targets = addresses.Where (IsPublic).ToArray ();
 
 			if (targets.Length == 0)
@@ -66,7 +66,7 @@ namespace DoodleMail.Desktop {
 			var socket = new Socket (SocketType.Stream, ProtocolType.Tcp);
 
 			try {
-				await socket.ConnectAsync (targets, context.DnsEndPoint.Port, stop);
+				await socket.ConnectAsync (targets, context.DnsEndPoint.Port, cancellationToken);
 
 				return new NetworkStream (socket, ownsSocket: true);
 			} catch {
@@ -83,7 +83,7 @@ namespace DoodleMail.Desktop {
 		/// Redirects are not followed. The response must fit the buffer limit and declare a supported image media type; the bytes are not decoded here.
 		/// </remarks>
 		/// <param name="uri">Address of the requested external image.</param>
-		/// <param name="stop">Cancellation token for the HTTP request.</param>
+		/// <param name="cancellationToken">Cancellation token for the HTTP request.</param>
 		/// <returns>The declared image type and response bytes.</returns>
 		/// <exception cref="HttpRequestException">
 		/// The address or connection was rejected, the response failed, or its content exceeded the size limit.
@@ -94,12 +94,12 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The request was canceled or timed out.
 		/// </exception>
-		internal static async Task<ReaderImage> FetchAsync (Uri uri, CancellationToken stop)
+		internal static async Task<ReaderImage> FetchAsync (Uri uri, CancellationToken cancellationToken)
 		{
 			if (!IsEligible (uri))
 				throw new HttpRequestException ("Unsupported remote image address.");
 
-			using var response = await client.GetAsync (uri, stop);
+			using var response = await client.GetAsync (uri, cancellationToken);
 
 			response.EnsureSuccessStatusCode ();
 
@@ -108,7 +108,7 @@ namespace DoodleMail.Desktop {
 			if (type is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif"))
 				throw new InvalidDataException ("Unsupported remote image format.");
 
-			return new ReaderImage (type, await response.Content.ReadAsByteArrayAsync (stop));
+			return new ReaderImage (type, await response.Content.ReadAsByteArrayAsync (cancellationToken));
 		}
 	}
 }

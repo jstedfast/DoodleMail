@@ -34,6 +34,7 @@ namespace DoodleMail.Desktop {
 		readonly AccountBook book = new AccountBook (Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail"));
 		readonly ReaderConnection connection = new ReaderConnection ();
 		Location location = new Location (Destination.Inbox);
+		MailAccount? lastAccount;
 		CancellationTokenSource? reading;
 		IFolderEntry? contextMessage;
 		bool singleContextMessage;
@@ -55,6 +56,7 @@ namespace DoodleMail.Desktop {
 			Messages.SetSortFolder (FolderSortPreference.Local (LocalMailbox.Inbox));
 
 			FolderTree.FolderSelected += OnFolderSelected;
+			Activated += (_, _) => AcknowledgeTaskbarEnvelope (FolderTree.SelectedLocation);
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
 			FolderTree.FolderAction += OnFolderAction;
 			FolderTree.FolderCountsRequested += GetFolderCountsAsync;
@@ -71,15 +73,22 @@ namespace DoodleMail.Desktop {
 				}
 			};
 			Messages.FlagRequested += row => SetFollowUp (row, !IsFlagged (row));
+			Messages.ReadToggleRequested += ToggleRowRead;
+			Messages.MoveRequested += ChooseRowDestination;
+			Messages.RowDeleteRequested += row => MoveSelection (SpecialFolder.Trash, row);
+			Messages.RowArchiveRequested += row => MoveSelection (SpecialFolder.Archive, row);
 			autoReadTimer.Tick += OnAutoRead;
 			Body.DocumentShown += ScheduleAutoRead;
+			Body.DocumentShown += OnReceiptDocumentShown;
 			Messages.FavoriteRequested += OnFavoriteRequested;
 			Messages.DeleteRequested += () => OnTrashSelection (this, new RoutedEventArgs ());
 			Body.OriginalChanged += UpdateResponseButtons;
-			Body.OriginalChanged += UpdateMessageSurface;
 			Messages.MoreRequested += OnMessageScroll;
 			Messages.SortChanged += () => OnRefreshFolder (this, new RoutedEventArgs ());
 			Messages.FilterChanged += () => {
+				if (RequiresExplicitRead)
+					CancelAutoRead ();
+
 				if (FolderTree.SelectedLocation == location && archive != null) {
 					reading?.Cancel ();
 
@@ -87,9 +96,16 @@ namespace DoodleMail.Desktop {
 				}
 			};
 
+			PaneSplitter.PreviewMouseLeftButtonDown += (_, _) => UpdatePaneMinimumHeights ();
+			PaneSplitter.PreviewKeyDown += (_, _) => UpdatePaneMinimumHeights ();
+			Messages.AddHandler (ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler ((_, e) => {
+				if (e.ViewportHeightChange != 0)
+					UpdatePaneMinimumHeights ();
+			}));
 			SetLayout (false);
 
 			statusTimer.Tick += PollVisibleFolders;
+			confirmationTimer.Tick += ClearActionConfirmation;
 			statusTimer.Start ();
 
 			bool shutdownComplete = false;
@@ -103,12 +119,21 @@ namespace DoodleMail.Desktop {
 				if (deliveryStop.IsCancellationRequested)
 					return;
 
+				foreach (var composer in composers.Where (window => window.IsVisible).ToArray ()) {
+					composer.Activate ();
+					composer.Close ();
+
+					if (composer.IsVisible)
+						return;
+				}
+
 				var timing = ((App) Application.Current).BeginClose ();
 				IsEnabled = false;
 
 				Status.Text = "Closing DoodleMail...";
 				deliveryStop.Cancel ();
 				autoReadTimer.Stop ();
+				confirmationTimer.Stop ();
 				statusTimer.Stop ();
 				statusPoll?.Cancel ();
 				searchRequest?.Cancel ();
@@ -128,6 +153,7 @@ namespace DoodleMail.Desktop {
 					timing.Mark ("workers-stopped");
 					deliveryStop.Dispose ();
 					connection.Dispose ();
+					DisposeNotificationIcon ();
 					archive?.Dispose ();
 					timing.Mark ("resources-disposed");
 
@@ -148,11 +174,22 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Tracks the effective surface color, including Windows appearance changes in system mode.
+		/// </summary>
+		protected override void OnPropertyChanged (DependencyPropertyChangedEventArgs e)
+		{
+			base.OnPropertyChanged (e);
+
+			if (e.Property == BackgroundProperty && IsLoaded)
+				Dispatcher.InvokeAsync (((App) Application.Current).RefreshMailPalette);
+		}
+
 		void OnWindowPreviewKeyDown (object sender, KeyEventArgs e)
 		{
 			if (e.SystemKey == Key.F && Keyboard.Modifiers == ModifierKeys.Alt) {
-				MoreOptions.Focus ();
-				MoreOptions.IsSubmenuOpen = true;
+				FileMenu.Focus ();
+				FileMenu.IsSubmenuOpen = true;
 				e.Handled = true;
 			}
 		}
@@ -187,26 +224,58 @@ namespace DoodleMail.Desktop {
 			ReadingArea.ColumnDefinitions.Clear ();
 			ReadingArea.RowDefinitions.Clear ();
 
-			foreach (var size in new[] { new GridLength (2, GridUnitType.Star), new GridLength (5), new GridLength (3, GridUnitType.Star) }) {
-				if (below)
-					ReadingArea.RowDefinitions.Add (new RowDefinition { Height = size });
-				else
-					ReadingArea.ColumnDefinitions.Add (new ColumnDefinition { Width = size });
+			var listSize = new GridLength (2, GridUnitType.Star);
+			var readerSize = new GridLength (3, GridUnitType.Star);
+
+			if (below) {
+				ReadingArea.RowDefinitions.Add (new RowDefinition { Height = listSize });
+				ReadingArea.RowDefinitions.Add (new RowDefinition { Height = readerSize });
+				UpdatePaneMinimumHeights ();
+			} else {
+				ReadingArea.ColumnDefinitions.Add (new ColumnDefinition { Width = listSize });
+				ReadingArea.ColumnDefinitions.Add (new ColumnDefinition { Width = readerSize });
+				UpdatePaneMinimumWidths (ReadingAreaHost.ActualWidth);
 			}
 
 			Grid.SetColumn (PaneSplitter, below ? 0 : 1);
-			Grid.SetRow (PaneSplitter, below ? 1 : 0);
-			Grid.SetColumn (Body, below ? 0 : 2);
-			Grid.SetRow (Body, below ? 2 : 0);
+			Grid.SetColumn (Body, below ? 0 : 1);
+			Grid.SetRow (Body, below ? 1 : 0);
+			// The list draws the shared edge; the splitter overlaps it without reserving a gutter.
+			MessageSurface.CornerRadius = new CornerRadius (8, below ? 8 : 0, 0, 0);
+			Body.Resources["ReaderCornerRadius"] = new CornerRadius (0, below ? 0 : 8, 0, 0);
+			Body.BorderThickness = below ? new Thickness (1, 0, 1, 1) : new Thickness (0, 1, 1, 1);
 
 			PaneSplitter.ResizeDirection = below ? GridResizeDirection.Rows : GridResizeDirection.Columns;
-			UpdateMessageSurface ();
 		}
 
-		void UpdateMessageSurface ()
+		void OnReadingAreaSizeChanged (object sender, SizeChangedEventArgs e)
 		{
-			// With a populated reader on the right, draw one outline around both panes.
-			Grid.SetColumnSpan (MessageSurface, RightLayout.IsChecked && Body.HasMessage ? 3 : 1);
+			if (e.WidthChanged && ReadingArea.ColumnDefinitions.Count == 2)
+				UpdatePaneMinimumWidths (e.NewSize.Width);
+			if (e.HeightChanged)
+				UpdatePaneMinimumHeights ();
+		}
+
+		void UpdatePaneMinimumHeights ()
+		{
+			if (ReadingArea.RowDefinitions.Count != 2 || !Messages.IsLoaded)
+				return;
+
+			const double readerMinimum = 228;
+			double listMinimum = Messages.GetMinimumTableHeight ();
+			double scale = Math.Min (1, ReadingAreaHost.ActualHeight / (listMinimum + readerMinimum));
+
+			ReadingArea.RowDefinitions[0].MinHeight = listMinimum * scale;
+			ReadingArea.RowDefinitions[1].MinHeight = readerMinimum * scale;
+		}
+
+		void UpdatePaneMinimumWidths (double availableWidth)
+		{
+			// On narrow windows, fit both panes using their normal 2:3 split.
+			double listShare = availableWidth * 0.4;
+
+			ReadingArea.ColumnDefinitions[0].MinWidth = Math.Min (352, listShare);
+			ReadingArea.ColumnDefinitions[1].MinWidth = Math.Min (540, availableWidth - listShare);
 		}
 
 		void OnLayout (object sender, RoutedEventArgs e)
@@ -241,14 +310,22 @@ namespace DoodleMail.Desktop {
 			using var action = ActionTiming.Begin ("MainWindow.Threaded");
 			bool threaded = Threaded.IsChecked == true;
 
-			Messages.SetThreaded (threaded);
-			OnRefreshFolder (sender, e);
-
 			try {
-				Preferences.User.Set ("threaded", threaded);
+				Preferences.User.GroupByConversation = threaded;
 			} catch (Exception ex) when (IsMailError (ex)) {
+				Threaded.IsChecked = Preferences.User.GroupByConversation;
 				Status.Text = $"Cannot save threading preference: {ex.Message}";
+				return;
 			}
+
+			ApplyConversationGrouping (threaded);
+		}
+
+		void ApplyConversationGrouping (bool threaded)
+		{
+			Threaded.IsChecked = threaded;
+			Messages.SetThreaded (threaded);
+			OnRefreshFolder (this, new RoutedEventArgs ());
 		}
 
 		void SaveLayout (bool below)
@@ -281,7 +358,7 @@ namespace DoodleMail.Desktop {
 				SetLayout (Preferences.User.Get<bool> ("readingPaneBelow"));
 				HideDeleted.IsChecked = Preferences.User.Get<bool> ("hideDeleted");
 
-				if (Preferences.User.Get<bool> ("threaded")) {
+				if (Preferences.User.GroupByConversation) {
 					Threaded.IsChecked = true;
 					Messages.SetThreaded (true);
 				}
@@ -302,7 +379,9 @@ namespace DoodleMail.Desktop {
 				if (profiles.Count == 0)
 					ShowAccount (null);
 				else if (FolderTree.AccountExpanded (profiles[0].Id))
-					Accounts.SelectedIndex = 0;
+					FolderTree.Select (new Location (Destination.Account, profiles[0]));
+
+				UpdateNotificationStyle ();
 			} catch (Exception ex) when (IsMailError (ex)) {
 				MessageBox.Show (this, ex.Message, "Cannot open DoodleMail archive");
 				Close ();
@@ -365,7 +444,6 @@ namespace DoodleMail.Desktop {
 				profiles = book.List ();
 				Populate (profiles);
 
-				Accounts.SelectedItem = dialog.Connected;
 				FolderTree.Select (new Location (Destination.Account, dialog.Connected));
 				Status.Text = $"{dialog.Connected!.Login}: {dialog.MessageCount} messages in remote Inbox." +
 					(dialog.InboxPage == null ? " Showing local archive." : $" Showing {dialog.InboxPage.Length} newest summaries.");
@@ -445,16 +523,29 @@ namespace DoodleMail.Desktop {
 
 		void OnSettings (object sender, RoutedEventArgs e)
 		{
+			ShowSettings (this, false);
+		}
+
+		void ShowSettings (Window owner, bool signatures)
+		{
 			ActionTiming? opening = ActionTiming.Start ("MainWindow.Settings");
 
 			try {
 				var before = Preferences.User.Typography;
-				var settings = new SettingsWindow (book, BelowLayout.IsChecked == true, SaveLayout, ((App) Application.Current).SetGravatar, owner => ShowAccountAsync (null, owner),
-					SaveAccountSettingsAsync, DeleteAccountAsync) { Owner = this };
+				var settings = new SettingsWindow (book, BelowLayout.IsChecked == true, SetLayout, ((App) Application.Current).SetGravatar, owner => ShowAccountAsync (null, owner),
+					SaveAccountSettingsAsync, DeleteAccountAsync) { Owner = owner };
 
+				if (owner is ComposerWindow)
+					settings.ShowComposerMailSettings (signatures);
+
+				settings.TaskbarEnvelopeChanged += UpdateNotificationStyle;
+				settings.ConversationGroupingChanged += ApplyConversationGrouping;
+				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
+				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
 				settings.AutoReadChanged += () => {
 					autoReadMode = Preferences.User.AutomaticRead;
 					autoReadSeconds = Preferences.User.AutoReadSeconds;
+					keepUnreadInFilter = Preferences.User.KeepUnreadInFilter;
 					ScheduleAutoRead ();
 				};
 
@@ -463,6 +554,7 @@ namespace DoodleMail.Desktop {
 					opening = null;
 				};
 				settings.ShowDialog ();
+				UpdateNotificationStyle ();
 				opening?.Mark ("closed-before-render");
 
 				var after = Preferences.User.Typography;
@@ -474,7 +566,7 @@ namespace DoodleMail.Desktop {
 				opening?.Mark ("failed");
 				opening?.Dispose ();
 				opening = null;
-				MessageBox.Show (this, ex.Message, "Cannot open settings", MessageBoxButton.OK, MessageBoxImage.Error);
+				MessageBox.Show (owner, ex.Message, "Cannot open settings", MessageBoxButton.OK, MessageBoxImage.Error);
 			} finally {
 				opening?.Dispose ();
 			}
@@ -535,11 +627,9 @@ namespace DoodleMail.Desktop {
 				}
 
 				var target = location.Account?.Id == account.Id ? new Location (Destination.Inbox) : location;
-				var selected = (Accounts.SelectedItem as MailAccount)?.Id;
 				var profiles = book.List ();
 
 				Populate (profiles);
-				Accounts.SelectedItem = profiles.Find (a => a.Id == selected);
 				FolderTree.Select (target);
 				Body.ShowEmpty ();
 
@@ -570,13 +660,9 @@ namespace DoodleMail.Desktop {
 
 				var profiles = book.List ();
 				var target = location.Account?.Id == edited.Id ? location with { Account = edited } : location;
-				var selected = (Accounts.SelectedItem as MailAccount)?.Id;
 
 				Populate (profiles);
 				FolderTree.Select (target);
-
-				if (target.Account == null)
-					Accounts.SelectedItem = profiles.Find (a => a.Id == selected);
 
 				return profiles;
 			} finally {
@@ -618,16 +704,12 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MainWindow.Check");
 
-			ShowAccount (Accounts.SelectedItem as MailAccount);
+			ShowAccount (lastAccount);
 		}
 
 		void LoadPage (ActionTiming? timing = null)
 		{
-			bool outbox = location.Kind == Destination.Outbox;
-
 			Import.IsEnabled = true;
-			Title = $"DoodleMail | {GetLocalFolder (location).Name}";
-			Import.Header = outbox ? "_Send .eml..." : "_Import .eml...";
 
 			StartSortedList ("", timing);
 		}
@@ -667,7 +749,7 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MainWindow.Import");
 			bool outbox = location.Kind == Destination.Outbox;
-			var account = Accounts.SelectedItem as MailAccount;
+			var account = (e.OriginalSource as MenuItem)?.DataContext as MailAccount;
 
 			if (outbox && account == null) {
 				Status.Text = "Select a sending account before queuing mail.";
@@ -687,6 +769,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			Import.IsEnabled = false;
+			SendEml.IsEnabled = false;
 			int count = 0;
 
 			try {
@@ -715,6 +798,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				Import.IsEnabled = !IsRemote;
+				SendEml.IsEnabled = SendEml.HasItems;
 			}
 		}
 	}

@@ -13,9 +13,9 @@ namespace DoodleMail.Storage.Tests {
 		{
 			using var stop = new CancellationTokenSource ();
 			bool released = false;
-			var command = ImapWatchRecovery.WithDeadlineAsync (async token => {
+			var command = ImapWatchRecovery.WithDeadlineAsync (async cancellationToken => {
 				try {
-					await Task.Delay (Timeout.Infinite, token);
+					await Task.Delay (Timeout.Infinite, cancellationToken);
 					return 0;
 				} finally {
 					released = true;

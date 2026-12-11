@@ -10,9 +10,9 @@ namespace DoodleMail.Desktop {
 	{
 		bool movingSelection;
 
-		bool CanMoveSelection (SpecialFolder role)
+		bool CanMoveSelection (SpecialFolder role, bool singleRow = false)
 		{
-			if (movingSelection || emptyingFolder != null || changingFolder || !CanMarkSelection || location.Kind == Destination.Outbox)
+			if (singleRow ? !CanQuickMove : movingSelection || emptyingFolder != null || changingFolder || !CanMarkSelection || location.Kind == Destination.Outbox)
 				return false;
 
 			if (!IsRemote)
@@ -51,7 +51,7 @@ namespace DoodleMail.Desktop {
 		/// If any range is incomplete, the move stops before sending its first batch.
 		/// </remarks>
 		static async Task<List<UniqueId>> ResolveMoveUidsAsync (IMailFolder folder, FolderResult? result,
-			(int Start, int End)[] ranges, IFolderEntry[] rows, CancellationToken stop)
+			(int Start, int End)[] ranges, IFolderEntry[] rows, CancellationToken cancellationToken)
 		{
 			if (result == null)
 				return rows.Select (row => row is InboxRow inbox ? inbox.Uid : new UniqueId (folder.UidValidity, checked ((uint) ((ArchiveRow) row).Uid))).ToList ();
@@ -59,8 +59,8 @@ namespace DoodleMail.Desktop {
 			var ids = new List<UniqueId> ();
 
 			foreach (var (start, length) in SelectionBatches (ranges, 200)) {
-				var batch = result.ReadUidsAsync is { } resolve ? await resolve (folder, start, length, stop) :
-					await result.ReadKnownUidsAsync! (start, length, stop);
+				var batch = result.ReadUidsAsync is { } resolve ? await resolve (folder, start, length, cancellationToken) :
+					await result.ReadKnownUidsAsync! (start, length, cancellationToken);
 
 				if (batch.Count != length)
 					throw new InvalidOperationException ("Some selected messages cannot be identified. Refresh the folder before moving them.");
@@ -78,11 +78,11 @@ namespace DoodleMail.Desktop {
 		/// A null destination means flag-only deletion: the memberships remain in the source folder.
 		/// Cancellation does not undo earlier batches, and an uncertain move is not retried here.
 		/// </remarks>
-		async Task MoveRemoteUidsAsync (Location target, ImapClient client, IMailFolder folder, IMailFolder? destination, List<UniqueId> ids, CancellationToken stop)
+		async Task MoveRemoteUidsAsync (Location target, ImapClient client, IMailFolder folder, IMailFolder? destination, List<UniqueId> ids, CancellationToken cancellationToken)
 		{
 			try {
-				await FolderActions.MoveSelectionAsync (folder, destination, ids, stop, batch =>
-					Task.Run (() => ImapInbox.UpdateDeletedBatchAsync (target.Account!, client, folder.FullName, batch, destination != null, stop), stop));
+				await FolderActions.MoveSelectionAsync (folder, destination, ids, cancellationToken, batch =>
+					Task.Run (() => ImapInbox.UpdateDeletedBatchAsync (target.Account!, client, folder.FullName, batch, destination != null, cancellationToken), cancellationToken));
 			} finally {
 				// Earlier batches may have moved even when the last command failed.
 				acknowledgedFolders.Add (target);
@@ -102,16 +102,16 @@ namespace DoodleMail.Desktop {
 				row.PendingMove = move;
 		}
 
-		void MoveSelection (SpecialFolder role)
+		void MoveSelection (SpecialFolder role, IFolderEntry? clicked = null)
 		{
-			if (!CanMoveSelection (role))
+			if (!CanMoveSelection (role, singleRow: clicked != null))
 				return;
 
 			bool archiving = role == SpecialFolder.Archive;
 			var localDestination = archiving ? archiveTarget : trashTarget;
 			string verb = archiving ? "Archive" : "Delete";
-			var result = Messages.SelectedResult;
-			var ranges = Messages.SelectedRanges;
+			var result = clicked == null ? Messages.SelectedResult : null;
+			var ranges = clicked == null ? Messages.SelectedRanges : [];
 			var target = location;
 			var state = search;
 
@@ -120,18 +120,24 @@ namespace DoodleMail.Desktop {
 			else if (result != null)
 				ranges = [(0, result.Count)];
 
-			var rows = result == null ? Messages.CaptureSelectedMessages () : [];
+			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
 			var stop = deliveryStop.Token;
 			bool remote = IsRemote;
 
-			if (Messages.SelectedResult != null && MessageBox.Show (this, $"{verb} all {result!.Count:N0} messages in this result?",
+			if (clicked == null && Messages.SelectedResult != null && MessageBox.Show (this, $"{verb} all {result!.Count:N0} messages in this result?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
-			autoReadTimer.Stop ();
+			var selected = Messages.SelectedResult == null && (clicked == null || Messages.SelectedCount == 1 &&
+				ReferenceEquals (clicked, Messages.SelectedItem)) ? Messages.SelectedItem : null;
+
+			if (clicked == null || selected != null)
+				CancelAutoRead ();
+
 			movingSelection = true;
 
-			var preview = remote ? Messages.CaptureDeletePreview () : [];
+			var neighbor = selected != null ? Messages.CaptureMoveNeighbor (Preferences.User.AfterMovingMessage) : null;
+			InboxRow[] preview = clicked is InboxRow single ? [single] : remote ? Messages.CaptureDeletePreview () : [];
 
 			if (remote && connection.For (target.Account!.Id) is { } session)
 				SetMovePreview (preview, archiving || !FolderActions.MarksDeletedInPlace (session));
@@ -141,6 +147,8 @@ namespace DoodleMail.Desktop {
 
 			QueueFolderWork (async previous => {
 				bool attempted = false;
+				bool moved = false;
+				UniqueId? next = null;
 
 				try {
 					await previous;
@@ -154,6 +162,9 @@ namespace DoodleMail.Desktop {
 
 					var ids = await ResolveMoveUidsAsync (folder, result, ranges, rows, stop);
 
+					if (neighbor != null)
+						next = await neighbor (folder, stop);
+
 					attempted = true;
 
 					if (client != null) {
@@ -164,6 +175,16 @@ namespace DoodleMail.Desktop {
 						FolderTree.SetUnread (new Location (Destination.Local, Folder: localDestination!.Name, LocalId: localDestination.Id), localDestination.UnreadCount);
 						FolderTree.SetUnread (target, ((LocalFolder) folder).UnreadCount);
 						UpdateLocalCounts ();
+					}
+
+					moved = true;
+
+					if (location == target) {
+						string action = archiving ? "Archived" : destination == null ? "Marked for deletion:" : "Deleted";
+
+						Status.Text = "";
+
+						ShowActionConfirmation ($"{action} {ids.Count:N0} {(ids.Count == 1 ? "message" : "messages")}.");
 					}
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
@@ -182,7 +203,7 @@ namespace DoodleMail.Desktop {
 					UpdateFilingButtons ();
 
 					if (attempted && !stop.IsCancellationRequested)
-						RefreshChangedFolder (target, state, remote ? preview : null);
+						RefreshChangedFolder (target, state, remote ? preview : null, moved ? selected : null, next);
 					else
 						SetMovePreview (preview, null);
 				}

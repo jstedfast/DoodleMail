@@ -80,6 +80,7 @@ namespace DoodleMail.Desktop {
 			this.preferences = preferences;
 			favoriteKeys = preferences.Get<List<string>> (FavoritesSetting) ?? [];
 			siblingOrder = preferences.Get<Dictionary<string, string[]>> (OrderSetting) ?? [];
+			alphabeticalOrder = preferences.SortFoldersAlphabetically;
 
 			InitializeComponent ();
 
@@ -360,6 +361,7 @@ namespace DoodleMail.Desktop {
 			roots.Clear ();
 			snapshots.Clear ();
 			favoritesRoot = FolderNode ("Favorites", "Star", boldLabel: true);
+			favoritesRoot.Visibility = preferences.ShowFavorites ? Visibility.Visible : Visibility.Collapsed;
 			RememberExpansion (favoritesRoot, "favorites", true);
 			Folders.Items.Add (favoritesRoot);
 			localRoot = FolderNode ("Local Folders");
@@ -370,7 +372,8 @@ namespace DoodleMail.Desktop {
 				AddLocalFolder (folder, unreadCounts?.GetValueOrDefault (folder.Id) ?? 0);
 
 			foreach (var account in accounts) {
-				var group = FolderNode (account.Login, "Person", boldLabel: true);
+				var label = string.IsNullOrWhiteSpace (account.Description) ? account.EmailAddress ?? account.Login : account.Description.Trim ();
+				var group = FolderNode (label, "Person", boldLabel: true);
 
 				group.ToolTip = account.Label;
 				RememberExpansion (group, account.Id.ToString ("N"), true);

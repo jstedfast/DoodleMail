@@ -38,11 +38,11 @@ namespace DoodleMail.Desktop {
 		/// <param name="address">Sender email address to match.</param>
 		/// <param name="token">Provider access token obtained with the mailbox's photo grant.</param>
 		/// <param name="directory">Whether a contact miss may fall back to the organization's directory.</param>
-		/// <param name="stop">Cancels the lookup and any image download.</param>
+		/// <param name="cancellationToken">Cancels the lookup and any image download.</param>
 		/// <returns>Encoded image bytes, or null if the lookup yields no usable photo.</returns>
-		internal static Task<byte[]?> FetchAsync (MailHost provider, string address, string token, bool directory, CancellationToken stop)
+		internal static Task<byte[]?> FetchAsync (MailHost provider, string address, string token, bool directory, CancellationToken cancellationToken)
 		{
-			return FetchAsync (client, provider, address, token, directory, stop);
+			return FetchAsync (client, provider, address, token, directory, cancellationToken);
 		}
 
 		/// <summary>
@@ -57,13 +57,13 @@ namespace DoodleMail.Desktop {
 		/// <param name="address">Sender email address to match.</param>
 		/// <param name="token">Access token for the provider's contacts API and any authorized directory lookup.</param>
 		/// <param name="directory">Whether the mailbox owner authorized a directory fallback.</param>
-		/// <param name="stop">Cancels the lookup and any image download.</param>
+		/// <param name="cancellationToken">Cancels the lookup and any image download.</param>
 		/// <returns>Encoded image bytes, or null if the lookup yields no usable photo.</returns>
-		internal static async Task<byte[]?> FetchAsync (HttpClient http, MailHost provider, string address, string token, bool directory, CancellationToken stop)
+		internal static async Task<byte[]?> FetchAsync (HttpClient http, MailHost provider, string address, string token, bool directory, CancellationToken cancellationToken)
 		{
-			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (stop);
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 			if (address.IndexOf ('@') <= 0 || address.EndsWith ('@'))
 				return null;
 
@@ -82,14 +82,14 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static async Task<byte[]?> GraphPhotoAsync (HttpClient http, string address, string token, bool directory, CancellationToken stop)
+		static async Task<byte[]?> GraphPhotoAsync (HttpClient http, string address, string token, bool directory, CancellationToken cancellationToken)
 		{
 			var literal = address.Replace ("'", "''");
 			var filter = Uri.EscapeDataString ($"emailAddresses/any(a:a/address eq '{literal}')");
 			var url = Graph + "me/contacts?$select=id,emailAddresses&$top=100&$filter=" + filter;
 
 			for (int page = 0; ; page++) {
-				using var data = await ReadJsonAsync (http, url, token, stop).ConfigureAwait (false);
+				using var data = await ReadJsonAsync (http, url, token, cancellationToken).ConfigureAwait (false);
 				if (data == null)
 					break;
 
@@ -99,7 +99,7 @@ namespace DoodleMail.Desktop {
 						continue;
 
 					var photoUrl = Graph + "me/contacts/" + Uri.EscapeDataString (id) + "/photo/$value";
-					var photo = await ReadAsync (http, photoUrl, token, true, stop).ConfigureAwait (false);
+					var photo = await ReadAsync (http, photoUrl, token, true, cancellationToken).ConfigureAwait (false);
 					if (photo != null)
 						return photo;
 				}
@@ -117,18 +117,18 @@ namespace DoodleMail.Desktop {
 
 			// Graph requires parenthesized OData key syntax for UPNs starting with '$'.
 			var user = address.StartsWith ('$') ? "users('" + Uri.EscapeDataString (literal) + "')" : "users/" + Uri.EscapeDataString (address);
-			return await ReadAsync (http, Graph + user + "/photo/$value", token, true, stop).ConfigureAwait (false);
+			return await ReadAsync (http, Graph + user + "/photo/$value", token, true, cancellationToken).ConfigureAwait (false);
 		}
 
-		static async Task WarmContactsAsync (HttpClient http, string token, CancellationToken stop)
+		static async Task WarmContactsAsync (HttpClient http, string token, CancellationToken cancellationToken)
 		{
 			var key = Convert.ToHexString (SHA256.HashData (Encoding.UTF8.GetBytes (token)));
 			long ready;
 
-			await warmupGate.WaitAsync (stop).ConfigureAwait (false);
+			await warmupGate.WaitAsync (cancellationToken).ConfigureAwait (false);
 			try {
 				if (!warmups.TryGetValue (key, out ready) || Environment.TickCount64 - ready >= 5 * 60 * 1000) {
-					using var result = await ReadJsonAsync (http, Contacts, token, stop).ConfigureAwait (false);
+					using var result = await ReadJsonAsync (http, Contacts, token, cancellationToken).ConfigureAwait (false);
 					if (result == null)
 						return;
 					// People refreshes the search index asynchronously after the empty query.
@@ -143,16 +143,16 @@ namespace DoodleMail.Desktop {
 
 			var delay = ready - Environment.TickCount64;
 			if (delay > 0)
-				await Task.Delay (TimeSpan.FromMilliseconds (delay), stop).ConfigureAwait (false);
+				await Task.Delay (TimeSpan.FromMilliseconds (delay), cancellationToken).ConfigureAwait (false);
 		}
 
-		static async Task<byte[]?> PeoplePhotoAsync (HttpClient http, string address, string token, bool directory, CancellationToken stop)
+		static async Task<byte[]?> PeoplePhotoAsync (HttpClient http, string address, string token, bool directory, CancellationToken cancellationToken)
 		{
 			var search = (directory ? Directory : Contacts) + Uri.EscapeDataString (address);
 			var url = search;
 
 			for (int page = 0; page < MaxPages; page++) {
-				using var data = await ReadJsonAsync (http, url, token, stop).ConfigureAwait (false);
+				using var data = await ReadJsonAsync (http, url, token, cancellationToken).ConfigureAwait (false);
 				if (data == null)
 					return null;
 
@@ -169,7 +169,7 @@ namespace DoodleMail.Desktop {
 								!IsGoogleImage (uri))
 								continue;
 
-							var bytes = await ReadAsync (http, uri.AbsoluteUri, null, true, stop).ConfigureAwait (false);
+							var bytes = await ReadAsync (http, uri.AbsoluteUri, null, true, cancellationToken).ConfigureAwait (false);
 							if (bytes != null)
 								return bytes;
 						}
@@ -196,19 +196,19 @@ namespace DoodleMail.Desktop {
 				email.TryGetProperty (field, out var value) && string.Equals (value.GetString (), address, StringComparison.OrdinalIgnoreCase));
 		}
 
-		static async Task<JsonDocument?> ReadJsonAsync (HttpClient http, string url, string token, CancellationToken stop)
+		static async Task<JsonDocument?> ReadJsonAsync (HttpClient http, string url, string token, CancellationToken cancellationToken)
 		{
-			var bytes = await ReadAsync (http, url, token, false, stop).ConfigureAwait (false);
+			var bytes = await ReadAsync (http, url, token, false, cancellationToken).ConfigureAwait (false);
 			return bytes == null ? null : JsonDocument.Parse (bytes);
 		}
 
-		static async Task<byte[]?> ReadAsync (HttpClient http, string url, string? token, bool image, CancellationToken stop)
+		static async Task<byte[]?> ReadAsync (HttpClient http, string url, string? token, bool image, CancellationToken cancellationToken)
 		{
 			using var request = new HttpRequestMessage (HttpMethod.Get, url);
 			if (token != null)
 				request.Headers.Authorization = new AuthenticationHeaderValue ("Bearer", token);
 
-			using var response = await http.SendAsync (request, HttpCompletionOption.ResponseHeadersRead, stop).ConfigureAwait (false);
+			using var response = await http.SendAsync (request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait (false);
 			if (response.StatusCode == HttpStatusCode.NotFound)
 				return null;
 			response.EnsureSuccessStatusCode ();
@@ -216,8 +216,8 @@ namespace DoodleMail.Desktop {
 			if (image && response.Content.Headers.ContentType?.MediaType?.StartsWith ("image/", StringComparison.OrdinalIgnoreCase) != true)
 				throw new InvalidDataException ("Expected a provider photo.");
 
-			await response.Content.LoadIntoBufferAsync (MaxBytes, stop).ConfigureAwait (false);
-			return await response.Content.ReadAsByteArrayAsync (stop).ConfigureAwait (false);
+			await response.Content.LoadIntoBufferAsync (MaxBytes, cancellationToken).ConfigureAwait (false);
+			return await response.Content.ReadAsByteArrayAsync (cancellationToken).ConfigureAwait (false);
 		}
 	}
 }

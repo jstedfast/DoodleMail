@@ -15,7 +15,7 @@
     <Grid Grid.Row="2" Margin="0,0,0,10">
       <TextBox x:Name="Filter" Padding="7,5" AutomationProperties.Name="Filter destination folders" TextChanged="OnFilterChanged"/>
       <TextBlock Text="Type a folder name" Margin="9,0" VerticalAlignment="Center" IsHitTestVisible="False"
-          Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}">
+          Foreground="{DynamicResource TextFillColorSecondaryBrush}">
         <TextBlock.Style>
           <Style TargetType="TextBlock">
             <Setter Property="Visibility" Value="Collapsed"/>

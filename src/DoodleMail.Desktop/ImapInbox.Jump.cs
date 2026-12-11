@@ -45,12 +45,12 @@ namespace DoodleMail.Desktop {
 			/// </remarks>
 			/// <param name="batch">Candidate UIDs in the captured mailbox generation.</param>
 			/// <param name="positions">Display indexes for sorted or filtered results; null for mailbox order.</param>
-			/// <param name="stop">Cancels this cache read.</param>
+			/// <param name="cancellationToken">Cancels this cache read.</param>
 			/// <returns>Cached dates and display indexes, keyed by UID.</returns>
-			internal Dictionary<UniqueId, (DateTimeOffset, int)> Read (UniqueId[] batch, Dictionary<UniqueId, int>? positions, CancellationToken stop)
+			internal Dictionary<UniqueId, (DateTimeOffset, int)> Read (UniqueId[] batch, Dictionary<UniqueId, int>? positions, CancellationToken cancellationToken)
 			{
 				var dates = new Dictionary<UniqueId, (DateTimeOffset, int)> ();
-				using var lease = Open (account, stop: stop);
+				using var lease = Open (account, cancellationToken: cancellationToken);
 				var local = Find (lease.Account, name);
 
 				if (local == null || local.UidValidity != validity)
@@ -71,7 +71,7 @@ namespace DoodleMail.Desktop {
 
 				var snapshot = lease.Account.CreateQuerySnapshot (local.Key, validity, batch);
 
-				foreach (var row in snapshot.GetCachedPage (lease.Account, 0, batch.Length, stop).Rows) {
+				foreach (var row in snapshot.GetCachedPage (lease.Account, 0, batch.Length, cancellationToken).Rows) {
 					if (row.Summary.InternalDate is not { } received)
 						continue;
 

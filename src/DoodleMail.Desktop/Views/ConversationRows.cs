@@ -50,19 +50,6 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets the glyph for the reply toggle.
-		/// </summary>
-		/// <remarks>
-		/// The direction reflects whether replies are currently expanded, not whether this message is read.
-		/// </remarks>
-		/// <value>A down-pointing triangle when expanded, otherwise a right-pointing triangle.</value>
-		public string Arrow {
-			get {
-				return Expanded ? "\u25be" : "\u25b8";
-			}
-		}
-
-		/// <summary>
 		/// Gets the label describing what activating the reply toggle will do.
 		/// </summary>
 		/// <remarks>

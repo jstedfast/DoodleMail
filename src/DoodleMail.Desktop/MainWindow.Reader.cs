@@ -6,16 +6,22 @@ using System.Windows;
 using System.IO;
 using System.Windows.Threading;
 using DoodleMail.Storage;
+using MailKit;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
 		readonly DispatcherTimer readTimer = new DispatcherTimer () { Interval = TimeSpan.FromMilliseconds (100) };
 		readonly DispatcherTimer autoReadTimer = new DispatcherTimer ();
+		(Location Folder, IFolderEntry Row, ReadReceiptRequest Request)? pendingReceipt;
 		(Location Folder, (Guid Id, long Uid) Message) autoReadTarget;
 		AutoReadMode autoReadMode = Preferences.User.AutomaticRead;
 		int autoReadSeconds = Preferences.User.AutoReadSeconds;
+		bool keepUnreadInFilter = Preferences.User.KeepUnreadInFilter;
+		bool RequiresExplicitRead => keepUnreadInFilter && Messages.Filter == FolderFilter.Unread;
 		MessageReadProgress? readProgress;
+		IFolderEntry? readOnLeave;
 		Func<Task>? pendingRead;
 		bool keepReader;
 
@@ -61,6 +67,11 @@ namespace DoodleMail.Desktop {
 
 			if (keepReader && Messages.SelectedItem == null)
 				return;
+
+			pendingReceipt = null;
+
+			if (readOnLeave != null && (Messages.SelectedItem is not IFolderEntry current || ConversationRow.Key (current) != autoReadTarget.Message))
+				MarkDisplayedOnLeave ();
 
 			reading?.Cancel ();
 			HideReadProgress ();
@@ -142,6 +153,7 @@ namespace DoodleMail.Desktop {
 				if (selected is InboxRow remote)
 					content = content with { Headers = content.Headers with { AccountId = remote.Headers.AccountId } };
 
+				pendingReceipt = content.Receipt is { } receipt ? (target, selected, receipt) : null;
 				Body.ShowMessage (content, () => OpenAttachmentSourceAsync (source, selected), timing);
 				progress.Update ("Message loaded", 100);
 				UpdateReadProgress (null, EventArgs.Empty);
@@ -164,15 +176,104 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void ScheduleAutoRead ()
+		void OnReceiptDocumentShown ()
+		{
+			var pending = pendingReceipt;
+
+			pendingReceipt = null;
+
+			// Leave the WebView2 navigation callback before opening a modal consent prompt.
+			if (pending is { } item)
+				Dispatcher.InvokeAsync (() => ProcessReadReceipt (item));
+		}
+
+		void ProcessReadReceipt ((Location Folder, IFolderEntry Row, ReadReceiptRequest Request) item)
+		{
+			if (archive == null || !Body.IsVisible || !Body.IsDocumentVisible || deliveryStop.IsCancellationRequested ||
+				location != item.Folder || FolderTree.SelectedLocation != location || Messages.SelectedItem is not IFolderEntry current ||
+				ConversationRow.Key (current) != ConversationRow.Key (item.Row))
+				return;
+
+			try {
+				var policy = Preferences.User.ReadReceipts;
+				var request = item.Request;
+
+				if (policy == ReadReceiptPolicy.Never || location.Kind == Destination.Outbox || IsDraftFolder (location))
+					return;
+
+				if (IsRemote) {
+					var excluded = FolderAttributes.Junk | FolderAttributes.Trash | FolderAttributes.Drafts | FolderAttributes.Sent;
+
+					if ((FolderTree.AccountFolderAttributes (location) & excluded) != 0 || location.Folder == location.Account!.Sent)
+						return;
+				} else if (location.LocalId == LocalMailbox.Sent || location.LocalId == junkTarget?.Id || location.LocalId == trashTarget?.Id) {
+					return;
+				}
+
+				var accounts = book.List ();
+				var matches = accounts.Where (a => (location.Account == null || location.Account.Id == a.Id) &&
+					request.Recipients.Contains (a.EmailAddress ?? a.Login, StringComparer.OrdinalIgnoreCase)).ToArray ();
+
+				if (matches.Length != 1 || !MailboxAddress.TryParse (matches[0].EmailAddress ?? matches[0].Login, out var identity) ||
+					accounts.Any (a => string.Equals (a.EmailAddress ?? a.Login, request.Destination.Address, StringComparison.OrdinalIgnoreCase)))
+					return;
+
+				var account = matches[0].Id;
+				var key = request.MessageId != null ? "mid:" + request.MessageId : "row:" + ConversationRow.Key (current).Id.ToString ("N");
+				bool confirm = policy == ReadReceiptPolicy.Ask || !request.MatchesReturnPath;
+
+				if (archive.HasReadReceiptDecision (account, key))
+					return;
+
+				if (confirm && MessageBox.Show (this, $"Send a read receipt from {identity.Address} to {request.Destination.Address}?",
+					"Read receipt", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) {
+					archive.DecideReadReceipt (account, key, null);
+					return;
+				}
+
+				using var message = request.CreateResponse (identity, confirm);
+				using var bytes = new MemoryStream ();
+
+				message.WriteTo (bytes);
+				bytes.Position = 0;
+				archive.DecideReadReceipt (account, key, bytes);
+			} catch (Exception ex) when (IsMailError (ex) || ex is InvalidOperationException) {
+				Status.Text = "Could not process the read receipt: " + ex.Message;
+			}
+		}
+
+		void CancelAutoRead ()
 		{
 			autoReadTimer.Stop ();
+			readOnLeave = null;
+		}
 
-			if (!Body.IsDocumentVisible || autoReadMode == AutoReadMode.Never || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location ||
+		void MarkDisplayedOnLeave ()
+		{
+			var previous = readOnLeave;
+
+			readOnLeave = null;
+
+			// Capture the old membership, never the incoming selection or its ranges.
+			if (previous is { Unread: true } && !RequiresExplicitRead && autoReadTarget.Folder == location && !deliveryStop.IsCancellationRequested)
+				MarkSelection (true, automatic: true, clicked: previous);
+		}
+
+		void ScheduleAutoRead ()
+		{
+			CancelAutoRead ();
+
+			if (!Body.IsDocumentVisible || RequiresExplicitRead || autoReadMode == AutoReadMode.Never || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location ||
 				Messages.SelectedResult != null || Messages.SelectedItem is not IFolderEntry { Unread: true } row)
 				return;
 
 			autoReadTarget = (location, ConversationRow.Key (row));
+
+			if (autoReadMode == AutoReadMode.OnSelectionChange) {
+				readOnLeave = row;
+				return;
+			}
+
 			autoReadTimer.Interval = autoReadMode == AutoReadMode.Immediately ? TimeSpan.Zero : TimeSpan.FromSeconds (autoReadSeconds);
 			autoReadTimer.Start ();
 		}
@@ -181,7 +282,7 @@ namespace DoodleMail.Desktop {
 		{
 			autoReadTimer.Stop ();
 
-			if (!Body.IsDocumentVisible || deliveryStop.IsCancellationRequested || Messages.SelectedResult != null || Messages.SelectedItem is not IFolderEntry { Unread: true } row ||
+			if (!Body.IsDocumentVisible || RequiresExplicitRead || deliveryStop.IsCancellationRequested || Messages.SelectedResult != null || Messages.SelectedItem is not IFolderEntry { Unread: true } row ||
 				FolderTree.SelectedLocation != location || autoReadTarget != (location, ConversationRow.Key (row)))
 				return;
 

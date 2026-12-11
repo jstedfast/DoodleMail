@@ -301,24 +301,24 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async Task LoadWindowAsync (int from, int to, ActionTiming timing, CancellationToken stop)
+		async Task LoadWindowAsync (int from, int to, ActionTiming timing, CancellationToken cancellationToken)
 		{
 			while (from < to && rows.ContainsKey (from))
 				from++;
 
-			if (from == to || stop.IsCancellationRequested || pending)
+			if (from == to || cancellationToken.IsCancellationRequested || pending)
 				return;
 
 			if (readCached != null) {
-				var cached = await readCached (from, to - from, stop);
+				var cached = await readCached (from, to - from, cancellationToken);
 
-				ShowRange (cached, from, to, stop);
+				ShowRange (cached, from, to, cancellationToken);
 				timing.Mark ("cache-rows-shown", requested: to - from, returned: cached.Count);
 			}
 
 			int pos = from;
 
-			while (pos < to && !stop.IsCancellationRequested && !pending) {
+			while (pos < to && !cancellationToken.IsCancellationRequested && !pending) {
 				if (rows.ContainsKey (pos)) {
 					pos++;
 					continue;
@@ -329,16 +329,16 @@ namespace DoodleMail.Desktop {
 				while (pos < to && !rows.ContainsKey (pos))
 					pos++;
 
-				var page = await loadRange (gap, pos - gap, stop);
+				var page = await loadRange (gap, pos - gap, cancellationToken);
 
-				ShowRange (page, gap, pos, stop);
+				ShowRange (page, gap, pos, cancellationToken);
 				timing.Mark ("rows-shown", requested: pos - gap, returned: page.Count);
 			}
 		}
 
-		void ShowRange (IReadOnlyDictionary<int, object> page, int from, int to, CancellationToken stop)
+		void ShowRange (IReadOnlyDictionary<int, object> page, int from, int to, CancellationToken cancellationToken)
 		{
-			for (int index = Math.Max (from, start); index < Math.Min (to, end) && !stop.IsCancellationRequested; index++) {
+			for (int index = Math.Max (from, start); index < Math.Min (to, end) && !cancellationToken.IsCancellationRequested; index++) {
 				if (!rows.ContainsKey (index) && page.TryGetValue (index, out var row)) {
 					Replace (index, row);
 					firstPage?.Invoke ();

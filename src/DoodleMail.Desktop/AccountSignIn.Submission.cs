@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using DoodleMail.Storage;
+using MailKit;
 using MailKit.Net.Smtp;
 using MimeKit;
 
 namespace DoodleMail.Desktop {
 	internal static partial class AccountSignIn
 	{
+		/// <summary>
+		/// Identifies the persisted delivery receipt choice in drafts and queued mail; never submitted as a MIME header.
+		/// </summary>
+		internal const string DeliveryReceiptHeader = "X-DoodleMail-Request-Delivery-Receipt";
+
 		/// <summary>
 		/// Resolves an account's outgoing endpoint and login.
 		/// </summary>
@@ -66,7 +72,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="client">Connected submission client; ownership stays with the caller.</param>
 		/// <param name="message">Message supplying content and envelope addresses.</param>
-		/// <param name="stop">Cancellation token for the send request.</param>
+		/// <param name="cancellationToken">Cancellation token for the send request.</param>
 		/// <returns>A task that completes after SMTP acceptance.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The server rejected an SMTP command.
@@ -74,14 +80,28 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Submission was canceled.
 		/// </exception>
-		internal static async Task SubmitAsync (SmtpClient client, MimeMessage message, CancellationToken stop)
+		internal static async Task SubmitAsync (SmtpClient client, MimeMessage message, CancellationToken cancellationToken)
 		{
 			// SmtpSendRequest throws at RCPT rejection, before DATA even with pipelining.
 			// MailTransport's default formatting omits Bcc/Resent-Bcc without changing the envelope.
+			// A disposition report uses an empty SMTP reverse path to avoid receipt/bounce loops.
+			var request = message.Body is MultipartReport { ReportType: "disposition-notification" }
+				? new SmtpSendRequest (message, new MailboxAddress ("", ""), message.To.Mailboxes)
+				: new SmtpSendRequest (message);
+			var marker = message.Headers[DeliveryReceiptHeader];
+
+			if (marker == "yes")
+				request.DeliveryStatusNotifications = DeliveryStatusNotification.Success | DeliveryStatusNotification.Failure | DeliveryStatusNotification.Delay;
+
+			message.Headers.RemoveAll (DeliveryReceiptHeader);
+
 			try {
-				await client.SendAsync (new SmtpSendRequest (message), stop).ConfigureAwait (false);
+				await client.SendAsync (request, cancellationToken).ConfigureAwait (false);
 			} catch (SmtpCommandException ex) {
 				throw new InvalidOperationException ($"SMTP submission failed: {ex.ErrorCode} ({(int) ex.StatusCode}).");
+			} finally {
+				if (marker != null)
+					message.Headers[DeliveryReceiptHeader] = marker;
 			}
 		}
 	}

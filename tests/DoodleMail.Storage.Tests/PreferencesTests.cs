@@ -35,6 +35,228 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void PageSavePreservesOtherSettingsAndCommitsOnlyACompleteEdit ()
+		{
+			var preferences = new Preferences (path);
+
+			preferences.PlayMailSound = true;
+			Assert.Throws<ArgumentOutOfRangeException> (() => preferences.Update (edit => {
+				edit.Appearance = AppearanceMode.Dark;
+				edit.AccentColor = (AccentColorChoice) (-1);
+			}));
+			Assert.That (preferences.Appearance, Is.EqualTo (AppearanceMode.System));
+
+			preferences.Update (edit => {
+				edit.Appearance = AppearanceMode.Dark;
+				edit.AccentColor = AccentColorChoice.Purple;
+			});
+			var reopened = new Preferences (path);
+
+			Assert.That (reopened.Appearance, Is.EqualTo (AppearanceMode.Dark));
+			Assert.That (reopened.AccentColor, Is.EqualTo (AccentColorChoice.Purple));
+			Assert.That (reopened.PlayMailSound, Is.True);
+		}
+
+		[Test]
+		public void RowQuickActionsPreserveTheirIndependentDefaultsAndOverrides ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.ShowMoveQuickAction || preferences.ShowReadQuickAction, Is.False);
+			Assert.That (preferences.ShowFlagQuickAction, Is.True);
+			Assert.That (preferences.ShowDeleteQuickAction, Is.True);
+			Assert.That (preferences.ShowArchiveQuickAction, Is.False);
+			preferences.ShowFlagQuickAction = false;
+			preferences.ShowMoveQuickAction = true;
+			var reopened = new Preferences (path);
+
+			Assert.That (reopened.ShowMoveQuickAction, Is.True);
+			Assert.That (reopened.ShowReadQuickAction, Is.False);
+			Assert.That (reopened.ShowDeleteQuickAction, Is.True);
+			reopened.ShowDeleteQuickAction = false;
+			reopened.ShowArchiveQuickAction = true;
+			reopened.ShowReadQuickAction = true;
+			reopened.ShowMoveQuickAction = false;
+
+			var updated = new Preferences (path);
+			Assert.That (updated.ShowMoveQuickAction, Is.False);
+			Assert.That (updated.ShowReadQuickAction, Is.True);
+			Assert.That (updated.ShowFlagQuickAction, Is.False);
+			Assert.That (updated.ShowDeleteQuickAction, Is.False);
+			Assert.That (updated.ShowArchiveQuickAction, Is.True);
+		}
+
+		[Test]
+		public void MovingAMessageLeavesTheReaderEmptyUnlessANeighborIsRequested ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.AfterMovingMessage, Is.EqualTo (AfterMove.None));
+			foreach (var action in new[] { AfterMove.Next, AfterMove.Previous, AfterMove.None }) {
+				preferences.AfterMovingMessage = action;
+				Assert.That (new Preferences (path).AfterMovingMessage, Is.EqualTo (action));
+			}
+		}
+
+		[Test]
+		public void WindowsMailSoundIsOptInAndSurvivesDisablingDesktopAlerts ()
+		{
+			var preferences = new Preferences (path);
+
+			preferences.DesktopMailNotifications = true;
+			Assert.That (preferences.PlayMailSound, Is.False);
+			preferences.PlayMailSound = true;
+			preferences.DesktopMailNotifications = false;
+
+			var reopened = new Preferences (path);
+			Assert.That (reopened.PlayMailSound, Is.True);
+			Assert.That (reopened.DesktopMailNotifications, Is.False);
+		}
+
+		[Test]
+		public void TaskbarEnvelopeDefaultsOnIndependentlyOfDesktopNotifications ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.TaskbarEnvelope, Is.True);
+			Assert.That (preferences.DesktopMailNotifications, Is.False);
+
+			preferences.DesktopMailNotifications = true;
+			preferences.TaskbarEnvelope = false;
+
+			var reopened = new Preferences (path);
+			Assert.That (reopened.DesktopMailNotifications, Is.True);
+			Assert.That (reopened.TaskbarEnvelope, Is.False);
+		}
+
+		[Test]
+		public void AccentColorCanBeChangedAndResetIndependentlyOfAppearance ()
+		{
+			var preferences = new Preferences (path);
+			preferences.Appearance = AppearanceMode.Dark;
+			Assert.That (preferences.AccentColor, Is.EqualTo (AccentColorChoice.Blue));
+
+			preferences.AccentColor = AccentColorChoice.Purple;
+			var reopened = new Preferences (path);
+			Assert.That (reopened.AccentColor, Is.EqualTo (AccentColorChoice.Purple));
+			reopened.AccentColor = AccentColorChoice.Blue;
+			Assert.That (preferences.AccentColor, Is.EqualTo (AccentColorChoice.Blue));
+			Assert.That (preferences.Get<string> ("accentColor"), Is.EqualTo ("Blue"));
+			Assert.That (preferences.Appearance, Is.EqualTo (AppearanceMode.Dark));
+		}
+
+		[TestCase ("Windows")]
+		[TestCase ("LightGray")]
+		[TestCase ("Blue")]
+		[TestCase ("Gray")]
+		[TestCase ("Neutral")]
+		public void DefaultAndLegacyAccentNamesUseBlue (string name)
+		{
+			var preferences = new Preferences (path);
+
+			preferences.Set ("accentColor", name);
+			Assert.That (new Preferences (path).AccentColor, Is.EqualTo (AccentColorChoice.Blue));
+		}
+
+		[Test]
+		public void AppearanceFollowsWindowsUntilAnOverrideIsSaved ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.Appearance, Is.EqualTo (AppearanceMode.System));
+			preferences.Appearance = AppearanceMode.Dark;
+			Assert.That (new Preferences (path).Appearance, Is.EqualTo (AppearanceMode.Dark));
+			preferences.Appearance = AppearanceMode.System;
+			Assert.That (new Preferences (path).Appearance, Is.EqualTo (AppearanceMode.System));
+		}
+
+		[Test]
+		public void ReceivedDateFormatDefaultsToIsoAndRetainsTheSelectedPattern ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.ReceivedDatePattern, Is.EqualTo ("yyyy-MM-dd"));
+			preferences.ReceivedDatePattern = "d/M/yyyy";
+			Assert.That (new Preferences (path).ReceivedDatePattern, Is.EqualTo ("d/M/yyyy"));
+			Assert.Throws<ArgumentOutOfRangeException> (() => preferences.ReceivedDatePattern = "invalid");
+		}
+
+		[Test]
+		public void ReceivedTimeFormatHonorsLegacyClockUntilANewPatternIsSaved ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.ReceivedTimePattern, Is.EqualTo ("h:mm tt"));
+			preferences.Set ("use24HourTime", true);
+			Assert.That (preferences.ReceivedTimePattern, Is.EqualTo ("HH:mm"));
+
+			foreach (var pattern in new[] { "H:mm", "hh:mm tt" }) {
+				preferences.ReceivedTimePattern = pattern;
+				Assert.That (new Preferences (path).ReceivedTimePattern, Is.EqualTo (pattern));
+			}
+		}
+
+		[Test]
+		public void NamedSignaturesPreserveRichTextAndOtherPreferences ()
+		{
+			var preferences = new Preferences (path);
+			var formatted = System.Text.Encoding.ASCII.GetBytes (@"{\rtf1\ansi{\b Regards}}");
+			var logo = new ComposerPicture (Guid.NewGuid (), "gif", "GIF89a"u8.ToArray (), "logo.gif");
+			preferences.Density = ListDensity.Large;
+			preferences.Signatures = [new MailSignature ("Work", formatted) { DefaultForResponses = true, Pictures = [logo] }, new MailSignature ("Personal", formatted) { DefaultForNewMessages = true }];
+
+			var reopened = new Preferences (path);
+			Assert.That (reopened.Signatures.Select (s => s.Name), Is.EqualTo (new[] { "Work", "Personal" }));
+			Assert.That (reopened.Signatures[0].Rtf, Is.EqualTo (formatted));
+			var picture = reopened.Signatures[0].Pictures.Single ();
+			Assert.That (picture.Marker, Is.EqualTo (logo.Marker));
+			Assert.That (picture.Bytes, Is.EqualTo (logo.Bytes));
+			Assert.That (picture.Name, Is.EqualTo (logo.Name));
+			Assert.That (reopened.Signatures.Single (s => s.DefaultForNewMessages).Name, Is.EqualTo ("Personal"));
+			Assert.That (reopened.Signatures.Single (s => s.DefaultForResponses).Name, Is.EqualTo ("Work"));
+			reopened.Signatures = [reopened.Signatures[1] with { Name = "Home" }];
+			Assert.That (preferences.Signatures.Single ().Name, Is.EqualTo ("Home"));
+			Assert.That (preferences.Signatures.Single ().DefaultForNewMessages, Is.True);
+			Assert.That (preferences.Signatures.Any (s => s.DefaultForResponses), Is.False);
+			Assert.That (preferences.Density, Is.EqualTo (ListDensity.Large));
+		}
+
+		[Test]
+		public void ActionConfirmationsAreEnabledUnlessExplicitlyTurnedOff ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.ShowActionConfirmations, Is.True);
+			preferences.ShowActionConfirmations = false;
+			Assert.That (new Preferences (path).ShowActionConfirmations, Is.False);
+		}
+
+		[Test]
+		public void IncomingReadReceiptsRequireConsentUnlessConfiguredOtherwise ()
+		{
+			var preferences = new Preferences (path);
+			Assert.That (preferences.ReadReceipts, Is.EqualTo (ReadReceiptPolicy.Ask));
+			foreach (var policy in Enum.GetValues<ReadReceiptPolicy> ()) {
+				preferences.ReadReceipts = policy;
+				Assert.That (new Preferences (path).ReadReceipts, Is.EqualTo (policy));
+			}
+		}
+
+		[Test]
+		public void UnreadFilterOverrideIsIndependentOfTheAutomaticReadMode ()
+		{
+			var preferences = new Preferences (path);
+
+			preferences.AutomaticRead = AutoReadMode.Immediately;
+			Assert.That (preferences.KeepUnreadInFilter, Is.True);
+			preferences.KeepUnreadInFilter = false;
+
+			var reopened = new Preferences (path);
+			Assert.That (reopened.KeepUnreadInFilter, Is.False);
+			Assert.That (reopened.AutomaticRead, Is.EqualTo (AutoReadMode.Immediately));
+		}
+
+		[Test]
 		public void AutomaticReadModePreservesTheDelayWhenSwitchedOffOrSetToImmediate ()
 		{
 			var preferences = new Preferences (path);
@@ -42,7 +264,7 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (preferences.AutoReadSeconds, Is.EqualTo (5));
 			preferences.AutoReadSeconds = 17;
 			Assert.That (new Preferences (path).AutoReadSeconds, Is.EqualTo (17));
-			foreach (var mode in new[] { AutoReadMode.Never, AutoReadMode.Immediately, AutoReadMode.AfterDelay }) {
+			foreach (var mode in new[] { AutoReadMode.Never, AutoReadMode.Immediately, AutoReadMode.OnSelectionChange, AutoReadMode.AfterDelay }) {
 				preferences.AutomaticRead = mode;
 				var reopened = new Preferences (path);
 				Assert.That (reopened.AutomaticRead, Is.EqualTo (mode));
@@ -68,15 +290,26 @@ namespace DoodleMail.Storage.Tests {
 
 			var reopened = new Preferences (path);
 			Assert.That (reopened.Density, Is.EqualTo (ListDensity.Large));
-			Assert.That (reopened.Typography, Is.EqualTo (MailTypography.Default));
+			Assert.That (reopened.Typography, Is.EqualTo (reopened.DefaultTypography));
 			reopened.Set ("listDensity", "unknown");
 			Assert.That (reopened.Density, Is.EqualTo (ListDensity.Medium));
+		}
+
+		[TestCase ("Calibri,Aptos", "Aptos")]
+		[TestCase ("Calibri", "Calibri")]
+		[TestCase ("Arial", "Segoe UI")]
+		public void ComposerDefaultsPreferInstalledOfficeFonts (string installed, string expected)
+		{
+			var preferences = new Preferences (path) { DefaultTypography = MailTypography.CreateDefault (installed.Split (',')) };
+
+			Assert.That (preferences.Typography.Composing, Is.EqualTo (new MailFont (expected, 11)));
 		}
 
 		[Test]
 		public void ReadingAndCompositionTypographyPersistIndependently ()
 		{
 			var preferences = new Preferences (path);
+			Assert.That (preferences.Typography.ReaderCss (false), Does.Contain ("'Consolas'").And.Contain ("12pt"));
 			Assert.That (preferences.Typography.ReaderCss (true), Is.Empty);
 			preferences.Typography = new MailTypography (new MailFont ("Consolas", 10.5), new MailFont ("Cambria", 18), false, true);
 			var saved = new Preferences (path).Typography;
@@ -90,7 +323,7 @@ namespace DoodleMail.Storage.Tests {
 		[Test]
 		public void FontNamesCannotTerminateTheReaderStylesheet ()
 		{
-			var settings = MailTypography.Default with { Reading = new MailFont ("A'\\</style>", 12) };
+			var settings = MailTypography.CreateDefault ([]) with { Reading = new MailFont ("A'\\</style>", 12) };
 			Assert.That (settings.ReaderCss (false), Does.Contain (@"A\'\\\3c /style>").And.Not.Contain ("</style>"));
 		}
 

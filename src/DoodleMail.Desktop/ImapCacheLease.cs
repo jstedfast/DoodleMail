@@ -68,12 +68,12 @@ namespace DoodleMail.Desktop {
 		/// <param name="id">Account identifier used when opening a new cache handle.</param>
 		/// <param name="policy">Summary policy for a newly opened cache.</param>
 		/// <param name="requirePreviewPolicy">Whether the active preview setting and header list must match.</param>
-		/// <param name="stop">Cancels a wait for another owner without closing that owner's cache.</param>
+		/// <param name="cancellationToken">Cancels a wait for another owner without closing that owner's cache.</param>
 		/// <returns>A lease to dispose when cache access is complete.</returns>
-		internal static ImapCacheLease Acquire (string directory, string id, OfflineImapSummaryPolicy policy, bool requirePreviewPolicy, CancellationToken stop = default)
+		internal static ImapCacheLease Acquire (string directory, string id, OfflineImapSummaryPolicy policy, bool requirePreviewPolicy, CancellationToken cancellationToken = default)
 		{
 			lock (owners) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				while (owners.TryGetValue (directory, out var existing)) {
 					// Local reads can share either policy. A refresh needs the policy for its server.
@@ -81,9 +81,9 @@ namespace DoodleMail.Desktop {
 						existing.Account.SummaryPolicy.Headers.SequenceEqual (policy.Headers, StringComparer.OrdinalIgnoreCase)))
 						return new ImapCacheLease (directory, existing);
 
-					Monitor.Wait (owners, stop.CanBeCanceled ? 100 : Timeout.Infinite);
+					Monitor.Wait (owners, cancellationToken.CanBeCanceled ? 100 : Timeout.Infinite);
 
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 				}
 
 				var owner = new Owner (new OfflineImapAccount (directory, id, true, policy));

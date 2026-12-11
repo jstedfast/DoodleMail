@@ -66,7 +66,7 @@ namespace DoodleMail.Storage {
 		/// <param name="indexes">Requested indexes, or null to accept every index in the window.</param>
 		/// <param name="first">The zero-based offset in the bounded UID scan.</param>
 		/// <param name="last">The inclusive last scan index, or -1 for no upper limit.</param>
-		/// <param name="token">A token checked while reading rows.</param>
+		/// <param name="cancellationToken">A token checked while reading rows.</param>
 		/// <param name="transaction">An existing transaction, or null to open a separate read connection.</param>
 		/// <param name="minUid">The inclusive lower bound for folder UIDs.</param>
 		/// <param name="maxUid">The inclusive upper bound for folder UIDs.</param>
@@ -78,7 +78,7 @@ namespace DoodleMail.Storage {
 		/// Cancellation was requested.
 		/// </exception>
 		internal List<Member> SelectMembers (long folder, Func<long, bool>? uidFilter, HashSet<int>? indexes,
-			int first, int last, CancellationToken token, SqliteTransaction? transaction = null, long minUid = 1, long maxUid = uint.MaxValue)
+			int first, int last, CancellationToken cancellationToken, SqliteTransaction? transaction = null, long minUid = 1, long maxUid = uint.MaxValue)
 		{
 			var rows = new List<Member> ();
 
@@ -103,7 +103,7 @@ namespace DoodleMail.Storage {
 			using var reader = cmd.ExecuteReader ();
 
 			for (int index = first; reader.Read (); index++) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var uid = reader.GetInt64 (0);
 
@@ -129,7 +129,7 @@ namespace DoodleMail.Storage {
 		/// <param name="select">Selects source memberships inside the write transaction.</param>
 		/// <param name="action">Whether to add, remove or replace flags.</param>
 		/// <param name="flags">The Seen, Deleted, Flagged and Answered flags to apply.</param>
-		/// <param name="token">Checks for cancellation before the operation commits.</param>
+		/// <param name="cancellationToken">Checks for cancellation before the operation commits.</param>
 		/// <returns>Changed memberships carrying the updated flags.</returns>
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The requested flag action is unknown.
@@ -137,7 +137,7 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal List<Member> UpdateFlags (long folder, Func<SqliteTransaction, List<Member>> select, StoreAction action, MessageFlags flags, CancellationToken token)
+		internal List<Member> UpdateFlags (long folder, Func<SqliteTransaction, List<Member>> select, StoreAction action, MessageFlags flags, CancellationToken cancellationToken)
 		{
 			using var db = OpenDatabase ();
 			using var tx = db.BeginTransaction ();
@@ -158,7 +158,7 @@ namespace DoodleMail.Storage {
 			var changes = new List<Member> ();
 
 			foreach (var member in selected) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				MessageFlags updated;
 
@@ -188,7 +188,7 @@ namespace DoodleMail.Storage {
 				changes.Add (member with { Flags = updated });
 			}
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			tx.Commit ();
 
@@ -205,7 +205,7 @@ namespace DoodleMail.Storage {
 		/// <param name="destination">The destination mailbox ID.</param>
 		/// <param name="move">True to remove source memberships; false to keep them.</param>
 		/// <param name="select">Selects source memberships inside the filing transaction.</param>
-		/// <param name="token">A token checked before committing the transaction.</param>
+		/// <param name="cancellationToken">A token checked before committing the transaction.</param>
 		/// <returns>Source memberships paired with their newly assigned destination UIDs.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The operation files into the Outbox, moves from the Outbox or into the source folder, or exhausts the destination UID range.
@@ -217,7 +217,7 @@ namespace DoodleMail.Storage {
 		/// Cancellation was requested.
 		/// </exception>
 		internal List<(Member Source, long Destination)> FileMembers (long folder, long destination, bool move,
-			Func<SqliteTransaction, List<Member>> select, CancellationToken token)
+			Func<SqliteTransaction, List<Member>> select, CancellationToken cancellationToken)
 		{
 			if (destination == LocalMailbox.Outbox || move && folder == LocalMailbox.Outbox)
 				throw new InvalidOperationException ("Use the submission queue for Outbox operations.");
@@ -250,7 +250,7 @@ namespace DoodleMail.Storage {
 			var next = cmd.Parameters.Add ("$new", SqliteType.Integer);
 
 			foreach (var member in selected) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				uid.Value = member.Uid;
 				next.Value = assigned;
@@ -258,7 +258,7 @@ namespace DoodleMail.Storage {
 				result.Add ((member, assigned++));
 			}
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			tx.Commit ();
 
@@ -274,12 +274,12 @@ namespace DoodleMail.Storage {
 		/// <param name="folder">The persistent mailbox ID.</param>
 		/// <param name="order">An ORDER BY expression supplied by the archive sort implementation; never raw user input.</param>
 		/// <param name="matches">Tests the UID, flags, subject and sender of each candidate.</param>
-		/// <param name="token">A token checked while scanning memberships.</param>
+		/// <param name="cancellationToken">A token checked while scanning memberships.</param>
 		/// <returns>Matching folder UIDs in the requested order.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal IEnumerable<long> SearchMembers (long folder, string order, Func<long, MessageFlags, string, string, bool> matches, CancellationToken token)
+		internal IEnumerable<long> SearchMembers (long folder, string order, Func<long, MessageFlags, string, string, bool> matches, CancellationToken cancellationToken)
 		{
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
@@ -289,7 +289,7 @@ namespace DoodleMail.Storage {
 			using var reader = cmd.ExecuteReader ();
 
 			while (reader.Read ()) {
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var uid = reader.GetInt64 (0);
 

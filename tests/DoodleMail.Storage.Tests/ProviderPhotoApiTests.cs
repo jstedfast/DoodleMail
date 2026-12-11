@@ -36,7 +36,7 @@ namespace DoodleMail.Storage.Tests {
 			/// <summary>
 			/// Validates the destination and credentials before returning the queued synthetic response.
 			/// </summary>
-			protected override Task<HttpResponseMessage> SendAsync (HttpRequestMessage request, CancellationToken stop)
+			protected override Task<HttpResponseMessage> SendAsync (HttpRequestMessage request, CancellationToken cancellationToken)
 			{
 				var expected = requests.Dequeue ();
 				var auth = request.Headers.Authorization;

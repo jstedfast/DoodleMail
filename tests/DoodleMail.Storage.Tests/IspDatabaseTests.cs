@@ -18,7 +18,7 @@ namespace DoodleMail.Storage.Tests {
 
 			public List<Uri> Requests { get; } = [];
 
-			protected override Task<HttpResponseMessage> SendAsync (HttpRequestMessage request, CancellationToken stop)
+			protected override Task<HttpResponseMessage> SendAsync (HttpRequestMessage request, CancellationToken cancellationToken)
 			{
 				Requests.Add (request.RequestUri!);
 

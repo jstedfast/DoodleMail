@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Text.RegularExpressions;
 using DoodleMail.Storage;
 using MimeKit;
+using MimeKit.Cryptography;
 using MimeKit.Text;
 
 namespace DoodleMail.Desktop {
@@ -134,6 +137,7 @@ namespace DoodleMail.Desktop {
 		internal static ComposerAttachment FromFile (string path)
 		{
 			var info = new FileInfo (path);
+
 			return new ComposerAttachment (info.Name, path, null, info.Length);
 		}
 
@@ -156,6 +160,58 @@ namespace DoodleMail.Desktop {
 
 				yield return new ComposerAttachment (name ?? (part is MessagePart ? "Forwarded message.eml" : "Attachment"), null, part, part.ContentDisposition?.Size);
 			}
+		}
+	}
+
+	/// <summary>
+	/// Captures an inline picture independently of the original file or editor control.
+	/// </summary>
+	internal sealed record ComposerPicture (Guid Key, string Subtype, byte[] Bytes, string? Name)
+	{
+		/// <summary>
+		/// Limits the size of an inline picture, including pictures converted for sending.
+		/// </summary>
+		internal const int MaxBytes = 20 * 1024 * 1024;
+
+		/// <summary>
+		/// Gets the placeholder used only in the detached editor snapshot.
+		/// </summary>
+		internal string Marker => $"DoodleMailPicture{Key:N}";
+
+		/// <summary>
+		/// Gets the MIME identity linking the HTML rendering and draft snapshot to the same bytes.
+		/// </summary>
+		internal string ContentId => $"{Key:N}@pictures.doodlemail";
+
+		/// <summary>
+		/// Copies a PNG, JPEG, or GIF from the current stream position without retaining the caller's stream.
+		/// </summary>
+		internal static ComposerPicture Read (Guid key, Stream source, string? fileName)
+		{
+			using var copy = new MemoryStream ();
+			var buffer = new byte[81920];
+			int count;
+
+			while ((count = source.Read (buffer, 0, buffer.Length)) != 0) {
+				if (copy.Length + count > MaxBytes)
+					throw new NotSupportedException ("Choose a picture no larger than 20 MiB.");
+
+				copy.Write (buffer, 0, count);
+			}
+
+			var bytes = copy.ToArray ();
+			var name = Path.GetFileName (fileName);
+
+			if (bytes.AsSpan ().StartsWith ((ReadOnlySpan<byte>) [137, 80, 78, 71, 13, 10, 26, 10]))
+				return new ComposerPicture (key, "png", bytes, name);
+
+			if (bytes.AsSpan ().StartsWith ((ReadOnlySpan<byte>) [255, 216, 255]))
+				return new ComposerPicture (key, "jpeg", bytes, name);
+
+			if (bytes.AsSpan ().StartsWith ("GIF87a"u8) || bytes.AsSpan ().StartsWith ("GIF89a"u8))
+				return new ComposerPicture (key, "gif", bytes, name);
+
+			throw new FormatException ("Expected PNG, JPEG, or GIF picture data.");
 		}
 	}
 
@@ -183,10 +239,129 @@ namespace DoodleMail.Desktop {
 		static readonly ParserOptions strict = new ParserOptions () { AddressParserComplianceMode = RfcComplianceMode.Strict };
 
 		/// <summary>
+		/// Records the editor's encryption choice on editable drafts only.
+		/// </summary>
+		internal const string EncryptionDraftHeader = "X-DoodleMail-Encrypt";
+
+		/// <summary>
+		/// Gets whether sending or scheduling must encrypt the body and attachments before queueing.
+		/// </summary>
+		internal bool Encrypt { get; init; }
+
+		/// <summary>
+		/// Records the digital signing choice on editable drafts only.
+		/// </summary>
+		internal const string SigningDraftHeader = "X-DoodleMail-Sign";
+
+		/// <summary>
+		/// Gets whether sending or scheduling must digitally sign the complete MIME body.
+		/// </summary>
+		internal bool Sign { get; init; }
+
+		static readonly Regex attachmentMention = new Regex (@"\b(?:see|find)\s+(?:the\s+)?attach(?:ed|ments?)\b|\b(?:I|we)(?:['\u2019]ve|\s+have)?\s+attached\b|\battached\s+(?:is|are|please\s+find)\b",
+			RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+		/// <summary>
+		/// Detects common English attachment phrases outside quoted reply lines and forwarded message history.
+		/// </summary>
+		internal static bool MentionsAttachment (string text)
+		{
+			using var reader = new StringReader (text);
+
+			while (reader.ReadLine () is { } line) {
+				var trimmed = line.Trim ();
+
+				if (trimmed.Equals ("-----Original Message-----", StringComparison.OrdinalIgnoreCase) ||
+					trimmed.Equals ("---------- Forwarded message ---------", StringComparison.OrdinalIgnoreCase))
+					break;
+
+				if (!trimmed.StartsWith ('>') && !trimmed.EndsWith (" wrote:", StringComparison.OrdinalIgnoreCase) && attachmentMention.IsMatch (trimmed))
+					return true;
+			}
+
+			return false;
+		}
+
+		/// <summary>
 		/// Gets the original HTML to preserve when the draft body has not been edited.
 		/// </summary>
 		/// <value>The draft's editable HTML, or null to generate the body from the normal editor.</value>
 		internal string? DraftHtml { get; init; }
+
+		/// <summary>
+		/// Gets the pictures present in this editor snapshot, excluding removed pictures and ordinary attachments.
+		/// </summary>
+		internal IReadOnlyList<ComposerPicture> Pictures { get; init; } = [];
+
+		/// <summary>
+		/// Gets the importance communicated to recipients, independent of delivery scheduling.
+		/// </summary>
+		internal MessageImportance Importance { get; init; } = MessageImportance.Normal;
+
+		/// <summary>
+		/// Gets the advisory Sensitivity header value, or null for an unmarked message.
+		/// </summary>
+		internal string? Sensitivity { get; init; }
+
+		/// <summary>
+		/// Gets whether to request a disposition notification addressed to the selected sender.
+		/// </summary>
+		internal bool RequestReadReceipt { get; init; }
+
+		/// <summary>
+		/// Gets whether submission should request SMTP delivery notifications if the server advertises DSN.
+		/// </summary>
+		internal bool RequestDeliveryReceipt { get; init; }
+
+		const string PendingReadReceipt = "X-DoodleMail-Request-Read-Receipt";
+
+		/// <summary>
+		/// Reads the requested state from a draft, without reusing its notification address.
+		/// </summary>
+		internal static bool RequestsReadReceipt (MimeMessage draft)
+		{
+			return draft.Headers.Contains (HeaderId.DispositionNotificationTo) || draft.Headers[PendingReadReceipt] == "yes";
+		}
+
+		/// <summary>
+		/// Gets line heights, alignments, reading directions, and divider borders in editor paragraph order.
+		/// </summary>
+		internal IReadOnlyList<(double? Spacing, string? Alignment, bool RightToLeft, bool Divider)> ParagraphFormats { get; init; } = [];
+
+		static bool IsPictureBody (MimeEntity body)
+		{
+			if (body is not MultipartRelated { Count: > 1 } related || related.Root != related[0] ||
+				related[0] is not TextPart { IsHtml: true, IsAttachment: false })
+				return false;
+
+			var ids = new HashSet<Guid> ();
+
+			foreach (var resource in related.Skip (1)) {
+				if (resource is not MimePart { Content: not null, IsAttachment: false, ContentId: { } id } ||
+					!(resource.ContentType.IsMimeType ("image", "png") || resource.ContentType.IsMimeType ("image", "jpeg") || resource.ContentType.IsMimeType ("image", "gif")) ||
+					!id.EndsWith ("@pictures.doodlemail", StringComparison.Ordinal) ||
+					!Guid.TryParseExact (id[..id.IndexOf ('@')], "N", out var key) || !ids.Add (key))
+					return false;
+			}
+
+			return true;
+		}
+
+		/// <summary>
+		/// Reads the CID resources accompanying a supported draft's rich-text snapshot, never external URLs.
+		/// </summary>
+		internal static IEnumerable<ComposerPicture> ReadDraftPictures (MimeMessage draft)
+		{
+			var body = draft.Body is Multipart mixed && mixed.ContentType.IsMimeType ("multipart", "mixed") ? mixed.FirstOrDefault () : draft.Body;
+
+			if (body is not MultipartAlternative { Count: 3 } parts || parts[2] is not MultipartRelated related || !IsPictureBody (related))
+				yield break;
+
+			foreach (var resource in related.Skip (1).Cast<MimePart> ()) {
+				using var bytes = resource.Content!.Open ();
+				yield return ComposerPicture.Read (Guid.ParseExact (resource.ContentId![..32], "N"), bytes, resource.ContentType.Name ?? resource.FileName);
+			}
+		}
 
 		/// <summary>
 		/// Gets the optional editor snapshot in a rich draft's alternative body, excluding attachments.
@@ -197,7 +372,7 @@ namespace DoodleMail.Desktop {
 
 			return body is MultipartAlternative { Count: 3 } parts && parts[0] is MimePart { IsAttachment: false } rtf &&
 				rtf.ContentType.IsMimeType ("text", "rtf") && parts[1] is TextPart { IsPlain: true, IsAttachment: false } &&
-				parts[2] is TextPart { IsHtml: true, IsAttachment: false } ? rtf : null;
+				(parts[2] is TextPart { IsHtml: true, IsAttachment: false } || IsPictureBody (parts[2])) ? rtf : null;
 		}
 
 		/// <summary>
@@ -241,7 +416,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// Only the leading body of multipart/mixed is edited. Other children are borrowed intact.
-		/// Refuse signed bodies, inline resource trees and unfamiliar alternatives rather than losing them on save.
+		/// Refuse signed bodies, unfamiliar resource trees and alternatives rather than losing them on save.
 		/// </remarks>
 		/// <param name="draft">Message whose MIME structure is inspected without modification.</param>
 		/// <returns>True if the editor supports the body structure and can preserve the remaining parts.</returns>
@@ -263,23 +438,32 @@ namespace DoodleMail.Desktop {
 			return body == null || body is TextPart { IsAttachment: false } text && (text.IsHtml || text.IsPlain);
 		}
 
+		/// <summary>
+		/// Parses a complete recipient field using the same address rules for editor chips and submission.
+		/// </summary>
+		internal static bool TryParseRecipients (string value, [System.Diagnostics.CodeAnalysis.NotNullWhen (true)] out InternetAddressList? addresses)
+		{
+			addresses = null;
+
+			return !value.Contains ('\r') && !value.Contains ('\n') &&
+				InternetAddressList.TryParse (strict, value, out addresses) && addresses.Count > 0 &&
+				addresses.Mailboxes.All (mailbox => mailbox.Domain.Length > 0);
+		}
+
 		static int SetRecipients (MimeMessage message, HeaderId header, InternetAddressList recipients, string value, bool draft)
 		{
 			if (string.IsNullOrWhiteSpace (value))
 				return 0;
 
-			if (!value.Contains ('\r') && !value.Contains ('\n')) {
-				if (InternetAddressList.TryParse (strict, value, out var parsed) && parsed.Count > 0 &&
-					parsed.Mailboxes.All (m => m.Domain.Length > 0)) {
-					recipients.AddRange (parsed);
-					return parsed.Mailboxes.Count ();
-				}
+			if (TryParseRecipients (value, out var parsed)) {
+				recipients.AddRange (parsed);
+				return parsed.Mailboxes.Count ();
+			}
 
-				// Preserve an unfinished address as typed locally, but never submit it.
-				if (draft) {
-					message.Headers[header] = value;
-					return 0;
-				}
+			// Preserve an unfinished address as typed locally, but never submit it.
+			if (draft && !value.Contains ('\r') && !value.Contains ('\n')) {
+				message.Headers[header] = value;
+				return 0;
 			}
 
 			throw new FormatException ($"Check the {header} address list. Separate addresses with commas.");
@@ -294,7 +478,8 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="stream">Writable destination at the desired starting position.</param>
 		/// <param name="draft">Whether to permit an incomplete draft.</param>
-		/// <param name="token">Cancellation token for attachment processing and serialization.</param>
+		/// <param name="cancellationToken">Cancellation token for attachment processing and serialization.</param>
+		/// <param name="encryptionContext">Optional caller-owned certificate context; defaults to the current Windows user's certificates.</param>
 		/// <exception cref="FormatException">
 		/// An address field is invalid for the selected operation.
 		/// </exception>
@@ -307,21 +492,39 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Attachment processing or serialization was canceled.
 		/// </exception>
-		internal void WriteTo (Stream stream, bool draft, CancellationToken token)
+		internal void WriteTo (Stream stream, bool draft, CancellationToken cancellationToken, SecureMimeContext? encryptionContext = null)
 		{
-			using var message = new MimeMessage ();
+			using var message = new MimeMessage { Importance = Importance };
+
+			if (draft) {
+				message.Headers[EncryptionDraftHeader] = Encrypt ? "yes" : "no";
+				message.Headers[SigningDraftHeader] = Sign ? "yes" : "no";
+			}
+
+			if (Sensitivity != null)
+				message.Headers[HeaderId.Sensitivity] = Sensitivity;
+
+			if (RequestDeliveryReceipt)
+				message.Headers[AccountSignIn.DeliveryReceiptHeader] = "yes";
 
 			if (!draft && Account == null)
 				throw new FormatException ("Choose a sending account before sending this message.");
 
 			if (Account != null) {
-				if (MailboxAddress.TryParse (strict, Account.EmailAddress ?? Account.Login, out var sender) && sender.Domain.Length > 0)
+				if (MailboxAddress.TryParse (strict, Account.EmailAddress ?? Account.Login, out var sender) && sender.Domain.Length > 0) {
 					message.From.Add (new MailboxAddress (Account.DisplayName, sender.Address));
-				else if (!draft)
+
+					if (RequestReadReceipt)
+						message.Headers[HeaderId.DispositionNotificationTo] = sender.Address;
+				} else if (!draft) {
 					throw new FormatException ("The selected account needs a valid sender email address.");
+				}
 			} else if (draft && Initial != null) {
 				message.From.AddRange (Initial.From);
 			}
+
+			if (draft && RequestReadReceipt && !message.Headers.Contains (HeaderId.DispositionNotificationTo))
+				message.Headers[PendingReadReceipt] = "yes";
 
 			var count = SetRecipients (message, HeaderId.To, message.To, To, draft);
 			count += SetRecipients (message, HeaderId.Cc, message.Cc, Cc, draft);
@@ -357,7 +560,52 @@ namespace DoodleMail.Desktop {
 				using var source = new MemoryStream (Rtf, false);
 				using var writer = new StringWriter ();
 
-				new RtfToHtml { OutputHtmlFragment = DefaultFamily != null }.Convert (source, writer);
+				var converter = new RtfToHtml { OutputHtmlFragment = DefaultFamily != null };
+				bool aligned = ParagraphFormats.Any (format => format.Alignment is not (null or "left") || format.RightToLeft);
+
+				if (aligned || ParagraphFormats.Any (format => format.Spacing.HasValue || format.Divider)) {
+					int paragraph = 0;
+
+					converter.HtmlTagCallback = (tag, output) => {
+						if (tag.IsEndTag || tag.TagId != HtmlTagId.Div || paragraph >= ParagraphFormats.Count) {
+							tag.WriteTag (output);
+							return;
+						}
+
+						var (spacing, alignment, rightToLeft, divider) = ParagraphFormats[paragraph++];
+
+						if (!spacing.HasValue && !aligned && !divider) {
+							tag.WriteTag (output);
+							return;
+						}
+
+						tag.WriteTag (output, false);
+
+						if (rightToLeft)
+							output.WriteAttribute (HtmlAttributeId.Dir, "rtl");
+
+						var style = spacing.HasValue ? "line-height:" + spacing.Value.ToString (CultureInfo.InvariantCulture) + ";" : "";
+
+						if (divider)
+							style += "border-bottom:1px solid gray;";
+
+						foreach (var attribute in tag.Attributes) {
+							if (attribute.Id == HtmlAttributeId.Style) {
+								if (attribute.Value is string css && (!aligned || alignment == null || !css.StartsWith ("text-align:", StringComparison.Ordinal)))
+									style += css;
+							} else {
+								output.WriteAttribute (attribute);
+							}
+						}
+
+						if (aligned && alignment != null)
+							style += "text-align: " + alignment + ";";
+
+						output.WriteAttribute (HtmlAttributeId.Style, style);
+					};
+				}
+
+				converter.Convert (source, writer);
 
 				// MimeKit emits explicit sizes except for the RTF default of 12 pt.
 				builder.HtmlBody = DefaultFamily == null ? writer.ToString () :
@@ -369,7 +617,26 @@ namespace DoodleMail.Desktop {
 				throw new NotSupportedException ($"Unsupported message format: {Format}.");
 			}
 
+			foreach (var picture in Pictures) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (builder.HtmlBody == null || !builder.HtmlBody.Contains (picture.Marker, StringComparison.Ordinal))
+					throw new FormatException ("An inline picture is missing from the formatted body.");
+
+				string fileName = string.IsNullOrWhiteSpace (picture.Name) ? $"picture.{picture.Subtype}" : picture.Name;
+
+				builder.HtmlBody = builder.HtmlBody.Replace (picture.Marker, $"<img src=\"cid:{picture.ContentId}\" alt=\"Picture\">", StringComparison.Ordinal);
+				builder.LinkedResources.Add (new MimePart ("image", picture.Subtype) {
+					ContentDisposition = new ContentDisposition (ContentDisposition.Inline),
+					ContentId = picture.ContentId,
+					FileName = fileName,
+					ContentTransferEncoding = ContentEncoding.Base64,
+					Content = new MimeContent (new MemoryStream (picture.Bytes, false))
+				});
+			}
+
 			message.Body = builder.ToMessageBody ();
+
 			if (draft && Format == TextFormat.Html && Rtf != null && message.Body is MultipartAlternative alternatives) {
 				alternatives.Insert (0, new MimePart ("text", "rtf") {
 					Content = new MimeContent (new MemoryStream (Rtf, false)),
@@ -378,7 +645,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (Attachments.Count == 0) {
-				message.WriteTo (stream, token);
+				WritePreparedMessage (message, stream, draft, encryptionContext, cancellationToken);
 				return;
 			}
 
@@ -387,7 +654,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				foreach (var item in Attachments) {
-					token.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					if (item.Original != null) {
 						mixed.Add (item.Original);
@@ -403,13 +670,72 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				message.WriteTo (stream, token);
+				WritePreparedMessage (message, stream, draft, encryptionContext, cancellationToken);
 			} finally {
 				// Forwarded entities belong to the caller, including on a failed save/retry.
 				foreach (var item in Attachments) {
 					if (item.Original != null)
 						mixed.Remove (item.Original);
 				}
+
+			}
+		}
+
+		void WritePreparedMessage (MimeMessage message, Stream stream, bool draft, SecureMimeContext? encryptionContext, CancellationToken cancellationToken)
+		{
+			if (draft || (!Encrypt && !Sign)) {
+				message.WriteTo (stream, cancellationToken);
+				return;
+			}
+
+			if (Encrypt && message.Bcc.Count != 0)
+				throw new InvalidOperationException ("To protect blind recipients, send encrypted messages to Bcc recipients separately.");
+
+			using var defaultContext = encryptionContext == null ? MailSecurity.CreateContext () : null;
+			var context = encryptionContext ?? defaultContext!;
+			var original = message.Body;
+
+			try {
+				if (Sign && Encrypt)
+					message.SignAndEncrypt (context, DigestAlgorithm.Sha256, cancellationToken);
+				else if (Sign)
+					message.Sign (context, DigestAlgorithm.Sha256, cancellationToken);
+				else
+					message.Encrypt (context, cancellationToken);
+
+				message.WriteTo (stream, cancellationToken);
+			} catch (CertificateNotFoundException ex) {
+				throw new InvalidOperationException ($"{ex.Mailbox.Address}: {ex.Message} Check your Windows email certificates.", ex);
+			} catch (System.Security.Cryptography.CryptographicException ex) {
+				throw new InvalidOperationException ("S/MIME failed: " + ex.Message, ex);
+			} finally {
+				if (message.Body != original) {
+					message.Body?.Dispose ();
+					message.Body = original;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Writes the current draft as an email message file without filing or queuing it.
+		/// </summary>
+		/// <remarks>
+		/// An incomplete draft is valid. The destination is replaced only after serialization succeeds.
+		/// </remarks>
+		internal void ExportTo (string destination, CancellationToken cancellationToken)
+		{
+			var temp = Path.Combine (Path.GetDirectoryName (Path.GetFullPath (destination))!, Path.GetRandomFileName ());
+			using var output = new FileStream (temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+			try {
+				WriteTo (output, true, cancellationToken);
+				output.Close ();
+				cancellationToken.ThrowIfCancellationRequested ();
+				File.Move (temp, destination, true);
+			} catch {
+				output.Close ();
+				File.Delete (temp);
+				throw;
 			}
 		}
 
@@ -423,7 +749,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="store">Archive that owns the draft or queue entry.</param>
 		/// <param name="draft">True to save a draft rather than submit mail.</param>
 		/// <param name="spoolDirectory">Directory for the temporary MIME stream.</param>
-		/// <param name="token">Cancellation token for preparing the message.</param>
+		/// <param name="cancellationToken">Cancellation token for preparing the message.</param>
 		/// <param name="scheduled">Earliest submission instant, or null to send immediately. Ignored for drafts.</param>
 		/// <param name="target">Original membership for a reply or reply-all, independent of the selected sending account.</param>
 		/// <param name="previous">Exact draft revision superseded only if the new message commits.</param>
@@ -434,19 +760,20 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Preparation was canceled before the durable handoff.
 		/// </exception>
-		internal ArchiveRow Save (LocalStore store, bool draft, string spoolDirectory, CancellationToken token, DateTimeOffset? scheduled = null,
+		internal ArchiveRow Save (LocalStore store, bool draft, string spoolDirectory, CancellationToken cancellationToken, DateTimeOffset? scheduled = null,
 			ReplyTarget? target = null, DraftRevision? previous = null)
 		{
 			var folder = FilingFolder.For (Account, draft);
+
 			Directory.CreateDirectory (spoolDirectory);
 
 			// The archive accepts an input stream. Spool privately rather than buffering large attachments in RAM.
 			using var spool = new FileStream (Path.Combine (spoolDirectory, Path.GetRandomFileName ()),
 				FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.DeleteOnClose | FileOptions.SequentialScan);
 
-			WriteTo (spool, draft, token);
+			WriteTo (spool, draft, cancellationToken);
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			spool.Position = 0;
 

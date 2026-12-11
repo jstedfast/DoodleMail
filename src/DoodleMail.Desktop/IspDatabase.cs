@@ -146,7 +146,7 @@ namespace DoodleMail.Desktop {
 		/// Only the domain is requested from Thunderbird. Login placeholders are expanded locally, including when reading a cached profile.
 		/// </remarks>
 		/// <param name="address">Email address whose domain selects the profile.</param>
-		/// <param name="stop">Cancellation token for looking up the provider.</param>
+		/// <param name="cancellationToken">Cancellation token for looking up the provider.</param>
 		/// <returns>A usable IMAP/SMTP pair, or null, with a note describing its source or why none was obtained.</returns>
 		/// <exception cref="ParseException">
 		/// MimeKit could not parse the supplied address as a mailbox.
@@ -154,7 +154,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The caller canceled the lookup.
 		/// </exception>
-		internal async Task<(ProviderProfile? Profile, string Note)> LookupAsync (string address, CancellationToken stop)
+		internal async Task<(ProviderProfile? Profile, string Note)> LookupAsync (string address, CancellationToken cancellationToken)
 		{
 			var mailbox = MailboxAddress.Parse (address);
 			string domain;
@@ -175,7 +175,7 @@ namespace DoodleMail.Desktop {
 				var file = new FileInfo (path);
 
 				if (file.Exists && file.Length <= Limit && file.LastWriteTimeUtc >= DateTime.UtcNow.AddDays (-30)) {
-					var cached = Parse (await File.ReadAllBytesAsync (path, stop), domain, mailbox);
+					var cached = Parse (await File.ReadAllBytesAsync (path, cancellationToken), domain, mailbox);
 
 					if (cached != null)
 						return (cached, "Settings from the cached Thunderbird provider profile.");
@@ -185,13 +185,13 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				using var response = await http.GetAsync (new Uri ("https://autoconfig.thunderbird.net/v1.1/" + Uri.EscapeDataString (domain)), stop);
+				using var response = await http.GetAsync (new Uri ("https://autoconfig.thunderbird.net/v1.1/" + Uri.EscapeDataString (domain)), cancellationToken);
 
 				if (response.StatusCode == HttpStatusCode.NotFound)
 					return (null, "No Thunderbird provider profile.");
 
 				response.EnsureSuccessStatusCode ();
-				var xml = await response.Content.ReadAsByteArrayAsync (stop);
+				var xml = await response.Content.ReadAsByteArrayAsync (cancellationToken);
 				var profile = xml.Length <= Limit ? Parse (xml, domain, mailbox) : null;
 
 				if (profile == null)
@@ -202,7 +202,7 @@ namespace DoodleMail.Desktop {
 					string temp = path + "." + Guid.NewGuid ().ToString ("N");
 
 					try {
-						await File.WriteAllBytesAsync (temp, xml, stop);
+						await File.WriteAllBytesAsync (temp, xml, cancellationToken);
 						File.Move (temp, path, true);
 					} finally {
 						File.Delete (temp);
@@ -212,7 +212,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				return (profile, "Settings from Thunderbird's provider database.");
-			} catch (OperationCanceledException) when (!stop.IsCancellationRequested) {
+			} catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
 				return (null, "Thunderbird provider lookup timed out.");
 			} catch (Exception ex) when (ex is HttpRequestException or IOException or XmlException) {
 				return (null, $"Thunderbird provider lookup failed ({ex.GetType ().Name}).");

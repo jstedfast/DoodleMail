@@ -10,6 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Data.Sqlite;
 using Microsoft.Web.WebView2.Core;
@@ -37,6 +38,7 @@ namespace DoodleMail.Desktop {
 		Task? initialization;
 		ulong navigation;
 		byte[]? document;
+		bool plainText;
 		string? address;
 		int remoteBytes;
 
@@ -62,11 +64,6 @@ namespace DoodleMail.Desktop {
 				return Browser.Visibility == Visibility.Visible && address != null;
 			}
 		}
-
-		/// <summary>
-		/// Gets whether a message preview or full message is displayed rather than an empty or status notice.
-		/// </summary>
-		internal bool HasMessage { get; private set; }
 
 		/// <summary>
 		/// Creates the reading pane and configures its embedded browser to use a dedicated local profile.
@@ -101,6 +98,7 @@ namespace DoodleMail.Desktop {
 			ImageActions.IsEnabled = true;
 			ImageStatus.Text = "";
 			document = null;
+			plainText = false;
 			images = null;
 			Browser.Visibility = Visibility.Hidden;
 			EmptyState.Visibility = Visibility.Collapsed;
@@ -130,7 +128,6 @@ namespace DoodleMail.Desktop {
 		{
 			Attachments.ItemsSource = null;
 			attachmentSource = null;
-			HasMessage = false;
 			OriginalChanged?.Invoke ();
 			Subject.Text = Headers.Text = "";
 			ReaderAvatar.Visibility = Visibility.Collapsed;
@@ -140,7 +137,6 @@ namespace DoodleMail.Desktop {
 
 		void ShowHeaders (MessageHeaders fields)
 		{
-			HasMessage = true;
 			Subject.Text = fields.Subject;
 			ReaderAvatar.Content = fields;
 			ReaderAvatar.Visibility = string.IsNullOrWhiteSpace (fields.From) ? Visibility.Collapsed : Visibility.Visible;
@@ -257,10 +253,33 @@ namespace DoodleMail.Desktop {
 				}
 
 				bool allowed = e.ResourceContext == CoreWebView2WebResourceContext.Document && e.Request.Uri == address && document != null;
+
 				e.Response = allowed ? core.Environment.CreateWebResourceResponse (new MemoryStream (document!, false), 200, "OK",
 					"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: " + Policy) :
 					core.Environment.CreateWebResourceResponse (null, 403, "Blocked", "");
 			};
+		}
+
+		/// <summary>
+		/// Updates a displayed plain-text document when the reading pane's theme changes.
+		/// </summary>
+		/// <param name="e">The WPF property change.</param>
+		protected override void OnPropertyChanged (DependencyPropertyChangedEventArgs e)
+		{
+			base.OnPropertyChanged (e);
+
+			if (e.Property == BackgroundProperty && plainText && Browser?.CoreWebView2 != null)
+				UpdateBrowserColors ();
+		}
+
+		void UpdateBrowserColors ()
+		{
+			var scheme = CoreWebView2PreferredColorScheme.Auto;
+
+			if (plainText && !SystemParameters.HighContrast)
+				scheme = Background is SolidColorBrush { Color.R: < 128 } ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
+
+			Browser.CoreWebView2.Profile.PreferredColorScheme = scheme;
 		}
 
 		void ShowDocument ()
@@ -297,6 +316,7 @@ namespace DoodleMail.Desktop {
 
 					string destination = dialog.FileName;
 					using var stream = await source ();
+
 					await Task.Run (() => attachment.Save (stream, destination));
 				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or
 					InvalidOperationException or NotSupportedException or SqliteException) {
@@ -311,6 +331,7 @@ namespace DoodleMail.Desktop {
 		async void OnDownloadImages (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MessageReaderView.DownloadImages");
+
 			await LoadImagesAsync (true);
 		}
 
@@ -441,6 +462,7 @@ namespace DoodleMail.Desktop {
 		internal async Task<string?> SelectedTextAsync ()
 		{
 			var core = Browser.CoreWebView2;
+
 			if (core == null || !CanPrint)
 				return null;
 
@@ -553,6 +575,7 @@ namespace DoodleMail.Desktop {
 			var current = address = $"https://doodlemail-reader.invalid/{Guid.NewGuid ():N}/";
 
 			document = Encoding.UTF8.GetBytes (content.Html);
+			plainText = content.IsPlainText;
 			images = new Dictionary<string, ReaderImage> (content.Images);
 			remote = content.RemoteImages;
 
@@ -560,6 +583,7 @@ namespace DoodleMail.Desktop {
 				await EnsureBrowserAsync ();
 
 				if (current == address) {
+					UpdateBrowserColors ();
 					timing.Mark ("navigate");
 					Browser.CoreWebView2.Navigate (current);
 					ImageActions.Visibility = remote.Count == 0 ? Visibility.Collapsed : Visibility.Visible;

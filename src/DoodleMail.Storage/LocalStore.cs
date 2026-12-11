@@ -78,6 +78,8 @@ namespace DoodleMail.Storage {
 					throw new InvalidDataException ("Unrecognized archive schema; preserve the directory for recovery.");
 			}
 
+			cmd.CommandText = "CREATE TABLE IF NOT EXISTS read_receipts (account TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY(account,original)) WITHOUT ROWID";
+			cmd.ExecuteNonQuery ();
 			transaction.Commit ();
 
 			RetryPendingDeletes (db);
@@ -371,7 +373,7 @@ namespace DoodleMail.Storage {
 		/// <param name="id">The persistent mailbox ID.</param>
 		/// <param name="parent">The new parent mailbox ID, or null for the top level.</param>
 		/// <param name="name">The unescaped folder name.</param>
-		/// <param name="token">Checks for cancellation before the operation commits.</param>
+		/// <param name="cancellationToken">Checks for cancellation before the operation commits.</param>
 		/// <exception cref="InvalidOperationException">
 		/// The new location creates a cycle or conflicts with a sibling or the top-level Inbox name.
 		/// </exception>
@@ -381,7 +383,7 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal void RenameFolder (long id, long? parent, string name, CancellationToken token)
+		internal void RenameFolder (long id, long? parent, string name, CancellationToken cancellationToken)
 		{
 			using var db = OpenDatabase ();
 			using var tx = db.BeginTransaction ();
@@ -412,7 +414,7 @@ namespace DoodleMail.Storage {
 			if (cmd.ExecuteNonQuery () != 1)
 				throw new FolderNotFoundException (name);
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			tx.Commit ();
 		}
@@ -424,7 +426,7 @@ namespace DoodleMail.Storage {
 		/// The transaction queues orphaned files for cleanup and leaves messages referenced by other folders intact.
 		/// </remarks>
 		/// <param name="id">The persistent mailbox ID.</param>
-		/// <param name="token">Checks for cancellation before the operation commits.</param>
+		/// <param name="cancellationToken">Checks for cancellation before the operation commits.</param>
 		/// <exception cref="InvalidOperationException">
 		/// The mailbox still has child folders.
 		/// </exception>
@@ -434,7 +436,7 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal void DeleteFolder (long id, CancellationToken token)
+		internal void DeleteFolder (long id, CancellationToken cancellationToken)
 		{
 			using var db = OpenDatabase ();
 			using var tx = db.BeginTransaction ();
@@ -462,7 +464,7 @@ namespace DoodleMail.Storage {
 			if (cmd.ExecuteNonQuery () != 1)
 				throw new FolderNotFoundException (id.ToString ());
 
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			tx.Commit ();
 
@@ -820,12 +822,12 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <typeparam name="T">The result type returned by the write callback.</typeparam>
 		/// <param name="write">Performs database writes and records newly published paths in the supplied list.</param>
-		/// <param name="token">Checks for cancellation before the operation commits.</param>
+		/// <param name="cancellationToken">Checks for cancellation before the operation commits.</param>
 		/// <returns>The callback result after commit.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal T WriteMessages<T> (Func<SqliteTransaction, List<string>, T> write, CancellationToken token)
+		internal T WriteMessages<T> (Func<SqliteTransaction, List<string>, T> write, CancellationToken cancellationToken)
 		{
 			using var db = OpenDatabase ();
 			using var tx = db.BeginTransaction ();
@@ -835,7 +837,7 @@ namespace DoodleMail.Storage {
 			try {
 				result = write (tx, paths);
 
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 			} catch {
 				tx.Rollback ();
 
@@ -868,7 +870,7 @@ namespace DoodleMail.Storage {
 		/// <param name="flagged">True to flag this membership for follow-up.</param>
 		/// <param name="answered">True to mark this membership as answered.</param>
 		/// <param name="date">The internal date, or null to use the archive ID creation time.</param>
-		/// <param name="token">Checks for cancellation before the operation commits.</param>
+		/// <param name="cancellationToken">Checks for cancellation before the operation commits.</param>
 		/// <returns>The staged entry, or null if the account already has this POP receipt.</returns>
 		/// <exception cref="FolderNotFoundException">
 		/// The destination mailbox no longer exists.
@@ -880,7 +882,7 @@ namespace DoodleMail.Storage {
 		/// Cancellation was requested.
 		/// </exception>
 		internal ArchiveRow? Append (SqliteTransaction transaction, List<string> paths, Action<Stream> write,
-			long mailbox, Guid? account, string? uidl, bool unread, bool deleted, DateTimeOffset? date, CancellationToken token, bool flagged = false, bool answered = false)
+			long mailbox, Guid? account, string? uidl, bool unread, bool deleted, DateTimeOffset? date, CancellationToken cancellationToken, bool flagged = false, bool answered = false)
 		{
 			var id = Guid.CreateVersion7 ();
 			var path = MessagePath (id);
@@ -893,7 +895,7 @@ namespace DoodleMail.Storage {
 				try {
 					write (file);
 
-					token.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					file.Flush (flushToDisk: true);
 				} catch {
@@ -911,7 +913,7 @@ namespace DoodleMail.Storage {
 				long size;
 
 				using (var file = File.OpenRead (temp)) {
-					var headers = HeaderList.Load (file, token);
+					var headers = HeaderList.Load (file, cancellationToken);
 
 					subject = headers[HeaderId.Subject] ?? "";
 					sender = headers[HeaderId.From] ?? "";
@@ -965,7 +967,7 @@ namespace DoodleMail.Storage {
 
 				cmd.ExecuteNonQuery ();
 
-				token.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				File.Move (temp, path);
 				paths.Add (path);
@@ -1009,16 +1011,16 @@ namespace DoodleMail.Storage {
 		/// <param name="mailbox">Local folder that owns the membership UIDs.</param>
 		/// <param name="uids">Folder membership UIDs in current display order.</param>
 		/// <param name="before">Exclusive receipt-time cutoff.</param>
-		/// <param name="stop">Cancels the metadata lookup without opening any message bodies.</param>
+		/// <param name="cancellationToken">Cancels the metadata lookup without opening any message bodies.</param>
 		/// <returns>The zero-based result position, or -1 if no message qualifies.</returns>
-		public int FindReceivedPosition (long mailbox, IReadOnlyList<long> uids, DateTimeOffset before, CancellationToken stop)
+		public int FindReceivedPosition (long mailbox, IReadOnlyList<long> uids, DateTimeOffset before, CancellationToken cancellationToken)
 		{
 			var positions = new Dictionary<long, int> (uids.Count);
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 
 			for (int i = 0; i < uids.Count; i++) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 				positions.Add (uids[i], i);
 			}
 
@@ -1029,7 +1031,7 @@ namespace DoodleMail.Storage {
 			using var reader = cmd.ExecuteReader ();
 
 			while (reader.Read ()) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (positions.TryGetValue (reader.GetInt64 (0), out int index))
 					return index;
@@ -1153,7 +1155,7 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <param name="mailbox">The numeric local folder identifier.</param>
 		/// <param name="text">The case-insensitive text to match.</param>
-		/// <param name="stop">A token that can cancel the operation.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
 		/// <returns>All matching entries, newest archive receipt time first.</returns>
 		/// <exception cref="ArgumentNullException">
 		/// <paramref name="text"/> is null.
@@ -1164,9 +1166,9 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		public List<ArchiveRow> Search (long mailbox, string text, CancellationToken stop)
+		public List<ArchiveRow> Search (long mailbox, string text, CancellationToken cancellationToken)
 		{
-			return Search (mailbox, text, stop, MailSortField.Date, true);
+			return Search (mailbox, text, cancellationToken, MailSortField.Date, true);
 		}
 
 		/// <summary>
@@ -1177,7 +1179,7 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <param name="mailbox">The numeric local folder identifier.</param>
 		/// <param name="text">The case-insensitive text to match.</param>
-		/// <param name="stop">A token that can cancel the operation.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
 		/// <param name="field">The primary sort key.</param>
 		/// <param name="descending">True to return larger keys first.</param>
 		/// <returns>All matching entries in the specified order.</returns>
@@ -1193,11 +1195,11 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		public List<ArchiveRow> Search (long mailbox, string text, CancellationToken stop, MailSortField field, bool descending)
+		public List<ArchiveRow> Search (long mailbox, string text, CancellationToken cancellationToken, MailSortField field, bool descending)
 		{
 			ArgumentException.ThrowIfNullOrWhiteSpace (text);
 
-			return EnumerateMatches (mailbox, text, stop, field, descending, FolderFilter.All).ToList ();
+			return EnumerateMatches (mailbox, text, cancellationToken, field, descending, FolderFilter.All).ToList ();
 		}
 
 		/// <summary>
@@ -1210,7 +1212,7 @@ namespace DoodleMail.Storage {
 		/// <param name="text">The case-insensitive text to match.</param>
 		/// <param name="field">The primary sort key.</param>
 		/// <param name="descending">True to return larger keys first.</param>
-		/// <param name="stop">A token that can cancel the operation.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
 		/// <returns>The matching UIDs at query time; entries can subsequently disappear.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
@@ -1218,9 +1220,9 @@ namespace DoodleMail.Storage {
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The sort field is unsupported.
 		/// </exception>
-		public long[] GetResultUids (long mailbox, string text, MailSortField field, bool descending, CancellationToken stop)
+		public long[] GetResultUids (long mailbox, string text, MailSortField field, bool descending, CancellationToken cancellationToken)
 		{
-			return GetResultUids (mailbox, text, field, descending, FolderFilter.All, stop);
+			return GetResultUids (mailbox, text, field, descending, FolderFilter.All, cancellationToken);
 		}
 
 		/// <summary>
@@ -1234,7 +1236,7 @@ namespace DoodleMail.Storage {
 		/// <param name="field">The primary sort key.</param>
 		/// <param name="descending">True to return larger keys first.</param>
 		/// <param name="filter">The required membership state.</param>
-		/// <param name="stop">A token that can cancel the operation.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
 		/// <returns>The matching folder-local UIDs at query time.</returns>
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The sort field or filter is unsupported.
@@ -1242,12 +1244,12 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal long[] GetResultUids (long mailbox, string text, MailSortField field, bool descending, FolderFilter filter, CancellationToken stop)
+		internal long[] GetResultUids (long mailbox, string text, MailSortField field, bool descending, FolderFilter filter, CancellationToken cancellationToken)
 		{
 			if (text.Length != 0)
-				return EnumerateMatches (mailbox, text, stop, field, descending, filter).Select (row => row.Uid).ToArray ();
+				return EnumerateMatches (mailbox, text, cancellationToken, field, descending, filter).Select (row => row.Uid).ToArray ();
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
@@ -1260,7 +1262,7 @@ namespace DoodleMail.Storage {
 			var uids = new List<long> ();
 
 			while (reader.Read ()) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				uids.Add (reader.GetInt64 (0));
 			}
@@ -1316,9 +1318,9 @@ namespace DoodleMail.Storage {
 			};
 		}
 
-		IEnumerable<ArchiveRow> EnumerateMatches (long mailbox, string text, CancellationToken stop, MailSortField field, bool descending, FolderFilter filter)
+		IEnumerable<ArchiveRow> EnumerateMatches (long mailbox, string text, CancellationToken cancellationToken, MailSortField field, bool descending, FolderFilter filter)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
@@ -1329,24 +1331,24 @@ namespace DoodleMail.Storage {
 			using var reader = cmd.ExecuteReader ();
 
 			while (reader.Read ()) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var row = ReadRow (reader);
 
 				if (row.Subject.Contains (text, StringComparison.OrdinalIgnoreCase) || row.Sender.Contains (text, StringComparison.OrdinalIgnoreCase) ||
-					BodyContains (row.EmailId, text, stop))
+					BodyContains (row.EmailId, text, cancellationToken))
 					yield return row;
 			}
 		}
 
-		bool BodyContains (Guid email, string text, CancellationToken stop)
+		bool BodyContains (Guid email, string text, CancellationToken cancellationToken)
 		{
 			using var file = OpenMessage (email);
-			using var message = MimeMessage.Load (file, MimeContentStorage.Source, stop);
+			using var message = MimeMessage.Load (file, MimeContentStorage.Source, cancellationToken);
 			using var iter = new MimeIterator (message);
 
 			while (iter.MoveNext ()) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (iter.Current.IsAttachment || iter.Current is MessagePart)
 					iter.SkipChildren ();
@@ -1612,7 +1614,7 @@ namespace DoodleMail.Storage {
 		/// <remarks>
 		/// Tests disposal and cancellation before checking the connection flag. No network or database I/O is performed.
 		/// </remarks>
-		/// <param name="token">A token checked before inspecting connection state.</param>
+		/// <param name="cancellationToken">A token checked before inspecting connection state.</param>
 		/// <exception cref="ObjectDisposedException">
 		/// The archive store has been disposed.
 		/// </exception>
@@ -1622,10 +1624,10 @@ namespace DoodleMail.Storage {
 		/// <exception cref="ServiceNotConnectedException">
 		/// The local session is not connected.
 		/// </exception>
-		internal void RequireSession (CancellationToken token)
+		internal void RequireSession (CancellationToken cancellationToken)
 		{
 			ObjectDisposedException.ThrowIf (disposed, this);
-			token.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (!connected)
 				throw new ServiceNotConnectedException ("Connect the local store first.");

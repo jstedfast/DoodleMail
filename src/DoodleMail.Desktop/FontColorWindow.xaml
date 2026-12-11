@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.FontColorWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="More font colors" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="14">
+  <StackPanel Margin="18" MinWidth="220">
+    <Label Content="_Color (#RRGGBB)" Target="{Binding ElementName=Hex}" Padding="0,0,0,4"/>
+    <DockPanel>
+      <Border x:Name="Preview" DockPanel.Dock="Right" Width="30" Margin="8,0,0,0" BorderThickness="1"
+              BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"/>
+      <TextBox x:Name="Hex" MaxLength="7" TextChanged="OnColorChanged"/>
+    </DockPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+      <Button x:Name="Accept" Content="OK" IsDefault="True" Padding="16,4" Click="OnAccept"/>
+      <Button Content="Cancel" IsCancel="True" Padding="12,4" Margin="6,0,0,0"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

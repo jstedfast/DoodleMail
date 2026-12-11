@@ -48,6 +48,12 @@ namespace DoodleMail.Storage {
 		public string DisplayName { get; init; } = "";
 
 		/// <summary>
+		/// Gets the local account description shown in settings and the folder tree.
+		/// </summary>
+		/// <value>An optional label that is never included in outgoing mail.</value>
+		public string Description { get; init; } = "";
+
+		/// <summary>
 		/// Gets the TLS requirement for the incoming connection.
 		/// </summary>
 		/// <remarks>

@@ -87,41 +87,41 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Only the archive lock owner dispatches. A known SMTP acceptance is recorded before filing; an unconfirmed send is left for review rather than automatically retried.
 		/// </remarks>
-		/// <param name="stop">Cancellation token for dispatch, filing, and waits between queue scans.</param>
+		/// <param name="cancellationToken">Cancellation token for dispatch, filing, and waits between queue scans.</param>
 		/// <returns>A task that normally completes when cancellation stops the loop.</returns>
-		internal async Task RunAsync (CancellationToken stop)
+		internal async Task RunAsync (CancellationToken cancellationToken)
 		{
 			store.SubmissionQueued += OnQueued;
 
 			try {
-				while (!stop.IsCancellationRequested) {
+				while (!cancellationToken.IsCancellationRequested) {
 					try {
 						using var owner = TryOwnQueue ();
 
 						if (owner != null) {
 							store.RecoverSubmissions ();
-							await DispatchAsync (stop).ConfigureAwait (false);
+							await DispatchAsync (cancellationToken).ConfigureAwait (false);
 						}
-					} catch (Exception ex) when (expectedFailure (ex) && !stop.IsCancellationRequested) {
+					} catch (Exception ex) when (expectedFailure (ex) && !cancellationToken.IsCancellationRequested) {
 						report ("Cannot process Outbox: " + ex.Message, false);
 					}
 
-					await signal.WaitAsync (rescan, stop).ConfigureAwait (false);
+					await signal.WaitAsync (rescan, cancellationToken).ConfigureAwait (false);
 				}
-			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
 			} finally {
 				store.SubmissionQueued -= OnQueued;
 			}
 		}
 
-		async Task DispatchAsync (CancellationToken stop)
+		async Task DispatchAsync (CancellationToken cancellationToken)
 		{
 			var attemptedCleanup = new HashSet<DraftRevision> ();
 			var attemptedDrafts = new HashSet<Guid> ();
 			long lastScan = 0;
 
 			while (true) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (lastScan == 0 || Stopwatch.GetElapsedTime (lastScan) >= rescan) {
 					lastScan = Stopwatch.GetTimestamp ();
@@ -129,15 +129,15 @@ namespace DoodleMail.Desktop {
 					attemptedDrafts.Clear ();
 
 					foreach (var pending in store.GetPendingAnswered ()) {
-						stop.ThrowIfCancellationRequested ();
-						await AnswerAsync (pending.EmailId, pending.Target, stop).ConfigureAwait (false);
+						cancellationToken.ThrowIfCancellationRequested ();
+						await AnswerAsync (pending.EmailId, pending.Target, cancellationToken).ConfigureAwait (false);
 					}
 
 					foreach (var id in store.GetAcceptedSubmissions ()) {
-						stop.ThrowIfCancellationRequested ();
+						cancellationToken.ThrowIfCancellationRequested ();
 
 						if (store.GetSubmission (id) is { } accepted)
-							await FileAsync (id, accepted.AccountId, false, stop).ConfigureAwait (false);
+							await FileAsync (id, accepted.AccountId, false, cancellationToken).ConfigureAwait (false);
 					}
 				}
 
@@ -145,24 +145,24 @@ namespace DoodleMail.Desktop {
 
 				if (item == null) {
 					foreach (var draft in store.GetRemoteDrafts ()) {
-						stop.ThrowIfCancellationRequested ();
+						cancellationToken.ThrowIfCancellationRequested ();
 
 						if (attemptedDrafts.Add (draft.EmailId))
-							await FileAsync (draft.EmailId, draft.AccountId, true, stop).ConfigureAwait (false);
+							await FileAsync (draft.EmailId, draft.AccountId, true, cancellationToken).ConfigureAwait (false);
 					}
 
 					if (deleteDraft != null) {
 						foreach (var revision in store.GetDraftCleanup ()) {
-							stop.ThrowIfCancellationRequested ();
+							cancellationToken.ThrowIfCancellationRequested ();
 
 							if (!attemptedCleanup.Add (revision))
 								continue;
 
 							try {
-								await deleteDraft (revision, stop).ConfigureAwait (false);
+								await deleteDraft (revision, cancellationToken).ConfigureAwait (false);
 								store.CompleteDraftCleanup (revision);
 								report ("Previous draft removed.", true);
-							} catch (Exception ex) when (!stop.IsCancellationRequested && expectedFailure (ex)) {
+							} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && expectedFailure (ex)) {
 								report ("Previous draft cleanup will be retried: " + ex.Message, false);
 							}
 						}
@@ -172,13 +172,13 @@ namespace DoodleMail.Desktop {
 					var delay = store.NextSubmissionTime () - DateTimeOffset.UtcNow ?? rescan;
 
 					if (delay > TimeSpan.Zero)
-						await signal.WaitAsync (delay < rescan ? delay : rescan, stop).ConfigureAwait (false);
+						await signal.WaitAsync (delay < rescan ? delay : rescan, cancellationToken).ConfigureAwait (false);
 
 					continue;
 				}
 
 				try {
-					await send (item, stop).ConfigureAwait (false);
+					await send (item, cancellationToken).ConfigureAwait (false);
 				} catch (Exception ex) when (expectedFailure (ex) || ex is OperationCanceledException) {
 					store.FailSubmission (item.EmailId, ex is OperationCanceledException
 						? "Delivery was interrupted. Check whether the message arrived before retrying." : ex.Message);
@@ -195,42 +195,42 @@ namespace DoodleMail.Desktop {
 						break;
 					} catch (Exception ex) when (expectedFailure (ex)) {
 						report ("SMTP accepted a message, but recording acceptance failed: " + ex.Message, false);
-						await Task.Delay (rescan, stop).ConfigureAwait (false);
+						await Task.Delay (rescan, cancellationToken).ConfigureAwait (false);
 					}
 				}
 
 				if (target?.LocalMailboxId != null)
 					answered?.Invoke (target);
 				else if (target != null)
-					await AnswerAsync (item.EmailId, target, stop).ConfigureAwait (false);
+					await AnswerAsync (item.EmailId, target, cancellationToken).ConfigureAwait (false);
 
-				await FileAsync (item.EmailId, item.AccountId, false, stop).ConfigureAwait (false);
+				await FileAsync (item.EmailId, item.AccountId, false, cancellationToken).ConfigureAwait (false);
 			}
 		}
 
-		async Task AnswerAsync (Guid id, ReplyTarget target, CancellationToken stop)
+		async Task AnswerAsync (Guid id, ReplyTarget target, CancellationToken cancellationToken)
 		{
 			try {
 				if (answerRemote == null)
 					throw new InvalidOperationException ("No IMAP flag writer is available.");
 
-				bool applied = await answerRemote (target, stop).ConfigureAwait (false);
+				bool applied = await answerRemote (target, cancellationToken).ConfigureAwait (false);
 				store.CompleteAnswered (id);
 
 				if (applied)
 					answered?.Invoke (target);
 				else
 					report ("Reply sent; the original message is no longer available to mark as answered.", false);
-			} catch (Exception ex) when (!stop.IsCancellationRequested && expectedFailure (ex)) {
+			} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && expectedFailure (ex)) {
 				report ("Reply sent; marking the original as answered will be retried: " + ex.Message, false);
 			}
 		}
 
-		async Task FileAsync (Guid id, Guid accountId, bool draft, CancellationToken stop)
+		async Task FileAsync (Guid id, Guid accountId, bool draft, CancellationToken cancellationToken)
 		{
 			try {
 				if (draft && uploadDraft != null) {
-					var receipt = await uploadDraft (id, accountId, stop).ConfigureAwait (false);
+					var receipt = await uploadDraft (id, accountId, cancellationToken).ConfigureAwait (false);
 					if (receipt == null)
 						return;
 
@@ -240,16 +240,16 @@ namespace DoodleMail.Desktop {
 							break;
 						} catch (Exception ex) when (expectedFailure (ex)) {
 							report ("Draft uploaded, but recording its receipt failed: " + ex.Message, false);
-							await Task.Delay (rescan, stop).ConfigureAwait (false);
+							await Task.Delay (rescan, cancellationToken).ConfigureAwait (false);
 						}
 					}
-				} else if (fileRemote != null && await fileRemote (id, accountId, draft, stop).ConfigureAwait (false))
+				} else if (fileRemote != null && await fileRemote (id, accountId, draft, cancellationToken).ConfigureAwait (false))
 					store.CompleteRemoteFiling (id, draft);
 				else if (!draft)
 					store.CompleteSubmission (id);
 				else
 					throw new InvalidOperationException ("No remote Drafts destination is available.");
-			} catch (Exception ex) when (!stop.IsCancellationRequested && expectedFailure (ex)) {
+			} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && expectedFailure (ex)) {
 				report ((draft ? "Draft remains in local Drafts; upload failed: " : "Message sent, but filing in Sent failed: ") + ex.Message, false);
 				return;
 			}

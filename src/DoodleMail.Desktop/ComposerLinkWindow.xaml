@@ -4,12 +4,13 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Insert or edit link" Width="400" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" FocusManager.FocusedElement="{Binding ElementName=Address}">
+  <Window.Resources><ResourceDictionary Source="AccentTextBoxResources.xaml"/></Window.Resources>
   <StackPanel Margin="18">
     <Label Content="_Display text" Target="{Binding ElementName=Caption}"/>
     <TextBox Name="Caption" Padding="5,3"/>
     <Label Content="_Address" Target="{Binding ElementName=Address}" Margin="0,8,0,0"/>
     <TextBox Name="Address" Padding="5,3"/>
-    <TextBlock Name="Error" Foreground="{DynamicResource {x:Static SystemColors.HotTrackBrushKey}}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    <TextBlock Name="Error" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
       <Button Content="Apply" IsDefault="True" Padding="12,4" Click="OnApply"/>
       <Button Content="Cancel" IsCancel="True" Padding="12,4" Margin="6,0,0,0"/>

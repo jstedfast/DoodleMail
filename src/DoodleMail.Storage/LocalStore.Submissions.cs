@@ -91,15 +91,7 @@ namespace DoodleMail.Storage {
 			ValidateReplyTarget (target);
 
 			var queued = WriteMessages ((tx, paths) => {
-				var row = Append (tx, paths, source.CopyTo, LocalMailbox.Outbox, null, null, false, false, null, default)!;
-				using var cmd = tx.Connection!.CreateCommand ();
-
-				cmd.Transaction = tx;
-				cmd.CommandText = "INSERT INTO submissions(email,account,send_at) VALUES ($id,$account,$due)";
-				cmd.Parameters.AddWithValue ("$id", row.EmailId.ToString ("N"));
-				cmd.Parameters.AddWithValue ("$account", account);
-				cmd.Parameters.AddWithValue ("$due", sendAt.UtcTicks);
-				cmd.ExecuteNonQuery ();
+				var row = AppendSubmission (tx, paths, account, source, sendAt);
 
 				if (target != null)
 					SaveReplyLink (tx, row, "submission", null, target);
@@ -113,6 +105,67 @@ namespace DoodleMail.Storage {
 			SubmissionQueued?.Invoke (this, EventArgs.Empty);
 
 			return queued;
+		}
+
+		ArchiveRow AppendSubmission (SqliteTransaction tx, List<string> paths, Guid account, Stream source, DateTimeOffset sendAt)
+		{
+			var row = Append (tx, paths, source.CopyTo, LocalMailbox.Outbox, null, null, false, false, null, default)!;
+			using var cmd = tx.Connection!.CreateCommand ();
+
+			cmd.Transaction = tx;
+			cmd.CommandText = "INSERT INTO submissions(email,account,send_at) VALUES ($id,$account,$due)";
+			cmd.Parameters.AddWithValue ("$id", row.EmailId.ToString ("N"));
+			cmd.Parameters.AddWithValue ("$account", account);
+			cmd.Parameters.AddWithValue ("$due", sendAt.UtcTicks);
+			cmd.ExecuteNonQuery ();
+
+			return row;
+		}
+
+		/// <summary>
+		/// Checks whether this account previously declined or queued a receipt for the original message key.
+		/// </summary>
+		public bool HasReadReceiptDecision (Guid account, string original)
+		{
+			using var db = OpenDatabase ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "SELECT 1 FROM read_receipts WHERE account=$account AND original=$original";
+			cmd.Parameters.AddWithValue ("$account", account);
+			cmd.Parameters.AddWithValue ("$original", original);
+
+			return cmd.ExecuteScalar () != null;
+		}
+
+		/// <summary>
+		/// Records a receipt decision once and queues its MIME response, or records a decline when response is null.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the stream. The decision and Outbox membership commit together and survive filing or restart.
+		/// </remarks>
+		public void DecideReadReceipt (Guid account, string original, Stream? response)
+		{
+			if (account == Guid.Empty)
+				throw new ArgumentException ("Select a sending account.", nameof (account));
+			ArgumentException.ThrowIfNullOrEmpty (original);
+
+			var queued = WriteMessages ((tx, paths) => {
+				using var cmd = tx.Connection!.CreateCommand ();
+
+				cmd.Transaction = tx;
+				cmd.CommandText = "INSERT INTO read_receipts VALUES ($account,$original) ON CONFLICT DO NOTHING";
+				cmd.Parameters.AddWithValue ("$account", account);
+				cmd.Parameters.AddWithValue ("$original", original);
+
+				if (cmd.ExecuteNonQuery () == 0 || response == null)
+					return false;
+
+				AppendSubmission (tx, paths, account, response, DateTimeOffset.UtcNow);
+				return true;
+			}, default);
+
+			if (queued)
+				SubmissionQueued?.Invoke (this, EventArgs.Empty);
 		}
 
 		static OutboxSubmission? ReadSubmission (SqliteCommand cmd)

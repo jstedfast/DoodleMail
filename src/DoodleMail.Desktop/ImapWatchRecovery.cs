@@ -23,24 +23,24 @@ namespace DoodleMail.Desktop {
 		/// and drain the outstanding wait before handing off the folder queue.
 		/// </remarks>
 		internal static async Task<ImapIdleChanges> WaitForChangesAsync (ImapClient client, ImapIdleSession session,
-			CancellationToken idle, CancellationToken stop)
+			CancellationToken idleCancellationToken, CancellationToken cancellationToken)
 		{
 			// A blocking socket read wakes on disconnect even if the async receive completion
 			// handler has already been detached. Only the active folder has a watch.
-			var wait = Task.Run (() => session.WaitForChanges (idle), idle);
+			var wait = Task.Run (() => session.WaitForChanges (idleCancellationToken), idleCancellationToken);
 
 			try {
-				return await wait.WaitAsync (stop).ConfigureAwait (false);
-			} catch (OperationCanceledException) when (stop.IsCancellationRequested && !wait.IsCompleted) {
+				return await wait.WaitAsync (cancellationToken).ConfigureAwait (false);
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !wait.IsCompleted) {
 				if (await Task.WhenAny (wait, Task.Delay (TimeSpan.FromSeconds (2))).ConfigureAwait (false) != wait)
 					client.Disconnect (false);
 			}
 
 			try {
 				return await wait.ConfigureAwait (false);
-			} catch (Exception ex) when (stop.IsCancellationRequested && !client.IsConnected &&
+			} catch (Exception ex) when (cancellationToken.IsCancellationRequested && !client.IsConnected &&
 				(ex is IOException or ObjectDisposedException || IsTransportFailure (ex))) {
-				throw new OperationCanceledException (stop);
+				throw new OperationCanceledException (cancellationToken);
 			}
 		}
 
@@ -54,22 +54,22 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <typeparam name="T">Type of the command result.</typeparam>
 		/// <param name="command">Operation to run with the deadline token.</param>
-		/// <param name="stop">Signals that the background work is no longer needed.</param>
+		/// <param name="cancellationToken">Signals that the background work is no longer needed.</param>
 		/// <returns>The command's result.</returns>
 		/// <exception cref="TimeoutException">
 		/// The command reported cancellation after the deadline expired.
 		/// </exception>
-		internal static async Task<T> WithDeadlineAsync<T> (Func<CancellationToken, Task<T>> command, CancellationToken stop)
+		internal static async Task<T> WithDeadlineAsync<T> (Func<CancellationToken, Task<T>> command, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			using var deadline = new CancellationTokenSource (TimeSpan.FromMinutes (2));
-			using var interrupt = stop.Register (() => deadline.CancelAfter (TimeSpan.FromSeconds (1)));
+			using var interrupt = cancellationToken.Register (() => deadline.CancelAfter (TimeSpan.FromSeconds (1)));
 
 			try {
 				return await command (deadline.Token).ConfigureAwait (false);
-			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
-				throw new OperationCanceledException (stop);
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+				throw new OperationCanceledException (cancellationToken);
 			} catch (OperationCanceledException ex) when (deadline.IsCancellationRequested) {
 				throw new TimeoutException ("The background IMAP command timed out.", ex);
 			}
@@ -98,17 +98,17 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="watch">Operation that runs one watch session and handles its own in-session cancellation.</param>
 		/// <param name="disconnected">Callback receiving the failure and proposed retry delay.</param>
-		/// <param name="stop">Cancellation token checked before attempts and during backoff.</param>
+		/// <param name="cancellationToken">Cancellation token checked before attempts and during backoff.</param>
 		/// <returns>A task that completes when the watch returns normally.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The watch or a retry wait was canceled.
 		/// </exception>
-		internal static async Task RunAsync (Func<Task> watch, Action<Exception, TimeSpan> disconnected, CancellationToken stop)
+		internal static async Task RunAsync (Func<Task> watch, Action<Exception, TimeSpan> disconnected, CancellationToken cancellationToken)
 		{
 			int seconds = 2;
 
 			while (true) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				try {
 					await watch ();
@@ -117,7 +117,7 @@ namespace DoodleMail.Desktop {
 					var delay = TimeSpan.FromSeconds (seconds);
 
 					disconnected (ex, delay);
-					await Task.Delay (delay, stop);
+					await Task.Delay (delay, cancellationToken);
 					seconds = Math.Min (seconds * 2, 60);
 				}
 			}

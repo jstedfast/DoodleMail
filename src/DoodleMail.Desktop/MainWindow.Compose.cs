@@ -10,6 +10,7 @@ using MimeKit;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
+		readonly HashSet<ComposerWindow> composers = [];
 		bool preparingResponse;
 
 		void UpdateResponseButtons ()
@@ -31,15 +32,28 @@ namespace DoodleMail.Desktop {
 				folder is { Kind: Destination.Account, Account: { Provider: not MailHost.Pop3 } account } && folder.Folder == account.Drafts;
 		}
 
-		void ShowComposer (IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null,
+		async Task ShowComposerAsync (IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null,
 			ReplyTarget? target = null, DraftRevision? revision = null)
 		{
 			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision) {
-				Owner = this,
-				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true)
+				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true),
+				OpenMailSettings = ShowSettings
 			};
 
-			if (composer.ShowDialog () != true && !composer.SavedDraft)
+			var closed = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			composer.Closed += (_, _) => closed.TrySetResult ();
+			composers.Add (composer);
+
+			try {
+				composer.Show ();
+
+				// The caller keeps source-backed MIME parts alive until the editor is finished.
+				await closed.Task;
+			} finally {
+				composers.Remove (composer);
+			}
+
+			if (deliveryStop.IsCancellationRequested || (!composer.Queued && !composer.SavedDraft))
 				return;
 
 			var drafts = archive!.GetFolder (LocalMailbox.Drafts);
@@ -51,10 +65,10 @@ namespace DoodleMail.Desktop {
 				OnRefreshFolder (this, new RoutedEventArgs ());
 		}
 
-		void OnNewMail (object sender, RoutedEventArgs e)
+		async void OnNewMail (object sender, RoutedEventArgs e)
 		{
 			try {
-				ShowComposer (book.List (), location.Account ?? Accounts.SelectedItem as MailAccount);
+				await ShowComposerAsync (book.List (), location.Account ?? lastAccount);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
 				MessageBox.Show (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
@@ -85,6 +99,8 @@ namespace DoodleMail.Desktop {
 				return;
 
 			e.Handled = true;
+
+			bool preparing = true;
 			preparingResponse = true;
 			UpdateResponseButtons ();
 
@@ -117,12 +133,23 @@ namespace DoodleMail.Desktop {
 					_ => throw new InvalidOperationException ("Refresh Drafts before editing this message.")
 				};
 
-				ShowComposer (accounts, preferred, draft, archive!.GetDraftReplyTarget (revision), revision);
+				if (composers.FirstOrDefault (window => window.CurrentRevision == revision ||
+					(revision.EmailId != Guid.Empty && window.CurrentRevision?.EmailId == revision.EmailId)) is { } existing) {
+					existing.Activate ();
+					return;
+				}
+
+				preparing = preparingResponse = false;
+				UpdateResponseButtons ();
+
+				await ShowComposerAsync (accounts, preferred, draft, archive!.GetDraftReplyTarget (revision), revision);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
 				MessageBox.Show (this, ex.Message, "Cannot edit draft", MessageBoxButton.OK, MessageBoxImage.Error);
 			} finally {
-				preparingResponse = false;
-				UpdateResponseButtons ();
+				if (preparing) {
+					preparingResponse = false;
+					UpdateResponseButtons ();
+				}
 			}
 		}
 
@@ -164,6 +191,7 @@ namespace DoodleMail.Desktop {
 			if (source == null || preparingResponse || Messages.SelectedItem is not IFolderEntry row || FolderTree.SelectedLocation != folder)
 				return;
 
+			bool preparing = true;
 			preparingResponse = true;
 			UpdateResponseButtons ();
 
@@ -182,18 +210,24 @@ namespace DoodleMail.Desktop {
 				var identities = accounts.Select (a => a.EmailAddress ?? a.Login);
 				var recipients = original.To.Mailboxes.Concat (original.Cc.Mailboxes).Select (m => m.Address).ToHashSet (StringComparer.OrdinalIgnoreCase);
 				var preferred = folder.Account ?? accounts.FirstOrDefault (a => recipients.Contains (a.EmailAddress ?? a.Login))
-					?? Accounts.SelectedItem as MailAccount;
+					?? lastAccount;
 
 				using var initial = await Task.Run (() => MessageResponse.Create (original, kind, selection, identities));
 
 				if (IsVisible && Body.OriginalSource == source && FolderTree.SelectedLocation == folder &&
-					Messages.SelectedItem is IFolderEntry current && ConversationRow.Key (current) == ConversationRow.Key (row))
-					ShowComposer (accounts, preferred, initial, target);
+					Messages.SelectedItem is IFolderEntry current && ConversationRow.Key (current) == ConversationRow.Key (row) && !deliveryStop.IsCancellationRequested) {
+					preparing = preparingResponse = false;
+					UpdateResponseButtons ();
+
+					await ShowComposerAsync (accounts, preferred, initial, target);
+				}
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or COMException or JsonException) {
 				MessageBox.Show (this, ex.Message, "Cannot prepare message", MessageBoxButton.OK, MessageBoxImage.Error);
 			} finally {
-				preparingResponse = false;
-				UpdateResponseButtons ();
+				if (preparing) {
+					preparingResponse = false;
+					UpdateResponseButtons ();
+				}
 			}
 		}
 	}

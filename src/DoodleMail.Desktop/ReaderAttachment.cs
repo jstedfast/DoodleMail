@@ -24,19 +24,19 @@ namespace DoodleMail.Desktop {
 		/// Inline dispositions and non-root multipart/related resources are excluded. Attached messages are listed as units, not traversed for nested attachments.
 		/// </remarks>
 		/// <param name="message">The parsed message to inspect.</param>
-		/// <param name="stop">Cancellation token for traversing the parts.</param>
+		/// <param name="cancellationToken">Cancellation token for traversing the parts.</param>
 		/// <returns>Attachment descriptors with safe suggested filenames and reusable part paths.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Enumeration was canceled.
 		/// </exception>
-		public static List<ReaderAttachment> List (MimeMessage message, CancellationToken stop)
+		public static List<ReaderAttachment> List (MimeMessage message, CancellationToken cancellationToken)
 		{
 			var result = new List<ReaderAttachment> ();
 			var roots = new Dictionary<MultipartRelated, MimeEntity?> ();
 			using var iter = new MimeIterator (message);
 
 			while (iter.MoveNext ()) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var part = iter.Current;
 

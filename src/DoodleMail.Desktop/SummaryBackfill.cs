@@ -29,7 +29,7 @@ namespace DoodleMail.Desktop {
 		/// Capture candidates before the search so a concurrent append cannot be mistaken for a removal.
 		/// Local-only rows and merely flagged-deleted messages are not expunged.
 		/// </remarks>
-		internal static async Task PruneMissingAsync (OfflineImapAccount cache, OfflineImapFolder folder, IMailFolder remote, CancellationToken stop)
+		internal static async Task PruneMissingAsync (OfflineImapAccount cache, OfflineImapFolder folder, IMailFolder remote, CancellationToken cancellationToken)
 		{
 			if (!remote.IsOpen || folder.UidValidity == 0 || remote.UidValidity != folder.UidValidity)
 				return;
@@ -38,7 +38,7 @@ namespace DoodleMail.Desktop {
 			const int batch = 256;
 
 			for (int offset = 0;; offset += batch) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var page = cache.GetSummaries (folder.Key, offset, batch, SortOrder.Ascending);
 
@@ -54,7 +54,7 @@ namespace DoodleMail.Desktop {
 			if (cached.Count == 0)
 				return;
 
-			var present = await remote.SearchAsync (SearchQuery.All, stop).ConfigureAwait (false);
+			var present = await remote.SearchAsync (SearchQuery.All, cancellationToken).ConfigureAwait (false);
 
 			if (remote.UidValidity != folder.UidValidity)
 				return;
@@ -63,7 +63,7 @@ namespace DoodleMail.Desktop {
 			var missing = cached.Where (uid => !live.Contains (uid)).ToArray ();
 
 			if (missing.Length > 0)
-				cache.RemoveExpungedUids (folder.Key, missing, stop);
+				cache.RemoveExpungedUids (folder.Key, missing, cancellationToken);
 		}
 
 		/// <summary>
@@ -143,9 +143,9 @@ namespace DoodleMail.Desktop {
 		/// changed during the command. Only committed seed batches advance the durable cursor.
 		/// </remarks>
 		internal async Task<bool> DiscoverAsync (MailboxPositions map, Func<Task<IList<UniqueId>>> search, Func<bool> current,
-			Action<UniqueId[]> seed, CancellationToken stop)
+			Action<UniqueId[]> seed, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (SeedOffset < 0)
 				SeedOffset = map.ReadSeedProgress ();
@@ -153,7 +153,7 @@ namespace DoodleMail.Desktop {
 			if (!HasInventory && map.ReadSnapshot (0, 0, false) == null) {
 				var ids = await search ().ConfigureAwait (false);
 
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (!current ())
 					return false;
@@ -169,7 +169,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			for (int i = 0; i < 16 && SeedOffset < window.Count; i++) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (!current ())
 					return false;
@@ -245,15 +245,15 @@ namespace DoodleMail.Desktop {
 		/// <param name="local">Cached mailbox corresponding to the selected server folder.</param>
 		/// <param name="client">Authenticated IMAP session, not used concurrently.</param>
 		/// <param name="remote">Selected server mailbox supplying the live count and UIDVALIDITY.</param>
-		/// <param name="stop">Cancellation token for membership reconciliation.</param>
+		/// <param name="cancellationToken">Cancellation token for membership reconciliation.</param>
 		/// <returns>The cached envelope count for this mailbox generation.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
 		internal static async Task<int> CountCachedAsync (OfflineImapAccount cache, OfflineImapFolder local, ImapClient client,
-			IMailFolder remote, CancellationToken stop)
+			IMailFolder remote, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (local.UidValidity != remote.UidValidity)
 				return 0;
@@ -263,7 +263,7 @@ namespace DoodleMail.Desktop {
 			if (cached <= remote.Count)
 				return cached;
 
-			await cache.RefreshFolderAsync (client, local.Key, stop).ConfigureAwait (false);
+			await cache.RefreshFolderAsync (client, local.Key, cancellationToken).ConfigureAwait (false);
 
 			return cache.GetCachedEnvelopeCount (local.Key);
 		}

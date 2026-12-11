@@ -314,16 +314,27 @@ namespace DoodleMail.Desktop {
 			if (!HasMarkableSelection)
 				return;
 
-			autoReadTimer.Stop ();
+			CancelAutoRead ();
 			MarkSelection (sender == ContextMarkRead, automatic: false);
 		}
 
-		void MarkSelection (bool read, bool automatic)
+		void ToggleRowRead (IFolderEntry row)
+		{
+			if (archive == null || changingFolder || movingSelection || FolderTree.SelectedLocation != location)
+				return;
+
+			if (Messages.SelectedItem is IFolderEntry selected && ConversationRow.Key (selected) == ConversationRow.Key (row))
+				CancelAutoRead ();
+
+			MarkSelection (row.Unread, automatic: false, clicked: row);
+		}
+
+		void MarkSelection (bool read, bool automatic, IFolderEntry? clicked = null)
 		{
 			var target = location;
-			var result = Messages.SelectedResult;
-			var items = result == null ? Messages.CaptureSelectedMessages () : [];
-			var ranges = Messages.SelectedRanges;
+			var result = clicked == null ? Messages.SelectedResult : null;
+			IFolderEntry[] items = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
+			var ranges = clicked == null ? Messages.SelectedRanges : [];
 
 			if (ranges.Length > 0)
 				result = Messages.SelectableResult;
@@ -337,7 +348,7 @@ namespace DoodleMail.Desktop {
 			var shutdown = deliveryStop.Token;
 			var request = CancellationTokenSource.CreateLinkedTokenSource (shutdown);
 
-			if (!automatic) {
+			if (!automatic && clicked == null) {
 				manualMarks.Add (request);
 				marking = request;
 				MarkPanel.Visibility = Visibility.Visible;
@@ -349,7 +360,8 @@ namespace DoodleMail.Desktop {
 			if (remote) {
 				var loaded = Messages.CaptureLoadedInboxRows ();
 				var current = loaded.ToDictionary (row => (row.Key, row.Uid.Validity, row.Uid.Id));
-				var rows = Messages.SelectedResult == null ? items.Cast<InboxRow> ().Select (row => current.GetValueOrDefault ((row.Key, row.Uid.Validity, row.Uid.Id), row)).ToArray () : loaded;
+				var rows = clicked != null || Messages.SelectedResult == null ? items.Cast<InboxRow> ().Select (row => current.GetValueOrDefault ((row.Key, row.Uid.Validity, row.Uid.Id), row)).ToArray () : loaded;
+
 				foreach (var row in rows) {
 					queuedMarks.Preview (row.Key, request.Token, !read, row.Unread);
 					row.SetUnread (!read);
@@ -535,19 +547,19 @@ namespace DoodleMail.Desktop {
 		/// Sends journaled flag edits on the borrowed IMAP connection and refreshes counts for confirmed batches.
 		/// </summary>
 		/// <returns>A status message if edits were rejected or remain pending; otherwise null.</returns>
-		async Task<string?> ReplayMarksAsync (Location target, ImapClient client, CancellationToken stop)
+		async Task<string?> ReplayMarksAsync (Location target, ImapClient client, CancellationToken cancellationToken)
 		{
 			await ServicePendingReadAsync (target);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			client = connection.For (target.Account!.Id) ?? client;
 
-			using var lease = await Task.Run (() => ImapInbox.OpenFlagJournal (target.Account!, stop), stop);
+			using var lease = await Task.Run (() => ImapInbox.OpenFlagJournal (target.Account!, cancellationToken), cancellationToken);
 			var cache = lease.Account;
 
 			if (!cache.HasJournalEntries) {
-				await RefreshMarkedCountsAsync (target, client, stop);
+				await RefreshMarkedCountsAsync (target, client, cancellationToken);
 				return null;
 			}
 
@@ -561,12 +573,12 @@ namespace DoodleMail.Desktop {
 					yielded = false;
 					totalRejected += await Task.Run (() => cache.ReplayFlagChangesAsync (client,
 						folder => Dispatcher.InvokeAsync (() => acknowledgedFolders.Add (target with { Folder = folder.FullName })).Task,
-						() => yielded = Volatile.Read (ref pendingRead) != null, stop), stop);
+						() => yielded = Volatile.Read (ref pendingRead) != null, cancellationToken), cancellationToken);
 
 					// DownloadMessageAsync needs the same cache gate that replay holds inside its callbacks.
 					if (yielded) {
 						await ServicePendingReadAsync (location);
-						stop.ThrowIfCancellationRequested ();
+						cancellationToken.ThrowIfCancellationRequested ();
 						client = connection.For (target.Account!.Id) ?? client;
 					}
 				} while (yielded && cache.HasJournalEntries);
@@ -601,8 +613,8 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			if (client.IsConnected && !stop.IsCancellationRequested)
-				await RefreshMarkedCountsAsync (target, client, stop);
+			if (client.IsConnected && !cancellationToken.IsCancellationRequested)
+				await RefreshMarkedCountsAsync (target, client, cancellationToken);
 
 			if (rejected > 0 && search is { Query.Filter: FolderFilter.Flagged } filtered && filtered.Target.Account?.Id == target.Account?.Id)
 				RefreshMembershipFilter (filtered.Target, FolderFilter.Flagged);
@@ -615,18 +627,18 @@ namespace DoodleMail.Desktop {
 			};
 		}
 
-		async Task RefreshMarkedCountsAsync (Location target, ImapClient client, CancellationToken stop)
+		async Task RefreshMarkedCountsAsync (Location target, ImapClient client, CancellationToken cancellationToken)
 		{
 			foreach (var changed in acknowledgedFolders.Where (entry => entry.Account!.Id == target.Account!.Id).ToArray ()) {
 				try {
 					await ServicePendingReadAsync (target);
 
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					client = connection.For (target.Account!.Id) ?? client;
 
-					var folder = await client.GetFolderAsync (changed.Folder, stop);
-					int count = await FolderActions.ReadUnreadCountAsync (folder, stop, client);
+					var folder = await client.GetFolderAsync (changed.Folder, cancellationToken);
+					int count = await FolderActions.ReadUnreadCountAsync (folder, cancellationToken, client);
 
 					book.SetFolderUnreadCount (changed.Account!.Id, changed.Folder, count);
 					ShowFolderUnread (changed, count);

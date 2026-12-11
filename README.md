@@ -6,8 +6,10 @@ for the full terms. Third-party dependencies retain their own licenses.
 
 ## First release checklist
 
-- [x] Fresh account databases (`accounts.db`) and local mail archives (`archive.db`)
-  start at `PRAGMA user_version=1` with the full schema. Pre-release layouts are
+- [x] Fresh account databases (`accounts.db`) use schema version 2; local mail
+  archives (`archive.db`) use version 1. Opening a supported version 1 account
+  database preserves the old sender name as both the initial local description
+  and the outgoing display name. Unrecognized pre-release layouts are
   not upgraded automatically. Back up existing data and verify the schema before
   converting it; a version number alone does not identify a compatible layout.
 
@@ -220,8 +222,8 @@ workload, open `DoodleMail.slnx`, set `DoodleMail.Desktop` as the startup
 project, and press F5. Alternatively, run
 `dotnet run --project src\DoodleMail.Desktop`. On first launch enter an email
 address, or cancel to use the local archive. Use
-**More options (⋯) → Account info → Add account** for additional mailboxes.
-Open **More options** with **Alt+F** to refresh, find in the current folder, or
+**File → Account info → Add account** for additional mailboxes.
+Open **File** with **Alt+F** to refresh, find in the current folder, or
 import local `.eml` files (queue in Outbox). Under **View**, place the reading
 pane to the right of the list or below it. **Settings** lists the configured
 accounts and provides the same reading-pane preference under **Mail**. Choose
@@ -245,9 +247,13 @@ and **Move down**. Reordering changes the sidebar, not the mailbox hierarchy;
 **Empty folder** toolbar button. Emptying requires confirmation and removes
 the folder's messages, not the folder or its subfolders.
 
-**New mail** opens the composer. Choose a sending account, add recipients and
+**New mail** opens the composer. In HTML mode, **Insert picture** places a local PNG
+or JPEG at the cursor. The draft keeps the picture even if the source file is moved
+or deleted. Recipients see it inline without fetching an external image.
+Choose a sending account, add recipients and
 attachments, and use **Send** to save the message in the local **Outbox** and
-start SMTP delivery. **Schedule Send** in the same menu opens a custom local date
+start SMTP delivery. The arrow beside **Send** opens a menu with **Send** and
+**Schedule Send**. Choose **Schedule Send** to open a local date
 and time picker. DoodleMail must be open to send; overdue messages are picked
 up the next time it opens. After SMTP accepts a message, IMAP accounts file it
 in the account's **Sent** folder. If the server saves sent mail itself (the
@@ -280,9 +286,9 @@ Scroll to load more matches. If IMAP is unavailable, the cached results remain
 usable and are labeled partial. The **×** icon, or **Esc**
 in the search box, clears the text without changing the filter. Choose **All**
 to clear the flag filter. All local folder searches run entirely
-offline. Use **More options → New local folder** to create a destination. Choose
+offline. Use **File → New local folder** to create a destination. Choose
 **Local Folders** as the parent for a top-level folder, or choose an existing
-folder to create a subfolder. With a local message selected, **More options** can
+folder to create a subfolder. With a local message selected, **File** can
 copy, move, or permanently delete that folder entry. Copies share the original
 `.eml` bytes but have independent read status. Deleting the last copy reclaims
 the file; files held open by another Windows application are retried when the
@@ -389,6 +395,12 @@ the saved draft once the Outbox entry is safely queued. Rich drafts reopen in th
 formatted editor. DoodleMail keeps a rich-text alternative in its drafts to restore
 editor formatting; this alternative is not sent. Drafts with body structures
 the editor cannot preserve (such as signed messages) remain available in the reader.
+
+The composer's **Insert emoji** button opens a searchable color picker in WebView2.
+It works offline using the bundled Unicode Emoji 18.0 `emoji-test.txt` catalog
+and Noto Color Emoji (Google Fonts v50); their licenses are in
+`src\DoodleMail.Desktop\Assets\Emoji`. Selecting an emoji inserts Unicode text,
+not an image. Its appearance in the editor or a recipient's app depends on that renderer.
 
 ### Register a Google OAuth desktop client
 

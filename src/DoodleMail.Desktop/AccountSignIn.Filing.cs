@@ -17,9 +17,9 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// The caller owns the client. A stale generation or absent UID requires no further cleanup.
 		/// </remarks>
-		internal static async Task DeleteDraftAsync (IMailFolder folder, UniqueId uid, Func<bool> supportsUidExpunge, CancellationToken stop)
+		internal static async Task DeleteDraftAsync (IMailFolder folder, UniqueId uid, Func<bool> supportsUidExpunge, CancellationToken cancellationToken)
 		{
-			var access = await folder.OpenAsync (FolderAccess.ReadWrite, stop).ConfigureAwait (false);
+			var access = await folder.OpenAsync (FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false);
 
 			if (uid.Validity == 0 || folder.UidValidity != uid.Validity)
 				return;
@@ -27,7 +27,7 @@ namespace DoodleMail.Desktop {
 			if (access != FolderAccess.ReadWrite || !folder.PermanentFlags.HasFlag (MessageFlags.Deleted))
 				throw new InvalidOperationException ("The old Drafts mailbox does not allow deleting messages.");
 
-			await folder.AddFlagsAsync (uid, MessageFlags.Deleted, true, stop).ConfigureAwait (false);
+			await folder.AddFlagsAsync (uid, MessageFlags.Deleted, true, cancellationToken).ConfigureAwait (false);
 
 			if (folder.UidValidity != uid.Validity)
 				return;
@@ -35,19 +35,19 @@ namespace DoodleMail.Desktop {
 			bool expunge = supportsUidExpunge ();
 
 			if (expunge)
-				await folder.ExpungeAsync (new[] { uid }, stop).ConfigureAwait (false);
+				await folder.ExpungeAsync (new[] { uid }, cancellationToken).ConfigureAwait (false);
 
 			if (folder.UidValidity != uid.Validity)
 				return;
 
-			var rows = await folder.FetchAsync (new[] { uid }, MessageSummaryItems.UniqueId | MessageSummaryItems.Flags, stop).ConfigureAwait (false);
+			var rows = await folder.FetchAsync (new[] { uid }, MessageSummaryItems.UniqueId | MessageSummaryItems.Flags, cancellationToken).ConfigureAwait (false);
 			var remaining = rows.FirstOrDefault (row => row.UniqueId.Id == uid.Id);
 
 			if (remaining != null && folder.UidValidity == uid.Validity && (expunge || remaining.Flags?.HasFlag (MessageFlags.Deleted) != true))
 				throw new InvalidOperationException ("The old Drafts mailbox did not confirm deletion of the captured UID.");
 		}
 
-		static byte[] FilingDigest (MimeMessage message, CancellationToken stop)
+		static byte[] FilingDigest (MimeMessage message, CancellationToken cancellationToken)
 		{
 			using var sha = SHA256.Create ();
 			using var stream = new CryptoStream (Stream.Null, sha, CryptoStreamMode.Write);
@@ -56,7 +56,7 @@ namespace DoodleMail.Desktop {
 			options.NewLineFormat = NewLineFormat.Dos;
 			options.EnsureNewLine = true;
 
-			message.WriteTo (options, stream, stop);
+			message.WriteTo (options, stream, cancellationToken);
 			stream.FlushFinalBlock ();
 
 			return sha.Hash!;
@@ -69,29 +69,29 @@ namespace DoodleMail.Desktop {
 		/// Only an interrupted attempt needs a search. A matching marker alone does not establish that a replacement exists;
 		/// verify the complete filing copy before releasing its predecessor. A retry match never supplies a deletion UID.
 		/// </remarks>
-		internal static async Task<UniqueId?> AppendDraftAsync (IMailFolder folder, MimeMessage message, Guid emailId, bool retry, CancellationToken stop)
+		internal static async Task<UniqueId?> AppendDraftAsync (IMailFolder folder, MimeMessage message, Guid emailId, bool retry, CancellationToken cancellationToken)
 		{
 			string marker = emailId.ToString ("N");
 
 			message.Headers.Replace (FilingHeader, marker);
 
 			if (retry) {
-				await folder.OpenAsync (FolderAccess.ReadOnly, stop).ConfigureAwait (false);
+				await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
 
-				var matches = await folder.SearchAsync (SearchQuery.NotDeleted.And (SearchQuery.HeaderContains (FilingHeader, marker)), stop).ConfigureAwait (false);
+				var matches = await folder.SearchAsync (SearchQuery.NotDeleted.And (SearchQuery.HeaderContains (FilingHeader, marker)), cancellationToken).ConfigureAwait (false);
 				byte[]? expected = null;
 
 				foreach (var uid in matches) {
-					using var candidate = await folder.GetMessageAsync (uid, stop).ConfigureAwait (false);
+					using var candidate = await folder.GetMessageAsync (uid, cancellationToken).ConfigureAwait (false);
 
-					expected ??= FilingDigest (message, stop);
+					expected ??= FilingDigest (message, cancellationToken);
 
-					if (candidate.Headers[FilingHeader] == marker && FilingDigest (candidate, stop).AsSpan ().SequenceEqual (expected))
+					if (candidate.Headers[FilingHeader] == marker && FilingDigest (candidate, cancellationToken).AsSpan ().SequenceEqual (expected))
 						return null;
 				}
 			}
 
-			return await folder.AppendAsync (new AppendRequest (message, MessageFlags.Draft | MessageFlags.Seen), stop).ConfigureAwait (false);
+			return await folder.AppendAsync (new AppendRequest (message, MessageFlags.Draft | MessageFlags.Seen), cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -103,16 +103,16 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="folder">The original folder on the source account.</param>
 		/// <param name="uid">The original UID qualified with its saved mailbox generation.</param>
-		/// <param name="stop">Cancels mailbox access.</param>
+		/// <param name="cancellationToken">Cancels mailbox access.</param>
 		/// <returns>True if the original exists and is answered; false if the captured membership is gone.</returns>
-		internal static async Task<bool> MarkAnsweredAsync (IMailFolder folder, UniqueId uid, CancellationToken stop)
+		internal static async Task<bool> MarkAnsweredAsync (IMailFolder folder, UniqueId uid, CancellationToken cancellationToken)
 		{
-			var access = await folder.OpenAsync (FolderAccess.ReadWrite, stop).ConfigureAwait (false);
+			var access = await folder.OpenAsync (FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false);
 
 			if (uid.Validity == 0 || folder.UidValidity != uid.Validity)
 				return false;
 
-			var rows = await folder.FetchAsync (new[] { uid }, MessageSummaryItems.UniqueId | MessageSummaryItems.Flags, stop).ConfigureAwait (false);
+			var rows = await folder.FetchAsync (new[] { uid }, MessageSummaryItems.UniqueId | MessageSummaryItems.Flags, cancellationToken).ConfigureAwait (false);
 			var original = rows.FirstOrDefault (row => row.UniqueId.Id == uid.Id);
 
 			if (original == null || folder.UidValidity != uid.Validity)
@@ -124,7 +124,7 @@ namespace DoodleMail.Desktop {
 			if (access != FolderAccess.ReadWrite || !folder.PermanentFlags.HasFlag (MessageFlags.Answered))
 				throw new InvalidOperationException ("The source folder does not allow saving the answered flag.");
 
-			await folder.AddFlagsAsync (uid, MessageFlags.Answered, true, stop).ConfigureAwait (false);
+			await folder.AddFlagsAsync (uid, MessageFlags.Answered, true, cancellationToken).ConfigureAwait (false);
 
 			return true;
 		}
@@ -140,22 +140,22 @@ namespace DoodleMail.Desktop {
 		/// <param name="filingCopy">MIME copy whose headers may be modified.</param>
 		/// <param name="emailId">Local message identifier shared across filing attempts.</param>
 		/// <param name="draft">Whether to also set the draft flag.</param>
-		/// <param name="stop">Cancellation token for mailbox operations.</param>
+		/// <param name="cancellationToken">Cancellation token for mailbox operations.</param>
 		/// <returns>A task that completes when the copy exists in the mailbox.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		internal static async Task AppendCopyAsync (IMailFolder folder, MimeMessage filingCopy, Guid emailId, bool draft, CancellationToken stop)
+		internal static async Task AppendCopyAsync (IMailFolder folder, MimeMessage filingCopy, Guid emailId, bool draft, CancellationToken cancellationToken)
 		{
 			var marker = emailId.ToString ("N");
 
-			await folder.OpenAsync (FolderAccess.ReadOnly, stop).ConfigureAwait (false);
+			await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
 
-			var matches = await folder.SearchAsync (SearchQuery.HeaderContains (FilingHeader, marker), stop).ConfigureAwait (false);
+			var matches = await folder.SearchAsync (SearchQuery.HeaderContains (FilingHeader, marker), cancellationToken).ConfigureAwait (false);
 
 			// IMAP HEADER is a substring search. Confirm the actual value before suppressing APPEND.
 			foreach (var uid in matches) {
-				var headers = await folder.GetHeadersAsync (uid, stop).ConfigureAwait (false);
+				var headers = await folder.GetHeadersAsync (uid, cancellationToken).ConfigureAwait (false);
 				if (headers.Any (h => h.Field.Equals (FilingHeader, StringComparison.OrdinalIgnoreCase) && h.Value == marker))
 					return;
 			}
@@ -165,7 +165,7 @@ namespace DoodleMail.Desktop {
 
 			var flags = draft ? MessageFlags.Seen | MessageFlags.Draft : MessageFlags.Seen;
 
-			await folder.AppendAsync (new AppendRequest (filingCopy, flags), stop).ConfigureAwait (false);
+			await folder.AppendAsync (new AppendRequest (filingCopy, flags), cancellationToken).ConfigureAwait (false);
 		}
 	}
 }

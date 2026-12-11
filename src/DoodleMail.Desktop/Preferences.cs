@@ -14,9 +14,44 @@ namespace DoodleMail.Desktop {
 	internal enum ListDensity { Small, Medium, Large }
 
 	/// <summary>
+	/// Selects what appears beside each sender in the message list.
+	/// </summary>
+	internal enum SenderDisplay { SenderImages, Checkboxes, NameOnly }
+
+	/// <summary>
+	/// Controls where the message list shows an available preview and how many lines it uses.
+	/// </summary>
+	internal enum PreviewLayout { PaneBased, Off, Inline, OneLine, TwoLines }
+
+	/// <summary>
+	/// Selects how ordinary paste treats formatted clipboard text in an HTML message.
+	/// </summary>
+	internal enum HtmlPasteMode { TextOnly, MergeFormatting, KeepSourceFormatting }
+
+	/// <summary>
+	/// Selects which neighboring message to open after moving the displayed message.
+	/// </summary>
+	internal enum AfterMove { None, Next, Previous }
+
+	/// <summary>
+	/// Selects the desktop interface palette without changing message formatting.
+	/// </summary>
+	internal enum AppearanceMode { System, Light, Dark }
+
+	/// <summary>
+	/// Selects the accent for interface actions and navigation independently of the appearance mode.
+	/// </summary>
+	internal enum AccentColorChoice { Blue, Orange, Red, Green, Purple, Pink }
+
+	/// <summary>
 	/// Determines when selecting a single message marks it as read.
 	/// </summary>
-	internal enum AutoReadMode { Immediately, AfterDelay, Never }
+	internal enum AutoReadMode { Immediately, AfterDelay, Never, OnSelectionChange }
+
+	/// <summary>
+	/// Selects whether responding to incoming read-receipt requests requires confirmation.
+	/// </summary>
+	internal enum ReadReceiptPolicy { Ask, Always, Never }
 
 	/// <summary>
 	/// Stores a reader or composer font preference.
@@ -73,9 +108,16 @@ namespace DoodleMail.Desktop {
 	internal sealed record MailTypography (MailFont Reading, MailFont Composing, bool OverrideHtmlFamily, bool OverrideHtmlSize)
 	{
 		/// <summary>
-		/// Default reading and composing fonts, with both overrides for authored HTML disabled.
+		/// Selects default reading and composing fonts without overriding authored HTML.
 		/// </summary>
-		internal static readonly MailTypography Default = new MailTypography (new MailFont ("Segoe UI", 12), new MailFont ("Segoe UI", 10.5), false, false);
+		/// <param name="families">Installed font family names.</param>
+		/// <returns>Typography with an 11-point composer font, preferring Aptos, then Calibri, then Segoe UI.</returns>
+		internal static MailTypography CreateDefault (IReadOnlyCollection<string> families)
+		{
+			var family = families.Contains ("Aptos") ? "Aptos" : families.Contains ("Calibri") ? "Calibri" : "Segoe UI";
+
+			return new MailTypography (new MailFont ("Consolas", 12), new MailFont (family, 11), false, false);
+		}
 
 		/// <summary>
 		/// Builds the font declarations to apply to the reader body.
@@ -182,6 +224,27 @@ namespace DoodleMail.Desktop {
 	}
 
 	/// <summary>
+	/// Stores the user-visible signature name and the RTF bytes of its formatted body.
+	/// </summary>
+	internal sealed record MailSignature (string Name, byte[] Rtf)
+	{
+		/// <summary>
+		/// Gets the embedded picture payloads referenced by markers in the RTF body.
+		/// </summary>
+		public ComposerPicture[] Pictures { get; init; } = [];
+
+		/// <summary>
+		/// Gets whether a new blank message starts with this signature, regardless of its sending account.
+		/// </summary>
+		public bool DefaultForNewMessages { get; init; }
+
+		/// <summary>
+		/// Gets whether replies and forwards start with this signature above the original message.
+		/// </summary>
+		public bool DefaultForResponses { get; init; }
+	}
+
+	/// <summary>
 	/// Reads and persists desktop preferences in a JSON settings file.
 	/// </summary>
 	/// <remarks>
@@ -190,6 +253,7 @@ namespace DoodleMail.Desktop {
 	internal sealed class Preferences
 	{
 		readonly string path;
+		JsonObject? batch;
 
 		/// <summary>
 		/// Gets or saves the automatic read policy independently of the preferred delay.
@@ -216,6 +280,59 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets or saves whether the Unread filter requires an explicit command to mark a message as read.
+		/// </summary>
+		internal bool KeepUnreadInFilter {
+			get => Get<bool?> ("keepUnreadInFilter") ?? true;
+			set => Set ("keepUnreadInFilter", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether successful message moves, deletions and archives appear in the status bar.
+		/// </summary>
+		internal bool ShowActionConfirmations {
+			get => Get<bool?> ("showActionConfirmations") ?? true;
+			set => Set ("showActionConfirmations", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether newly composed messages require S/MIME encryption by default.
+		/// </summary>
+		internal bool EncryptByDefault {
+			get => Get<bool> ("encryptByDefault");
+			set => Set ("encryptByDefault", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether newly composed messages require an S/MIME digital signature by default.
+		/// </summary>
+		internal bool SignByDefault {
+			get => Get<bool> ("signByDefault");
+			set => Set ("signByDefault", value);
+		}
+
+		/// <summary>
+		/// Gets or saves the incoming receipt policy, requiring consent by default.
+		/// </summary>
+		internal ReadReceiptPolicy ReadReceipts {
+			get {
+				var name = Get<string> ("readReceipts");
+
+				if (name == null)
+					return ReadReceiptPolicy.Ask;
+				if (Enum.TryParse<ReadReceiptPolicy> (name, out var policy) && Enum.IsDefined (policy))
+					return policy;
+				Trace.TraceWarning ("Unknown read receipt policy; requiring confirmation.");
+				return ReadReceiptPolicy.Ask;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+				Set ("readReceipts", value.ToString ());
+			}
+		}
+
+		/// <summary>
 		/// Gets or saves the time a single unread message must stay selected in delayed mode.
 		/// </summary>
 		/// <value>One through 86400 seconds. The default is five seconds.</value>
@@ -236,6 +353,364 @@ namespace DoodleMail.Desktop {
 				ArgumentOutOfRangeException.ThrowIfNegativeOrZero (value);
 				ArgumentOutOfRangeException.ThrowIfGreaterThan (value, 86400);
 				Set ("autoReadSeconds", value);
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves the interface appearance, following Windows when no override is stored.
+		/// </summary>
+		internal AppearanceMode Appearance {
+			get {
+				var name = Get<string> ("appearance");
+
+				if (name == null)
+					return AppearanceMode.System;
+
+				if (Enum.TryParse<AppearanceMode> (name, out var mode) && Enum.IsDefined (mode))
+					return mode;
+
+				Trace.TraceWarning ("Unknown appearance mode; following Windows.");
+				return AppearanceMode.System;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("appearance", value.ToString ());
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves the interface accent, using Blue for the former Neutral choice or when no supported color is selected.
+		/// </summary>
+		internal AccentColorChoice AccentColor {
+			get {
+				var name = Get<string> ("accentColor");
+
+				if (name is null)
+					return AccentColorChoice.Blue;
+
+				if (Enum.TryParse<AccentColorChoice> (name, out var color) && Enum.IsDefined (color))
+					return color;
+
+				Trace.TraceWarning ("Unknown accent color; using Blue.");
+				return AccentColorChoice.Blue;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("accentColor", value.ToString ());
+			}
+		}
+
+		/// <summary>
+		/// Gets the date patterns offered in Settings, in display order with the default first.
+		/// </summary>
+		internal static IReadOnlyList<string> ReceivedDatePatterns { get; } = ["yyyy-MM-dd", "M/d/yyyy", "M/d/yy", "dd-MMM-yy", "yy/MM/dd", "MM/dd/yy", "MM/dd/yyyy"];
+
+		static bool IsSupportedDatePattern (string pattern)
+		{
+			// Earlier versions also offered two day-first formats.
+			return pattern is "d/M/yyyy" or "d MMM yyyy" || ReceivedDatePatterns.Contains (pattern);
+		}
+
+		/// <summary>
+		/// Gets or saves the full-date pattern for message-list rows outside the recent window.
+		/// </summary>
+		internal string ReceivedDatePattern {
+			get {
+				var pattern = Get<string> ("receivedDatePattern");
+
+				if (pattern != null && !IsSupportedDatePattern (pattern)) {
+					Trace.TraceWarning ("Unknown received date format; using year-month-day.");
+					return ReceivedDatePatterns[0];
+				}
+
+				return pattern ?? ReceivedDatePatterns[0];
+			}
+			set {
+				if (!IsSupportedDatePattern (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("receivedDatePattern", value);
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves whether new Inbox arrivals show a desktop notification. The default is off.
+		/// </summary>
+		internal bool DesktopMailNotifications {
+			get => Get<bool> ("desktopMailNotifications");
+			set => Set ("desktopMailNotifications", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether the message list groups messages by conversation.
+		/// </summary>
+		internal bool GroupByConversation {
+			get => Get<bool> ("threaded");
+			set => Set ("threaded", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether the ungrouped, date-sorted message list shows day headings.
+		/// </summary>
+		internal bool ShowDateHeaders {
+			get => Get<bool> ("showDateHeaders");
+			set => Set ("showDateHeaders", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether message rows offer a button to toggle their read state.
+		/// </summary>
+		internal bool ShowReadQuickAction {
+			get => Get<bool> ("showReadQuickAction");
+			set => Set ("showReadQuickAction", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether hovering over a message offers a folder picker for moving it.
+		/// </summary>
+		internal bool ShowMoveQuickAction {
+			get => Get<bool> ("showMoveQuickAction");
+			set => Set ("showMoveQuickAction", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether the list offers a follow-up flag button. Existing flags remain visible.
+		/// </summary>
+		internal bool ShowFlagQuickAction {
+			get => Get<bool?> ("showFlagQuickAction") ?? true;
+			set => Set ("showFlagQuickAction", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether hovering over a message offers the folder's Delete action.
+		/// </summary>
+		internal bool ShowDeleteQuickAction {
+			get => Get<bool?> ("showDeleteQuickAction") ?? true;
+			set => Set ("showDeleteQuickAction", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether hovering over a message offers the folder's Archive action.
+		/// </summary>
+		internal bool ShowArchiveQuickAction {
+			get => Get<bool> ("showArchiveQuickAction");
+			set => Set ("showArchiveQuickAction", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether the folder pane shows favorite shortcuts, independently of their membership and order.
+		/// </summary>
+		internal bool ShowFavorites {
+			get => Get<bool?> ("showFavorites") ?? true;
+			set => Set ("showFavorites", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether to display sibling mailboxes alphabetically instead of in their custom order.
+		/// </summary>
+		internal bool SortFoldersAlphabetically {
+			get => Get<bool> ("sortFoldersAlphabetically");
+			set => Set ("sortFoldersAlphabetically", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether a composer opens with the Bcc field visible even when it is empty.
+		/// </summary>
+		internal bool AlwaysShowBcc {
+			get => Get<bool> ("alwaysShowBcc");
+			set => Set ("alwaysShowBcc", value);
+		}
+
+		/// <summary>
+		/// Gets or saves the HTML composer paste default, independent of explicit Paste menu choices.
+		/// </summary>
+		internal HtmlPasteMode DefaultHtmlPaste {
+			get {
+				var name = Get<string> ("defaultHtmlPaste");
+
+				if (name == null)
+					return HtmlPasteMode.TextOnly;
+
+				if (Enum.TryParse<HtmlPasteMode> (name, out var mode) && Enum.IsDefined (mode))
+					return mode;
+
+				Trace.TraceWarning ("Unknown HTML paste mode; using text only.");
+				return HtmlPasteMode.TextOnly;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("defaultHtmlPaste", value.ToString ());
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves whether the composer shows the From selector even when its only account is selected.
+		/// </summary>
+		internal bool AlwaysShowFrom {
+			get => Get<bool> ("alwaysShowFrom");
+			set => Set ("alwaysShowFrom", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether to offer a spelling review before sending or scheduling a message.
+		/// </summary>
+		internal bool CheckSpellingBeforeSending {
+			get => Get<bool> ("checkSpellingBeforeSending");
+			set => Set ("checkSpellingBeforeSending", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether to warn before sending a message that mentions an attachment but has none.
+		/// </summary>
+		internal bool WarnMissingAttachment {
+			get => Get<bool> ("warnMissingAttachment");
+			set => Set ("warnMissingAttachment", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether typing a comma after a complete recipient commits it in the composer.
+		/// </summary>
+		internal bool UseCommaRecipientSeparator {
+			get => Get<bool?> ("useCommaRecipientSeparator") ?? true;
+			set => Set ("useCommaRecipientSeparator", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether the subject appears before the sender in the message list, independently of sorting.
+		/// </summary>
+		internal bool SubjectFirst {
+			get => Get<bool> ("subjectFirst");
+			set => Set ("subjectFirst", value);
+		}
+
+		/// <summary>
+		/// Gets or saves the reading pane action after a successful single-message move or deletion.
+		/// </summary>
+		internal AfterMove AfterMovingMessage {
+			get {
+				var name = Get<string> ("afterMovingMessage");
+
+				if (name == null)
+					return AfterMove.None;
+
+				if (Enum.TryParse<AfterMove> (name, out var action) && Enum.IsDefined (action))
+					return action;
+
+				Trace.TraceWarning ("Unknown after-move action; leaving the reader empty.");
+				return AfterMove.None;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("afterMovingMessage", value.ToString ());
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves the preview layout. The default follows the reading pane position.
+		/// </summary>
+		internal PreviewLayout ListPreviewLayout {
+			get {
+				var name = Get<string> ("listPreviewLayout");
+
+				if (name == null)
+					return PreviewLayout.PaneBased;
+
+				if (Enum.TryParse<PreviewLayout> (name, out var layout) && Enum.IsDefined (layout))
+					return layout;
+
+				Trace.TraceWarning ("Unknown preview layout; using pane-based previews.");
+				return PreviewLayout.PaneBased;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("listPreviewLayout", value.ToString ());
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves the message list's leading visual independently of photo-provider consent.
+		/// </summary>
+		internal SenderDisplay ListSenderDisplay {
+			get {
+				var name = Get<string> ("listSenderDisplay");
+
+				if (name == null)
+					return SenderDisplay.SenderImages;
+
+				if (Enum.TryParse<SenderDisplay> (name, out var display) && Enum.IsDefined (display))
+					return display;
+
+				Trace.TraceWarning ("Unknown sender display; using sender images.");
+				return SenderDisplay.SenderImages;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("listSenderDisplay", value.ToString ());
+			}
+		}
+
+		/// <summary>
+		/// Gets or saves whether grouped replies are indented by depth. The default is on.
+		/// </summary>
+		internal bool IndentConversations {
+			get => Get<bool?> ("indentConversations") ?? true;
+			set => Set ("indentConversations", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether desktop mail alerts play the Windows new mail sound. The default is silent.
+		/// </summary>
+		internal bool PlayMailSound {
+			get => Get<bool> ("playMailSound");
+			set => Set ("playMailSound", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether new Inbox arrivals show a taskbar envelope. The default is on.
+		/// </summary>
+		internal bool TaskbarEnvelope {
+			get => Get<bool?> ("taskbarEnvelope") ?? true;
+			set => Set ("taskbarEnvelope", value);
+		}
+
+		/// <summary>
+		/// Gets the clock patterns offered for recent message-list timestamps in display order.
+		/// </summary>
+		internal static IReadOnlyList<string> ReceivedTimePatterns { get; } = ["HH:mm", "H:mm", "h:mm tt", "hh:mm tt"];
+
+		/// <summary>
+		/// Gets or saves the recent timestamp pattern, honoring the old clock preference until a pattern is selected.
+		/// </summary>
+		internal string ReceivedTimePattern {
+			get {
+				var pattern = Get<string> ("receivedTimePattern");
+
+				if (pattern == null)
+					return Get<bool> ("use24HourTime") ? "HH:mm" : "h:mm tt";
+
+				if (ReceivedTimePatterns.Contains (pattern))
+					return pattern;
+
+				Trace.TraceWarning ("Unknown received time format; using the default 12-hour clock.");
+				return "h:mm tt";
+			}
+			set {
+				if (!ReceivedTimePatterns.Contains (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("receivedTimePattern", value);
 			}
 		}
 
@@ -284,6 +759,11 @@ namespace DoodleMail.Desktop {
 		};
 
 		/// <summary>
+		/// Gets or sets the fallback typography for this installation, without changing saved preferences.
+		/// </summary>
+		internal MailTypography DefaultTypography { get; set; } = MailTypography.CreateDefault ([]);
+
+		/// <summary>
 		/// Gets or saves the fonts and override settings for displaying and composing mail.
 		/// </summary>
 		/// <remarks>
@@ -298,14 +778,14 @@ namespace DoodleMail.Desktop {
 				var saved = Get<MailTypography> ("mailTypography");
 
 				if (saved == null)
-					return MailTypography.Default;
+					return DefaultTypography;
 
 				if (saved.Reading?.IsValid == true && saved.Composing?.IsValid == true)
 					return saved;
 
 				Trace.TraceWarning ("Invalid mail font preference; using the default fonts.");
 
-				return MailTypography.Default;
+				return DefaultTypography;
 			}
 			set {
 				Set ("mailTypography", value);
@@ -345,8 +825,67 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Gets or sets whether typing a space after an English ordinal superscripts its suffix in rich text.
+		/// </summary>
+		internal bool SuperscriptOrdinals {
+			get => Get<bool?> ("superscriptOrdinals") ?? true;
+			set => Set ("superscriptOrdinals", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether typing two hyphens inserts an em dash in either message body editor.
+		/// </summary>
+		internal bool ReplaceHyphens {
+			get => Get<bool?> ("replaceHyphens") ?? true;
+			set => Set ("replaceHyphens", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether a typed space converts common fractions to single characters in either body editor.
+		/// </summary>
+		internal bool ReplaceFractions {
+			get => Get<bool?> ("replaceFractions") ?? true;
+			set => Set ("replaceFractions", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether a typed bullet marker and space start a list in the HTML composer.
+		/// </summary>
+		internal bool AutomaticBullets {
+			get => Get<bool?> ("automaticBullets") ?? true;
+			set => Set ("automaticBullets", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether typing "1." and a space starts a numbered list in the HTML composer.
+		/// </summary>
+		internal bool AutomaticNumbering {
+			get => Get<bool?> ("automaticNumbering") ?? true;
+			set => Set ("automaticNumbering", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether pressing Enter after three hyphens creates a divider in HTML mail.
+		/// </summary>
+		internal bool AutomaticLines {
+			get => Get<bool?> ("automaticLines") ?? true;
+			set => Set ("automaticLines", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether typed emoji names show suggestions in either body editor.
+		/// </summary>
+		internal bool SuggestEmoji {
+			get => Get<bool?> ("suggestEmoji") ?? true;
+			set => Set ("suggestEmoji", value);
+		}
+
 		JsonObject Load ()
 		{
+			if (batch != null)
+				return batch;
+
 			try {
 				using var file = File.OpenRead (path);
 
@@ -357,6 +896,41 @@ namespace DoodleMail.Desktop {
 			} catch (DirectoryNotFoundException) {
 				return new JsonObject ();
 			}
+		}
+
+		/// <summary>
+		/// Gets or replaces the named signatures shared by this user's accounts.
+		/// </summary>
+		/// <remarks>
+		/// A missing collection is empty. Do not treat unreadable saved signatures as an empty collection that can be overwritten.
+		/// </remarks>
+		internal MailSignature[] Signatures {
+			get {
+				try {
+					var signatures = Load ()["signatures"]?.Deserialize<MailSignature[]> (options) ?? [];
+					var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+
+					foreach (var signature in signatures) {
+						if (signature == null || string.IsNullOrWhiteSpace (signature.Name) || signature.Rtf is not { Length: > 0 } || !names.Add (signature.Name))
+							throw new IOException ("Invalid saved signatures.");
+
+						if (signature.Pictures == null || signature.Pictures.Any (p => p == null || p.Bytes is not { Length: > 0 and <= ComposerPicture.MaxBytes } ||
+							p.Subtype is not ("png" or "jpeg" or "gif")))
+							throw new IOException ("Invalid saved signature picture.");
+					}
+
+					if (signatures.Count (s => s.DefaultForNewMessages) > 1)
+						throw new IOException ("Multiple signatures are marked as the default for new messages.");
+
+					if (signatures.Count (s => s.DefaultForResponses) > 1)
+						throw new IOException ("Multiple signatures are marked as the default for replies and forwards.");
+
+					return signatures;
+				} catch (JsonException ex) {
+					throw new IOException ("Cannot read saved signatures.", ex);
+				}
+			}
+			set { Set ("signatures", value); }
 		}
 
 		/// <summary>
@@ -395,6 +969,22 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal void Set<T> (string key, T value)
 		{
+			if (batch == null) {
+				Update (edit => edit.Set (key, value));
+				return;
+			}
+
+			if (value is null)
+				batch.Remove (key);
+			else
+				batch[key] = JsonSerializer.SerializeToNode (value, options);
+		}
+
+		/// <summary>
+		/// Applies a group of edits to the latest settings in memory and replaces the file only if all edits succeed.
+		/// </summary>
+		internal void Update (Action<Preferences> change)
+		{
 			JsonObject settings;
 
 			try {
@@ -403,10 +993,9 @@ namespace DoodleMail.Desktop {
 				throw new IOException ("Cannot update malformed settings.json; the file has been preserved.", ex);
 			}
 
-			if (value is null)
-				settings.Remove (key);
-			else
-				settings[key] = JsonSerializer.SerializeToNode (value, options);
+			var edit = new Preferences (path) { batch = settings, DefaultTypography = DefaultTypography };
+
+			change (edit);
 
 			var directory = Path.GetDirectoryName (path)!;
 

@@ -102,6 +102,16 @@ namespace DoodleMail.Desktop {
 	internal sealed record MessageContent (MessageHeaders Headers, string Html, IReadOnlyDictionary<string, ReaderImage> Images, IReadOnlyDictionary<string, Uri> RemoteImages, IReadOnlyList<ReaderAttachment> Attachments)
 	{
 		/// <summary>
+		/// Gets whether the displayed MIME body is plain text and can use the reader's colors.
+		/// </summary>
+		internal bool IsPlainText { get; private init; }
+
+		/// <summary>
+		/// Gets the eligible incoming read-receipt request, if present in the full message.
+		/// </summary>
+		internal ReadReceiptRequest? Receipt { get; init; }
+
+		/// <summary>
 		/// Parses a MIME message and prepares a standalone reader document and attachment list.
 		/// </summary>
 		/// <remarks>
@@ -109,7 +119,7 @@ namespace DoodleMail.Desktop {
 		/// decodes referenced inline images but records attachment part paths so saving can reopen the source later.
 		/// </remarks>
 		/// <param name="source">Readable stream containing the full MIME message.</param>
-		/// <param name="stop">Cancellation token for parsing, traversal, and resource decoding.</param>
+		/// <param name="cancellationToken">Cancellation token for parsing, traversal, and resource decoding.</param>
 		/// <param name="progress">Optional receiver for parsing and preparation updates.</param>
 		/// <returns>The display headers, prepared HTML, image mappings, and attachment descriptors.</returns>
 		/// <exception cref="OperationCanceledException">
@@ -118,22 +128,24 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="FormatException">
 		/// The stream could not be parsed as a MIME message.
 		/// </exception>
-		public static MessageContent Read (Stream source, CancellationToken stop, MessageReadProgress? progress = null)
+		public static MessageContent Read (Stream source, CancellationToken cancellationToken, MessageReadProgress? progress = null)
 		{
 			progress?.Update ("Parsing cached message");
 
 			using var measured = progress != null && source.CanSeek ? new MessageReadProgress.ParseStream (source, source.Length, progress) : null;
-			using var message = MimeMessage.Load (measured ?? source, MimeContentStorage.Source, stop);
+			using var message = MimeMessage.Load (measured ?? source, MimeContentStorage.Source, cancellationToken);
 
 			if (measured != null)
 				measured.Parsing = false;
 
 			progress?.Update ("Preparing message");
 
-			var preview = new HtmlPreview (stop, Preferences.User.Typography);
-			var html = preview.Render (message);
+			var preview = new HtmlPreview (cancellationToken, Preferences.User.Typography);
+			var html = preview.Render (message, out bool plainText);
+			var screenColors = plainText ? "@media screen and (prefers-color-scheme:dark) and (forced-colors:none){" +
+				":root{color-scheme:dark;background:#292929;color:#fff}a:any-link{color:#db97ff}}" : "";
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			var headers = new MessageHeaders (message.Subject ?? "(no subject)", message.From.ToString (), message.To.ToString (), message.Cc.ToString (),
 				message.Date == DateTimeOffset.MinValue ? null : message.Date);
@@ -143,8 +155,11 @@ namespace DoodleMail.Desktop {
 			return new MessageContent (headers,
 				"<!doctype html><meta charset=utf-8><style>body{font:1rem 'Segoe UI',sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}" +
 				"blockquote{margin:.25em 0;padding-inline-start:.65em;border-inline-start:3px solid #637b96}" +
-				"@media screen{#doodlemail-print-headers{display:none}}</style><header id=\"doodlemail-print-headers\">" + printHeaders + "</header>" +
-				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, ReaderAttachment.List (message, stop));
+				screenColors + "@media screen{#doodlemail-print-headers{display:none}}</style><header id=\"doodlemail-print-headers\">" + printHeaders + "</header>" +
+				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, ReaderAttachment.List (message, cancellationToken)) {
+				Receipt = ReadReceiptRequest.FromMessage (message),
+				IsPlainText = plainText
+			};
 		}
 	}
 
@@ -166,11 +181,11 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Use a fresh renderer per message: its image dictionaries accumulate the resources referenced by the resulting document.
 		/// </remarks>
-		/// <param name="stop">Cancellation token checked during traversal and image decoding.</param>
+		/// <param name="cancellationToken">Cancellation token checked during traversal and image decoding.</param>
 		/// <param name="typography">Preferred reader fonts and overrides for authored HTML.</param>
-		public HtmlPreview (CancellationToken stop, MailTypography typography)
+		public HtmlPreview (CancellationToken cancellationToken, MailTypography typography)
 		{
-			this.stop = stop;
+			this.stop = cancellationToken;
 			this.typography = typography;
 		}
 
@@ -276,11 +291,12 @@ namespace DoodleMail.Desktop {
 		/// Skips attachments and attached messages when selecting body text. HTML is sanitized and its eligible image references are mapped to reader resources.
 		/// </remarks>
 		/// <param name="message">Parsed MIME message to traverse.</param>
+		/// <param name="plainText">True if the selected representation is plain text rather than authored HTML.</param>
 		/// <returns>Rendered HTML, or null if no supported plain-text or HTML body was found.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Rendering was canceled through the renderer's token.
 		/// </exception>
-		internal string? Render (MimeMessage message)
+		internal string? Render (MimeMessage message, out bool plainText)
 		{
 			(TextPart Part, Scope? Related)? selected = null;
 			using var iter = new MimeIterator (message);
@@ -310,6 +326,8 @@ namespace DoodleMail.Desktop {
 
 			while (frames.Count > 0)
 				FinishFrame (frames, ref selected);
+
+			plainText = selected?.Part.IsPlain == true;
 
 			if (selected is not { } body)
 				return null;

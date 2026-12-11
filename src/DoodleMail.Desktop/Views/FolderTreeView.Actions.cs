@@ -16,12 +16,16 @@ namespace DoodleMail.Desktop {
 		const string FavoritesSetting = "folderTreeFavorites";
 		const string OrderSetting = "folderTreeSiblingOrder";
 
+		static readonly DependencyProperty InsertionOrderProperty = DependencyProperty.RegisterAttached (
+			"InsertionOrder", typeof (long), typeof (FolderTreeView), new PropertyMetadata (0L));
 		readonly Dictionary<Location, TreeViewItem> aliases = new Dictionary<Location, TreeViewItem> ();
 		readonly Preferences preferences;
 
 		TreeViewItem favoritesRoot = null!, localRoot = null!;
 		Dictionary<string, string[]> siblingOrder;
 		List<string> favoriteKeys;
+		bool alphabeticalOrder;
+		long insertionOrder;
 
 		/// <summary>
 		/// Captures the role, icon, and path separator reported for a mailbox row.
@@ -209,12 +213,12 @@ namespace DoodleMail.Desktop {
 
 		void OpenMenu (TreeViewItem row, Button button)
 		{
+			var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom, FontWeight = FontWeights.Normal };
+			var counts = new MenuItem { Header = "Loading counts…", IsEnabled = false };
 			var target = (Location) row.Tag;
+			bool favorite = aliases.ContainsKey (target);
 			var node = nodes[target];
 			bool relocate = CanRelocate (node);
-			bool favorite = aliases.ContainsKey (target);
-			var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom };
-			var counts = new MenuItem { Header = "Loading counts…", IsEnabled = false };
 
 			menu.Items.Add (counts);
 			menu.Items.Add (new Separator ());
@@ -317,6 +321,32 @@ namespace DoodleMail.Desktop {
 		internal event Action? FavoritesChanged;
 
 		/// <summary>
+		/// Shows or hides the Favorites section without changing its shortcuts or reopening the current mailbox.
+		/// </summary>
+		internal void SetFavoritesVisible (bool visible)
+		{
+			if (favoritesRoot == null)
+				return;
+
+			if (!visible && Folders.SelectedItem is TreeViewItem { Tag: Location target } selected && selected.Parent == favoritesRoot)
+				SelectCanonicalRow (nodes[target]);
+
+			favoritesRoot.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+		}
+
+		void SelectCanonicalRow (TreeViewItem node)
+		{
+			bool previous = rebuilding;
+			rebuilding = true;
+
+			try {
+				SelectRow (node);
+			} finally {
+				rebuilding = previous;
+			}
+		}
+
+		/// <summary>
 		/// Gets whether a folder has a favorite alias, or null if it lacks a stable mailbox key.
 		/// </summary>
 		/// <param name="target">The canonical mailbox location, also used by its favorite alias.</param>
@@ -352,16 +382,8 @@ namespace DoodleMail.Desktop {
 			favoriteKeys = keys;
 
 			if (remove) {
-				if (alias!.IsSelected) {
-					// Switching to the same mailbox's canonical row should not reopen the folder.
-					rebuilding = true;
-
-					try {
-						SelectRow (node);
-					} finally {
-						rebuilding = false;
-					}
-				}
+				if (alias!.IsSelected)
+					SelectCanonicalRow (node);
 
 				favoritesRoot.Items.Remove (alias);
 				aliases.Remove (target);
@@ -392,18 +414,72 @@ namespace DoodleMail.Desktop {
 			return index >= 0 ? index : int.MaxValue;
 		}
 
+		/// <summary>
+		/// Reorders siblings in place, keeping account groups, favorite shortcuts, and the active mailbox unchanged.
+		/// </summary>
+		internal void SetAlphabeticalOrder (bool alphabetical)
+		{
+			if (alphabeticalOrder == alphabetical)
+				return;
+
+			alphabeticalOrder = alphabetical;
+
+			var selected = Folders.SelectedItem as TreeViewItem;
+			bool previous = rebuilding;
+			rebuilding = true;
+
+			try {
+				foreach (TreeViewItem root in Folders.Items) {
+					if (root != favoritesRoot)
+						SortBranch (root);
+				}
+
+				if (selected != null && !selected.IsSelected)
+					selected.IsSelected = true;
+			} finally {
+				rebuilding = previous;
+			}
+		}
+
+		void SortBranch (TreeViewItem parent)
+		{
+			var children = parent.Items.Cast<TreeViewItem> ().ToArray ();
+			var custom = siblingOrder.GetValueOrDefault (parent.Uid);
+			var ordered = alphabeticalOrder ? children.OrderBy (TextSearch.GetText, StringComparer.CurrentCultureIgnoreCase) :
+				children.OrderBy (row => custom == null ? int.MaxValue : Rank (custom, row.Uid));
+			var sorted = ordered.ThenBy (row => (long) row.GetValue (InsertionOrderProperty)).ToArray ();
+
+			if (!children.SequenceEqual (sorted)) {
+				parent.Items.Clear ();
+
+				foreach (var row in sorted)
+					parent.Items.Add (row);
+			}
+
+			foreach (var child in children) {
+				if (child.HasItems)
+					SortBranch (child);
+			}
+		}
+
 		void InsertOrdered (TreeViewItem parent, TreeViewItem node)
 		{
+			node.SetValue (InsertionOrderProperty, insertionOrder++);
 			IList<string>? order = parent == favoritesRoot ? favoriteKeys : siblingOrder.GetValueOrDefault (parent.Uid);
 			int rank = order == null ? int.MaxValue : Rank (order, node.Uid);
+			bool alphabetical = alphabeticalOrder && parent != favoritesRoot;
 
-			if (order != null && rank != int.MaxValue) {
+			if (alphabetical || (order != null && rank != int.MaxValue)) {
 				int low = 0, high = parent.Items.Count;
 
 				while (low < high) {
 					int mid = low + (high - low) / 2;
 
-					if (Rank (order, ((TreeViewItem) parent.Items[mid]).Uid) <= rank)
+					var sibling = (TreeViewItem) parent.Items[mid];
+					int comparison = alphabetical ? StringComparer.CurrentCultureIgnoreCase.Compare (TextSearch.GetText (sibling), TextSearch.GetText (node)) :
+						Rank (order!, sibling.Uid).CompareTo (rank);
+
+					if (comparison <= 0)
 						low = mid + 1;
 					else
 						high = mid;
@@ -415,9 +491,9 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static bool CanReorder (TreeViewItem row, int step)
+		bool CanReorder (TreeViewItem row, int step)
 		{
-			if (row.Uid.Length == 0 || row.Parent is not TreeViewItem parent)
+			if (row.Uid.Length == 0 || row.Parent is not TreeViewItem parent || (alphabeticalOrder && parent != favoritesRoot))
 				return false;
 
 			int next = parent.Items.IndexOf (row) + step;

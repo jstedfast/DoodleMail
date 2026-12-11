@@ -228,11 +228,11 @@ namespace DoodleMail.Desktop
 			}
 		}
 
-		static async Task<string> RefreshPhotoTokenAsync (PhotoGrant grant, CancellationToken stop)
+		static async Task<string> RefreshPhotoTokenAsync (PhotoGrant grant, CancellationToken cancellationToken)
 		{
-			var result = await AccountSignIn.PhotoAccessAsync (grant.Account, grant.Directory, grant.Credential, stop);
+			var result = await AccountSignIn.PhotoAccessAsync (grant.Account, grant.Directory, grant.Credential, cancellationToken);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			grant.Book.SetPhotoGrant (grant.Account.Id, result.Credential, grant.Directory);
 			grant.Credential = result.Credential;
@@ -241,10 +241,10 @@ namespace DoodleMail.Desktop
 			return grant.Token = result.Token;
 		}
 
-		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, string address, bool fallback, CancellationToken stop)
+		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, string address, bool fallback, CancellationToken cancellationToken)
 		{
 			if (grant == null)
-				return await LoadPhotoAsync (address, stop);
+				return await LoadPhotoAsync (address, cancellationToken);
 
 			var provider = grant.Account.Provider == MailHost.Gmail ? "Google People" : "Microsoft Graph";
 			string status;
@@ -254,11 +254,11 @@ namespace DoodleMail.Desktop
 
 				if (token == null || grant.Expires <= DateTimeOffset.UtcNow.AddMinutes (1)) {
 					if (grant.Refresh == null || grant.Refresh.IsCompleted)
-						grant.Refresh = RefreshPhotoTokenAsync (grant, stop);
+						grant.Refresh = RefreshPhotoTokenAsync (grant, cancellationToken);
 					token = await grant.Refresh;
 				}
 
-				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, grant.Directory, stop).ConfigureAwait (false) is { } bytes) {
+				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, grant.Directory, cancellationToken).ConfigureAwait (false) is { } bytes) {
 					using var stream = new MemoryStream (bytes, false);
 					return new PhotoResult (DecodePhoto (stream), $"Photo from {provider}.");
 				}
@@ -266,18 +266,18 @@ namespace DoodleMail.Desktop
 				status = $"{provider} has no matching photo.";
 			} catch (Exception ex) when (MailWindow.IsConnectionError (ex) ||
 				ex is JsonException or InvalidJwtException or COMException) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				Trace.TraceWarning ("{0} photo lookup failed ({1}).", provider, ex.GetType ().Name);
 				status = $"{provider} photo lookup failed. Check the account's photo permissions.";
 			}
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (!fallback)
 				return new PhotoResult (null, status);
 
-			var photo = await LoadPhotoAsync (address, stop).ConfigureAwait (false);
+			var photo = await LoadPhotoAsync (address, cancellationToken).ConfigureAwait (false);
 
 			return photo with { Status = status + " " + photo.Status };
 		}
@@ -297,18 +297,18 @@ namespace DoodleMail.Desktop
 			return image;
 		}
 
-		static Task<PhotoResult> LoadPhotoAsync (string address, CancellationToken stop)
+		static Task<PhotoResult> LoadPhotoAsync (string address, CancellationToken cancellationToken)
 		{
 			var bytes = Encoding.UTF8.GetBytes (address.Trim ().ToLowerInvariant ());
 			var hash = Convert.ToHexStringLower (SHA256.HashData (bytes));
 
-			return FetchPhotoAsync (hash, stop);
+			return FetchPhotoAsync (hash, cancellationToken);
 		}
 
-		static async Task<PhotoResult> FetchPhotoAsync (string hash, CancellationToken stop)
+		static async Task<PhotoResult> FetchPhotoAsync (string hash, CancellationToken cancellationToken)
 		{
 			try {
-				using var response = await gravatar.GetAsync ($"{hash}?s=64&d=404&r=g", stop).ConfigureAwait (false);
+				using var response = await gravatar.GetAsync ($"{hash}?s=64&d=404&r=g", cancellationToken).ConfigureAwait (false);
 
 				if (response.StatusCode == HttpStatusCode.NotFound)
 					return new PhotoResult (null, "Gravatar has no G-rated photo for this address.");
@@ -318,7 +318,7 @@ namespace DoodleMail.Desktop
 				if (response.Content.Headers.ContentType?.MediaType?.StartsWith ("image/", StringComparison.OrdinalIgnoreCase) != true)
 					throw new InvalidDataException ("Expected an image from Gravatar.");
 
-				using var stream = await response.Content.ReadAsStreamAsync (stop).ConfigureAwait (false);
+				using var stream = await response.Content.ReadAsStreamAsync (cancellationToken).ConfigureAwait (false);
 
 				return new PhotoResult (DecodePhoto (stream), "Photo from Gravatar.");
 			} catch (HttpRequestException ex) when (ex.StatusCode is { } status) {
@@ -326,7 +326,7 @@ namespace DoodleMail.Desktop
 
 				return new PhotoResult (null, $"Gravatar lookup failed (HTTP {(int) status}).");
 			} catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or FormatException or NotSupportedException or COMException ||
-				ex is OperationCanceledException && !stop.IsCancellationRequested) {
+				ex is OperationCanceledException && !cancellationToken.IsCancellationRequested) {
 				Trace.TraceWarning ("Cannot load Gravatar photo ({0}).", ex.GetType ().Name);
 
 				return new PhotoResult (null, "Could not download or display the Gravatar photo.");

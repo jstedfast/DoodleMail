@@ -24,7 +24,7 @@
     <TextBlock Text="If DoodleMail is closed at the scheduled time, it will send when you reopen the app."
                Margin="0,5,0,0" TextWrapping="Wrap"/>
     <TextBlock x:Name="Feedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
-               Foreground="{DynamicResource {x:Static SystemColors.HotTrackBrushKey}}"/>
+               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
       <Button Content="_Schedule send" IsDefault="True" Padding="12,5" Click="OnSchedule"/>
       <Button Content="Cancel" IsCancel="True" Padding="12,5" Margin="8,0,0,0"/>

@@ -76,9 +76,9 @@ namespace DoodleMail.Storage.Tests {
 				var begun = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 				var accepted = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 				var filed = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
-				var dispatcher = new OutboxDispatcher (store, dir.FullName, async (_, token) => {
+				var dispatcher = new OutboxDispatcher (store, dir.FullName, async (_, cancellationToken) => {
 					begun.SetResult ();
-					await accepted.Task.WaitAsync (token);
+					await accepted.Task.WaitAsync (cancellationToken);
 				}, (_, sent) => { if (sent) filed.SetResult (); }, ex => ex is IOException);
 				var work = dispatcher.RunAsync (stop.Token);
 				try {

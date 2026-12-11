@@ -25,6 +25,68 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	public partial class MessageListView : UserControl
 	{
+		/// <summary>
+		/// Identifies the full-date pattern observed by realized message rows.
+		/// </summary>
+		public static readonly DependencyProperty ReceivedDatePatternProperty = DependencyProperty.Register (
+			nameof (ReceivedDatePattern), typeof (string), typeof (MessageListView),
+			new PropertyMetadata (Preferences.ReceivedDatePatterns[0], OnTimestampFormatChanged));
+
+		/// <summary>
+		/// Gets the application-selected format for dates outside the recent window.
+		/// </summary>
+		public string ReceivedDatePattern => (string) GetValue (ReceivedDatePatternProperty);
+
+		/// <summary>
+		/// Identifies the clock format observed by realized message rows.
+		/// </summary>
+		public static readonly DependencyProperty ReceivedTimePatternProperty = DependencyProperty.Register (
+			nameof (ReceivedTimePattern), typeof (string), typeof (MessageListView), new PropertyMetadata ("h:mm tt", OnTimestampFormatChanged));
+
+		/// <summary>
+		/// Gets the clock pattern used for recent receipt timestamps.
+		/// </summary>
+		public string ReceivedTimePattern => (string) GetValue (ReceivedTimePatternProperty);
+
+		/// <summary>
+		/// Identifies the indentation setting observed by grouped rows in both message list layouts.
+		/// </summary>
+		public static readonly DependencyProperty IndentConversationsProperty = DependencyProperty.Register (
+			nameof (IndentConversations), typeof (bool), typeof (MessageListView), new PropertyMetadata (true));
+
+		/// <summary>
+		/// Gets whether grouped replies show their depth as a horizontal offset.
+		/// </summary>
+		public bool IndentConversations => (bool) GetValue (IndentConversationsProperty);
+
+		/// <summary>
+		/// Identifies the sender and subject display order observed by cards and table columns.
+		/// </summary>
+		public static readonly DependencyProperty SubjectFirstProperty = DependencyProperty.Register (
+			nameof (SubjectFirst), typeof (bool), typeof (MessageListView), new PropertyMetadata (false, OnDisplayOrderChanged));
+
+		/// <summary>
+		/// Gets whether the subject precedes the sender without changing the order of the messages.
+		/// </summary>
+		public bool SubjectFirst => (bool) GetValue (SubjectFirstProperty);
+
+		static void OnDisplayOrderChanged (DependencyObject sender, DependencyPropertyChangedEventArgs e)
+		{
+			var view = (MessageListView) sender;
+			var columns = ((GridView) view.Resources["Table"]).Columns;
+			var leading = columns.Single (column => Equals (column.Header, view.SubjectFirst ? "Subject" : "From"));
+
+			if (columns[0] != leading)
+				columns.Move (columns.IndexOf (leading), 0);
+		}
+
+		static void OnTimestampFormatChanged (DependencyObject sender, DependencyPropertyChangedEventArgs e)
+		{
+			var view = (MessageListView) sender;
+			view.SizeColumns (FindScrollViewer (view.Messages)?.ViewportWidth ?? 0);
+			view.QueueDateHeaders ();
+		}
+
 		readonly List<(uint Validity, uint Low, uint High)> filterIntervals = new List<(uint, uint, uint)> ();
 		readonly HashSet<(Guid Id, long Uid)> collapsed = new HashSet<(Guid Id, long Uid)> ();
 		FolderSortPreference sortFolder = FolderSortPreference.Local (LocalMailbox.Inbox);
@@ -68,6 +130,21 @@ namespace DoodleMail.Desktop {
 		public MessageListView ()
 		{
 			InitializeComponent ();
+
+			SetResourceReference (ReceivedDatePatternProperty, "ReceivedDatePattern");
+			SetResourceReference (ReceivedTimePatternProperty, "ReceivedTimePattern");
+			SetResourceReference (IndentConversationsProperty, "IndentConversations");
+			SetResourceReference (SubjectFirstProperty, "SubjectFirst");
+			SetResourceReference (ShowDateHeadersProperty, "ShowDateHeaders");
+
+			dateRollover.Tick += (_, _) => {
+				dateRollover.Stop ();
+				QueueDateHeaders ();
+			};
+
+			Unloaded += (_, _) => dateRollover.Stop ();
+			Messages.ItemContainerGenerator.ItemsChanged += (_, _) => QueueDateHeaders ();
+			Messages.ItemContainerGenerator.StatusChanged += (_, _) => QueueDateHeaders ();
 			ApplySort (SortField, Descending);
 			ResetFilter ();
 
@@ -473,9 +550,62 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal event Action<IFolderEntry>? FlagRequested;
 
+		/// <summary>
+		/// Requests toggling the clicked membership's read state without selecting it.
+		/// </summary>
+		internal event Action<IFolderEntry>? ReadToggleRequested;
+
+		/// <summary>
+		/// Requests a folder picker for the clicked membership without selecting it.
+		/// </summary>
+		internal event Action<IFolderEntry>? MoveRequested;
+
+		/// <summary>
+		/// Requests deletion of the clicked folder membership without selecting it.
+		/// </summary>
+		internal event Action<IFolderEntry>? RowDeleteRequested;
+
+		/// <summary>
+		/// Requests archiving the clicked folder membership without selecting it.
+		/// </summary>
+		internal event Action<IFolderEntry>? RowArchiveRequested;
+
+		void OnArchiveQuickClick (object sender, RoutedEventArgs e)
+		{
+			e.Handled = true;
+
+			if (sender is Button { Tag: IFolderEntry row })
+				RowArchiveRequested?.Invoke (row);
+		}
+
+		void OnDeleteQuickClick (object sender, RoutedEventArgs e)
+		{
+			e.Handled = true;
+
+			if (sender is Button { Tag: IFolderEntry row })
+				RowDeleteRequested?.Invoke (row);
+		}
+
+		void OnMoveQuickClick (object sender, RoutedEventArgs e)
+		{
+			e.Handled = true;
+
+			if (sender is Button { Tag: IFolderEntry row })
+				MoveRequested?.Invoke (row);
+		}
+
+		void OnReadQuickClick (object sender, RoutedEventArgs e)
+		{
+			e.Handled = true;
+
+			if (sender is Button { Tag: IFolderEntry row })
+				ReadToggleRequested?.Invoke (row);
+		}
+
 		void OnFlagClick (object sender, RoutedEventArgs e)
 		{
 			e.Handled = true;
+
 			if (sender is Button { Tag: IFolderEntry row })
 				FlagRequested?.Invoke (row);
 		}
@@ -520,15 +650,48 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		void OnRowCheckClick (object sender, RoutedEventArgs e)
+		{
+			e.Handled = true;
+
+			var check = (CheckBox) sender;
+
+			if (Messages.ContainerFromElement (check) is ListViewItem container)
+				ToggleRowSelection (container);
+
+			check.GetBindingExpression (CheckBox.IsCheckedProperty)?.UpdateTarget ();
+		}
+
+		void ToggleRowSelection (ListViewItem container)
+		{
+			if (SelectedResult != null || container.Tag is not IFolderEntry)
+				return;
+
+			if (source is VirtualMessageList list) {
+				int index = Messages.ItemContainerGenerator.IndexFromContainer (container);
+
+				if (index < 0 || SelectPosition (list, index, ModifierKeys.Control))
+					return;
+			}
+
+			container.IsSelected = !container.IsSelected;
+		}
+
 		void OnMessageClick (object sender, MouseButtonEventArgs e)
 		{
 			TakeViewportControl ();
+
 			if (e.OriginalSource is FrameworkElement { TemplatedParent: Button })
 				return;
 
 			if (e.OriginalSource is not DependencyObject element ||
 				Messages.ContainerFromElement (element) is not ListViewItem container)
 				return;
+
+			for (var child = element; child is Visual && child != container; child = VisualTreeHelper.GetParent (child)) {
+				if (child is CheckBox)
+					return;
+			}
 
 			if (e.ClickCount == 2 && Keyboard.Modifiers == ModifierKeys.None &&
 				ReferenceEquals (container.Content, Messages.SelectedItem) && SelectedItem is IFolderEntry) {
@@ -986,6 +1149,7 @@ namespace DoodleMail.Desktop {
 				ForgetFilterViewport ();
 
 			SortField = field;
+			QueueDateHeaders ();
 			Descending = descending;
 			UpdateSortIndicator ();
 			SortLabel.Text = $"By {field}";
@@ -1113,6 +1277,70 @@ namespace DoodleMail.Desktop {
 				}, DispatcherPriority.Loaded);
 			} finally {
 				updatingReadRow = previous;
+			}
+		}
+
+		/// <summary>
+		/// Captures the adjacent visible membership before a move changes the list. An unloaded
+		/// virtual neighbor is resolved against the original result, on the caller's folder queue.
+		/// </summary>
+		internal Func<IMailFolder, CancellationToken, Task<UniqueId?>>? CaptureMoveNeighbor (AfterMove action)
+		{
+			if (action == AfterMove.None || SelectedItem == null || SelectedResult != null)
+				return null;
+
+			int index = Messages.SelectedIndex + (action == AfterMove.Next ? 1 : -1);
+
+			if ((uint) index >= (uint) Messages.Items.Count)
+				return null;
+
+			var item = source is VirtualMessageList list ? list.ResidentPositions.GetValueOrDefault (index) : Messages.Items[index];
+			var row = item is ConversationRow thread ? thread.Message : item;
+			UniqueId? uid = row switch {
+				InboxRow remote => remote.Uid,
+				ArchiveRow local => new UniqueId (checked ((uint) local.Uid)),
+				_ => null
+			};
+
+			if (uid.HasValue)
+				return (_, _) => Task.FromResult (uid);
+
+			if (selectableResult?.ReadUidsAsync is not { } read)
+				return null;
+
+			return async (folder, cancellationToken) => {
+				var ids = await read (folder, index, 1, cancellationToken);
+				return ids.Length == 1 ? ids[0] : null;
+			};
+		}
+
+		/// <summary>
+		/// Clears the moved membership before a refreshed filter can remember it.
+		/// </summary>
+		internal void ClearMovedSelection ()
+		{
+			SetSelectableResult (null);
+			Messages.UnselectAll ();
+		}
+
+		/// <summary>
+		/// Selects and reveals a verified membership in the refreshed virtual or conversation view.
+		/// </summary>
+		internal void OpenMoveNeighbor (int index, object hit)
+		{
+			object? item;
+
+			if (source is VirtualMessageList list) {
+				list.Replace (index, hit);
+				item = hit;
+			} else {
+				JumpToConversation (hit);
+				item = Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => ConversationRow.Key (row.Message) == ConversationRow.Key (hit));
+			}
+
+			if (item != null) {
+				Messages.SelectedItem = item;
+				Messages.ScrollIntoView (item);
 			}
 		}
 
@@ -1359,6 +1587,7 @@ namespace DoodleMail.Desktop {
 
 			var selected = SelectedItem;
 			threaded = enabled;
+			QueueDateHeaders ();
 			SetLayout (belowLayout);
 
 			if (!IsVirtual)
@@ -1386,6 +1615,16 @@ namespace DoodleMail.Desktop {
 
 		void OnMessageKeyDown (object sender, KeyEventArgs e)
 		{
+			if (e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.None && e.OriginalSource is ListViewItem container &&
+				Equals (TryFindResource ("ListSenderDisplay"), SenderDisplay.Checkboxes)) {
+				e.Handled = true;
+
+				if (!e.IsRepeat)
+					ToggleRowSelection (container);
+
+				return;
+			}
+
 			if (e.Key == Key.Enter && !e.IsRepeat && Keyboard.Modifiers == ModifierKeys.None &&
 				e.OriginalSource is ListViewItem && SelectedItem is IFolderEntry) {
 				MessageActivated?.Invoke (this, e);
@@ -1582,7 +1821,7 @@ namespace DoodleMail.Desktop {
 			for (int i = 0; i < 15; i++) {
 				var stamp = start.AddHours (12 * i);
 
-				sample.Text = ReceivedDateFormatter.Format (stamp, stamp.AddDays (i == 14 ? 7 : 1), culture);
+				sample.Text = ReceivedDateFormatter.Format (stamp, stamp.AddDays (i == 14 ? 7 : 1), culture, ReceivedDatePattern, ReceivedTimePattern);
 				sample.Measure (new Size (double.PositiveInfinity, double.PositiveInfinity));
 				widest = Math.Max (widest, sample.DesiredSize.Width);
 			}
@@ -1734,7 +1973,8 @@ namespace DoodleMail.Desktop {
 			belowLayout = below;
 
 			var table = (GridView) Resources["Table"];
-			table.Columns[1].CellTemplate = (DataTemplate) Resources[threaded ? "ThreadSubject" : "TableSubject"];
+			table.Columns.Single (column => Equals (column.Header, "From")).CellTemplate = (DataTemplate) Resources[threaded ? "ThreadSender" : "TableSender"];
+			table.Columns.Single (column => Equals (column.Header, "Subject")).CellTemplate = (DataTemplate) Resources[threaded ? "ThreadSubject" : "TableSubject"];
 
 			Messages.ItemTemplate = null;
 			Messages.ItemContainerStyle = (Style) Resources[below ? (threaded ? "ThreadTableRow" : "TableRow") :
@@ -1830,6 +2070,30 @@ namespace DoodleMail.Desktop {
 			} finally {
 				updatingReadRow = false;
 			}
+		}
+
+		/// <summary>
+		/// Measures the stacked pane's headers and one and a half table rows without loading any messages.
+		/// </summary>
+		internal double GetMinimumTableHeight ()
+		{
+			var viewer = FindScrollViewer (Messages);
+			var padding = (Thickness) FindResource ("TableRowPadding");
+			double rowHeight = Math.Max (24, Messages.FontSize * Messages.FontFamily.LineSpacing) + padding.Top + padding.Bottom + 2;
+			double headingHeight = 0;
+			double viewportTop = Messages.TranslatePoint (new Point (), this).Y + 36 + Messages.BorderThickness.Top;
+
+			if (viewer?.Template?.FindName ("PART_ScrollContentPresenter", viewer) is ScrollContentPresenter viewport)
+				viewportTop = viewport.TranslatePoint (new Point (), this).Y;
+
+			int index = (int) (viewer?.VerticalOffset ?? 0);
+			if (Messages.ItemContainerGenerator.ContainerFromIndex (index) is ListViewItem row &&
+				row.Template?.FindName ("RowBody", row) is Grid { ActualHeight: > 0 } body) {
+				rowHeight = body.ActualHeight;
+				headingHeight = row.ActualHeight - rowHeight;
+			}
+
+			return Math.Ceiling (Margin.Top + viewportTop + headingHeight + 1.5 * rowHeight + Margin.Bottom);
 		}
 
 		static ScrollViewer? FindScrollViewer (DependencyObject root)

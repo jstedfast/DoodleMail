@@ -83,15 +83,15 @@ namespace DoodleMail.Desktop {
 		/// A superseded edit cannot clear a newer preview.
 		/// </summary>
 		/// <param name="value">Flagged state to display, or null to release this edit's preview.</param>
-		/// <param name="owner">Token identifying the edit that owns the preview.</param>
-		internal void PreviewFollowUp (bool? value, CancellationToken owner)
+		/// <param name="cancellationToken">Token identifying the edit that owns the preview.</param>
+		internal void PreviewFollowUp (bool? value, CancellationToken cancellationToken)
 		{
-			if (value == null && followUpPreview?.Owner != owner)
+			if (value == null && followUpPreview?.Owner != cancellationToken)
 				return;
 
 			var before = Flagged;
 
-			followUpPreview = value.HasValue ? (value.Value, owner) : null;
+			followUpPreview = value.HasValue ? (value.Value, cancellationToken) : null;
 
 			if (before != Flagged)
 				PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Flagged)));
@@ -255,25 +255,25 @@ namespace DoodleMail.Desktop {
 				Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Imap", account.Id.ToString ("N"));
 		}
 
-		static ImapCacheLease Open (MailAccount account, bool? previews = null, bool baseOnly = false, CancellationToken stop = default)
+		static ImapCacheLease Open (MailAccount account, bool? previews = null, bool baseOnly = false, CancellationToken cancellationToken = default)
 		{
 			using var phase = ActionTiming.Measure ("cache.open");
 
 			return ImapCacheLease.Acquire (DirectoryFor (account), account.Id.ToString ("N"), new OfflineImapSummaryPolicy (
 				MessageSummaryItems.Envelope | MessageSummaryItems.InternalDate | MessageSummaryItems.References | MessageSummaryItems.Size,
-				previews == true, baseOnly ? null : new HeaderSet (ImportanceHeaders)), previews.HasValue || baseOnly, stop);
+				previews == true, baseOnly ? null : new HeaderSet (ImportanceHeaders)), previews.HasValue || baseOnly, cancellationToken);
 		}
 
 		/// <summary>
 		/// Prunes expunged draft revisions from the selected mailbox without loading other folders' messages.
 		/// </summary>
-		internal static async Task ReconcileDraftCacheAsync (MailAccount account, IMailFolder remote, CancellationToken stop)
+		internal static async Task ReconcileDraftCacheAsync (MailAccount account, IMailFolder remote, CancellationToken cancellationToken)
 		{
-			using var lease = Open (account, stop: stop);
+			using var lease = Open (account, cancellationToken: cancellationToken);
 			var folder = Find (lease.Account, remote.FullName);
 
 			if (folder != null)
-				await SummaryBackfill.PruneMissingAsync (lease.Account, folder, remote, stop).ConfigureAwait (false);
+				await SummaryBackfill.PruneMissingAsync (lease.Account, folder, remote, cancellationToken).ConfigureAwait (false);
 		}
 
 		static OfflineImapFolder? Find (OfflineImapAccount cache, string name)
@@ -284,9 +284,9 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Borrows the local cache for a sequence of flag edits without selecting a server folder.
 		/// </summary>
-		internal static ImapCacheLease OpenFlagJournal (MailAccount account, CancellationToken stop)
+		internal static ImapCacheLease OpenFlagJournal (MailAccount account, CancellationToken cancellationToken)
 		{
-			return Open (account, stop: stop);
+			return Open (account, cancellationToken: cancellationToken);
 		}
 
 		/// <summary>
@@ -296,12 +296,12 @@ namespace DoodleMail.Desktop {
 		/// Runs on the folder-work queue. Only the notified UIDs are refreshed; no message bodies or previews are requested.
 		/// </remarks>
 		internal static async Task<Dictionary<UniqueId, bool>> RefreshSeenAsync (MailAccount account, ImapClient client, IMailFolder folder,
-			ImapFlagChanges changes, uint validity, CancellationToken stop)
+			ImapFlagChanges changes, uint validity, CancellationToken cancellationToken)
 		{
-			using var lease = Open (account, baseOnly: true, stop: stop);
+			using var lease = Open (account, baseOnly: true, cancellationToken: cancellationToken);
 			var local = Find (lease.Account, folder.FullName);
 
-			return await changes.RefreshAsync (lease.Account, local, client, folder, validity, stop).ConfigureAwait (false);
+			return await changes.RefreshAsync (lease.Account, local, client, folder, validity, cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -380,7 +380,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">Owner of the offline cache.</param>
 		/// <param name="client">Authenticated IMAP connection for the account.</param>
 		/// <param name="name">Confirmed full mailbox name.</param>
-		/// <param name="stop">Cancellation token for selection, deletion, and synchronization.</param>
+		/// <param name="cancellationToken">Cancellation token for selection, deletion, and synchronization.</param>
 		/// <returns>A task that completes after synchronization.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The mailbox is unknown or is not a writable Junk or Trash folder.
@@ -388,15 +388,15 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		internal static async Task EmptyFolderAsync (MailAccount account, ImapClient client, string name, CancellationToken stop)
+		internal static async Task EmptyFolderAsync (MailAccount account, ImapClient client, string name, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account);
 			var cache = lease.Account;
 			var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
-			var folder = await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+			var folder = await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
 
-			await FolderEmptying.EmptyAsync (folder, stop).ConfigureAwait (false);
-			await cache.RefreshFolderAsync (client, local.Key, stop).ConfigureAwait (false);
+			await FolderEmptying.EmptyAsync (folder, cancellationToken).ConfigureAwait (false);
+			await cache.RefreshFolderAsync (client, local.Key, cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -409,7 +409,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">Owner of the affected mailbox.</param>
 		/// <param name="client">Authenticated connection borrowed from the serialized folder queue.</param>
 		/// <param name="name">Mailbox whose flags changed, or null for a hierarchy change.</param>
-		/// <param name="stop">Cancellation for cache synchronization.</param>
+		/// <param name="cancellationToken">Cancellation for cache synchronization.</param>
 		/// <returns>A task that completes once the updated cache is available.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The mailbox whose flags changed is not present in the cache.
@@ -417,32 +417,32 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		internal static async Task RefreshFolderCacheAsync (MailAccount account, ImapClient client, string? name, CancellationToken stop)
+		internal static async Task RefreshFolderCacheAsync (MailAccount account, ImapClient client, string? name, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account);
 			var cache = lease.Account;
 
 			if (name == null) {
-				await cache.DiscoverFoldersAsync (client, stop).ConfigureAwait (false);
+				await cache.DiscoverFoldersAsync (client, cancellationToken).ConfigureAwait (false);
 			} else {
 				var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
-				await cache.RefreshFolderAsync (client, local.Key, stop).ConfigureAwait (false);
+				await cache.RefreshFolderAsync (client, local.Key, cancellationToken).ConfigureAwait (false);
 			}
 		}
 
 		/// <summary>
 		/// Updates only the acknowledged source memberships, without synchronizing the mailbox or opening Trash.
 		/// </summary>
-		internal static async Task UpdateDeletedBatchAsync (MailAccount account, ImapClient client, string name, UniqueId[] batch, bool moved, CancellationToken stop)
+		internal static async Task UpdateDeletedBatchAsync (MailAccount account, ImapClient client, string name, UniqueId[] batch, bool moved, CancellationToken cancellationToken)
 		{
-			using var lease = Open (account, baseOnly: !moved, stop: stop);
+			using var lease = Open (account, baseOnly: !moved, cancellationToken: cancellationToken);
 			var cache = lease.Account;
 			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
 
 			if (moved)
-				cache.RemoveExpungedUids (folder.Key, batch, stop);
+				cache.RemoveExpungedUids (folder.Key, batch, cancellationToken);
 			else
-				await cache.RefreshUidPageAsync (client, folder.Key, batch, stop).ConfigureAwait (false);
+				await cache.RefreshUidPageAsync (client, folder.Key, batch, cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -456,20 +456,20 @@ namespace DoodleMail.Desktop {
 		/// <param name="client">Authenticated IMAP client for this account.</param>
 		/// <param name="name">Full mailbox name.</param>
 		/// <param name="rows">Nonempty page of rows from the same mailbox generation.</param>
-		/// <param name="stop">Cancels cache acquisition and the IMAP preview fetch.</param>
+		/// <param name="cancellationToken">Cancels cache acquisition and the IMAP preview fetch.</param>
 		/// <returns>Cached membership keys mapped to the resulting, possibly absent, preview text.</returns>
 		/// <exception cref="MailboxPositionsChangedException">
 		/// The named mailbox is no longer present in the cache.
 		/// </exception>
-		internal static async Task<Dictionary<Guid, string?>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken stop)
+		internal static async Task<Dictionary<Guid, string?>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken cancellationToken)
 		{
-			using var lease = Open (account, previews: true, stop: stop);
+			using var lease = Open (account, previews: true, cancellationToken: cancellationToken);
 			var cache = lease.Account;
 			var folder = Find (cache, name) ?? throw new MailboxPositionsChangedException ();
 			var ids = rows.Select (row => row.Uid).Distinct ().ToArray ();
 			var snapshot = cache.CreateQuerySnapshot (folder.Key, ids[0].Validity, ids);
 
-			await cache.RefreshCachedPageExtrasAsync (client, folder.Key, ids, stop).ConfigureAwait (false);
+			await cache.RefreshCachedPageExtrasAsync (client, folder.Key, ids, cancellationToken).ConfigureAwait (false);
 
 			return snapshot.GetCachedPage (cache, 0, ids.Length).Rows.ToDictionary (row => row.Summary.Key, row => row.Summary.PreviewText);
 		}
@@ -479,10 +479,10 @@ namespace DoodleMail.Desktop {
 			return ids?.ToArray () is { Length: > 0 } chain ? chain : envelope?.InReplyTo is { } parent ? [parent] : [];
 		}
 
-		static async Task ReadUnreadAsync (IMailFolder folder, Dictionary<string, int> counts, CancellationToken stop)
+		static async Task ReadUnreadAsync (IMailFolder folder, Dictionary<string, int> counts, CancellationToken cancellationToken)
 		{
 			try {
-				await folder.StatusAsync (StatusItems.Unread, stop).ConfigureAwait (false);
+				await folder.StatusAsync (StatusItems.Unread, cancellationToken).ConfigureAwait (false);
 				counts[folder.FullName] = folder.Unread;
 			} catch (Exception ex) when (ex is ImapCommandException or FolderNotFoundException) {
 				// Keep the cached count if STATUS is denied or the folder disappeared.
@@ -496,12 +496,12 @@ namespace DoodleMail.Desktop {
 		/// Uses LIST-STATUS when advertised, otherwise STATUS per mailbox. An unavailable count is omitted rather than reported as zero.
 		/// </remarks>
 		/// <param name="client">Authenticated client whose namespaces to enumerate.</param>
-		/// <param name="stop">Cancellation token for IMAP commands.</param>
+		/// <param name="cancellationToken">Cancellation token for IMAP commands.</param>
 		/// <returns>Unread counts keyed by full mailbox name; empty if STATUS is unsupported.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static async Task<Dictionary<string, int>> UnreadCountsAsync (ImapClient client, CancellationToken stop)
+		public static async Task<Dictionary<string, int>> UnreadCountsAsync (ImapClient client, CancellationToken cancellationToken)
 		{
 			var counts = new Dictionary<string, int> (StringComparer.Ordinal);
 
@@ -514,7 +514,7 @@ namespace DoodleMail.Desktop {
 				IList<IMailFolder> folders;
 
 				try {
-					folders = await client.GetFoldersAsync (ns, batch ? StatusItems.Unread : StatusItems.None, false, stop).ConfigureAwait (false);
+					folders = await client.GetFoldersAsync (ns, batch ? StatusItems.Unread : StatusItems.None, false, cancellationToken).ConfigureAwait (false);
 				} catch (ImapCommandException) {
 					// Optional status discovery must not prevent opening a folder.
 					continue;
@@ -527,13 +527,13 @@ namespace DoodleMail.Desktop {
 					if (batch)
 						counts[folder.FullName] = folder.Unread;
 					else if (!counts.ContainsKey (folder.FullName))
-						await ReadUnreadAsync (folder, counts, stop).ConfigureAwait (false);
+						await ReadUnreadAsync (folder, counts, cancellationToken).ConfigureAwait (false);
 				}
 			}
 
 			// INBOX need not be under a listed namespace.
 			if (!counts.ContainsKey (client.Inbox.FullName))
-				await ReadUnreadAsync (client.Inbox, counts, stop).ConfigureAwait (false);
+				await ReadUnreadAsync (client.Inbox, counts, cancellationToken).ConfigureAwait (false);
 
 			return counts;
 		}
@@ -546,12 +546,12 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="client">Authenticated IMAP client.</param>
 		/// <param name="names">Full mailbox names visible to the user.</param>
-		/// <param name="stop">Cancellation token for the poll.</param>
+		/// <param name="cancellationToken">Cancellation token for the poll.</param>
 		/// <returns>Counts successfully obtained, keyed by full name; deleted folders are omitted.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The poll was canceled.
 		/// </exception>
-		public static async Task<Dictionary<string, int>> VisibleUnreadAsync (ImapClient client, string[] names, CancellationToken stop)
+		public static async Task<Dictionary<string, int>> VisibleUnreadAsync (ImapClient client, string[] names, CancellationToken cancellationToken)
 		{
 			var counts = new Dictionary<string, int> (StringComparer.Ordinal);
 
@@ -559,11 +559,11 @@ namespace DoodleMail.Desktop {
 				return counts;
 
 			foreach (var name in names) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				try {
-					var folder = await client.GetFolderAsync (name, stop).ConfigureAwait (false);
-					await ReadUnreadAsync (folder, counts, stop).ConfigureAwait (false);
+					var folder = await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
+					await ReadUnreadAsync (folder, counts, cancellationToken).ConfigureAwait (false);
 				} catch (FolderNotFoundException) {
 					// The folder tree can change between discovery and the next poll.
 				}
@@ -642,21 +642,21 @@ namespace DoodleMail.Desktop {
 		/// <param name="name">Full folder name.</param>
 		/// <param name="query">MailKit search expression evaluated against indexed data.</param>
 		/// <param name="progress">Receives the examined count, newly matched keys and unknown count on the scanning thread.</param>
-		/// <param name="stop">Cancellation token for the search.</param>
+		/// <param name="cancellationToken">Cancellation token for the search.</param>
 		/// <exception cref="OperationCanceledException">
 		/// The search was canceled.
 		/// </exception>
-		public static void ScanCachedMatches (MailAccount account, string name, SearchQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken stop)
+		public static void ScanCachedMatches (MailAccount account, string name, SearchQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken cancellationToken)
 		{
 			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
 				return;
 
-			using var cacheLease = Open (account, stop: stop);
+			using var cacheLease = Open (account, cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, name);
 
 			if (folder != null)
-				cache.SearchIndex (folder.Key, query, progress, stop);
+				cache.SearchIndex (folder.Key, query, progress, cancellationToken);
 		}
 
 		/// <summary>
@@ -668,17 +668,17 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">Owner of the offline cache.</param>
 		/// <param name="client">Authenticated session with the selected mailbox.</param>
 		/// <param name="remote">Selected server folder defining the generation and live membership count.</param>
-		/// <param name="stop">Cancellation for membership reconciliation.</param>
+		/// <param name="cancellationToken">Cancellation for membership reconciliation.</param>
 		/// <returns>The cached envelope count, or zero if the folder or generation does not match.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal static async Task<int> CachedEnvelopeCountAsync (MailAccount account, ImapClient client, IMailFolder remote, CancellationToken stop)
+		internal static async Task<int> CachedEnvelopeCountAsync (MailAccount account, ImapClient client, IMailFolder remote, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account);
 			var folder = Find (lease.Account, remote.FullName);
 
-			return folder == null ? 0 : await SummaryBackfill.CountCachedAsync (lease.Account, folder, client, remote, stop).ConfigureAwait (false);
+			return folder == null ? 0 : await SummaryBackfill.CountCachedAsync (lease.Account, folder, client, remote, cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -692,7 +692,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="client">Authenticated client owning the selected folder.</param>
 		/// <param name="remote">Open server folder whose summaries to backfill.</param>
 		/// <param name="progress">Cursor retained across batches.</param>
-		/// <param name="stop">Cancellation token checked between commands.</param>
+		/// <param name="cancellationToken">Cancellation token checked between commands.</param>
 		/// <param name="identitiesOnly">Whether to stop before envelope backfill and omit its coverage count.</param>
 		/// <returns>The total number of cached envelopes, or zero when only preparing the UID inventory.</returns>
 		/// <exception cref="InvalidOperationException">
@@ -704,27 +704,27 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Backfill was canceled.
 		/// </exception>
-		internal static async Task<int> BackfillPageAsync (MailAccount account, ImapClient client, IMailFolder remote, SummaryBackfill progress, CancellationToken stop, bool identitiesOnly = false)
+		internal static async Task<int> BackfillPageAsync (MailAccount account, ImapClient client, IMailFolder remote, SummaryBackfill progress, CancellationToken cancellationToken, bool identitiesOnly = false)
 		{
 			int batch = OfflineImapAccount.SummaryFetchBatchSize;
 			uint validity = remote.UidValidity;
 			int total = remote.Count;
 			var next = remote.UidNext;
 			using var timing = ActionTiming.Begin ("folder.cache-summaries");
-			using var cacheLease = Open (account, client.Capabilities.Contains (ImapCapability.Preview), stop: stop);
+			using var cacheLease = Open (account, client.Capabilities.Contains (ImapCapability.Preview), cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, remote.FullName) ?? throw new InvalidOperationException ("The folder is missing from the offline cache.");
 			var epoch = MailboxPositions.Epoch.Observe (remote);
 			long revision = epoch.Revision;
 			var map = new MailboxPositions (DirectoryFor (account), folder.Key, validity, total, epoch.CanReuse ? next?.Id ?? 0 : 0);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (!progress.NeedsPage (remote))
 				return cache.GetCachedEnvelopeCount (folder.Key);
 
 			if (folder.UidValidity == 0) {
-				await cache.OpenReadOnlyFolderAsync (client, folder.Key, stop).ConfigureAwait (false);
+				await cache.OpenReadOnlyFolderAsync (client, folder.Key, cancellationToken).ConfigureAwait (false);
 
 				if (remote.UidValidity != validity || remote.Count != total || remote.UidNext != next)
 					return cache.GetCachedEnvelopeCount (folder.Key);
@@ -733,26 +733,26 @@ namespace DoodleMail.Desktop {
 			}
 
 			var seeded = await progress.DiscoverAsync (map,
-				() => ActionTiming.MeasureAsync ("imap.search-all-uids", () => ImapWatchRecovery.WithDeadlineAsync (token => remote.SearchAsync (SearchQuery.All, token), stop),
+				() => ActionTiming.MeasureAsync ("imap.search-all-uids", () => ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken => remote.SearchAsync (SearchQuery.All, deadlineCancellationToken), cancellationToken),
 					total, returned: values => values.Count),
 				() => epoch.Revision == revision && remote.UidValidity == validity && remote.Count == total && remote.UidNext == next,
-				ids => cache.SeedMessageUids (folder.Key, validity, ids, stop), stop).ConfigureAwait (false);
+				ids => cache.SeedMessageUids (folder.Key, validity, ids, cancellationToken), cancellationToken).ConfigureAwait (false);
 
 			if (identitiesOnly || !seeded)
 				return identitiesOnly ? 0 : cache.GetCachedEnvelopeCount (folder.Key);
 
 			while (progress.Offset < total) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var ids = progress.HasInventory ? progress.Page (batch) :
 					map.ReadSnapshot (progress.Offset, Math.Min (batch, total - progress.Offset), progress.Descending) ?? throw new MailboxPositionsChangedException ();
 				var snapshot = cache.CreateQuerySnapshot (folder.Key, validity, ids);
-				var missing = snapshot.GetMissingEnvelopeUids (cache, stop);
+				var missing = snapshot.GetMissingEnvelopeUids (cache, cancellationToken);
 
 				if (missing.Count > 0) {
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
-					var fetched = await ImapWatchRecovery.WithDeadlineAsync (token => cache.RefreshUidPageAsync (client, folder.Key, missing, token), stop).ConfigureAwait (false);
+					var fetched = await ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken => cache.RefreshUidPageAsync (client, folder.Key, missing, deadlineCancellationToken), cancellationToken).ConfigureAwait (false);
 
 					timing.Mark ("imap-cache.summary-page", total, missing.Count, fetched.Count);
 
@@ -780,12 +780,12 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">The account owning the cache.</param>
 		/// <param name="name">Full name of the expected folder.</param>
 		/// <param name="keys">Membership keys to resolve.</param>
-		/// <param name="stop">Cancellation token for row lookup.</param>
+		/// <param name="cancellationToken">Cancellation token for row lookup.</param>
 		/// <returns>Rows still present in the requested folder; missing or moved entries are skipped.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Lookup was canceled.
 		/// </exception>
-		public static InboxRow[] CachedHits (MailAccount account, string name, IEnumerable<Guid> keys, CancellationToken stop)
+		public static InboxRow[] CachedHits (MailAccount account, string name, IEnumerable<Guid> keys, CancellationToken cancellationToken)
 		{
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
@@ -793,7 +793,7 @@ namespace DoodleMail.Desktop {
 			var rows = new List<InboxRow> ();
 
 			foreach (var key in keys) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (cache.GetCachedMembership (key) is not { Envelope: not null } offlineMessage || folder == null || offlineMessage.FolderKey != folder.Key)
 					continue;
@@ -821,7 +821,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="client">Authenticated IMAP client.</param>
 		/// <param name="name">Full server mailbox name.</param>
 		/// <param name="query">MailKit search expression.</param>
-		/// <param name="stop">Cancellation token for mailbox selection and search.</param>
+		/// <param name="cancellationToken">Cancellation token for mailbox selection and search.</param>
 		/// <returns>Matching UIDs in descending order, stamped with the selected mailbox's UIDVALIDITY.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The mailbox generation was unknown or changed during search.
@@ -829,14 +829,14 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static async Task<UniqueId[]> ServerMatchesAsync (ImapClient client, string name, SearchQuery query, CancellationToken stop)
+		public static async Task<UniqueId[]> ServerMatchesAsync (ImapClient client, string name, SearchQuery query, CancellationToken cancellationToken)
 		{
-			var folder = await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+			var folder = await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
 
-			await folder.OpenAsync (FolderAccess.ReadOnly, stop).ConfigureAwait (false);
+			await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
 
 			var validity = folder.UidValidity;
-			var hits = await folder.SearchAsync (query, stop).ConfigureAwait (false);
+			var hits = await folder.SearchAsync (query, cancellationToken).ConfigureAwait (false);
 
 			if (validity == 0 || folder.UidValidity != validity)
 				throw new InvalidOperationException ("Mailbox identity changed during search.");
@@ -844,14 +844,14 @@ namespace DoodleMail.Desktop {
 			return hits.OrderByDescending (uid => uid.Id).Select (uid => new UniqueId (validity, uid.Id)).ToArray ();
 		}
 
-		static MessageContent ReadCached (MailAccount account, Guid key, CancellationToken stop, ActionTiming timing, MessageReadProgress progress)
+		static MessageContent ReadCached (MailAccount account, Guid key, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress)
 		{
 			using var stream = OpenCachedContent (account, key);
 			timing.Mark ("body-open", returned: 1, messageBytes: stream.CanSeek ? stream.Length : null);
 
 			using var phase = ActionTiming.Measure ("mime.read-parse");
 
-			return MessageContent.Read (stream, stop, progress);
+			return MessageContent.Read (stream, cancellationToken, progress);
 		}
 
 		/// <summary>
@@ -886,7 +886,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="folder">Full server mailbox name.</param>
 		/// <param name="key">Offline membership key.</param>
 		/// <param name="connection">Owner of the reusable reader client, or null to use an independent session on a cache miss.</param>
-		/// <param name="stop">Cancellation token for waiting, downloading, and parsing.</param>
+		/// <param name="cancellationToken">Cancellation token for waiting, downloading, and parsing.</param>
 		/// <param name="timing">Receives cache and transfer milestones.</param>
 		/// <param name="progress">Receives download and parse progress.</param>
 		/// <param name="connectionReady">Signals when the shared connection may be used.</param>
@@ -894,10 +894,10 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Reading was canceled.
 		/// </exception>
-		public static async Task<MessageContent> ReadAsync (AccountBook book, MailAccount account, string folder, Guid key, ReaderConnection? connection, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		public static async Task<MessageContent> ReadAsync (AccountBook book, MailAccount account, string folder, Guid key, ReaderConnection? connection, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
 		{
 			try {
-				var content = ReadCached (account, key, stop, timing, progress);
+				var content = ReadCached (account, key, cancellationToken, timing, progress);
 
 				timing.Mark ("cache-hit");
 				return content;
@@ -908,39 +908,39 @@ namespace DoodleMail.Desktop {
 			}
 
 			// Cached bodies do not need the shared IMAP connection. Only a miss joins the queue.
-			await connectionReady.WaitAsync (stop).ConfigureAwait (false);
+			await connectionReady.WaitAsync (cancellationToken).ConfigureAwait (false);
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 			timing.Mark ("reader-connection-granted");
 			progress.Update ("Downloading message");
 
 			if (connection == null) {
 				using var reader = ImapDiagnostics.CreateClient ();
 
-				await AccountSignIn.ConnectIndependentClientAsync (book, account, reader, stop).ConfigureAwait (false);
-				await DownloadAsync (account, reader, folder, key, stop, progress).ConfigureAwait (false);
+				await AccountSignIn.ConnectIndependentClientAsync (book, account, reader, cancellationToken).ConfigureAwait (false);
+				await DownloadAsync (account, reader, folder, key, cancellationToken, progress).ConfigureAwait (false);
 				timing.Mark ("downloaded-during-search");
 
-				return ReadCached (account, key, stop, timing, progress);
+				return ReadCached (account, key, cancellationToken, timing, progress);
 			}
 
 			if (connection.For (account.Id) is ImapClient client) {
 				try {
-					await DownloadAsync (account, client, folder, key, stop, progress).ConfigureAwait (false);
+					await DownloadAsync (account, client, folder, key, cancellationToken, progress).ConfigureAwait (false);
 					timing.Mark ("downloaded");
 
-					return ReadCached (account, key, stop, timing, progress);
-				} catch (Exception ex) when (!client.IsConnected && !stop.IsCancellationRequested &&
+					return ReadCached (account, key, cancellationToken, timing, progress);
+				} catch (Exception ex) when (!client.IsConnected && !cancellationToken.IsCancellationRequested &&
 					ex is IOException or ServiceNotConnectedException or ImapProtocolException or SocketException) {
 					connection.Dispose (); // The server closed our idle connection. Retry this read once.
 				}
 			}
 
-			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, stop,
+			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, cancellationToken,
 				interactive: false, folderName: folder, downloadMessage: key, connection: connection, progress: progress).ConfigureAwait (false);
 			timing.Mark ("downloaded-after-connect");
 
-			return ReadCached (account, key, stop, timing, progress);
+			return ReadCached (account, key, cancellationToken, timing, progress);
 		}
 
 		/// <summary>
@@ -953,22 +953,22 @@ namespace DoodleMail.Desktop {
 		/// <param name="client">Authenticated IMAP client for that account.</param>
 		/// <param name="folder">Full mailbox name to resolve before the download.</param>
 		/// <param name="key">Offline membership key identifying the message.</param>
-		/// <param name="stop">Cancellation token for resolving and downloading.</param>
+		/// <param name="cancellationToken">Cancellation token for resolving and downloading.</param>
 		/// <param name="progress">Optional MailKit transfer progress receiver.</param>
 		/// <returns>A task completing when the body is cached.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The download was canceled.
 		/// </exception>
-		public static async Task DownloadAsync (MailAccount account, ImapClient client, string folder, Guid key, CancellationToken stop, MessageReadProgress? progress)
+		public static async Task DownloadAsync (MailAccount account, ImapClient client, string folder, Guid key, CancellationToken cancellationToken, MessageReadProgress? progress)
 		{
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
 
 			using (ActionTiming.Measure ("imap.resolve-folder"))
-				await client.GetFolderAsync (folder, stop).ConfigureAwait (false);
+				await client.GetFolderAsync (folder, cancellationToken).ConfigureAwait (false);
 
 			using (ActionTiming.Measure ("imap-cache.download-body"))
-				await cache.DownloadMessageAsync (client, key, stop, progress).ConfigureAwait (false);
+				await cache.DownloadMessageAsync (client, key, cancellationToken, progress).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -981,7 +981,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="client">Authenticated IMAP client.</param>
 		/// <param name="name">Full name of a previously discovered folder.</param>
 		/// <param name="count">Number of rows requested; at least one standard page is requested.</param>
-		/// <param name="stop">Cancellation token for fetching summaries.</param>
+		/// <param name="cancellationToken">Cancellation token for fetching summaries.</param>
 		/// <returns>Display rows for the refreshed first page.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is unknown to the cache.
@@ -989,12 +989,12 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The refresh was canceled.
 		/// </exception>
-		public static async Task<InboxRow[]> RefreshVisibleAsync (MailAccount account, ImapClient client, string name, int count, CancellationToken stop)
+		public static async Task<InboxRow[]> RefreshVisibleAsync (MailAccount account, ImapClient client, string name, int count, CancellationToken cancellationToken)
 		{
 			using var cacheLease = Open (account, baseOnly: true);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
-			var page = await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], Math.Max (PageSize, count), stop).ConfigureAwait (false);
+			var page = await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], Math.Max (PageSize, count), cancellationToken).ConfigureAwait (false);
 
 			return page.Select (summary => Row (account, summary)).ToArray ();
 		}
@@ -1007,7 +1007,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="account">The account owning the cache.</param>
 		/// <param name="client">Authenticated IMAP client.</param>
-		/// <param name="stop">Cancellation token for discovery and fetch.</param>
+		/// <param name="cancellationToken">Cancellation token for discovery and fetch.</param>
 		/// <param name="name">Full mailbox name.</param>
 		/// <param name="before">Exclusive UID anchor for an older page, or null to rediscover folders and fetch the first page.</param>
 		/// <returns>Display rows for the requested page in descending mailbox order.</returns>
@@ -1017,19 +1017,19 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The refresh was canceled.
 		/// </exception>
-		public static async Task<InboxRow[]> RefreshAsync (MailAccount account, ImapClient client, CancellationToken stop, string name, UniqueId? before = null)
+		public static async Task<InboxRow[]> RefreshAsync (MailAccount account, ImapClient client, CancellationToken cancellationToken, string name, UniqueId? before = null)
 		{
-			using var cacheLease = Open (account, baseOnly: true, stop: stop);
+			using var cacheLease = Open (account, baseOnly: true, cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 
 			if (before.HasValue)
-				await client.GetFolderAsync (name, stop).ConfigureAwait (false);
+				await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
 			else
-				await cache.DiscoverFoldersAsync (client, stop).ConfigureAwait (false);
+				await cache.DiscoverFoldersAsync (client, cancellationToken).ConfigureAwait (false);
 
 			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"The IMAP server did not list {name}.");
-			var page = before.HasValue ? await cache.RefreshNextPageAsync (client, folder.Key, before.Value, PageSize, SortOrder.Descending, stop).ConfigureAwait (false) :
-				await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], PageSize, stop).ConfigureAwait (false);
+			var page = before.HasValue ? await cache.RefreshNextPageAsync (client, folder.Key, before.Value, PageSize, SortOrder.Descending, cancellationToken).ConfigureAwait (false) :
+				await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], PageSize, cancellationToken).ConfigureAwait (false);
 
 			return page.Select (summary => Row (account, summary)).ToArray ();
 		}

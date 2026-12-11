@@ -34,7 +34,7 @@ namespace DoodleMail.Desktop {
 		/// on failure; a partially completed operation is not automatically retried.
 		/// </remarks>
 		/// <param name="folder">The confirmed local or remote mailbox.</param>
-		/// <param name="stop">Cancellation token for the mailbox operations.</param>
+		/// <param name="cancellationToken">Cancellation token for the mailbox operations.</param>
 		/// <returns>A task that completes after the folder is emptied and closed.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The mailbox is not Junk or Trash, or could not be opened for writing.
@@ -42,20 +42,20 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal static async Task EmptyAsync (IMailFolder folder, CancellationToken stop)
+		internal static async Task EmptyAsync (IMailFolder folder, CancellationToken cancellationToken)
 		{
 			if (!CanEmpty (folder.Attributes))
 				throw new InvalidOperationException ("Only designated Junk and Trash folders can be emptied.");
 
-			var access = await folder.OpenAsync (FolderAccess.ReadWrite, stop).ConfigureAwait (false);
+			var access = await folder.OpenAsync (FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false);
 
 			try {
 				if (access != FolderAccess.ReadWrite || (folder.PermanentFlags & MessageFlags.Deleted) == 0 || !CanEmpty (folder.Attributes))
 					throw new InvalidOperationException ("The selected folder is no longer a writable Junk or Trash folder.");
 
 				if (folder.Count != 0) {
-					await folder.AddFlagsAsync (UniqueIdRange.All, MessageFlags.Deleted, true, stop).ConfigureAwait (false);
-					await folder.ExpungeAsync (stop).ConfigureAwait (false);
+					await folder.AddFlagsAsync (UniqueIdRange.All, MessageFlags.Deleted, true, cancellationToken).ConfigureAwait (false);
+					await folder.ExpungeAsync (cancellationToken).ConfigureAwait (false);
 				}
 			} finally {
 				if (folder.IsOpen)

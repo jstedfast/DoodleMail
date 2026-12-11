@@ -51,7 +51,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="address">Email address containing the DNS domain to query.</param>
 		/// <param name="pop">True for POP3; false for IMAP.</param>
-		/// <param name="token">Cancellation token for DNS queries.</param>
+		/// <param name="cancellationToken">Cancellation token for DNS queries.</param>
 		/// <returns>The selected endpoint, or null if neither service has usable records.</returns>
 		/// <exception cref="ArgumentException">
 		/// The address does not contain a usable DNS domain.
@@ -62,12 +62,12 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The lookup was canceled.
 		/// </exception>
-		public static Task<Endpoint?> FindAsync (string address, bool pop, CancellationToken token)
+		public static Task<Endpoint?> FindAsync (string address, bool pop, CancellationToken cancellationToken)
 		{
-			return FindServiceAsync (address, pop ? "_pop3" : "_imap", token);
+			return FindServiceAsync (address, pop ? "_pop3" : "_imap", cancellationToken);
 		}
 
-		static async Task<Endpoint?> FindServiceAsync (string address, string service, CancellationToken token)
+		static async Task<Endpoint?> FindServiceAsync (string address, string service, CancellationToken cancellationToken)
 		{
 			int at = address.LastIndexOf ('@');
 
@@ -83,7 +83,7 @@ namespace DoodleMail.Desktop {
 
 			foreach (bool startTls in new[] { false, true }) {
 				string name = service + (startTls ? "" : "s") + "._tcp." + domain.TrimEnd ('.') + ".";
-				var response = await dns.QueryAsync (name, QueryType.SRV, cancellationToken: token);
+				var response = await dns.QueryAsync (name, QueryType.SRV, cancellationToken: cancellationToken);
 
 				if (response.Header.ResponseCode != DnsHeaderResponseCode.NoError && response.Header.ResponseCode != DnsHeaderResponseCode.NotExistentDomain)
 					throw new InvalidOperationException ($"DNS lookup failed: {response.Header.ResponseCode}.");
@@ -126,14 +126,14 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="address">Email address providing the lookup domain.</param>
 		/// <param name="smtp">True to probe submission; false to probe IMAP.</param>
-		/// <param name="stop">Cancellation token for discovery and connection.</param>
+		/// <param name="cancellationToken">Cancellation token for discovery and connection.</param>
 		/// <returns>The candidate, if found, and a diagnostic describing verification.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The caller canceled discovery.
 		/// </exception>
-		internal static async Task<(Endpoint? Endpoint, string Note)> SuggestEndpointAsync (string address, bool smtp, CancellationToken stop)
+		internal static async Task<(Endpoint? Endpoint, string Note)> SuggestEndpointAsync (string address, bool smtp, CancellationToken cancellationToken)
 		{
-			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (stop);
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
 			timeout.CancelAfter (TimeSpan.FromSeconds (8));
 			string protocol = smtp ? "SMTP" : "IMAP";
 			Endpoint? endpoint = null;
@@ -153,7 +153,7 @@ namespace DoodleMail.Desktop {
 				string auth = smtp ? (probe.AuthenticationMechanisms.Count == 0 ? "; AUTH not advertised" : "; AUTH advertised") : "";
 
 				return (endpoint, $"{protocol}: {(endpoint.StartTls ? "STARTTLS" : "TLS")} verified{auth}.");
-			} catch (OperationCanceledException) when (!stop.IsCancellationRequested) {
+			} catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
 				return (endpoint, $"{protocol} discovery timed out; verify settings manually.");
 			} catch (Exception ex) when (ex is DnsResponseException or SocketException or IOException or
 				TlsAuthenticationException or SslHandshakeException or TimeoutException or
@@ -170,17 +170,17 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="client">Authenticated IMAP client whose personal namespaces to list.</param>
 		/// <param name="account">Account containing any previous filing choices.</param>
-		/// <param name="stop">Cancellation token for folder enumeration.</param>
+		/// <param name="cancellationToken">Cancellation token for folder enumeration.</param>
 		/// <returns>Full mailbox names with configured or suggested destinations.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Enumeration was canceled.
 		/// </exception>
-		public static async Task<FolderChoices> FoldersAsync (ImapClient client, MailAccount account, CancellationToken stop)
+		public static async Task<FolderChoices> FoldersAsync (ImapClient client, MailAccount account, CancellationToken cancellationToken)
 		{
 			var folders = new Dictionary<string, (string Name, FolderAttributes Attributes)> (StringComparer.Ordinal);
 
 			foreach (var ns in client.PersonalNamespaces) {
-				foreach (var folder in await client.GetFoldersAsync (ns, cancellationToken: stop))
+				foreach (var folder in await client.GetFoldersAsync (ns, cancellationToken: cancellationToken))
 					folders[folder.FullName] = (folder.Name, folder.Attributes);
 			}
 

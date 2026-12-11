@@ -16,13 +16,17 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\FolderActions.cs" Link="FolderActions.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\OutboxDispatcher.cs" Link="OutboxDispatcher.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\MessageResponse.cs" Link="MessageResponse.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ReadReceiptRequest.cs" Link="ReadReceiptRequest.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ComposerMessage.cs" Link="ComposerMessage.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\OutgoingSecureMimeContext.cs" Link="OutgoingSecureMimeContext.cs" />
+    <ProjectReference Include="$(MailKitSourceRoot)\submodules\MimeKit\MimeKit.Cryptography\MimeKit.Cryptography.csproj" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ParserErrorLog.cs" Link="ParserErrorLog.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\IspDatabase.cs" Link="IspDatabase.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Preferences.cs" Link="Preferences.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderPhotoApi.cs" Link="ProviderPhotoApi.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\SummaryBackfill.cs" Link="SummaryBackfill.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\InboxUidWindow.cs" Link="InboxUidWindow.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\InboxArrivalTracker.cs" Link="InboxArrivalTracker.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\MailboxPositions.cs" Link="MailboxPositions.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ImapCacheLease.cs" Link="ImapCacheLease.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ImapFlagChanges.cs" Link="ImapFlagChanges.cs" />

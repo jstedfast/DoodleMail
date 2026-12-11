@@ -4,6 +4,14 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:web="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf">
+  <UserControl.Template>
+    <ControlTemplate TargetType="UserControl">
+      <Border CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{TemplateBinding Background}"
+              BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter/>
+      </Border>
+    </ControlTemplate>
+  </UserControl.Template>
   <Grid>
   <DockPanel Margin="10">
     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -36,14 +44,14 @@
         <Button Content="Download images" Click="OnDownloadImages" Padding="8,3" ToolTip="Load images for this message only. Image hosts may learn that you opened it."/>
         <Button Content="&#x25BE;" Click="OnImageMenu" Padding="6,3" AutomationProperties.Name="Image permissions by host"/>
       </WrapPanel>
-      <TextBlock x:Name="ImageStatus" TextWrapping="Wrap" Foreground="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+      <TextBlock x:Name="ImageStatus" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
     <Grid>
       <web:WebView2 Name="Browser" Visibility="Hidden" AutomationProperties.Name="Message content"/>
       <TextBlock Name="Notice" TextWrapping="Wrap"/>
     </Grid>
   </DockPanel>
-  <Border x:Name="EmptyState" Background="{DynamicResource {x:Static SystemColors.ControlBrushKey}}">
+  <Border x:Name="EmptyState" CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12">
       <Viewbox Width="112" Height="112" HorizontalAlignment="Center">
         <Canvas Width="112" Height="112">
@@ -63,9 +71,9 @@
         </Canvas>
       </Viewbox>
       <TextBlock Text="Select an item to read" FontSize="14" FontWeight="SemiBold" Margin="0,18,0,4"
-                 TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                 TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
       <TextBlock Text="Nothing is selected" TextAlignment="Center" TextWrapping="Wrap"
-                 Foreground="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
     </StackPanel>
   </Border>
   </Grid>

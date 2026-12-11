@@ -1,0 +1,80 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.InsertTableWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Insert table" Width="328" SizeToContent="Height" ResizeMode="NoResize" WindowStyle="None"
+        Background="{DynamicResource MailSurfaceBackground}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="14">
+  <Window.Resources>
+    <Style TargetType="RepeatButton">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RepeatButton">
+            <Border x:Name="Face" Background="Transparent" CornerRadius="2">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter Property="Foreground" Value="{DynamicResource Accent}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Background" Value="{DynamicResource MailSurfaceBackground}"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource Accent}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Background="{TemplateBinding Background}">
+              <Grid>
+              <DockPanel>
+                <UniformGrid DockPanel.Dock="Right" Columns="1" Width="22">
+                  <RepeatButton Click="OnStepUp" AutomationProperties.Name="Increase">
+                    <Path Data="M0,5 L5,0 L10,5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RepeatButton}}"/>
+                  </RepeatButton>
+                  <RepeatButton Click="OnStepDown" AutomationProperties.Name="Decrease">
+                    <Path Data="M0,0 L5,5 L10,0" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RepeatButton}}"/>
+                  </RepeatButton>
+                </UniformGrid>
+                <ScrollViewer x:Name="PART_ContentHost" Margin="8,2" VerticalAlignment="Center"/>
+              </DockPanel>
+              <Border x:Name="Underline" Visibility="Hidden" Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" IsHitTestVisible="False"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Underline" Property="Visibility" Value="Visible"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <EventSetter Event="PreviewKeyDown" Handler="OnDimensionKeyDown"/>
+    </Style>
+  </Window.Resources>
+  <StackPanel Margin="24">
+    <TextBlock Text="Insert table" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,10"/>
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+      <Label Content="Number of _columns:" Target="{Binding ElementName=ColumnCount}" VerticalAlignment="Center" Padding="0,0,10,0"/>
+      <TextBox x:Name="ColumnCount" Grid.Column="1" Text="3" AutomationProperties.Name="Number of columns"/>
+      <Label Grid.Row="1" Content="Number of _rows:" Target="{Binding ElementName=RowCount}" VerticalAlignment="Center" Padding="0" Margin="0,6,0,0"/>
+      <TextBox x:Name="RowCount" Grid.Row="1" Grid.Column="1" Text="3" Margin="0,6,0,0" AutomationProperties.Name="Number of rows"/>
+    </Grid>
+    <TextBlock x:Name="Feedback" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
+      <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers>
+        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+      </Style.Triggers></Style></TextBlock.Style>
+    </TextBlock>
+    <Button Content="OK" IsDefault="True" HorizontalAlignment="Stretch" Height="32" Margin="0,14,0,0" Click="OnAccept"
+            Template="{StaticResource AccentActionTemplate}" Background="{DynamicResource PrimaryButtonBackground}" Foreground="{DynamicResource PrimaryButtonForeground}"/>
+    <Button Content="Cancel" IsCancel="True" HorizontalAlignment="Stretch" Height="32" Margin="0,8,0,0"
+            HorizontalContentAlignment="Center" Background="Transparent" BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+  </StackPanel>
+</Window>

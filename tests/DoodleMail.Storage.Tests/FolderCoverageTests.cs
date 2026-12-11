@@ -650,12 +650,12 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
-		static async Task ServeAsync (TcpListener listener, CancellationToken stop, bool readOnly = false, bool dropStore = false,
+		static async Task ServeAsync (TcpListener listener, CancellationToken cancellationToken, bool readOnly = false, bool dropStore = false,
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false)
 		{
-			using var socket = await listener.AcceptTcpClientAsync (stop);
+			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
 			using var reader = new StreamReader (stream, Encoding.ASCII);
 			using var writer = new StreamWriter (stream, Encoding.ASCII) { NewLine = "\r\n", AutoFlush = true };
@@ -666,7 +666,7 @@ namespace DoodleMail.Storage.Tests
 			bool deleted = false;
 			bool inTrash = false, moved = false;
 
-			while (await reader.ReadLineAsync (stop) is { } line) {
+			while (await reader.ReadLineAsync (cancellationToken) is { } line) {
 				if (stalled != null && line == "DONE")
 					continue;
 

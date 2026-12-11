@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Emoji picker</title>
+  <link rel="stylesheet" href="font.css">
+  <link rel="stylesheet" href="picker.css">
+  <script defer src="picker.js"></script>
+</head>
+<body>
+  <label for="search">Emoji</label>
+  <input id="search" type="search" placeholder="Search all emoji" aria-label="Search all emoji">
+  <nav id="categories" aria-label="Emoji categories"></nav>
+  <strong id="heading" role="status">Loading emoji…</strong>
+  <main>
+    <div id="results"></div>
+    <button id="more" hidden>Show more emoji</button>
+  </main>
+</body>
+</html>

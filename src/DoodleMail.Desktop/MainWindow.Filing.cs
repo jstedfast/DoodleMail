@@ -5,6 +5,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
@@ -12,7 +13,25 @@ using MailKit.Net.Imap;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
+		readonly DispatcherTimer confirmationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds (5) };
 		const string RecentFilingFolders = "recentFilingFolders";
+
+		void ShowActionConfirmation (string message)
+		{
+			if (!Preferences.User.ShowActionConfirmations)
+				return;
+
+			confirmationTimer.Stop ();
+			ActionConfirmation.Text = message;
+			ActionConfirmation.Visibility = Visibility.Visible;
+			confirmationTimer.Start ();
+		}
+
+		void ClearActionConfirmation (object? sender, EventArgs e)
+		{
+			confirmationTimer.Stop ();
+			ActionConfirmation.Visibility = Visibility.Collapsed;
+		}
 
 		bool CanTransferSelection {
 			get {
@@ -82,7 +101,7 @@ namespace DoodleMail.Desktop {
 				menu.Items.RemoveAt (2);
 
 			var title = new TextBlock { Text = query.Length == 0 ? "Most Recent" : "Matching Folders", FontWeight = FontWeights.Bold };
-			title.SetResourceReference (TextBlock.ForegroundProperty, SystemColors.MenuTextBrushKey);
+			title.SetResourceReference (TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
 			heading.Header = title;
 
 			var matches = query.Length == 0
@@ -97,7 +116,7 @@ namespace DoodleMail.Desktop {
 				var account = group.First ().Target.Account?.Login ?? "Local Folders";
 				var label = FilingLabel (account, "");
 
-				label.SetResourceReference (TextBlock.ForegroundProperty, SystemColors.GrayTextBrushKey);
+				label.SetResourceReference (TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
 				menu.Items.Insert (index++, new MenuItem { Header = label, Icon = FindResource ("Person"), IsEnabled = false });
 
 				foreach (var item in group) {
@@ -132,36 +151,64 @@ namespace DoodleMail.Desktop {
 			return label;
 		}
 
-		void FileSelection ((Location Target, string Key, string Name, string Path) choice, bool move)
+		bool CanQuickMove {
+			get {
+				return archive != null && !movingSelection && emptyingFolder == null && !changingFolder &&
+					manualMarks.Count == 0 && FolderTree.SelectedLocation == location && location.Kind != Destination.Outbox &&
+					(!IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
+			}
+		}
+
+		void ChooseRowDestination (IFolderEntry row)
+		{
+			if (!CanQuickMove)
+				return;
+
+			var origin = location;
+			var source = origin.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : origin;
+			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
+			var tree = FolderTree.FilingTree (folders.Select (item => item.Target).ToHashSet ());
+			var dialog = new MoveFolderWindow (tree, moveMessages: true) { Owner = this };
+
+			if (dialog.ShowDialog () == true && dialog.Choice.Parent is { } destination && location == origin)
+				FileSelection (folders.First (item => item.Target == destination), move: true, clicked: row);
+		}
+
+		void FileSelection ((Location Target, string Key, string Name, string Path) choice, bool move, IFolderEntry? clicked = null)
 		{
 			var destination = choice.Target;
 
-			if (!CanTransferSelection || !FolderTree.ContainsLocation (destination))
+			if (!(clicked == null ? CanTransferSelection : CanQuickMove) || !FolderTree.ContainsLocation (destination))
 				return;
 
 			var target = location;
 			var state = search;
-			var result = Messages.SelectedResult;
-			var ranges = Messages.SelectedRanges;
+			var result = clicked == null ? Messages.SelectedResult : null;
+			var ranges = clicked == null ? Messages.SelectedRanges : [];
 
 			if (ranges.Length != 0)
 				result = Messages.SelectableResult;
 			else if (result != null)
 				ranges = [(0, result.Count)];
 
-			var rows = result == null ? Messages.CaptureSelectedMessages () : [];
+			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
 			var verb = move ? "Move" : "Copy";
 
-			if (Messages.SelectedResult != null && MessageBox.Show (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
+			if (clicked == null && Messages.SelectedResult != null && MessageBox.Show (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
 			bool remote = IsRemote;
 			bool separate = destination.Account?.Id != (remote ? target.Account!.Id : (Guid?) null);
 			var stop = deliveryStop.Token;
-			var preview = move && remote ? Messages.CaptureDeletePreview () : [];
+			InboxRow[] preview = clicked is InboxRow single ? [single] : move && remote ? Messages.CaptureDeletePreview () : [];
+			var selected = move && Messages.SelectedResult == null && (clicked == null || Messages.SelectedCount == 1 &&
+				ReferenceEquals (clicked, Messages.SelectedItem)) ? Messages.SelectedItem : null;
+			var neighbor = selected != null ? Messages.CaptureMoveNeighbor (Preferences.User.AfterMovingMessage) : null;
 
-			autoReadTimer.Stop ();
+			if (clicked == null || selected != null)
+				CancelAutoRead ();
+
 			movingSelection = true;
 			SetMovePreview (preview, true);
 			UpdateFilingButtons ();
@@ -169,6 +216,8 @@ namespace DoodleMail.Desktop {
 
 			QueueFolderWork (async previous => {
 				bool attempted = false;
+				bool moved = false;
+				UniqueId? next = null;
 
 				try {
 					await previous;
@@ -190,6 +239,9 @@ namespace DoodleMail.Desktop {
 						!client.Capabilities.Contains (ImapCapability.Move) && (FolderActions.MarksDeletedInPlace (client) || client.Capabilities.Contains (ImapCapability.GMailExt1))))
 						throw new InvalidOperationException ("This server cannot safely remove just the selected messages for this move. Use Copy instead.");
 
+					if (neighbor != null)
+						next = await neighbor (source, stop);
+
 					attempted = true;
 
 					if (move && !separate) {
@@ -208,14 +260,21 @@ namespace DoodleMail.Desktop {
 							batch => Task.Run (() => ImapInbox.UpdateDeletedBatchAsync (target.Account!, client, source.FullName, batch, true, stop), stop) : null, stop);
 					}
 
-					Status.Text = $"{(move ? "Moved" : "Copied")} {ids.Count:N0} to {choice.Path}.";
+					moved = move;
+
+					if (move) {
+						Status.Text = "";
+						ShowActionConfirmation ($"Moved {ids.Count:N0} to {choice.Path}.");
+					} else {
+						Status.Text = $"Copied {ids.Count:N0} to {choice.Path}.";
+					}
 
 					try {
 						var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
 
 						Preferences.User.Set (RecentFilingFolders, recent.Prepend (choice.Key).Distinct ().Take (5).ToArray ());
 					} catch (Exception ex) when (IsMailError (ex)) {
-						Status.Text += $" Could not save recent folders: {ex.Message}";
+						Status.Text = $"Could not save recent folders: {ex.Message}";
 					}
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
@@ -231,7 +290,7 @@ namespace DoodleMail.Desktop {
 
 					if (attempted && !stop.IsCancellationRequested) {
 						if (location == target && (move || destination == target))
-							RefreshChangedFolder (target, state, remote ? preview : null);
+							RefreshChangedFolder (target, state, remote ? preview : null, moved ? selected : null, next);
 						else {
 							SetMovePreview (preview, null);
 

@@ -31,6 +31,21 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void ReadReceiptDecisionsSurviveReopenWithoutAnotherSubmission ()
+		{
+			using var message = Message ();
+			store.DecideReadReceipt (account, "declined", null);
+			store.DecideReadReceipt (account, "approved", message);
+			using var reopened = new LocalStore (root);
+			foreach (var key in new[] { "declined", "approved" }) {
+				Assert.That (reopened.HasReadReceiptDecision (account, key), Is.True);
+				message.Position = 0;
+				reopened.DecideReadReceipt (account, key, message);
+			}
+			Assert.That (reopened.ReadPage (mailbox: LocalMailbox.Outbox), Has.Count.EqualTo (1));
+		}
+
+		[Test]
 		public void CommittedSchedulesSurviveReopenAndOnlyDueMessagesCanBeClaimed ()
 		{
 			using var observer = new LocalStore (root);

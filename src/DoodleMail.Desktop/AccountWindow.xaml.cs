@@ -104,8 +104,10 @@ namespace DoodleMail.Desktop {
 		void OnProvider (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("AccountWindow.Provider");
-			if (Manual != null)
+			if (Manual != null) {
 				Manual.Visibility = Other.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+				SenderIdentity.Visibility = Manual.Visibility;
+			}
 		}
 
 		void OnProtocol (object sender, SelectionChangedEventArgs e)
@@ -182,7 +184,8 @@ namespace DoodleMail.Desktop {
 
 			try {
 				var account = existing ?? new MailAccount (Guid.NewGuid (), provider, login, host, port) {
-					DisplayName = SenderName.Text.Trim (),
+					Description = AccountDescription.Text.Trim (),
+					DisplayName = provider is MailHost.Other or MailHost.Pop3 ? SenderName.Text.Trim () : "",
 					EmailAddress = ValidAddress (Email.Text) ? Email.Text.Trim () : null,
 					Security = Other.IsChecked == true && StartTls.IsChecked == true ? ConnectionSecurity.StartTls : ConnectionSecurity.SslTls };
 				(Connected, MessageCount, InboxPage) = await AccountSignIn.ConnectAsync (book, account, Password.Password, existing != null,

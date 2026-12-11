@@ -18,12 +18,12 @@ namespace DoodleMail.Desktop
 		/// Replaces the preview without treating a superseded preview as saved.
 		/// </summary>
 		/// <param name="key">Offline folder membership key, not the MIME Message-Id.</param>
-		/// <param name="owner">Token identifying the edit that may clear this preview.</param>
+		/// <param name="cancellationToken">Token identifying the edit that may clear this preview.</param>
 		/// <param name="unread">Unread state to display immediately.</param>
 		/// <param name="previous">State to restore if no earlier preview already tracks a saved state.</param>
-		internal void Preview (Guid key, CancellationToken owner, bool unread, bool previous)
+		internal void Preview (Guid key, CancellationToken cancellationToken, bool unread, bool previous)
 		{
-			entries[key] = (owner, unread, entries.TryGetValue (key, out var pending) ? pending.Saved : previous);
+			entries[key] = (cancellationToken, unread, entries.TryGetValue (key, out var pending) ? pending.Saved : previous);
 		}
 
 		/// <summary>
@@ -45,11 +45,11 @@ namespace DoodleMail.Desktop
 		/// Reveals the last saved state when the latest owner finishes; older owners leave its preview alone.
 		/// </summary>
 		/// <param name="key">Offline membership whose edit finished.</param>
-		/// <param name="owner">Token supplied when the edit was previewed.</param>
+		/// <param name="cancellationToken">Token supplied when the edit was previewed.</param>
 		/// <returns>The saved unread state, or null if this edit no longer owns a preview.</returns>
-		internal bool? Complete (Guid key, CancellationToken owner)
+		internal bool? Complete (Guid key, CancellationToken cancellationToken)
 		{
-			if (!entries.TryGetValue (key, out var pending) || pending.Owner != owner)
+			if (!entries.TryGetValue (key, out var pending) || pending.Owner != cancellationToken)
 				return null;
 
 			entries.Remove (key);
@@ -121,7 +121,7 @@ namespace DoodleMail.Desktop
 		/// Refreshes notified UIDs in the captured mailbox generation and reads back their journal-projected unread state.
 		/// </summary>
 		internal async Task<Dictionary<UniqueId, bool>> RefreshAsync (OfflineImapAccount cache, OfflineImapFolder? local,
-			ImapClient client, IMailFolder folder, uint validity, CancellationToken stop)
+			ImapClient client, IMailFolder folder, uint validity, CancellationToken cancellationToken)
 		{
 			var states = new Dictionary<UniqueId, bool> ();
 
@@ -130,7 +130,7 @@ namespace DoodleMail.Desktop
 
 			foreach (var indexes in Indexes.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
 				// Ask for current identities; never apply an old FLAGS value to a guessed UID.
-				var resolved = await folder.FetchAsync (indexes, MessageSummaryItems.UniqueId, stop).ConfigureAwait (false);
+				var resolved = await folder.FetchAsync (indexes, MessageSummaryItems.UniqueId, cancellationToken).ConfigureAwait (false);
 
 				foreach (var message in resolved) {
 					if (message.UniqueId.IsValid && indexes.Contains (message.Index))
@@ -140,12 +140,12 @@ namespace DoodleMail.Desktop
 
 			foreach (var batch in Uids.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
 				var snapshot = cache.CreateQuerySnapshot (local.Key, validity, batch);
-				var before = snapshot.GetCachedPage (cache, 0, batch.Length, stop).Rows.ToDictionary (row => row.Summary.UniqueId,
+				var before = snapshot.GetCachedPage (cache, 0, batch.Length, cancellationToken).Rows.ToDictionary (row => row.Summary.UniqueId,
 					row => row.Summary.Flags);
 
-				await cache.RefreshUidPageAsync (client, local.Key, batch, stop).ConfigureAwait (false);
+				await cache.RefreshUidPageAsync (client, local.Key, batch, cancellationToken).ConfigureAwait (false);
 
-				foreach (var hit in snapshot.GetCachedPage (cache, 0, batch.Length, stop).Rows) {
+				foreach (var hit in snapshot.GetCachedPage (cache, 0, batch.Length, cancellationToken).Rows) {
 					if (hit.Summary.Flags is MessageFlags current) {
 						UpdatedFlags[hit.Summary.UniqueId] = current;
 

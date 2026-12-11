@@ -29,19 +29,19 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		void StartDelivery (LocalStore store, string directory)
 		{
-			var dispatcher = new OutboxDispatcher (store, directory, async (item, stop) => {
+			var dispatcher = new OutboxDispatcher (store, directory, async (item, cancellationToken) => {
 				var account = FilingAccount (item.AccountId);
 
 				FilingFolder.For (account, false);
 
 				using var source = store.OpenMessage (item.EmailId);
-				using var message = MimeMessage.Load (source, MimeContentStorage.Source, stop);
+				using var message = MimeMessage.Load (source, MimeContentStorage.Source, cancellationToken);
 
-				await AccountSignIn.SendSmtpAsync (book, account, message, stop).ConfigureAwait (false);
+				await AccountSignIn.SendSmtpAsync (book, account, message, cancellationToken).ConfigureAwait (false);
 			}, (notice, filed) => {
 				if (!deliveryStop.IsCancellationRequested)
 					Dispatcher.InvokeAsync (() => DeliveryChanged (notice, filed));
-			}, ex => IsConnectionError (ex) || ex is ArgumentException, async (id, accountId, draft, stop) => {
+			}, ex => IsConnectionError (ex) || ex is ArgumentException, async (id, accountId, draft, cancellationToken) => {
 				var account = FilingAccount (accountId);
 				var folder = FilingFolder.For (account, draft);
 
@@ -50,22 +50,22 @@ namespace DoodleMail.Desktop {
 
 				if (draft || !account.ServerSavesSent) {
 					using var source = store.OpenMessage (id);
-					using var message = MimeMessage.Load (source, MimeContentStorage.Source, stop);
+					using var message = MimeMessage.Load (source, MimeContentStorage.Source, cancellationToken);
 
-					await AccountSignIn.FileImapAsync (book, account, folder, message, id, draft, stop).ConfigureAwait (false);
+					await AccountSignIn.FileImapAsync (book, account, folder, message, id, draft, cancellationToken).ConfigureAwait (false);
 				}
 
 				return true;
-			}, MarkOriginalAnsweredAsync, target => Dispatcher.InvokeAsync (() => ShowAnswered (target)), async (id, accountId, stop) => {
+			}, MarkOriginalAnsweredAsync, target => Dispatcher.InvokeAsync (() => ShowAnswered (target)), async (id, accountId, cancellationToken) => {
 				var account = FilingAccount (accountId);
 
 				if (store.BeginDraftUpload (id, account.Drafts) is not { } upload)
 					return null;
 
 				using var source = store.OpenMessage (id);
-				using var message = MimeMessage.Load (source, MimeContentStorage.Source, stop);
+				using var message = MimeMessage.Load (source, MimeContentStorage.Source, cancellationToken);
 
-				var receipt = await AccountSignIn.FileImapAsync (book, account, upload.Folder, message, id, true, upload.Retry, stop).ConfigureAwait (false);
+				var receipt = await AccountSignIn.FileImapAsync (book, account, upload.Folder, message, id, true, upload.Retry, cancellationToken).ConfigureAwait (false);
 
 				return (receipt?.Validity ?? 0, receipt?.Id ?? 0);
 			}, DeletePreviousDraftAsync);
@@ -73,7 +73,7 @@ namespace DoodleMail.Desktop {
 			delivery = Task.Run (() => dispatcher.RunAsync (deliveryStop.Token));
 		}
 
-		async Task DeletePreviousDraftAsync (DraftRevision revision, CancellationToken stop)
+		async Task DeletePreviousDraftAsync (DraftRevision revision, CancellationToken cancellationToken)
 		{
 			var account = book.List ().FirstOrDefault (item => item.Id == revision.RemoteAccount);
 
@@ -82,19 +82,19 @@ namespace DoodleMail.Desktop {
 
 			using var client = ImapDiagnostics.CreateClient ();
 
-			await AccountSignIn.ConnectIndependentClientAsync (book, account, client, stop).ConfigureAwait (false);
+			await AccountSignIn.ConnectIndependentClientAsync (book, account, client, cancellationToken).ConfigureAwait (false);
 
 			try {
-				var folder = await client.GetFolderAsync (revision.RemoteFolder!, stop).ConfigureAwait (false);
+				var folder = await client.GetFolderAsync (revision.RemoteFolder!, cancellationToken).ConfigureAwait (false);
 				var uid = new UniqueId (revision.Validity, revision.RemoteUid);
 
-				await AccountSignIn.DeleteDraftAsync (folder, uid, () => client.Capabilities.Contains (ImapCapability.UidPlus), stop).ConfigureAwait (false);
+				await AccountSignIn.DeleteDraftAsync (folder, uid, () => client.Capabilities.Contains (ImapCapability.UidPlus), cancellationToken).ConfigureAwait (false);
 			} catch (FolderNotFoundException) {
 				// The captured mailbox no longer exists. Do not consult today's Drafts mapping.
 			}
 		}
 
-		async Task<bool> MarkOriginalAnsweredAsync (ReplyTarget target, CancellationToken stop)
+		async Task<bool> MarkOriginalAnsweredAsync (ReplyTarget target, CancellationToken cancellationToken)
 		{
 			var account = book.List ().FirstOrDefault (item => item.Id == target.AccountId);
 
@@ -102,11 +102,11 @@ namespace DoodleMail.Desktop {
 				return false;
 
 			using var client = ImapDiagnostics.CreateClient ();
-			await AccountSignIn.ConnectIndependentClientAsync (book, account, client, stop).ConfigureAwait (false);
+			await AccountSignIn.ConnectIndependentClientAsync (book, account, client, cancellationToken).ConfigureAwait (false);
 
 			try {
-				var folder = await client.GetFolderAsync (target.Folder!, stop).ConfigureAwait (false);
-				return await AccountSignIn.MarkAnsweredAsync (folder, new UniqueId (target.UidValidity, target.Uid), stop).ConfigureAwait (false);
+				var folder = await client.GetFolderAsync (target.Folder!, cancellationToken).ConfigureAwait (false);
+				return await AccountSignIn.MarkAnsweredAsync (folder, new UniqueId (target.UidValidity, target.Uid), cancellationToken).ConfigureAwait (false);
 			} catch (FolderNotFoundException) {
 				return false;
 			}
@@ -144,6 +144,7 @@ namespace DoodleMail.Desktop {
 
 		void ShowSubmission ()
 		{
+			DeliveryPanel.Visibility = Visibility.Collapsed;
 			DeliveryDetails.Text = string.Empty;
 			RetryDelivery.Visibility = Visibility.Collapsed;
 
@@ -164,6 +165,8 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (IsConnectionError (ex)) {
 				DeliveryDetails.Text = "Cannot read delivery status: " + ex.Message;
 			}
+
+			DeliveryPanel.Visibility = Visibility.Visible;
 		}
 
 		void OnRetryDelivery (object sender, RoutedEventArgs e)

@@ -95,7 +95,7 @@ namespace DoodleMail.Desktop {
 
 		void ShowEmptyingFolder (Location target)
 		{
-			autoReadTimer.Stop ();
+			CancelAutoRead ();
 			reading?.Cancel ();
 			ResetSearch ();
 			Messages.ItemsSource = null;
@@ -106,6 +106,11 @@ namespace DoodleMail.Desktop {
 
 		void Populate (List<MailAccount> profiles)
 		{
+			notificationAccounts = profiles;
+
+			if (badgedAccounts.RemoveWhere (id => !profiles.Any (account => account.Id == id)) != 0)
+				UpdateTaskbarEnvelope ();
+
 			archiveTarget = (LocalFolder?) archive!.GetFolder (SpecialFolder.Archive);
 			junkTarget = (LocalFolder?) archive.GetFolder (SpecialFolder.Junk);
 			trashTarget = (LocalFolder?) archive.GetFolder (SpecialFolder.Trash);
@@ -118,7 +123,9 @@ namespace DoodleMail.Desktop {
 				UpdateBranches (account);
 
 			UpdateLocalCounts ();
-			Accounts.ItemsSource = profiles;
+			lastAccount = profiles.Find (account => account.Id == lastAccount?.Id);
+			SendEml.ItemsSource = profiles;
+			SendEml.IsEnabled = profiles.Count != 0;
 		}
 
 		void UpdateBranches (MailAccount account, string? movedTo = null)
@@ -204,7 +211,7 @@ namespace DoodleMail.Desktop {
 		IFolderSource GetFolderSource (Location target)
 		{
 			return target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 }
-				? new ImapFolderSource (target.Account!, target.Folder, book, connection, stop => SearchClientAsync (target, stop),
+				? new ImapFolderSource (target.Account!, target.Folder, book, connection, cancellationToken => SearchClientAsync (target, cancellationToken),
 					() => Dispatcher.InvokeAsync (() => ServicePendingReadAsync (target)).Task.Unwrap ())
 				: new LocalFolderSource (GetLocalFolder (target));
 		}
@@ -267,6 +274,9 @@ namespace DoodleMail.Desktop {
 
 		void UpdateFilingButtons ()
 		{
+			Messages.Resources["CanQuickMove"] = CanQuickMove;
+			Messages.Resources["CanQuickDelete"] = CanMoveSelection (SpecialFolder.Trash, singleRow: true);
+			Messages.Resources["CanQuickArchive"] = CanMoveSelection (SpecialFolder.Archive, singleRow: true);
 			ArchiveButton.IsEnabled = CanMoveSelection (SpecialFolder.Archive);
 			JunkButton.IsEnabled = CanFileSelected (junkTarget);
 			DeleteButton.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
@@ -329,17 +339,6 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnAccountSelected (object sender, SelectionChangedEventArgs e)
-		{
-			using var action = ActionTiming.Begin ("MainWindow.AccountSelected");
-
-			if (archive == null || Accounts.SelectedItem is not MailAccount account)
-				return;
-
-			if (location.Kind != Destination.Outbox && location.Account?.Id != account.Id)
-				FolderTree.Select (new Location (Destination.Account, account));
-		}
-
 		bool IsRemote {
 			get {
 				return location is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 };
@@ -349,11 +348,17 @@ namespace DoodleMail.Desktop {
 		void OnFolderSelected (Location? selected)
 		{
 			if (selected != location) {
+				MarkDisplayedOnLeave ();
 				autoReadTimer.Stop ();
 				Messages.ResetFilter ();
 			}
 
 			UpdateFolderHeader ();
+			DeliveryPanel.Visibility = Visibility.Collapsed;
+
+			bool outbox = selected?.Kind == Destination.Outbox;
+			SendEml.Visibility = outbox ? Visibility.Visible : Visibility.Collapsed;
+			Import.Visibility = outbox ? Visibility.Collapsed : Visibility.Visible;
 
 			if (selected != location || FolderTotals.Visibility != Visibility.Visible) {
 				FolderTotal.Text = "Messages: —";
@@ -382,6 +387,7 @@ namespace DoodleMail.Desktop {
 
 			ResetSearch ();
 			location = selected;
+			AcknowledgeTaskbarEnvelope (selected);
 			UpdateDeletedVisibilityOption ();
 			UpdateEmptyButton ();
 
@@ -389,20 +395,18 @@ namespace DoodleMail.Desktop {
 				? FolderSortPreference.Account (account, selected.Folder)
 				: FolderSortPreference.Local (selected.Kind == Destination.Outbox ? LocalMailbox.Outbox : selected.LocalId));
 
-			Accounts.Visibility = selected.Kind == Destination.Outbox ? Visibility.Visible : Visibility.Collapsed;
 			Reconnect.Visibility = selected.Account == null ? Visibility.Collapsed : Visibility.Visible;
 
 			if (selected.Account != null)
-				Accounts.SelectedItem = selected.Account;
+				lastAccount = selected.Account;
 
 			if (IsRemote) {
-				Title = $"DoodleMail | {selected.Account!.Login} | {selected.Folder}";
 				Import.IsEnabled = false;
 
 				StartSortedList ("", timing);
 
 				try {
-					if (book.FolderUnreadCounts (selected.Account.Id).TryGetValue (selected.Folder, out int unread))
+					if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))
 						SetFolderTotals (selected, unread: unread);
 				} catch (Exception ex) when (IsMailError (ex)) {
 					Status.Text = $"Cannot read saved folder counts: {ex.Message}";

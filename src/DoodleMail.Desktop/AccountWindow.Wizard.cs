@@ -165,6 +165,7 @@ namespace DoodleMail.Desktop {
 		void ShowIdentityDetails ()
 		{
 			ServerTitle.Text = ValidAddress (Email.Text) ? Email.Text.Trim () : "Account details";
+			SenderIdentity.Visibility = Fields.Visibility != Visibility.Visible || Other.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 			IdentityDetails.Visibility = Visibility.Visible;
 		}
 
@@ -172,6 +173,7 @@ namespace DoodleMail.Desktop {
 		{
 			var account = new MailAccount (Guid.NewGuid (), MailHost.Other, Servers.IncomingUser.Text.Trim (), Servers.IncomingHost.Text.Trim (), int.Parse (Servers.IncomingPort.Text)) {
 				EmailAddress = Email.Text.Trim (),
+				Description = AccountDescription.Text.Trim (),
 				DisplayName = SenderName.Text.Trim (),
 				Security = (ConnectionSecurity) Servers.IncomingSecurity.SelectedIndex,
 				Smtp = Servers.ReadSmtp ()
@@ -268,7 +270,7 @@ namespace DoodleMail.Desktop {
 					if (invalid?.Child is Control control)
 						control.Focus ();
 					else if (discovering)
-						SenderName.Focus ();
+						AccountDescription.Focus ();
 				}
 			}
 		}

@@ -136,12 +136,12 @@ namespace DoodleMail.Desktop {
 		/// A sparse cache can yield fewer matches than an online search. The result count describes the local view.
 		/// </remarks>
 		/// <param name="query">Filter and sort settings for the view.</param>
-		/// <param name="stop">Cancellation token for preparing the result.</param>
+		/// <param name="cancellationToken">Cancellation token for preparing the result.</param>
 		/// <returns>The cached result size and a reader for its pages.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The query was canceled.
 		/// </exception>
-		Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken stop);
+		Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken);
 
 		/// <summary>
 		/// Loads a message and prepares its body and attachments for the reader.
@@ -150,7 +150,7 @@ namespace DoodleMail.Desktop {
 		/// Reading a summary row does not imply the complete MIME message is present locally. An IMAP source may need to download it.
 		/// </remarks>
 		/// <param name="row">An entry from this folder.</param>
-		/// <param name="stop">Cancellation token for loading and parsing.</param>
+		/// <param name="cancellationToken">Cancellation token for loading and parsing.</param>
 		/// <param name="timing">The action to receive read milestones.</param>
 		/// <param name="progress">Receives transfer and parsing updates.</param>
 		/// <param name="connectionReady">Signals when queued folder work may proceed; an IMAP cache hit need not wait.</param>
@@ -158,7 +158,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The read was canceled.
 		/// </exception>
-		Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady);
+		Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady);
 
 		/// <summary>
 		/// Opens the locally stored MIME source without fetching it from a server.
@@ -209,23 +209,23 @@ namespace DoodleMail.Desktop {
 		/// Captures matching local IDs in display order; page reads omit rows no longer present in the archive.
 		/// </remarks>
 		/// <param name="query">Filter text, sort field, and sort direction for the local view.</param>
-		/// <param name="stop">Cancellation token for preparing the view.</param>
+		/// <param name="cancellationToken">Cancellation token for preparing the view.</param>
 		/// <returns>The number of matching IDs and a reader for ranges of archive rows.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The archive query was canceled.
 		/// </exception>
-		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken stop)
+		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken)
 		{
 			return Task.Run (() => {
-				var ids = folder.Query (query.Text, query.Field, query.Descending, query.Filter, stop);
+				var ids = folder.Query (query.Text, query.Field, query.Descending, query.Filter, cancellationToken);
 
-				return new FolderResult (ids.Length, (start, count, cancel) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				return new FolderResult (ids.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
 					var rows = new Dictionary<int, object> ();
 					int end = start + count;
 
 					for (int pos = start; pos < end;) {
-						cancel.ThrowIfCancellationRequested ();
+						operationCancellationToken.ThrowIfCancellationRequested ();
 
 						int length = Math.Min (200, end - pos);
 						var batch = folder.ReadRows (ids.AsSpan (pos, length)).ToDictionary (r => r.Uid);
@@ -239,9 +239,9 @@ namespace DoodleMail.Desktop {
 					}
 
 					return rows;
-				}, cancel), ReadUidsAsync: (_, start, count, _) => Task.FromResult (
+				}, operationCancellationToken), ReadUidsAsync: (_, start, count, _) => Task.FromResult (
 					Array.ConvertAll (ids[start..(start + count)], uid => new UniqueId (folder.UidValidity, checked ((uint) uid))))) { LocalUids = ids };
-			}, stop);
+			}, cancellationToken);
 		}
 
 		/// <summary>
@@ -270,7 +270,7 @@ namespace DoodleMail.Desktop {
 		/// Waits for queued work before opening the archive stream, then parses the MIME content off the calling thread.
 		/// </remarks>
 		/// <param name="row">Archive row identifying the message in this folder.</param>
-		/// <param name="stop">Cancellation token for waiting and preparing the message.</param>
+		/// <param name="cancellationToken">Cancellation token for waiting and preparing the message.</param>
 		/// <param name="timing">Action that records the body-open milestone.</param>
 		/// <param name="progress">Receiver for parsing and preparation updates.</param>
 		/// <param name="connectionReady">Task signaling that this queued read may proceed.</param>
@@ -284,9 +284,9 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="FormatException">
 		/// The stored content could not be parsed as a MIME message.
 		/// </exception>
-		public async Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		public async Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
 		{
-			await connectionReady.WaitAsync (stop).ConfigureAwait (false);
+			await connectionReady.WaitAsync (cancellationToken).ConfigureAwait (false);
 
 			return await Task.Run (() => {
 				Stream content;
@@ -300,8 +300,8 @@ namespace DoodleMail.Desktop {
 
 				using var phase = ActionTiming.Measure ("mime.read-parse");
 
-				return MessageContent.Read (stream, stop, progress);
-			}, stop).ConfigureAwait (false);
+				return MessageContent.Read (stream, cancellationToken, progress);
+			}, cancellationToken).ConfigureAwait (false);
 		}
 	}
 
@@ -365,11 +365,11 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <param name="query">Text and membership flags to match against locally available data.</param>
 		/// <param name="progress">Callback on the scanning thread receiving the number examined, newly matched membership keys, and number still undecided.</param>
-		/// <param name="stop">Cancels the cache scan independently of the server query.</param>
+		/// <param name="cancellationToken">Cancels the cache scan independently of the server query.</param>
 		/// <returns>A task that completes when the local scan finishes, including when no folder cache exists.</returns>
-		internal Task ScanCachedAsync (FolderQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken stop)
+		internal Task ScanCachedAsync (FolderQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken cancellationToken)
 		{
-			return Task.Run (() => ImapInbox.ScanCachedMatches (account, name, query.ToSearchQuery (HideDeleted), progress, stop), stop);
+			return Task.Run (() => ImapInbox.ScanCachedMatches (account, name, query.ToSearchQuery (HideDeleted), progress, cancellationToken), cancellationToken);
 		}
 
 		/// <summary>
@@ -379,7 +379,7 @@ namespace DoodleMail.Desktop {
 		/// Unfiltered mailbox order pages over cached summaries; other views first capture matching membership keys in the requested order.
 		/// </remarks>
 		/// <param name="query">Filter and ordering to apply to locally available summaries.</param>
-		/// <param name="stop">Cancellation token for preparing the local view.</param>
+		/// <param name="cancellationToken">Cancellation token for preparing the local view.</param>
 		/// <returns>The local result count and a reader keyed by absolute result position.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The cache query was canceled.
@@ -387,21 +387,21 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The requested sort field is unsupported.
 		/// </exception>
-		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken stop)
+		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken)
 		{
 			return Task.Run (() => {
 				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
-					return ImapInbox.CachedMailboxOrder (account, name, query.Descending, stop);
+					return ImapInbox.CachedMailboxOrder (account, name, query.Descending, cancellationToken);
 
-				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, stop);
+				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, cancellationToken);
 
-				return new FolderResult (keys.Length, (start, count, cancel) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				return new FolderResult (keys.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
 
 					if (count == 0)
 						return new Dictionary<int, object> ();
 
-					var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], cancel).ToDictionary (r => r.Key);
+					var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], operationCancellationToken).ToDictionary (r => r.Key);
 					var result = new Dictionary<int, object> ();
 
 					for (int i = start; i < start + count; i++) {
@@ -410,9 +410,9 @@ namespace DoodleMail.Desktop {
 					}
 
 					return result;
-				}, cancel), ReadKnownUidsAsync: (start, count, cancel) => Task.Run (() =>
-					ImapInbox.CachedHitUids (account, name, key, validity, keys[start..(start + count)], cancel), cancel));
-			}, stop);
+				}, operationCancellationToken), ReadKnownUidsAsync: (start, count, operationCancellationToken) => Task.Run (() =>
+					ImapInbox.CachedHitUids (account, name, key, validity, keys[start..(start + count)], operationCancellationToken), operationCancellationToken));
+			}, cancellationToken);
 		}
 
 		/// <summary>
@@ -422,45 +422,45 @@ namespace DoodleMail.Desktop {
 		/// An unfiltered mailbox-index view can use server positions directly. Other views page through an ordered UID snapshot.
 		/// </remarks>
 		/// <param name="query">Filter and ordering for matching messages.</param>
-		/// <param name="stop">Cancellation token for preparing the view.</param>
+		/// <param name="cancellationToken">Cancellation token for preparing the view.</param>
 		/// <param name="refreshFirstPage">Whether a mailbox-order view must fetch its leading rows directly from the server.</param>
 		/// <returns>The result size and both online and cache-only page readers.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The query was canceled.
 		/// </exception>
-		public Task<FolderResult> QueryServerAsync (FolderQuery query, CancellationToken stop, bool refreshFirstPage = false)
+		public Task<FolderResult> QueryServerAsync (FolderQuery query, CancellationToken cancellationToken, bool refreshFirstPage = false)
 		{
 			return Task.Run (async () => {
-				var client = await getClient (stop);
+				var client = await getClient (cancellationToken);
 
 				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
-					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, stop, refreshFirstPage);
+					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, cancellationToken, refreshFirstPage);
 
-				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, serviceRead, stop);
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, serviceRead, cancellationToken);
 
 				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged);
-			}, stop);
+			}, cancellationToken);
 		}
 
 		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool> current, bool flagged)
 		{
-			return new FolderResult (snapshot.Count, (start, count, cancel) => Task.Run (async () =>
-					await ImapInbox.ReadSnapshotAsync (account, await getClient (cancel), snapshot, start, count, cancel), cancel),
-					(start, count, cancel) => Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancel), cancel),
+			return new FolderResult (snapshot.Count, (start, count, cancellationToken) => Task.Run (async () =>
+					await ImapInbox.ReadSnapshotAsync (account, await getClient (cancellationToken), snapshot, start, count, cancellationToken), cancellationToken),
+					(start, count, cancellationToken) => Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancellationToken), cancellationToken),
 					(_, start, count, _) => Task.FromResult (uids[start..(start + count)]),
-					(start, count, token) => Task.Run (() => ImapInbox.ResolveSnapshotUids (account, name, snapshot.FolderKey, snapshot.UidValidity,
-						new ArraySegment<UniqueId> (uids, start, count), current (), token), token)) {
+					(start, count, cancellationToken) => Task.Run (() => ImapInbox.ResolveSnapshotUids (account, name, snapshot.FolderKey, snapshot.UidValidity,
+						new ArraySegment<UniqueId> (uids, start, count), current (), cancellationToken), cancellationToken)) {
 				OrderedUids = uids,
-				WithoutFlagsAsync = !flagged ? null : (removed, stop) => Task.Run (() => {
+				WithoutFlagsAsync = !flagged ? null : (removed, cancellationToken) => Task.Run (() => {
 					if (removed.Any (id => id.Validity != snapshot.UidValidity))
 						throw new MailboxPositionsChangedException ();
 
 					var kept = uids.Where (id => !removed.Contains (id)).ToArray ();
-					using var lease = ImapInbox.OpenFlagJournal (account, stop);
+					using var lease = ImapInbox.OpenFlagJournal (account, cancellationToken);
 					var subset = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, kept);
 
 					return SnapshotResult (subset, kept, current, true);
-				}, stop)
+				}, cancellationToken)
 			};
 		}
 
@@ -471,7 +471,7 @@ namespace DoodleMail.Desktop {
 		/// Uses the offline membership key rather than a sequence position. Cached bodies do not require the shared IMAP connection.
 		/// </remarks>
 		/// <param name="row">IMAP row identifying the message in this mailbox.</param>
-		/// <param name="stop">Cancellation token for waiting, fetching, and preparing the message.</param>
+		/// <param name="cancellationToken">Cancellation token for waiting, fetching, and preparing the message.</param>
 		/// <param name="timing">Action that records cache and download milestones.</param>
 		/// <param name="progress">Receiver for transfer and preparation updates.</param>
 		/// <param name="connectionReady">Task signaling that a cache miss may use the shared connection.</param>
@@ -482,9 +482,9 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="FormatException">
 		/// The retrieved content could not be parsed as a MIME message.
 		/// </exception>
-		public Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		public Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
 		{
-			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, ((InboxRow) row).Key, connection, stop, timing, progress, connectionReady), stop);
+			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, ((InboxRow) row).Key, connection, cancellationToken, timing, progress, connectionReady), cancellationToken);
 		}
 
 		/// <summary>
@@ -494,16 +494,16 @@ namespace DoodleMail.Desktop {
 		/// A cache hit needs no connection. On a miss, only this read owns the temporary IMAP session.
 		/// </remarks>
 		/// <param name="row">Search hit identified by its offline membership key in this folder.</param>
-		/// <param name="stop">Cancels the read without canceling the search.</param>
+		/// <param name="cancellationToken">Cancels the read without canceling the search.</param>
 		/// <param name="timing">Records cache and transfer milestones for the selected message.</param>
 		/// <param name="progress">Receives download and MIME preparation progress.</param>
 		/// <returns>Prepared message content for the reading pane.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The read was canceled.
 		/// </exception>
-		internal Task<MessageContent> ReadDuringSearchAsync (InboxRow row, CancellationToken stop, ActionTiming timing, MessageReadProgress progress)
+		internal Task<MessageContent> ReadDuringSearchAsync (InboxRow row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress)
 		{
-			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, row.Key, null, stop, timing, progress, Task.CompletedTask), stop);
+			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, row.Key, null, cancellationToken, timing, progress, Task.CompletedTask), cancellationToken);
 		}
 
 		/// <summary>

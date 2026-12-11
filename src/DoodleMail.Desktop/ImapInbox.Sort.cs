@@ -69,9 +69,9 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static T[] SortedKeys<T> (List<SortHit<T>> hits, bool descending, CancellationToken stop)
+		static T[] SortedKeys<T> (List<SortHit<T>> hits, bool descending, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			hits.Sort ((x, y) => {
 				int cmp = x.Text != null ? StringComparer.OrdinalIgnoreCase.Compare (x.Text, y.Text) : x.Number.CompareTo (y.Number);
@@ -85,7 +85,7 @@ namespace DoodleMail.Desktop {
 				return cmp != 0 ? cmp : Comparer<T>.Default.Compare (x.Key, y.Key);
 			});
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			return hits.Select (h => h.Key).ToArray ();
 		}
@@ -101,7 +101,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="query">Search expression applied to the local index.</param>
 		/// <param name="field">Primary summary field to compare.</param>
 		/// <param name="descending">Whether to reverse the primary comparison.</param>
-		/// <param name="stop">Cancellation token for searching and sorting.</param>
+		/// <param name="cancellationToken">Cancellation token for searching and sorting.</param>
 		/// <returns>The captured folder key, generation, and ordered membership keys for displayable summaries; empty for an unknown folder.</returns>
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The requested sort field is unsupported.
@@ -109,9 +109,9 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static (Guid FolderKey, uint Validity, Guid[] Keys) CachedSorted (MailAccount account, string name, SearchQuery query, MailSortField field, bool descending, CancellationToken stop)
+		public static (Guid FolderKey, uint Validity, Guid[] Keys) CachedSorted (MailAccount account, string name, SearchQuery query, MailSortField field, bool descending, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
 				return (Guid.Empty, 0, []);
@@ -123,11 +123,11 @@ namespace DoodleMail.Desktop {
 			if (folder == null)
 				return (Guid.Empty, 0, []);
 
-			var matches = query == SearchQuery.All ? null : cache.SearchIndex (folder.Key, query, cancellationToken: stop).Matches.ToHashSet ();
+			var matches = query == SearchQuery.All ? null : cache.SearchIndex (folder.Key, query, cancellationToken: cancellationToken).Matches.ToHashSet ();
 			var hits = new List<SortHit<Guid>> ();
 
 			for (int offset = 0; matches == null || matches.Count != 0;) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				var page = cache.GetSummaries (folder.Key, offset, MetadataBatchSize, SortOrder.Ascending);
 
@@ -142,7 +142,7 @@ namespace DoodleMail.Desktop {
 				offset += page.Count;
 			}
 
-			return (folder.Key, folder.UidValidity, SortedKeys (hits, descending, stop));
+			return (folder.Key, folder.UidValidity, SortedKeys (hits, descending, cancellationToken));
 		}
 
 		/// <summary>
@@ -153,11 +153,11 @@ namespace DoodleMail.Desktop {
 		/// <param name="key">Folder key captured by the search.</param>
 		/// <param name="validity">UIDVALIDITY captured by the search.</param>
 		/// <param name="hits">Selected membership keys in result order.</param>
-		/// <param name="stop">Cancels cache access and membership lookup.</param>
+		/// <param name="cancellationToken">Cancels cache access and membership lookup.</param>
 		/// <returns>Known UIDs in hit order, or an empty list if the mailbox generation no longer matches.</returns>
-		internal static IList<UniqueId> CachedHitUids (MailAccount account, string name, Guid key, uint validity, IEnumerable<Guid> hits, CancellationToken stop)
+		internal static IList<UniqueId> CachedHitUids (MailAccount account, string name, Guid key, uint validity, IEnumerable<Guid> hits, CancellationToken cancellationToken)
 		{
-			using var lease = Open (account, stop: stop);
+			using var lease = Open (account, cancellationToken: cancellationToken);
 			var cache = lease.Account;
 			var folder = Find (cache, name);
 
@@ -167,7 +167,7 @@ namespace DoodleMail.Desktop {
 			var ids = new UniqueIdSet (validity, SortOrder.None);
 
 			foreach (var hit in hits) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (cache.GetCachedMembership (hit) is { Uid: > 0 } row && row.FolderKey == key)
 					ids.Add (new UniqueId (validity, row.Uid));
@@ -205,12 +205,12 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">Owner of the offline cache.</param>
 		/// <param name="name">Full mailbox name.</param>
 		/// <param name="descending">Whether to show the newest position first.</param>
-		/// <param name="stop">Cancellation token for opening the cache.</param>
+		/// <param name="cancellationToken">Cancellation token for opening the cache.</param>
 		/// <returns>The cached row count and an indexed local page reader.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The cache lookup was canceled.
 		/// </exception>
-		public static FolderResult CachedMailboxOrder (MailAccount account, string name, bool descending, CancellationToken stop)
+		public static FolderResult CachedMailboxOrder (MailAccount account, string name, bool descending, CancellationToken cancellationToken)
 		{
 			var order = descending ? SortOrder.Descending : SortOrder.Ascending;
 			var observed = new Dictionary<int, Guid> ();
@@ -219,14 +219,14 @@ namespace DoodleMail.Desktop {
 			int count = 0;
 
 			if (File.Exists (Path.Combine (DirectoryFor (account), "account.db"))) {
-				using var cacheLease = Open (account, stop: stop);
+				using var cacheLease = Open (account, cancellationToken: cancellationToken);
 				var cache = cacheLease.Account;
 
 				if (Find (cache, name) is { } folder) {
 					key = folder.Key;
 					validity = folder.UidValidity;
 
-					stop.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					if (cache.GetSummaries (key, 0, 1, SortOrder.Descending).FirstOrDefault () is { } newest) {
 						// Even a descending page reports zero-based ascending cache indices, not IMAP sequence numbers.
@@ -241,13 +241,13 @@ namespace DoodleMail.Desktop {
 			static FolderResult CachedInventory (MailAccount account, string name, Guid key, uint validity, int count, bool descending, MailboxPositions map)
 			{
 				// Both display and selection use the immutable historical UID order, not offsets into today's cache.
-				return new FolderResult (count, (start, length, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				return new FolderResult (count, (start, length, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					var ids = map.ReadSnapshot (start, length, descending);
 
 					if (ids == null)
 						return new Dictionary<int, object> ();
 
-					using var lease = Open (account, stop: token);
+					using var lease = Open (account, cancellationToken: operationCancellationToken);
 					var cache = lease.Account;
 					var folder = Find (cache, name);
 
@@ -256,13 +256,13 @@ namespace DoodleMail.Desktop {
 
 					var snapshot = cache.CreateQuerySnapshot (key, validity, ids);
 
-					return snapshot.GetCachedPage (cache, 0, ids.Length, token).Rows.Where (row => row.Summary.Envelope != null)
+					return snapshot.GetCachedPage (cache, 0, ids.Length, operationCancellationToken).Rows.Where (row => row.Summary.Envelope != null)
 						.ToDictionary (row => start + row.ResultIndex, row => (object) Row (account, row.Summary));
-				}, token), ReadKnownUidsAsync: (start, length, token) => Task.Run (() =>
-					ResolveSnapshotUids (account, name, key, validity, map.ReadSnapshot (start, length, descending) ?? [], false, token), token));
+				}, operationCancellationToken), ReadKnownUidsAsync: (start, length, operationCancellationToken) => Task.Run (() =>
+					ResolveSnapshotUids (account, name, key, validity, map.ReadSnapshot (start, length, descending) ?? [], false, operationCancellationToken), operationCancellationToken));
 			}
 
-			return new FolderResult (count, (start, length, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+			return new FolderResult (count, (start, length, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 				using var phase = ActionTiming.Measure ("cache.page");
 
 				if (length == 0)
@@ -293,8 +293,8 @@ namespace DoodleMail.Desktop {
 				}
 
 				return rows;
-			}, token), ReadKnownUidsAsync: (start, length, token) => Task.Run (() => {
-				token.ThrowIfCancellationRequested ();
+			}, operationCancellationToken), ReadKnownUidsAsync: (start, length, operationCancellationToken) => Task.Run (() => {
+				operationCancellationToken.ThrowIfCancellationRequested ();
 
 				// Cache offsets can shift between reads; never resolve a selection by re-reading those offsets.
 				Guid[] keys;
@@ -302,8 +302,8 @@ namespace DoodleMail.Desktop {
 				lock (observed)
 					keys = Enumerable.Range (start, length).Where (observed.ContainsKey).Select (i => observed[i]).ToArray ();
 
-				return CachedHitUids (account, name, key, validity, keys, token);
-			}, token));
+				return CachedHitUids (account, name, key, validity, keys, operationCancellationToken);
+			}, operationCancellationToken));
 		}
 
 		static void CheckMailboxWindow (IMailFolder folder, uint validity, int total, UniqueId? next)
@@ -323,7 +323,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="getClient">Obtains an authenticated IMAP client for selection and later page reads.</param>
 		/// <param name="name">Full mailbox name.</param>
 		/// <param name="descending">Whether display position zero denotes the last server position.</param>
-		/// <param name="stop">Cancellation token for opening the view.</param>
+		/// <param name="cancellationToken">Cancellation token for opening the view.</param>
 		/// <param name="refreshFirstPage">Whether to fetch the leading page from the selected mailbox even when its positions were cached.</param>
 		/// <returns>The server count and range readers for fetching or probing cached rows.</returns>
 		/// <exception cref="InvalidOperationException">
@@ -332,13 +332,13 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Selection was canceled.
 		/// </exception>
-		public static async Task<FolderResult> OpenMailboxOrderAsync (MailAccount account, Func<CancellationToken, Task<ImapClient>> getClient, string name, bool descending, CancellationToken stop, bool refreshFirstPage = false)
+		public static async Task<FolderResult> OpenMailboxOrderAsync (MailAccount account, Func<CancellationToken, Task<ImapClient>> getClient, string name, bool descending, CancellationToken cancellationToken, bool refreshFirstPage = false)
 		{
-			var client = await getClient (stop).ConfigureAwait (false);
+			var client = await getClient (cancellationToken).ConfigureAwait (false);
 			using var cacheLease = Open (account, baseOnly: true);
 			var cache = cacheLease.Account;
 			var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
-			var folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, local.Key, stop)).ConfigureAwait (false);
+			var folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, local.Key, cancellationToken)).ConfigureAwait (false);
 			var epoch = MailboxPositions.Epoch.Observe (folder);
 			long membershipRevision = epoch.MembershipRevision;
 			long initialRevision = epoch.Revision;
@@ -352,21 +352,21 @@ namespace DoodleMail.Desktop {
 			var transient = new Dictionary<int, UniqueId> ();
 			InboxUidWindow? original = null;
 
-			return new FolderResult (total, (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (async () => {
+			return new FolderResult (total, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (async () => {
 				if (count == 0)
 					return new Dictionary<int, object> ();
 
-				var current = await getClient (token).ConfigureAwait (false);
+				var current = await getClient (operationCancellationToken).ConfigureAwait (false);
 
 				if (current != client || !folder.IsOpen) {
 					// Count alone cannot rule out an expunge followed by an arrival while disconnected.
 					if (!next.HasValue)
 						throw new MailboxPositionsChangedException ();
 
-					using var reopenedLease = Open (account, baseOnly: true, stop: token);
+					using var reopenedLease = Open (account, baseOnly: true, cancellationToken: operationCancellationToken);
 					var reopened = reopenedLease.Account;
 					var selected = await ActionTiming.MeasureAsync ("imap.reopen-page-folder",
-						() => reopened.OpenReadOnlyFolderAsync (current, local.Key, token)).ConfigureAwait (false);
+						() => reopened.OpenReadOnlyFolderAsync (current, local.Key, operationCancellationToken)).ConfigureAwait (false);
 
 					CheckMailboxWindow (selected, validity, total, next);
 					client = current;
@@ -381,10 +381,10 @@ namespace DoodleMail.Desktop {
 				var mapped = map.ReadSnapshot (start, count, descending);
 
 				if (start == 0 && (refreshFirstPage || mapped == null && next.HasValue)) {
-					using var pageCacheLease = Open (account, baseOnly: true, stop: token);
+					using var pageCacheLease = Open (account, baseOnly: true, cancellationToken: operationCancellationToken);
 					var pageCache = pageCacheLease.Account;
 					var first = await ActionTiming.MeasureAsync ("imap-cache.first-page", () => pageCache.RefreshFirstPageAsync (client, local.Key,
-						[descending ? OrderBy.ReverseIndex : OrderBy.Index], count, token), total, count, rows => rows.Count).ConfigureAwait (false);
+						[descending ? OrderBy.ReverseIndex : OrderBy.Index], count, operationCancellationToken), total, count, rows => rows.Count).ConfigureAwait (false);
 
 					CheckMailboxWindow (folder, validity, total, next);
 
@@ -398,7 +398,7 @@ namespace DoodleMail.Desktop {
 
 				if (mapped == null) {
 					int min = descending ? total - start - count : start;
-					var summaries = await ActionTiming.MeasureAsync ("imap.fetch-uids", () => folder.FetchAsync (min, min + count - 1, MessageSummaryItems.UniqueId, token), total, count, rows => rows.Count).ConfigureAwait (false);
+					var summaries = await ActionTiming.MeasureAsync ("imap.fetch-uids", () => folder.FetchAsync (min, min + count - 1, MessageSummaryItems.UniqueId, operationCancellationToken), total, count, rows => rows.Count).ConfigureAwait (false);
 
 					CheckMailboxWindow (folder, validity, total, next);
 
@@ -411,16 +411,16 @@ namespace DoodleMail.Desktop {
 					positions = mapped.Select ((uid, index) => (uid, index)).ToDictionary (pair => pair.uid, pair => start + pair.index);
 				}
 
-				using var localCacheLease = Open (account, baseOnly: true, stop: token);
+				using var localCacheLease = Open (account, baseOnly: true, cancellationToken: operationCancellationToken);
 				var localCache = localCacheLease.Account;
 				var uids = positions.Keys.ToArray ();
-				var known = localCache.CreateQuerySnapshot (local.Key, validity, uids).GetCachedPage (localCache, 0, uids.Length, token);
+				var known = localCache.CreateQuerySnapshot (local.Key, validity, uids).GetCachedPage (localCache, 0, uids.Length, operationCancellationToken);
 				var page = known.Rows.Where (row => row.Summary.Envelope != null).Select (row => Row (account, row.Summary)).ToList ();
 				var missing = uids.Except (page.Select (row => row.Uid)).ToArray ();
 
 				if (missing.Length > 0) {
 					var fetched = await ActionTiming.MeasureAsync ("imap-cache.fetch-page", () =>
-						localCache.RefreshUidPageAsync (client, local.Key, missing, token), total, missing.Length, rows => rows.Count).ConfigureAwait (false);
+						localCache.RefreshUidPageAsync (client, local.Key, missing, operationCancellationToken), total, missing.Length, rows => rows.Count).ConfigureAwait (false);
 					page.AddRange (fetched.Where (summary => summary.Envelope != null).Select (summary => Row (account, summary)));
 				}
 
@@ -439,7 +439,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				return page.ToDictionary (row => positions[row.Uid], row => (object) row);
-			}, token), (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+			}, operationCancellationToken), (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 				// A disconnect does not change the captured UID snapshot. Only display known
 				// memberships from it; the network reader still verifies the window on reopen.
 				if (folder.IsOpen)
@@ -450,7 +450,7 @@ namespace DoodleMail.Desktop {
 				if (map.ReadSnapshot (start, count, descending) is { } mapped) {
 					using var lease = Open (account);
 					var range = lease.Account.CreateQuerySnapshot (local.Key, validity, mapped);
-					var known = range.GetCachedPage (lease.Account, 0, count, token);
+					var known = range.GetCachedPage (lease.Account, 0, count, operationCancellationToken);
 
 					if (folder.IsOpen)
 						CheckMailboxWindow (folder, validity, total, next);
@@ -473,7 +473,7 @@ namespace DoodleMail.Desktop {
 					var uids = entries.Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
 					var range = pageCache.CreateQuerySnapshot (local.Key, validity, uids);
 
-					foreach (var hit in range.GetCachedPage (pageCache, 0, uids.Length, token).Rows) {
+					foreach (var hit in range.GetCachedPage (pageCache, 0, uids.Length, operationCancellationToken).Rows) {
 						var entry = entries[hit.ResultIndex];
 
 						if (hit.Summary.Key == entry.Key && hit.Summary.Envelope != null)
@@ -484,7 +484,7 @@ namespace DoodleMail.Desktop {
 				CheckMailboxWindow (folder, validity, total, next);
 
 				return rows;
-			}, token), async (current, start, count, token) => {
+			}, operationCancellationToken), async (current, start, count, operationCancellationToken) => {
 				if (!next.HasValue || validity == 0)
 					throw new MailboxPositionsChangedException ();
 
@@ -494,7 +494,7 @@ namespace DoodleMail.Desktop {
 					return captured;
 
 				int min = descending ? total - start - count : start;
-				var page = await current.FetchAsync (min, min + count - 1, MessageSummaryItems.UniqueId, token).ConfigureAwait (false);
+				var page = await current.FetchAsync (min, min + count - 1, MessageSummaryItems.UniqueId, operationCancellationToken).ConfigureAwait (false);
 
 				CheckMailboxWindow (current, validity, total, next);
 
@@ -505,8 +505,8 @@ namespace DoodleMail.Desktop {
 					throw new MailboxPositionsChangedException ();
 
 				return ids;
-			}, (start, count, token) => Task.Run (() => {
-				token.ThrowIfCancellationRequested ();
+			}, (start, count, operationCancellationToken) => Task.Run (() => {
+				operationCancellationToken.ThrowIfCancellationRequested ();
 
 				if (!next.HasValue) {
 					UniqueId[] known;
@@ -514,21 +514,21 @@ namespace DoodleMail.Desktop {
 					lock (transient)
 						known = Enumerable.Range (start, count).Where (transient.ContainsKey).Select (i => transient[i]).ToArray ();
 
-					return ResolveSnapshotUids (account, name, local.Key, validity, known, false, token);
+					return ResolveSnapshotUids (account, name, local.Key, validity, known, false, operationCancellationToken);
 				}
 
 				var captured = original?.Read (start, count, descending) ?? map.ReadSnapshot (start, count, descending) ??
 					map.Read (start, count, descending).OrderBy (entry => entry.Index).Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
 
 				return ResolveSnapshotUids (account, name, local.Key, validity, captured,
-					CanSeedWindow (folder, validity, total, next) || (!client.IsConnected && ReferenceEquals (epoch, MailboxPositions.Epoch.Observe (folder)) && epoch.MembershipRevision == membershipRevision), token);
-			}, token)) {
+					CanSeedWindow (folder, validity, total, next) || (!client.IsConnected && ReferenceEquals (epoch, MailboxPositions.Epoch.Observe (folder)) && epoch.MembershipRevision == membershipRevision), operationCancellationToken);
+			}, operationCancellationToken)) {
 				MailboxOrder = next.HasValue ? (new UniqueId (validity, next.Value.Id), descending) : null,
-				AppendAsync = next.HasValue && name.Equals ("INBOX", StringComparison.OrdinalIgnoreCase) ? async (remote, token) => {
-					original ??= await OriginalInboxAsync (map, remote, validity, total, next.Value.Id, token).ConfigureAwait (false);
+				AppendAsync = next.HasValue && name.Equals ("INBOX", StringComparison.OrdinalIgnoreCase) ? async (remote, operationCancellationToken) => {
+					original ??= await OriginalInboxAsync (map, remote, validity, total, next.Value.Id, operationCancellationToken).ConfigureAwait (false);
 
 					return original == null ? null : await AppendInboxAsync (account, getClient, remote, local.Key, validity,
-						next.Value.Id, descending, original, token).ConfigureAwait (false);
+						next.Value.Id, descending, original, operationCancellationToken).ConfigureAwait (false);
 				} : null
 			};
 		}
@@ -552,19 +552,19 @@ namespace DoodleMail.Desktop {
 		/// <param name="validity">UIDVALIDITY of the captured mailbox.</param>
 		/// <param name="ids">UIDs from the selected range, in result order.</param>
 		/// <param name="maySeed">True if the snapshot is still current and previously uncached memberships may be seeded by the caller.</param>
-		/// <param name="stop">Cancels cache access and batch resolution.</param>
+		/// <param name="cancellationToken">Cancels cache access and batch resolution.</param>
 		/// <returns>The captured UIDs if seeding is safe; otherwise only those still known to the cache.</returns>
 		/// <exception cref="MailboxPositionsChangedException">
 		/// The cached mailbox no longer matches the captured folder key and UIDVALIDITY.
 		/// </exception>
-		internal static IList<UniqueId> ResolveSnapshotUids (MailAccount account, string name, Guid key, uint validity, IList<UniqueId> ids, bool maySeed, CancellationToken stop)
+		internal static IList<UniqueId> ResolveSnapshotUids (MailAccount account, string name, Guid key, uint validity, IList<UniqueId> ids, bool maySeed, CancellationToken cancellationToken)
 		{
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (ids.Count == 0)
 				return ids;
 
-			using var lease = Open (account, stop: stop);
+			using var lease = Open (account, cancellationToken: cancellationToken);
 			var cache = lease.Account;
 			var folder = Find (cache, name);
 
@@ -577,10 +577,10 @@ namespace DoodleMail.Desktop {
 			var known = new UniqueIdSet (validity, SortOrder.None);
 
 			foreach (var batch in ids.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				// A later expunge may have removed a membership; never recreate it from stale evidence.
-				var page = cache.CreateQuerySnapshot (key, validity, batch).GetCachedPage (cache, 0, batch.Length, stop);
+				var page = cache.CreateQuerySnapshot (key, validity, batch).GetCachedPage (cache, 0, batch.Length, cancellationToken);
 				known.AddRange (page.Rows.Select (row => row.Summary.UniqueId));
 			}
 
@@ -600,7 +600,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="field">Primary sort field.</param>
 		/// <param name="descending">Whether to reverse the primary order.</param>
 		/// <param name="serviceRead">Services pending reader work before each fallback fetch batch.</param>
-		/// <param name="stop">Cancellation token for selection, search, and fetch.</param>
+		/// <param name="cancellationToken">Cancellation token for selection, search, and fetch.</param>
 		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is unknown or its UID generation cannot be verified.
@@ -614,7 +614,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client, string name, SearchQuery query, MailSortField field, bool descending, Func<Task> serviceRead, CancellationToken stop)
+		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client, string name, SearchQuery query, MailSortField field, bool descending, Func<Task> serviceRead, CancellationToken cancellationToken)
 		{
 			var order = NativeSort (field, descending);
 			IMailFolder folder;
@@ -625,18 +625,18 @@ namespace DoodleMail.Desktop {
 				var cache = cacheLease.Account;
 
 				folderKey = (Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}")).Key;
-				folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, folderKey, stop)).ConfigureAwait (false);
+				folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, folderKey, cancellationToken)).ConfigureAwait (false);
 				current = ObserveSnapshot (client, folder);
 
 				if (order != null && (field == MailSortField.Index || client.Capabilities.Contains (ImapCapability.Sort))) {
 					uint generation = folder.UidValidity;
-					var result = await ActionTiming.MeasureAsync ("imap-cache.open-query", () => folder.SortAsync (query, [order], stop), returned: ids => ids.Count).ConfigureAwait (false);
+					var result = await ActionTiming.MeasureAsync ("imap-cache.open-query", () => folder.SortAsync (query, [order], cancellationToken), returned: ids => ids.Count).ConfigureAwait (false);
 
 					CheckValidity (folder, generation);
 
 					var ids = result.Select (uid => new UniqueId (generation, uid.Id)).ToArray ();
 
-					return SelectionSnapshot (cache, folderKey, generation, ids, current, stop);
+					return SelectionSnapshot (cache, folderKey, generation, ids, current, cancellationToken);
 				}
 			}
 
@@ -644,7 +644,7 @@ namespace DoodleMail.Desktop {
 
 			CheckValidity (folder, validity);
 
-			var matches = await ActionTiming.MeasureAsync ("imap.search", () => folder.SearchAsync (query, stop), folder.Count, returned: ids => ids.Count).ConfigureAwait (false);
+			var matches = await ActionTiming.MeasureAsync ("imap.search", () => folder.SearchAsync (query, cancellationToken), folder.Count, returned: ids => ids.Count).ConfigureAwait (false);
 
 			CheckValidity (folder, validity);
 
@@ -671,14 +671,14 @@ namespace DoodleMail.Desktop {
 
 			foreach (var batch in matches.Chunk (MetadataBatchSize)) {
 				// No IMAP command or cache owner is active here. Resume at the same batch after the read.
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				await serviceRead ().ConfigureAwait (false);
 
 				CheckValidity (folder, validity);
 
 				var wanted = batch.ToHashSet ();
-				var summaries = await ActionTiming.MeasureAsync ("imap.fetch-sort-batch", () => folder.FetchAsync (batch, request, stop), folder.Count, batch.Length, rows => rows.Count).ConfigureAwait (false);
+				var summaries = await ActionTiming.MeasureAsync ("imap.fetch-sort-batch", () => folder.FetchAsync (batch, request, cancellationToken), folder.Count, batch.Length, rows => rows.Count).ConfigureAwait (false);
 
 				CheckValidity (folder, validity);
 
@@ -703,7 +703,7 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			stop.ThrowIfCancellationRequested ();
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			UniqueId[] sorted;
 
@@ -712,7 +712,7 @@ namespace DoodleMail.Desktop {
 					envelopes.Sort ([order!, OrderBy.Index]);
 					sorted = envelopes.Select (summary => new UniqueId (validity, summary.UniqueId.Id)).ToArray ();
 				} else {
-					sorted = SortedKeys (hits, descending, stop);
+					sorted = SortedKeys (hits, descending, cancellationToken);
 				}
 			}
 
@@ -720,9 +720,9 @@ namespace DoodleMail.Desktop {
 			var reopened = reopenedLease.Account;
 
 			if (sorted.Length != 0 && Find (reopened, name)?.UidValidity == 0)
-				await reopened.OpenReadOnlyFolderAsync (client, folderKey, stop).ConfigureAwait (false);
+				await reopened.OpenReadOnlyFolderAsync (client, folderKey, cancellationToken).ConfigureAwait (false);
 
-			return SelectionSnapshot (reopened, folderKey, validity, sorted, current, stop);
+			return SelectionSnapshot (reopened, folderKey, validity, sorted, current, cancellationToken);
 		}
 
 		static Func<bool> ObserveSnapshot (ImapClient client, IMailFolder folder)
@@ -739,12 +739,12 @@ namespace DoodleMail.Desktop {
 		}
 
 		static (OfflineImapQuerySnapshot, UniqueId[], Func<bool>) SelectionSnapshot (
-			OfflineImapAccount cache, Guid key, uint validity, UniqueId[] ids, Func<bool> current, CancellationToken stop)
+			OfflineImapAccount cache, Guid key, uint validity, UniqueId[] ids, Func<bool> current, CancellationToken cancellationToken)
 		{
 			var snapshot = cache.CreateQuerySnapshot (key, validity, ids);
 
 			if (ids.Length > 0 && current ())
-				cache.SeedMessageUids (key, validity, new ArraySegment<UniqueId> (ids, 0, Math.Min (ids.Length, OfflineImapAccount.SummaryFetchBatchSize)), stop);
+				cache.SeedMessageUids (key, validity, new ArraySegment<UniqueId> (ids, 0, Math.Min (ids.Length, OfflineImapAccount.SummaryFetchBatchSize)), cancellationToken);
 
 			return (snapshot, ids, current);
 		}
@@ -760,17 +760,17 @@ namespace DoodleMail.Desktop {
 		/// <param name="snapshot">Snapshot defining the order and mailbox generation.</param>
 		/// <param name="start">Zero-based result position of the first requested row.</param>
 		/// <param name="count">Number of positions to read.</param>
-		/// <param name="stop">Cancellation token for the page read.</param>
+		/// <param name="cancellationToken">Cancellation token for the page read.</param>
 		/// <returns>Available rows keyed by absolute result position, not by page offset or UID.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The read was canceled.
 		/// </exception>
 		public static async Task<IReadOnlyDictionary<int, object>> ReadSnapshotAsync (MailAccount account, ImapClient client,
-			OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken stop)
+			OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken cancellationToken)
 		{
 			using var cacheLease = Open (account, baseOnly: true);
 			var cache = cacheLease.Account;
-			var page = await ActionTiming.MeasureAsync ("imap-cache.snapshot-page", () => snapshot.GetPageAsync (cache, client, start, count, stop), requested: count, returned: page => page.Rows.Count).ConfigureAwait (false);
+			var page = await ActionTiming.MeasureAsync ("imap-cache.snapshot-page", () => snapshot.GetPageAsync (cache, client, start, count, cancellationToken), requested: count, returned: page => page.Rows.Count).ConfigureAwait (false);
 
 			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary));
 		}
@@ -785,16 +785,16 @@ namespace DoodleMail.Desktop {
 		/// <param name="snapshot">Snapshot defining the order and mailbox generation.</param>
 		/// <param name="start">Zero-based position of the first requested row.</param>
 		/// <param name="count">Number of positions to inspect.</param>
-		/// <param name="stop">Cancellation token for the cache read.</param>
+		/// <param name="cancellationToken">Cancellation token for the cache read.</param>
 		/// <returns>Available rows keyed by absolute result position.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The page read was canceled.
 		/// </exception>
-		internal static IReadOnlyDictionary<int, object> ReadCachedSnapshot (MailAccount account, OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken stop)
+		internal static IReadOnlyDictionary<int, object> ReadCachedSnapshot (MailAccount account, OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken cancellationToken)
 		{
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
-			var page = snapshot.GetCachedPage (cache, start, count, stop);
+			var page = snapshot.GetCachedPage (cache, start, count, cancellationToken);
 
 			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary));
 		}
