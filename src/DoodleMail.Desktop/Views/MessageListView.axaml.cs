@@ -256,7 +256,8 @@ namespace DoodleMail.Desktop {
 			if (e.Container is not ListBoxItem row)
 				return;
 
-			var item = Messages.ItemFromContainer (row);
+			// A virtualizing panel can prepare the content before it publishes the container-to-index mapping.
+			var item = row.Content;
 
 			WatchRow (row, item is ConversationRow thread ? thread.Message : item);
 			dateRows.Add (row);

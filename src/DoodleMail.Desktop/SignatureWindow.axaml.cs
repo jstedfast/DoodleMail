@@ -16,7 +16,7 @@ namespace DoodleMail.Desktop {
 	/// pictures referenced as <c>cid:</c> URLs of <see cref="MailSignature.Pictures"/>. Signatures saved as RTF by the
 	/// Windows rich-text editor are converted when they are opened.
 	/// </remarks>
-	public partial class SignatureWindow : Window
+	internal partial class SignatureWindow : Window
 	{
 		readonly HashSet<string> otherNames;
 		bool updatingFont;

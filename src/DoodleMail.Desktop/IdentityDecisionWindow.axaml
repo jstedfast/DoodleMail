@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.IdentityDecisionWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="480" SizeToContent="Height" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Icon="/Assets/Icons/DoodleMail.ico">
+  <StackPanel Margin="18">
+    <TextBlock x:Name="Explanation" TextWrapping="Wrap"/>
+    <Label Target="{Binding #Mailbox}" Content="_Mailbox" Margin="0,8,0,0"/>
+    <TextBox x:Name="Mailbox" IsReadOnly="True" TextWrapping="Wrap"/>
+    <Label Target="{Binding #Fingerprint}" Content="Full primary _fingerprint"/>
+    <TextBox x:Name="Fingerprint" IsReadOnly="True" TextWrapping="Wrap"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+      <Button x:Name="Cancel" Content="_Cancel" IsCancel="True" Click="OnCancel" IsDefault="True" Padding="12,4"/>
+      <Button x:Name="Confirm" Click="OnConfirm" Padding="12,4" Margin="6,0,0,0"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

@@ -195,7 +195,7 @@ namespace DoodleMail.Desktop {
 			e.Handled = true;
 		}
 
-		void OnClearSearch (object sender, RoutedEventArgs e)
+		void OnClearSearch (object? sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.ClearSearch");
 
@@ -232,7 +232,7 @@ namespace DoodleMail.Desktop {
 				OnSearch (sender, e);
 		}
 
-		void OnSearch (object sender, RoutedEventArgs e)
+		void OnSearch (object? sender, RoutedEventArgs e)
 		{
 			var text = (SearchBox.Text ?? "").Trim ();
 

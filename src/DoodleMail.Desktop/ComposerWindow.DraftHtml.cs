@@ -6,7 +6,7 @@ using MimeKit.Text;
 
 namespace DoodleMail.Desktop
 {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		/// <summary>
 		/// Marks the wrapper element that <see cref="DraftDocument"/> puts around the editor fragment.

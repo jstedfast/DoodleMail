@@ -25,6 +25,7 @@
     <ProjectReference Include="$(MailKitSourceRoot)\submodules\MimeKit\MimeKit.Cryptography\MimeKit.Cryptography.csproj" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ParserErrorLog.cs" Link="ParserErrorLog.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\IspDatabase.cs" Link="IspDatabase.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\KeyserverLookup.cs" Link="KeyserverLookup.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Preferences.cs" Link="Preferences.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderPhotoApi.cs" Link="ProviderPhotoApi.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\SummaryBackfill.cs" Link="SummaryBackfill.cs" />

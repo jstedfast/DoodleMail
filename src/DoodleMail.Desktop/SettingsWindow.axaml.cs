@@ -30,7 +30,7 @@ namespace DoodleMail.Desktop {
 	/// Account changes are handed back to the host; the settings window also lets the user
 	/// choose the remote folders used for sent mail and drafts.
 	/// </remarks>
-	public partial class SettingsWindow : Window
+	internal partial class SettingsWindow : Window
 	{
 		/// <summary>
 		/// Pairs an editable account with the labels and provider icon shown in the account list.
@@ -135,7 +135,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Email security → Digitally sign new messages", "s/mime signing digital signature private key certificate", MailTab, SignByDefault),
 				new SearchEntry ("Mail → Email security → Import Digital ID", "s/mime certificate private key pfx p12", MailTab, OpenDigitalIdImport),
 				new SearchEntry ("Mail → Email security → Export Digital ID", "s/mime certificate backup private key pfx", MailTab, OpenDigitalIdExport),
-				new SearchEntry ("Mail → Email security → OpenPGP", "pgp signing encryption", MailTab, OpenPgpHeading),
+				new SearchEntry ("Mail → Email security → OpenPGP", "pgp keys import export fingerprint verification trust signing encryption", MailTab, OpenPgpHeading),
 				new SearchEntry ("Mail → Message List → Text size and spacing", "density small medium large folder tree", MailTab, MediumDensity),
 				new SearchEntry ("Mail → Message List → Message organization", "threaded group messages by conversation do not group", MailTab, GroupConversations),
 				new SearchEntry ("Mail → Message List → Classic indented view", "indentation replies depth conversation", MailTab, ClassicIndent),
@@ -775,6 +775,14 @@ namespace DoodleMail.Desktop {
 			var dialog = new ExportDigitalIdWindow ();
 
 			DigitalIdConfirmation.Text = await dialog.ShowDialog<bool?> (this) == true ? "Digital ID exported. The original remains in your personal certificate store." : "";
+		}
+
+		async void OnOpenPgpKeys (object? sender, RoutedEventArgs e)
+		{
+			var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail");
+			var dialog = new OpenPgpKeysWindow (new OpenPgpKeyStore (directory), book);
+
+			await dialog.ShowDialog (this);
 		}
 
 		void OnOpenDigitalIdImport (object? sender, RoutedEventArgs e)

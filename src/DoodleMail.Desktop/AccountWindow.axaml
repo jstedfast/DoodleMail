@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-<Window x:Class="DoodleMail.Desktop.AccountWindow"
+<Window x:Class="DoodleMail.Desktop.AccountWindow" x:ClassModifier="internal"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"

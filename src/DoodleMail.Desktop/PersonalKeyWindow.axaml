@@ -1,0 +1,41 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.PersonalKeyWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
+        Width="500" SizeToContent="Height" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Icon="/Assets/Icons/DoodleMail.ico">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="16">
+      <TextBlock x:Name="Explanation" TextWrapping="Wrap"/>
+      <Label Target="{Binding #Accounts}" Content="_Account"/>
+      <ComboBox x:Name="Accounts" DisplayMemberBinding="{Binding Label}" HorizontalAlignment="Stretch" SelectionChanged="OnAccountChanged"/>
+      <TextBlock x:Name="CurrentKey" Margin="0,4" TextWrapping="Wrap"/>
+      <Label Target="{Binding #Mailbox}" Content="_Mailbox"/>
+      <TextBox x:Name="Mailbox" IsReadOnly="True"/>
+      <StackPanel x:Name="Generation">
+        <Label Target="{Binding #SenderName}" Content="_Name"/>
+        <TextBox x:Name="SenderName"/>
+        <Label Target="{Binding #Lifetime}" Content="_Expires"/>
+        <ComboBox x:Name="Lifetime" SelectedIndex="1">
+          <ComboBoxItem>In 1 year</ComboBoxItem><ComboBoxItem>In 2 years</ComboBoxItem>
+          <ComboBoxItem>In 3 years</ComboBoxItem><ComboBoxItem>Never</ComboBoxItem>
+        </ComboBox>
+      </StackPanel>
+      <StackPanel x:Name="Passphrases">
+        <Label Target="{Binding #Passphrase}" Content="_Passphrase"/>
+        <local:PasswordReveal x:Name="Passphrase"/>
+        <StackPanel x:Name="Confirmation">
+          <Label Target="{Binding #Confirm}" Content="Con_firm passphrase"/>
+          <local:PasswordReveal x:Name="Confirm"/>
+        </StackPanel>
+      </StackPanel>
+      <TextBlock x:Name="Feedback" Margin="0,8" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+        <Button IsCancel="True" Padding="12,4" Content="_Cancel" Click="OnCancel"/>
+        <Button x:Name="Apply" IsDefault="True" Margin="6,0,0,0" Padding="12,4" Click="OnApply"
+                Theme="{StaticResource AccentActionButton}"/>
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

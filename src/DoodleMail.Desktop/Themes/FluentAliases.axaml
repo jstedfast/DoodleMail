@@ -18,11 +18,10 @@
       <SolidColorBrush x:Key="TextFillColorDisabledBrush" Color="#5C000000"/>
       <Color x:Key="ControlStrokeColorDefault">#0F000000</Color>
       <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="#0F000000"/>
-      <SolidColorBrush x:Key="ControlStrongStrokeColorDefaultBrush" Color="#9C000000"/>
+      <SolidColorBrush x:Key="ControlStrongStrokeColorDefaultBrush" Color="#72000000"/>
       <SolidColorBrush x:Key="SurfaceStrokeColorDefaultBrush" Color="#66757575"/>
       <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush" Color="#06000000"/>
       <SolidColorBrush x:Key="ControlAltFillColorTertiaryBrush" Color="#0F000000"/>
-      <SolidColorBrush x:Key="SystemFillColorAttentionBrush" Color="#005FB7"/>
       <SolidColorBrush x:Key="SystemFillColorCautionBrush" Color="#9D5D00"/>
       <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#003E92"/>
     </ResourceDictionary>
@@ -41,7 +40,6 @@
       <SolidColorBrush x:Key="SurfaceStrokeColorDefaultBrush" Color="#66757575"/>
       <SolidColorBrush x:Key="SubtleFillColorTertiaryBrush" Color="#0AFFFFFF"/>
       <SolidColorBrush x:Key="ControlAltFillColorTertiaryBrush" Color="#0BFFFFFF"/>
-      <SolidColorBrush x:Key="SystemFillColorAttentionBrush" Color="#60CDFF"/>
       <SolidColorBrush x:Key="SystemFillColorCautionBrush" Color="#FCE100"/>
       <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#99EBFF"/>
     </ResourceDictionary>

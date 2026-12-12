@@ -5,7 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		bool automaticNumbering;
 		bool automaticBullets;

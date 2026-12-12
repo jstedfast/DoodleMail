@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-<Window x:Class="DoodleMail.Desktop.SettingsWindow"
+<Window x:Class="DoodleMail.Desktop.SettingsWindow" x:ClassModifier="internal"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -852,6 +852,7 @@
               <TextBlock x:Name="DigitalIdConfirmation" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               <Label x:Name="OpenPgpHeading" Content="OpenPGP" Padding="0" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8" AutomationProperties.HeadingLevel="2"/>
               <TextBlock Text="OpenPGP signing and encryption are not yet available." TextWrapping="Wrap"/>
+              <Button Content="Manage OpenPGP keys..." HorizontalAlignment="Left" Padding="16,4" Margin="0,8,0,0" Click="OnOpenPgpKeys"/>
               </StackPanel>
               <StackPanel x:Name="DigitalIdPage" IsVisible="False">
                 <TextBlock Text="Import Digital ID" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="2"/>

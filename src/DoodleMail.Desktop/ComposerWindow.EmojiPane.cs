@@ -9,7 +9,7 @@ using Avalonia.Interactivity;
 using DoodleMail.Desktop.Web;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		const string EmojiHost = "emoji.doodlemail.invalid";
 		const string EmojiPage = "https://" + EmojiHost + "/picker.html";

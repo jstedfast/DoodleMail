@@ -5,7 +5,7 @@ using System.Text;
 using Avalonia.Interactivity;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		/// <summary>
 		/// Builds the subject and recipient lines printed above the body.

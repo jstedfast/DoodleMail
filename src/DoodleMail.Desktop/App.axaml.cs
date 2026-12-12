@@ -67,6 +67,7 @@ namespace DoodleMail.Desktop {
 			accent = choice;
 			Resources[nameof (ThemePalette.Accent)] = fill;
 			Resources["InterfaceAccentColor"] = color;
+			Resources["SystemFillColorAttentionBrush"] = new SolidColorBrush (contrast ? SystemTheme.WindowTextColor : SystemTheme.AccentColor);
 			// Avalonia's Fluent theme derives focus, selection and toggle colors from these.
 			Resources["SystemAccentColor"] = color;
 			Resources["SystemAccentColorDark1"] = Shade (color, 0.9);

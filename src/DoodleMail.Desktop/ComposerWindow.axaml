@@ -1,20 +1,18 @@
 ﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-<Window x:Class="DoodleMail.Desktop.ComposerWindow"
+<Window x:Class="DoodleMail.Desktop.ComposerWindow" x:ClassModifier="internal"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="New mail | DoodleMail" Width="980" Height="730" MinWidth="480" MinHeight="500"
+        Title="New mail" Width="980" Height="730" MinWidth="480" MinHeight="500"
         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" FontSize="14"
         WindowStartupLocation="CenterScreen" Icon="/Assets/Icons/DoodleMail.ico">
   <Window.Resources>
     <!-- Outline glyphs drawn with the Path.glyph style (16 x 16). -->
     <StreamGeometry x:Key="UndoGlyph">M5,3 L2,6 L5,9 M2,6 H10 A4,4 0 0 1 10,14 H7</StreamGeometry>
     <StreamGeometry x:Key="RedoGlyph">M11,3 L14,6 L11,9 M14,6 H6 A4,4 0 0 0 6,14 H9</StreamGeometry>
-    <StreamGeometry x:Key="PasteGlyph">M5,2.5 H3 V15 H13 V2.5 H11 M5.5,1.5 H10.5 V4 H5.5 Z</StreamGeometry>
     <StreamGeometry x:Key="CaretGlyph">M0,0 L4,4 L8,0</StreamGeometry>
     <StreamGeometry x:Key="LinkGlyph">M6.5,9.5 L9.5,6.5 M7,5 L8.5,3.5 A2.8,2.8 0 0 1 12.5,7.5 L11,9 M9,11 L7.5,12.5 A2.8,2.8 0 0 1 3.5,8.5 L5,7</StreamGeometry>
-    <StreamGeometry x:Key="SignatureGlyph">M1,13 C3,5 5,5 5,9 C5,12 7,12 8,9 C9,7 10,9 11,10 M10,13 L15,2 M1,15 H15</StreamGeometry>
     <StreamGeometry x:Key="EmojiGlyph">M15,8 A7,7 0 1 1 1,8 A7,7 0 1 1 15,8 Z M5,10 Q8,13 11,10 M6,5.5 V7 M10,5.5 V7</StreamGeometry>
     <StreamGeometry x:Key="AttachGlyph">M11,5 L5.5,10.5 A1.5,1.5 0 0 0 7.5,12.5 L13,7 A3,3 0 0 0 9,3 L3.5,8.5 A4.2,4.2 0 0 0 9.5,14.5 L14,10</StreamGeometry>
     <StreamGeometry x:Key="SendGlyph">M1,2 L15,8 L1,14 L3,8 Z M3,8 H9</StreamGeometry>
@@ -23,7 +21,6 @@
     <StreamGeometry x:Key="FileGlyph">M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13</StreamGeometry>
     <StreamGeometry x:Key="BrushGlyph">M3,14 Q3,10 6,10 L13,3 L14,4 L7,11 Q7,14 3,14 Z</StreamGeometry>
     <StreamGeometry x:Key="LineSpacingGlyph">M0,2 H8 M0,7 H8 M0,12 H8 M13,1 V13 M10,4 L13,1 L16,4 M10,10 L13,13 L16,10</StreamGeometry>
-    <StreamGeometry x:Key="PictureGlyph">M2,2.5 H16 V13.5 H2 Z M3,12 L7,7 L10,10 L13,5 L16,12</StreamGeometry>
     <StreamGeometry x:Key="SaveAsGlyph">M8,1 V11.5 M3.5,7 L8,11.5 L12.5,7 M1,14.5 H15</StreamGeometry>
     <StreamGeometry x:Key="PrintGlyph">M4,5 V1.5 H12 V5 M4,12 H1.5 V5.5 H14.5 V12 H12 M4,9.5 H12 V14.5 H4 Z M11,7.5 H13</StreamGeometry>
     <StreamGeometry x:Key="OptionsGlyph">M9,4 H1 V14 H15 V8 M1,4 L8,10 L11,7</StreamGeometry>
@@ -218,18 +215,22 @@
               <ComboBox x:Name="FontList" Width="{StaticResource FontFamilyPickerWidth}" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font"
                         AutomationProperties.Name="Font" ItemContainerTheme="{StaticResource FontPreviewItem}"/>
               <ComboBox x:Name="SizeList" Width="104" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font size (points)" AutomationProperties.Name="Font size in points"/>
-              <ToggleButton x:Name="BoldButton" Theme="{StaticResource EditorFormatToggle}" Content="B" FontWeight="Bold" Click="OnBold" ToolTip.Tip="Bold (Ctrl+B)" AutomationProperties.Name="Bold"/>
-              <ToggleButton x:Name="ItalicButton" Theme="{StaticResource EditorFormatToggle}" Content="I" FontStyle="Italic" Click="OnItalic" ToolTip.Tip="Italic (Ctrl+I)" AutomationProperties.Name="Italic"/>
+              <ToggleButton x:Name="BoldButton" Theme="{StaticResource EditorFormatToggle}" Click="OnBold" ToolTip.Tip="Bold (Ctrl+B)" AutomationProperties.Name="Bold">
+                <Path Classes="glyph" Data="{StaticResource BoldGlyph}" StrokeThickness="2.2"/>
+              </ToggleButton>
+              <ToggleButton x:Name="ItalicButton" Theme="{StaticResource EditorFormatToggle}" Click="OnItalic" ToolTip.Tip="Italic (Ctrl+I)" AutomationProperties.Name="Italic">
+                <Path Classes="glyph" Data="{StaticResource ItalicGlyph}"/>
+              </ToggleButton>
               <ToggleButton x:Name="UnderlineButton" Theme="{StaticResource EditorFormatToggle}" Click="OnUnderline" ToolTip.Tip="Underline (Ctrl+U)" AutomationProperties.Name="Underline">
-                <TextBlock Text="U" TextDecorations="Underline"/>
+                <Path Classes="glyph" Data="{StaticResource UnderlineGlyph}"/>
               </ToggleButton>
               <ToggleButton x:Name="StrikeButton" Theme="{StaticResource EditorFormatToggle}" Click="OnStrike" ToolTip.Tip="Strikethrough" AutomationProperties.Name="Strikethrough">
-                <TextBlock Text="S" TextDecorations="Strikethrough"/>
+                <Path Classes="glyph" Data="{StaticResource StrikeGlyph}"/>
               </ToggleButton>
               <Button Click="OnMenu" Focusable="False" ToolTip.Tip="Styles" AutomationProperties.Name="Text styles">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                   <Grid Width="19" Height="18">
-                    <TextBlock Text="A" FontSize="13" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+                    <Path Classes="glyph" Data="{StaticResource FontGlyph}" Width="13" Height="13" Stretch="Uniform" HorizontalAlignment="Left" VerticalAlignment="Top"/>
                     <Path Classes="glyph" Data="{StaticResource BrushGlyph}" Width="11" Height="11" Stretch="Uniform"
                           HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                   </Grid>
@@ -283,9 +284,9 @@
                 </Button>
               </StackPanel>
             </WrapPanel>
-            <Button Classes="blue-tool" Click="OnMenu" Focusable="False" ToolTip.Tip="Attach one of your email signatures to this message." AutomationProperties.Name="Signatures">
+            <Button Click="OnMenu" Focusable="False" ToolTip.Tip="Attach one of your email signatures to this message." AutomationProperties.Name="Signatures">
               <StackPanel Orientation="Horizontal">
-                <Path Classes="glyph" Data="{StaticResource SignatureGlyph}"/>
+                <PathIcon Width="16" Height="16" Data="{StaticResource Compose}" Foreground="{DynamicResource SystemFillColorAttentionBrush}"/>
                 <Path Classes="caret"/>
               </StackPanel>
               <Button.ContextMenu>
@@ -294,7 +295,12 @@
             </Button>
             <Button x:Name="InsertPictureButton" Classes="blue-tool" IsVisible="{Binding #Formatting.IsVisible}" Click="OnInsertPicture" Focusable="False"
                     ToolTip.Tip="Insert a picture from this device" AutomationProperties.Name="Insert picture" AutomationProperties.AccessKey="Alt+P">
-              <Path Classes="glyph" Width="18" Data="{StaticResource PictureGlyph}"/>
+              <Grid Width="18" Height="14" VerticalAlignment="Center">
+                <Rectangle RadiusX="2" RadiusY="2" StrokeThickness="1" Stroke="{Binding $parent[Button].Foreground}"/>
+                <Ellipse Width="3" Height="3" Margin="3,3,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                         Fill="{Binding $parent[Button].Foreground}"/>
+                <Path Data="M2,12 L6,7 L9,10 L12,5 L16,12 Z" Fill="{Binding $parent[Button].Foreground}"/>
+              </Grid>
             </Button>
             <Button x:Name="EmojiButton" Classes="gold-tool" Click="OnToggleEmojiPane" Focusable="False" ToolTip.Tip="Insert emoji" AutomationProperties.Name="Insert emoji">
               <Path Classes="glyph" Data="{StaticResource EmojiGlyph}"/>
@@ -359,7 +365,9 @@
         <Border Grid.Column="1" x:Name="EmojiPane" IsVisible="False" Classes="surface" Margin="8,0,0,0" Padding="10">
           <DockPanel>
             <DockPanel DockPanel.Dock="Top">
-              <Button DockPanel.Dock="Right" Content="&#x2715;" ToolTip.Tip="Close emoji pane" AutomationProperties.Name="Close emoji pane" Click="OnToggleEmojiPane"/>
+              <Button DockPanel.Dock="Right" ToolTip.Tip="Close emoji pane" AutomationProperties.Name="Close emoji pane" Click="OnToggleEmojiPane">
+                <Path Classes="glyph" Data="{StaticResource CloseGlyph}"/>
+              </Button>
               <TextBlock Text="Graphics" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
             </DockPanel>
             <Panel x:Name="EmojiBrowserHost" Margin="0,8,0,0"/>

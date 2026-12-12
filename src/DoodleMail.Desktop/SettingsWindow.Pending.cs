@@ -10,7 +10,7 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 
 namespace DoodleMail.Desktop {
-	public partial class SettingsWindow
+	internal partial class SettingsWindow
 	{
 		sealed record PendingEdit (Action<Preferences> Write, Action Restore, Action? Applied);
 

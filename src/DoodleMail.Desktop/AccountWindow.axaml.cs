@@ -25,7 +25,7 @@ namespace DoodleMail.Desktop {
 	/// A new account starts with address discovery. An existing account skips address entry
 	/// and offers to reconnect; closing either dialog cancels its pending work.
 	/// </remarks>
-	public partial class AccountWindow : Window
+	internal partial class AccountWindow : Window
 	{
 		readonly AccountBook book;
 

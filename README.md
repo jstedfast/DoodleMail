@@ -101,6 +101,64 @@ References: [Gmail search operators](https://support.google.com/mail/answer/7190
 [Outlook search reference](https://support.microsoft.com/en-us/outlook/getstarted/how-to-search-in-outlook),
 and [Outlook.com Advanced Query Search](https://support.microsoft.com/en-us/outlook/search-mail-and-people-in-outlook-com).
 
+## OpenPGP key management
+
+Open **Settings → Mail → Email security → Manage OpenPGP keys** to import
+exported public certificates (binary or ASCII-armored), inspect or copy a full
+fingerprint, and export a public certificate. Verify a mailbox only after
+comparing the fingerprint with its owner over an independent channel. The
+manager exchanges files rather than modifying another application's live
+keyring. Message signing, encryption and Autocrypt are not enabled yet.
+
+The **File** menu contains creation, lookup and import commands. Select a row
+to export or back up that key from **File**, or use the **Key** menu to copy
+its fingerprint, select it for an account, or manage identity verification.
+
+**File → Find a public key…** defaults to `keys.openpgp.org` for exact email
+addresses and full fingerprints. Choose **Ubuntu keyserver** to search by name,
+or **Email domain (WKD)** to look up an address with its own domain. Search
+contacts only the selected source. Compare the full fingerprint independently
+before marking an identity as verified.
+
+For a personal key, **Key → Publish to keyserver…** previews the public
+certificate's fingerprint and identities before uploading it to `keys.openpgp.org`.
+Optionally select addresses to request email verification for discovery by
+address. Uploading alone does not confirm an address or change local trust.
+
+Choose **New personal key…** to create a signing primary key and an encryption
+subkey for a saved account. Confirm the sender name, mailbox and expiration
+and enter a strong passphrase. **Import…** recognizes public certificates or a
+compatible, passphrase-protected secret key exported from another program.
+Select the account whose mailbox is on the key and supply its existing
+passphrase. Both operations select the key for that account. A newly generated
+key starts verified for the mailbox it was created for in this profile. Importing
+a key (including a backup) does not change local verification. **Use for
+account…** changes the preference without deleting the old key or changing
+another account's preference.
+
+**Export…** writes only the public certificate for sharing. **Back up secret key…** is for recovery:
+it writes a portable private-key file encrypted with the key's existing
+passphrase. Keep the backup private and keep its passphrase safe separately;
+DoodleMail does not save it or provide a reset. To recover on a new desktop
+profile, add the mail account and use **Import…** with the backup.
+Copying `openpgp.db` alone is not a portable secret-key backup.
+
+DoodleMail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
+alongside `accounts.db` for persistence:
+
+| Record | Storage and behavior |
+|---|---|
+| Public certificate | Store the binary public keyring by full primary-key fingerprint. Merge updates, retaining user IDs, subkeys, certifications and revocations. |
+| Secret keyring | Keep passphrase-protected secret material separate from public certificates. Before writing to SQLite, wrap it with the desktop credential protector: current-user DPAPI on Windows, or AES-GCM with the desktop keyring (or a user-private key file) elsewhere. If protection fails, the key is not saved. Public export never includes secret material. |
+| Local verification | Store verified or distrusted decisions and their dates for a **mailbox address and fingerprint**. No decision means unverified. A new fingerprint does not inherit the previous decision. |
+| Account preference | Map an account ID to its preferred personal-key fingerprint. Changing the preferred key does not delete shared keys. |
+
+Importing a certificate does not verify its identity, and key exports do not
+carry DoodleMail's local decisions. Future web-of-trust support can add
+introducer ownertrust separately: verifying Alice's fingerprint does not
+authorize her to vouch for Bob. Likewise, future Autocrypt peer state records
+what key a sender advertised, not what key the user verified.
+
 ## Future idea: optional AI assistance
 
 These are design notes, not implemented features or release requirements.

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
@@ -54,7 +53,7 @@ namespace DoodleMail.Desktop {
 				customTable.Click += OnCustomTable;
 		}
 
-		void OnTablePickerOpening (object? sender, CancelEventArgs e)
+		void OnTablePickerOpened (object? sender, RoutedEventArgs e)
 		{
 			if (Items.Count == 0) {
 				var theme = (ControlTheme) Resources["TableCell"]!;
@@ -64,6 +63,7 @@ namespace DoodleMail.Desktop {
 						var item = new MenuItem { Header = $"{column} x {row} table", Theme = theme };
 
 						item.PointerEntered += (_, _) => Preview (Items.IndexOf (item));
+						item.GotFocus += (_, _) => Preview (Items.IndexOf (item));
 						item.Click += OnInsertTable;
 						Items.Add (item);
 					}
@@ -71,6 +71,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			Preview (0);
+			((MenuItem) Items[0]!).Focus ();
 		}
 
 		void Preview (int index)
@@ -106,6 +107,7 @@ namespace DoodleMail.Desktop {
 
 			if (e.Key is Key.Up or Key.Down or Key.Left or Key.Right) {
 				Preview (current + offset);
+				((MenuItem) Items[current]!).Focus ();
 				e.Handled = true;
 			} else if (e.Key is Key.Enter or Key.Space) {
 				e.Handled = true;

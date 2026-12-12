@@ -1,6 +1,6 @@
 ﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
 
-<Window x:Class="DoodleMail.Desktop.SignatureWindow"
+<Window x:Class="DoodleMail.Desktop.SignatureWindow" x:ClassModifier="internal"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -9,7 +9,6 @@
   <Window.Resources>
     <StreamGeometry x:Key="UndoGlyph">M5,3 L2,6 L5,9 M2,6 H10 A4,4 0 0 1 10,14 H7</StreamGeometry>
     <StreamGeometry x:Key="RedoGlyph">M11,3 L14,6 L11,9 M14,6 H6 A4,4 0 0 0 6,14 H9</StreamGeometry>
-    <StreamGeometry x:Key="PasteGlyph">M5,2.5 H3 V15 H13 V2.5 H11 M5.5,1.5 H10.5 V4 H5.5 Z</StreamGeometry>
     <StreamGeometry x:Key="CaretGlyph">M0,0 L4,4 L8,0</StreamGeometry>
     <StreamGeometry x:Key="LinkGlyph">M6.5,9.5 L9.5,6.5 M7,5 L8.5,3.5 A2.8,2.8 0 0 1 12.5,7.5 L11,9 M9,11 L7.5,12.5 A2.8,2.8 0 0 1 3.5,8.5 L5,7</StreamGeometry>
     <StreamGeometry x:Key="PictureGlyph">M2,2.5 H16 V13.5 H2 Z M3,12 L7,7 L10,10 L13,5 L16,12</StreamGeometry>
@@ -112,25 +111,29 @@
             <ComboBox x:Name="SizeList" Width="104" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font size (points)" AutomationProperties.Name="Font size in points"/>
             <Button x:Name="IncreaseSize" Classes="tool" Click="OnSizeStep" Width="30" ToolTip.Tip="Increase font size" AutomationProperties.Name="Increase font size">
               <Grid Width="18">
-                <TextBlock Text="A" FontSize="15"/>
+                <Path Classes="glyph" Data="{StaticResource FontGlyph}" HorizontalAlignment="Left"/>
                 <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" Data="M0,3 L3,0 L6,3"
                       Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1"/>
               </Grid>
             </Button>
             <Button x:Name="DecreaseSize" Classes="tool" Click="OnSizeStep" Width="30" ToolTip.Tip="Decrease font size" AutomationProperties.Name="Decrease font size">
               <Grid Width="18">
-                <TextBlock Text="A" FontSize="15"/>
+                <Path Classes="glyph" Data="{StaticResource FontGlyph}" HorizontalAlignment="Left"/>
                 <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" Data="M0,0 L3,3 L6,0"
                       Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1"/>
               </Grid>
             </Button>
-            <ToggleButton x:Name="BoldButton" Theme="{StaticResource EditorFormatToggle}" Content="B" FontWeight="Bold" Click="OnBold" ToolTip.Tip="Bold (Ctrl+B)" AutomationProperties.Name="Bold"/>
-            <ToggleButton x:Name="ItalicButton" Theme="{StaticResource EditorFormatToggle}" Content="I" FontStyle="Italic" Click="OnItalic" ToolTip.Tip="Italic (Ctrl+I)" AutomationProperties.Name="Italic"/>
+            <ToggleButton x:Name="BoldButton" Theme="{StaticResource EditorFormatToggle}" Click="OnBold" ToolTip.Tip="Bold (Ctrl+B)" AutomationProperties.Name="Bold">
+              <Path Classes="glyph" Data="{StaticResource BoldGlyph}" StrokeThickness="2.2"/>
+            </ToggleButton>
+            <ToggleButton x:Name="ItalicButton" Theme="{StaticResource EditorFormatToggle}" Click="OnItalic" ToolTip.Tip="Italic (Ctrl+I)" AutomationProperties.Name="Italic">
+              <Path Classes="glyph" Data="{StaticResource ItalicGlyph}"/>
+            </ToggleButton>
             <ToggleButton x:Name="UnderlineButton" Theme="{StaticResource EditorFormatToggle}" Click="OnUnderline" ToolTip.Tip="Underline (Ctrl+U)" AutomationProperties.Name="Underline">
-              <TextBlock Text="U" TextDecorations="Underline"/>
+              <Path Classes="glyph" Data="{StaticResource UnderlineGlyph}"/>
             </ToggleButton>
             <ToggleButton x:Name="StrikeButton" Theme="{StaticResource EditorFormatToggle}" Click="OnStrike" ToolTip.Tip="Strikethrough" AutomationProperties.Name="Strikethrough">
-              <TextBlock Text="S" TextDecorations="Strikethrough"/>
+              <Path Classes="glyph" Data="{StaticResource StrikeGlyph}"/>
             </ToggleButton>
             <Button Classes="tool" Click="OnOptions" ToolTip.Tip="Text highlight color" AutomationProperties.Name="Text highlight color" Width="30">
               <Grid Width="16" Height="16">

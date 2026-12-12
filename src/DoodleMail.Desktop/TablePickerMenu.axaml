@@ -3,7 +3,7 @@
 <ContextMenu x:Class="DoodleMail.Desktop.TablePickerMenu"
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             Placement="BottomEdgeAlignedLeft" Opening="OnTablePickerOpening">
+             Placement="BottomEdgeAlignedLeft" Opened="OnTablePickerOpened">
   <ContextMenu.Resources>
     <ControlTheme x:Key="TableCell" TargetType="MenuItem">
       <Setter Property="Width" Value="18"/>

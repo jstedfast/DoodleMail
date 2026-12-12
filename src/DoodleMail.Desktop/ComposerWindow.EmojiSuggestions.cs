@@ -11,7 +11,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		sealed record EmojiAlias (string Glyph, string Alias);
 		static readonly EmojiAlias[] emojiAliases = [

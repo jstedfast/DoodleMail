@@ -7,7 +7,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		async void OnInsertPicture (object? sender, RoutedEventArgs e)
 		{

@@ -14,7 +14,7 @@ using MimeKit;
 using TlsAuthenticationException = System.Security.Authentication.AuthenticationException;
 
 namespace DoodleMail.Desktop {
-	public partial class AccountWindow
+	internal partial class AccountWindow
 	{
 		enum SetupPage { Address, Identity, Incoming, Outgoing }
 

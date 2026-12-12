@@ -9,7 +9,7 @@ using Avalonia.Media;
 using MimeKit;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		static WrapPanel RecipientRow (TextBox field)
 		{
@@ -58,7 +58,8 @@ namespace DoodleMail.Desktop {
 					VerticalAlignment = VerticalAlignment.Center,
 					MaxWidth = 240
 				};
-				var remove = new Button { Content = "×", MinHeight = 20, Padding = new Thickness (5, 0, 5, 0), Focusable = false };
+				var icon = new Avalonia.Controls.Shapes.Path { Classes = { "glyph" } };
+				var remove = new Button { Content = icon, MinHeight = 20, Padding = new Thickness (5, 0, 5, 0), Focusable = false };
 				var contents = new StackPanel { Orientation = Orientation.Horizontal };
 				var chip = new Border {
 					Tag = address,
@@ -70,6 +71,7 @@ namespace DoodleMail.Desktop {
 					Child = contents
 				};
 
+				icon.Bind (Avalonia.Controls.Shapes.Path.DataProperty, icon.GetResourceObservable ("CloseGlyph"));
 				ToolTip.SetTip (chip, address.ToString ());
 				chip.Bind (Border.BorderBrushProperty, chip.GetResourceObservable ("SurfaceStrokeColorDefaultBrush"));
 				AutomationProperties.SetName (remove, "Remove " + address);

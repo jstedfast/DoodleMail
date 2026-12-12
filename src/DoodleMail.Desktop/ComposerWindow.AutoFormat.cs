@@ -5,7 +5,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 
 namespace DoodleMail.Desktop {
-	public partial class ComposerWindow
+	internal partial class ComposerWindow
 	{
 		/// <summary>
 		/// Sends the current auto format options to the HTML editor, which applies them while typing.

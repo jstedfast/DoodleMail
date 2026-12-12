@@ -26,7 +26,7 @@ namespace DoodleMail.Desktop {
 	/// The formatted body is edited as HTML in an <see cref="HtmlEditor"/>; reading it is asynchronous,
 	/// so saving, sending and printing capture the body before serializing it.
 	/// </remarks>
-	public partial class ComposerWindow : Window
+	internal partial class ComposerWindow : Window
 	{
 		readonly DispatcherTimer autosave = new DispatcherTimer { Interval = TimeSpan.FromSeconds (30) };
 		readonly ObservableCollection<ComposerAttachment> attachments;
