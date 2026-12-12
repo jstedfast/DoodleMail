@@ -56,7 +56,8 @@ namespace DoodleMail.Desktop {
 				}
 			};
 
-			return slide.RunAsync (footerSlide);
+			// Avalonia animates a transform through the visual that owns it, not the transform object itself.
+			return slide.RunAsync (FooterButtons);
 		}
 
 		async Task<bool> SavePreferences ()

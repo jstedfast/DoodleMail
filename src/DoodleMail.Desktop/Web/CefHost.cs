@@ -43,6 +43,7 @@ namespace DoodleMail.Desktop.Web {
 		internal static void Configure ()
 		{
 			Directory.CreateDirectory (ProfileFolder);
+			ShortenTempFolder ();
 
 			var settings = new CefSettings {
 				RootCachePath = ProfileFolder,
@@ -62,5 +63,30 @@ namespace DoodleMail.Desktop.Web {
 
 			CefRuntimeLoader.Initialize (settings, flags);
 		}
+
+		/// <summary>
+		/// Points <c>TMPDIR</c> at a short folder when the inherited one is too long for Chromium's Unix sockets.
+		/// </summary>
+		/// <remarks>
+		/// Chromium creates IPC sockets under <c>TMPDIR</c>, and a socket path longer than about 108 bytes makes the
+		/// browser process abort with SIGTRAP. Shells such as <c>nix-shell</c> set long temporary paths, so on Unix a
+		/// <c>TMPDIR</c> over 48 characters is replaced, for this process and the browser subprocesses it starts, by
+		/// <c>XDG_RUNTIME_DIR</c> or <c>/tmp</c>.
+		/// </remarks>
+		static void ShortenTempFolder ()
+		{
+			if (OperatingSystem.IsWindows () || Environment.GetEnvironmentVariable ("TMPDIR") is not { Length: > 48 })
+				return;
+
+			var runtime = Environment.GetEnvironmentVariable ("XDG_RUNTIME_DIR");
+			var shorter = runtime is { Length: > 0 and <= 48 } && Directory.Exists (runtime) ? runtime : "/tmp";
+
+			// .NET keeps its own copy of the environment on Unix; Chromium reads the native one.
+			Environment.SetEnvironmentVariable ("TMPDIR", shorter);
+			setenv ("TMPDIR", shorter, 1);
+		}
+
+		[System.Runtime.InteropServices.DllImport ("libc", CharSet = System.Runtime.InteropServices.CharSet.Ansi)]
+		static extern int setenv (string name, string value, int overwrite);
 	}
 }
