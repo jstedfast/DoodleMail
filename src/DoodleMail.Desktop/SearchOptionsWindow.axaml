@@ -1,0 +1,69 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.SearchOptionsWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Search options" Width="560" MinWidth="420" SizeToContent="Height" Icon="/Assets/Icons/DoodleMail.ico"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <TextBlock x:Name="ErrorText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button IsCancel="True" Padding="12,4" Margin="4" Content="_Cancel" Click="OnCancel"/>
+        <Button IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch" Theme="{StaticResource AccentActionButton}"/>
+      </StackPanel>
+    </StackPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel>
+        <TextBlock Text="Search the current folder. Blank fields add no restriction." Margin="0,0,0,8"/>
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+          <Grid.Styles>
+            <Style Selector="Label">
+              <Setter Property="VerticalAlignment" Value="Center"/>
+              <Setter Property="Margin" Value="0,2,8,2"/>
+            </Style>
+            <Style Selector="TextBox">
+              <Setter Property="Margin" Value="0,2"/>
+            </Style>
+          </Grid.Styles>
+          <Label Target="{Binding #BaseQuery}" Content="Current _query"/>
+          <TextBox x:Name="BaseQuery" Grid.Column="1"/>
+          <Label Grid.Row="1" Target="{Binding #SenderText}" Content="_From"/>
+          <TextBox Grid.Row="1" Grid.Column="1" x:Name="SenderText"/>
+          <Label Grid.Row="2" Target="{Binding #RecipientText}" Content="_To"/>
+          <TextBox Grid.Row="2" Grid.Column="1" x:Name="RecipientText"/>
+          <Label Grid.Row="3" Target="{Binding #SubjectText}" Content="S_ubject"/>
+          <TextBox Grid.Row="3" Grid.Column="1" x:Name="SubjectText"/>
+          <Label Grid.Row="4" Target="{Binding #IncludeText}" Content="_Includes phrase"/>
+          <TextBox Grid.Row="4" Grid.Column="1" x:Name="IncludeText"/>
+          <Label Grid.Row="5" Target="{Binding #ExcludeText}" Content="_Excludes phrase"/>
+          <TextBox Grid.Row="5" Grid.Column="1" x:Name="ExcludeText"/>
+          <Label Grid.Row="6" Target="{Binding #SizeText}" Content="Si_ze"/>
+          <DockPanel Grid.Row="6" Grid.Column="1" Margin="0,2">
+            <ComboBox x:Name="SizeComparison" SelectedIndex="0" Margin="0,0,4,0" AutomationProperties.Name="Size comparison">
+              <ComboBoxItem>Greater than</ComboBoxItem><ComboBoxItem>Less than</ComboBoxItem>
+            </ComboBox>
+            <ComboBox DockPanel.Dock="Right" x:Name="SizeUnit" SelectedIndex="2" Margin="4,0,0,0" AutomationProperties.Name="Size unit">
+              <ComboBoxItem>B</ComboBoxItem><ComboBoxItem>KB</ComboBoxItem><ComboBoxItem>MB</ComboBoxItem><ComboBoxItem>GB</ComboBoxItem>
+            </ComboBox>
+            <TextBox x:Name="SizeText" Margin="0"/>
+          </DockPanel>
+          <Label Grid.Row="7" Target="{Binding #ReceivedDate}" Content="_Received"/>
+          <DockPanel Grid.Row="7" Grid.Column="1" Margin="0,2">
+            <ComboBox x:Name="DateWindow" SelectedIndex="0" Margin="0,0,4,0" AutomationProperties.Name="Received date interval">
+              <ComboBoxItem Tag="0">On date</ComboBoxItem><ComboBoxItem Tag="1">Within 1 day of</ComboBoxItem>
+              <ComboBoxItem Tag="7">Within 7 days of</ComboBoxItem><ComboBoxItem Tag="30">Within 30 days of</ComboBoxItem>
+            </ComboBox>
+            <CalendarDatePicker x:Name="ReceivedDate" HorizontalAlignment="Stretch" DateValidationError="OnInvalidDate"/>
+          </DockPanel>
+        </Grid>
+        <WrapPanel Margin="0,8">
+          <CheckBox x:Name="Unread" Content="Unread only" Margin="0,0,12,0"/>
+          <CheckBox x:Name="Attachments" Content="Has attachments"/>
+        </WrapPanel>
+        <Expander Header="More search examples" HorizontalAlignment="Stretch">
+          <TextBlock x:Name="Examples" TextWrapping="Wrap" Margin="4"/>
+        </Expander>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

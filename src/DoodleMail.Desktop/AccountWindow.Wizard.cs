@@ -3,9 +3,9 @@
 using System.IO;
 using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Media;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Security;
@@ -41,16 +41,16 @@ namespace DoodleMail.Desktop {
 				return;
 
 			Continue.IsEnabled = !wizardBusy && (page switch {
-				SetupPage.Address => ValidAddress (Email.Text),
+				SetupPage.Address => ValidAddress (Email.Text ?? ""),
 				SetupPage.Incoming => Servers.ValidateIncoming () == null,
 				SetupPage.Outgoing => verified != null && Servers.ValidateOutgoing (true) == null,
 				_ => true
 			});
 		}
 
-		void OnWizardChanged (object sender, RoutedEventArgs e)
+		void OnWizardChanged (object? sender, RoutedEventArgs e)
 		{
-			if (invalid?.Child == sender || MicrosoftImapHelp?.Visibility == Visibility.Visible || GmailImapHelp?.Visibility == Visibility.Visible)
+			if (invalid?.Child == sender || MicrosoftImapHelp?.IsVisible == true || GmailImapHelp?.IsVisible == true)
 				ClearError ();
 
 			UpdateContinue ();
@@ -60,8 +60,8 @@ namespace DoodleMail.Desktop {
 		{
 			invalid?.ClearValue (Border.BorderBrushProperty);
 			invalid = null;
-			MicrosoftImapHelp.Visibility = Visibility.Collapsed;
-			GmailImapHelp.Visibility = Visibility.Collapsed;
+			MicrosoftImapHelp.IsVisible = false;
+			GmailImapHelp.IsVisible = false;
 			Info.ClearValue (TextBlock.ForegroundProperty);
 			Info.Text = "";
 		}
@@ -75,18 +75,18 @@ namespace DoodleMail.Desktop {
 		void ShowPage (SetupPage next)
 		{
 			page = next;
-			AddressPage.Visibility = next == SetupPage.Address ? Visibility.Visible : Visibility.Collapsed;
-			IdentityDetails.Visibility = next == SetupPage.Identity ? Visibility.Visible : Visibility.Collapsed;
-			ServerPage.Visibility = next is SetupPage.Incoming or SetupPage.Outgoing ? Visibility.Visible : Visibility.Collapsed;
-			Servers.IncomingSection.Visibility = next == SetupPage.Incoming ? Visibility.Visible : Visibility.Collapsed;
-			Servers.OutgoingSection.Visibility = next == SetupPage.Outgoing ? Visibility.Visible : Visibility.Collapsed;
-			Back.Visibility = next == SetupPage.Address ? Visibility.Collapsed : Visibility.Visible;
+			AddressPage.IsVisible = next == SetupPage.Address;
+			IdentityDetails.IsVisible = next == SetupPage.Identity;
+			ServerPage.IsVisible = next is SetupPage.Incoming or SetupPage.Outgoing;
+			Servers.IncomingSection.IsVisible = next == SetupPage.Incoming;
+			Servers.OutgoingSection.IsVisible = next == SetupPage.Outgoing;
+			Back.IsVisible = next != SetupPage.Address;
 			Continue.Content = next == SetupPage.Outgoing ? "_Finish" : "C_ontinue";
 
 			UpdateContinue ();
 		}
 
-		void OnBack (object sender, RoutedEventArgs e)
+		void OnBack (object? sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("AccountWindow.Back");
 
@@ -133,7 +133,7 @@ namespace DoodleMail.Desktop {
 
 		async Task DiscoverAsync ()
 		{
-			var address = Email.Text.Trim ();
+			var address = (Email.Text ?? "").Trim ();
 			var domain = MailboxAddress.Parse (address).Domain;
 
 			if (preparedAddress == address) {
@@ -199,7 +199,7 @@ namespace DoodleMail.Desktop {
 			if (preparedProtocol != Protocol.SelectedIndex) {
 				var server = pop ? discoveredProfile?.Pop3 : discoveredProfile?.Imap;
 				var endpoint = pop ? null : discoveredImap;
-				string address = Email.Text.Trim ();
+				string address = (Email.Text ?? "").Trim ();
 
 				if (pop && server == null) {
 					try {
@@ -228,14 +228,14 @@ namespace DoodleMail.Desktop {
 		async Task VerifyAsync ()
 		{
 			var account = new MailAccount (Guid.NewGuid (), Protocol.SelectedIndex == 1 ? MailHost.Pop3 : MailHost.Other,
-				Servers.IncomingUser.Text.Trim (), Servers.IncomingHost.Text.Trim (), int.Parse (Servers.IncomingPort.Text)) {
-				EmailAddress = Email.Text.Trim (),
-				Description = AccountDescription.Text.Trim (),
-				DisplayName = SenderName.Text.Trim (),
+				(Servers.IncomingUser.Text ?? "").Trim (), (Servers.IncomingHost.Text ?? "").Trim (), int.Parse (Servers.IncomingPort.Text ?? "")) {
+				EmailAddress = (Email.Text ?? "").Trim (),
+				Description = (AccountDescription.Text ?? "").Trim (),
+				DisplayName = (SenderName.Text ?? "").Trim (),
 				Security = (ConnectionSecurity) Servers.IncomingSecurity.SelectedIndex
 			};
 
-			if (account.Security == ConnectionSecurity.None && MessageBox.Show (this,
+			if (account.Security == ConnectionSecurity.None && await MessageBox.ShowAsync (this,
 				"Without TLS, someone on the network may read your incoming password and mail. Connect anyway?",
 				"Unencrypted connection", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
@@ -262,7 +262,7 @@ namespace DoodleMail.Desktop {
 				connection: ReaderConnection, smtpPassword: Servers.SmtpPassword.Password);
 
 			if (IsVisible)
-				DialogResult = true;
+				Close (true);
 		}
 
 		void ShowVerificationError (Exception error)
@@ -304,7 +304,7 @@ namespace DoodleMail.Desktop {
 			SetErrorText (text);
 		}
 
-		async void OnContinue (object sender, RoutedEventArgs e)
+		async void OnContinue (object? sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("AccountWindow.Continue");
 

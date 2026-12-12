@@ -566,6 +566,28 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void EditorHtmlKeepsItsPictureReferencesAndReopensWithoutSnapshot ()
+		{
+			var bytes = Convert.FromBase64String ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6lxcAAAAASUVORK5CYII=");
+			using var file = new MemoryStream (bytes);
+			var picture = ComposerPicture.Read (Guid.NewGuid (), file, "dot.png");
+			var html = $"<html><body><div><b>Hello</b> <img src=\"cid:{picture.ContentId}\" width=\"1\"></div></body></html>";
+			var composer = blank with { Account = account, To = "reader@example.org", Format = TextFormat.Html, Text = "Hello [Picture]", Html = html, Pictures = [picture] };
+
+			using var draft = RoundTrip (composer, true);
+			Assert.That (ComposerMessage.CanEditDraft (draft), Is.True);
+			Assert.That (ComposerMessage.DraftRichText (draft), Is.Null);
+			Assert.That (draft.HtmlBody, Is.EqualTo (html));
+			Assert.That (draft.TextBody!.TrimEnd (), Is.EqualTo ("Hello [Picture]"));
+			var restored = ComposerMessage.ReadDraftPictures (draft).Single ();
+			Assert.That (restored.Bytes, Is.EqualTo (bytes));
+			Assert.That (restored.ContentId, Is.EqualTo (picture.ContentId));
+
+			var missing = composer with { Html = "<html><body>No picture</body></html>" };
+			Assert.Throws<FormatException> (() => RoundTrip (missing, false));
+		}
+
+		[Test]
 		public void FileAndForwardedMessageSurviveRetryWithoutConsumingOriginal ()
 		{
 			var path = Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid () + ".bin");

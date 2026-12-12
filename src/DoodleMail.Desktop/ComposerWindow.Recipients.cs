@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
-using System.Windows.Input;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
 using MimeKit;
 
 namespace DoodleMail.Desktop {
 	public partial class ComposerWindow
 	{
+		static WrapPanel RecipientRow (TextBox field)
+		{
+			return (WrapPanel) field.Parent!;
+		}
+
 		static bool HasRecipient (TextBox field)
 		{
-			return !string.IsNullOrWhiteSpace (field.Text) || ((WrapPanel) field.Parent).Children.OfType<Border> ().Any ();
+			return !string.IsNullOrWhiteSpace (field.Text) || RecipientRow (field).Children.OfType<Border> ().Any ();
 		}
 
 		void UpdateSendActions ()
@@ -21,14 +28,15 @@ namespace DoodleMail.Desktop {
 
 		static string RecipientText (TextBox field)
 		{
-			var chips = ((WrapPanel) field.Parent).Children.OfType<Border> ().Select (chip => ((InternetAddress) chip.Tag).ToString ());
+			var chips = RecipientRow (field).Children.OfType<Border> ().Select (chip => ((InternetAddress) chip.Tag!).ToString ());
+			var text = field.Text ?? "";
 
-			return string.Join (", ", field.Text.Length == 0 ? chips : chips.Append (field.Text));
+			return string.Join (", ", text.Length == 0 ? chips : chips.Append (text));
 		}
 
 		bool CommitRecipients (TextBox field, bool restore = false)
 		{
-			string text = field.Text;
+			string text = field.Text ?? "";
 			string remainder = "";
 
 			if (!ComposerMessage.TryParseRecipients (text, out var addresses)) {
@@ -41,19 +49,19 @@ namespace DoodleMail.Desktop {
 				remainder = text[(separator + 2)..];
 			}
 
-			var row = (WrapPanel) field.Parent;
+			var row = RecipientRow (field);
 
 			foreach (var address in addresses) {
 				var label = new TextBlock {
 					Text = string.IsNullOrEmpty (address.Name) ? address.ToString () : address.Name,
-					TextTrimming = TextTrimming.CharacterEllipsis, 
+					TextTrimming = TextTrimming.CharacterEllipsis,
 					VerticalAlignment = VerticalAlignment.Center,
 					MaxWidth = 240
 				};
-				var remove = new Button { Content = "\u00d7", MinHeight = 20, Padding = new Thickness (5, 0, 5, 0) };
+				var remove = new Button { Content = "×", MinHeight = 20, Padding = new Thickness (5, 0, 5, 0), Focusable = false };
 				var contents = new StackPanel { Orientation = Orientation.Horizontal };
 				var chip = new Border {
-					Tag = address, ToolTip = address.ToString (),
+					Tag = address,
 					VerticalAlignment = VerticalAlignment.Center,
 					BorderThickness = new Thickness (1),
 					CornerRadius = new CornerRadius (3),
@@ -62,7 +70,8 @@ namespace DoodleMail.Desktop {
 					Child = contents
 				};
 
-				chip.SetResourceReference (Border.BorderBrushProperty, "SurfaceStrokeColorDefaultBrush");
+				ToolTip.SetTip (chip, address.ToString ());
+				chip.Bind (Border.BorderBrushProperty, chip.GetResourceObservable ("SurfaceStrokeColorDefaultBrush"));
 				AutomationProperties.SetName (remove, "Remove " + address);
 
 				remove.Click += (_, _) => {
@@ -81,24 +90,25 @@ namespace DoodleMail.Desktop {
 			return true;
 		}
 
-		void OnRecipientKey (object sender, KeyEventArgs e)
+		void OnRecipientKey (object? sender, KeyEventArgs e)
 		{
-			if (e.Key == Key.Return && Keyboard.Modifiers == ModifierKeys.None)
-				e.Handled = CommitRecipients ((TextBox) sender);
+			if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
+				e.Handled = CommitRecipients ((TextBox) sender!);
 		}
 
-		void OnRecipientText (object sender, TextCompositionEventArgs e)
+		void OnRecipientText (object? sender, TextInputEventArgs e)
 		{
-			var field = (TextBox) sender;
+			var field = (TextBox) sender!;
+			var text = field.Text ?? "";
 
-			if (field.SelectionLength == 0 && field.CaretIndex == field.Text.Length &&
+			if (field.SelectionStart == field.SelectionEnd && field.CaretIndex == text.Length &&
 				(e.Text == ";" || (e.Text == "," && Preferences.User.UseCommaRecipientSeparator)))
 				e.Handled = CommitRecipients (field);
 		}
 
-		void OnRecipientRowClick (object sender, MouseButtonEventArgs e)
+		void OnRecipientRowClick (object? sender, PointerPressedEventArgs e)
 		{
-			if (e.OriginalSource == sender && sender is WrapPanel row && row.Children[row.Children.Count - 1] is TextBox field)
+			if (e.Source == sender && sender is WrapPanel row && row.Children[^1] is TextBox field)
 				e.Handled = field.Focus ();
 		}
 	}

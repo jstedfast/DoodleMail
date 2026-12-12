@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.AutoFormatWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Auto format options" SizeToContent="WidthAndHeight" CanResize="False"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontSize="14">
+  <StackPanel Margin="20">
+    <TextBlock Text="Replace as you type" FontWeight="SemiBold"/>
+    <CheckBox x:Name="Ordinals" Content="Replace ordinal (1st) with superscript." Margin="6,12,0,0"/>
+    <CheckBox x:Name="Dashes" Content="Replace hyphens (--) with dash (&#x2014;)." Margin="6,6,0,0"/>
+    <CheckBox x:Name="Fractions" Content="Replace fractions (1/2) with fraction characters (&#xBD;)." Margin="6,6,0,18"/>
+    <TextBlock Text="Apply as you type" FontWeight="SemiBold"/>
+    <CheckBox x:Name="BulletedLists" Content="Automatically create bulleted list." Margin="6,12,0,0"/>
+    <CheckBox x:Name="NumberedLists" Content="Automatically create numbered list." Margin="6,6,0,0"/>
+    <CheckBox x:Name="HorizontalLines" Content="Automatically create horizontal lines." Margin="6,6,0,0"/>
+    <CheckBox x:Name="EmojiSuggestions" Content="Suggest emoji as you type." Margin="6,6,0,18"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button Content="OK" IsDefault="True" Padding="16,4" Click="OnAccept"/>
+      <Button Content="Cancel" IsCancel="True" Padding="12,4" Margin="6,0,0,0" Click="OnCancel"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

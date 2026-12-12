@@ -1,0 +1,46 @@
+﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Application x:Class="DoodleMail.Desktop.App"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:DoodleMail.Desktop"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             RequestedThemeVariant="Default"
+             Name="DoodleMail">
+  <Application.Styles>
+    <FluentTheme/>
+    <StyleInclude Source="avares://DoodleMail.Desktop/Themes/SharedStyles.axaml"/>
+  </Application.Styles>
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://DoodleMail.Desktop/Themes/FluentAliases.axaml"/>
+        <ResourceInclude Source="avares://DoodleMail.Desktop/Themes/ControlThemes.axaml"/>
+        <ResourceInclude Source="avares://DoodleMail.Desktop/Assets/Fluent/FolderIcons.axaml"/>
+        <ResourceInclude Source="avares://DoodleMail.Desktop/Assets/Fluent/ToolbarIcons.axaml"/>
+      </ResourceDictionary.MergedDictionaries>
+      <CornerRadius x:Key="ButtonCorners">4</CornerRadius>
+      <StreamGeometry x:Key="FilterGlyph">M1,3.5 H15 M3.5,8 H12.5 M6,12.5 H10</StreamGeometry>
+      <StreamGeometry x:Key="InsertTableGlyph">M1,2 H15 V14 H1 Z M1,6 H15 M1,10 H15 M6,2 V14 M10,2 V14</StreamGeometry>
+      <!-- The WPF original drew this folder outline rotated by 180°; the rotation is applied to the coordinates. -->
+      <StreamGeometry x:Key="EmptyFolderIcon">F0 M15,13 Q15,14 14,14 H10 L8,12 H4 Q3,12 3,11 V10 H1 Q0,10 0.4,9 L3,3 Q3.4,2 4.4,2 H14 Q15,2 15,3 Z M13.8,12.8 V5.2 L12,9.2 Q11.6,10 10.7,10 H4.2 V10.8 H8.5 L10.5,12.8 Z M10.8,8.8 L13.2,3.2 H4.2 L1.8,8.8 Z</StreamGeometry>
+      <local:SenderBadge x:Key="Badge"/>
+      <sys:Double x:Key="FontFamilyPickerWidth">224</sys:Double>
+      <!-- Circular sender avatar: initials on a colored disc, covered by a photo when one is found. -->
+      <DataTemplate x:Key="SenderAvatar">
+        <Viewbox>
+          <Grid Width="32" Height="32" ToolTip.Tip="{Binding #SenderPhoto.(ToolTip.Tip)}">
+            <Border CornerRadius="16" Background="{Binding Converter={StaticResource Badge}, ConverterParameter=background}">
+              <TextBlock Text="{Binding Converter={StaticResource Badge}, ConverterParameter=initials}" Foreground="White"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <local:SenderPhoto x:Name="SenderPhoto" Stretch="UniformToFill" IsHitTestVisible="False"
+                               Address="{Binding Converter={StaticResource Badge}, ConverterParameter=address}">
+              <local:SenderPhoto.Clip><EllipseGeometry Center="16,16" RadiusX="16" RadiusY="16"/></local:SenderPhoto.Clip>
+            </local:SenderPhoto>
+          </Grid>
+        </Viewbox>
+      </DataTemplate>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

@@ -50,6 +50,11 @@ document.addEventListener("keydown", event => {
     }
 });
 chrome.webview.addEventListener("message", event => {
+    if (!Array.isArray(event.data)) {
+        // The host chooses the color scheme to match the compose window.
+        document.documentElement.style.colorScheme = event.data.dark ? "dark" : "light";
+        return;
+    }
     catalog = event.data;
     const groups = new Map();
     for (const entry of catalog) {

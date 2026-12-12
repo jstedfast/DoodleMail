@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
-using System.Windows.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 
@@ -37,14 +37,14 @@ namespace DoodleMail.Desktop {
 		/// Clearing the displayed list is only feedback. After the operation, reload the mailbox if it is still
 		/// selected: even a failed expunge can leave different contents than the original list.
 		/// </remarks>
-		void ConfirmEmptyFolder (Location target)
+		async void ConfirmEmptyFolder (Location target)
 		{
 			if (!CanEmptyFolder (target))
 				return;
 
 			var label = target.Account == null ? $"{target.Folder} (Local Folders)" : $"{target.Folder} ({target.Account.Login})";
 
-			if (MessageBox.Show (this, $"Permanently delete all messages in {label}, not just those shown? Subfolders will not be changed.",
+			if (await MessageBox.ShowAsync (this, $"Permanently delete all messages in {label}, not just those shown? Subfolders will not be changed.",
 				"Empty folder", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
@@ -76,7 +76,7 @@ namespace DoodleMail.Desktop {
 					}
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException) {
-					MessageBox.Show (this, $"Could not finish emptying {label}: {ex.Message}", "Empty folder",
+					await MessageBox.ShowAsync (this, $"Could not finish emptying {label}: {ex.Message}", "Empty folder",
 						MessageBoxButton.OK, MessageBoxImage.Error);
 				} finally {
 					emptyingFolder = null;
@@ -167,7 +167,7 @@ namespace DoodleMail.Desktop {
 
 		void UpdateEmptyButton ()
 		{
-			EmptyFolder.Visibility = FolderTree.SelectedLocation == location && CanEmptyFolder (location) ? Visibility.Visible : Visibility.Collapsed;
+			EmptyFolder.IsVisible = FolderTree.SelectedLocation == location && CanEmptyFolder (location);
 		}
 
 		void UpdateLocalCounts ()
@@ -212,7 +212,7 @@ namespace DoodleMail.Desktop {
 		{
 			return target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 }
 				? new ImapFolderSource (target.Account!, target.Folder, book, connection, cancellationToken => SearchClientAsync (target, cancellationToken),
-					() => Dispatcher.InvokeAsync (() => ServicePendingReadAsync (target)).Task.Unwrap ())
+					() => Dispatcher.UIThread.InvokeAsync (() => ServicePendingReadAsync (target)))
 				: new LocalFolderSource (GetLocalFolder (target));
 		}
 
@@ -230,12 +230,12 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnNewLocalFolder (object sender, RoutedEventArgs e)
+		async void OnNewLocalFolder (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.NewLocalFolder");
 
 			try {
-				var dialog = new NewLocalFolderWindow { Owner = this };
+				var dialog = new NewLocalFolderWindow ();
 				var selected = FolderTree.SelectedLocation;
 				long? parent;
 
@@ -254,7 +254,7 @@ namespace DoodleMail.Desktop {
 
 				dialog.SetParents (LocalFolderPaths (), parent);
 
-				if (dialog.ShowDialog () != true)
+				if (await dialog.ShowDialog<bool?> (this) != true)
 					return;
 
 				var folder = archive!.CreateFolder (dialog.FolderName, dialog.ParentId);
@@ -262,7 +262,7 @@ namespace DoodleMail.Desktop {
 				FolderTree.AddLocalFolder (folder);
 				FolderTree.Select (new Location (Destination.Local, Folder: folder.Name, LocalId: folder.Id));
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
-				MessageBox.Show (this, ex.Message, "Cannot create local folder", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot create local folder", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
@@ -288,7 +288,7 @@ namespace DoodleMail.Desktop {
 				FileLocalMessage (null, row, junkTarget, move: true);
 		}
 
-		void FileLocalMessage (LocalFolder? source, ArchiveRow row, LocalFolder target, bool move)
+		async void FileLocalMessage (LocalFolder? source, ArchiveRow row, LocalFolder target, bool move)
 		{
 			try {
 				source ??= GetLocalFolder (location);
@@ -304,18 +304,18 @@ namespace DoodleMail.Desktop {
 				UpdateLocalCounts ();
 				OnRefreshFolder (this, new RoutedEventArgs ());
 			} catch (Exception ex) when (IsConnectionError (ex)) {
-				MessageBox.Show (this, ex.Message, "Cannot file message", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot file message", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
-		void OnDeleteLocalMessage (object sender, RoutedEventArgs e)
+		async void OnDeleteLocalMessage (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.DeleteLocalMessage");
 
 			if (IsRemote || Messages.SelectedItem is not ArchiveRow row)
 				return;
 
-			if (MessageBox.Show (this, $"Permanently remove “{row.Subject}” from this local folder?", "Delete local message",
+			if (await MessageBox.ShowAsync (this, $"Permanently remove “{row.Subject}” from this local folder?", "Delete local message",
 				MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
@@ -324,7 +324,7 @@ namespace DoodleMail.Desktop {
 				UpdateLocalCounts ();
 				OnRefreshFolder (sender, e);
 			} catch (Exception ex) when (IsConnectionError (ex)) {
-				MessageBox.Show (this, ex.Message, "Cannot delete message", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot delete message", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
@@ -354,19 +354,21 @@ namespace DoodleMail.Desktop {
 			}
 
 			UpdateFolderHeader ();
-			DeliveryPanel.Visibility = Visibility.Collapsed;
+			DeliveryPanel.IsVisible = false;
 
 			bool outbox = selected?.Kind == Destination.Outbox;
-			SendEml.Visibility = outbox ? Visibility.Visible : Visibility.Collapsed;
-			Import.Visibility = outbox ? Visibility.Collapsed : Visibility.Visible;
+			SendEml.IsVisible = outbox;
+			Import.IsVisible = !outbox;
 
-			if (selected != location || FolderTotals.Visibility != Visibility.Visible) {
+			if (selected != location || !FolderTotals.IsHitTestVisible) {
 				FolderTotal.Text = "Messages: —";
 				FolderUnread.Text = "Unread: —";
 			}
 
-			FolderTotals.Visibility = selected == null ? Visibility.Hidden : Visibility.Visible;
-			EmptyFolder.Visibility = Visibility.Collapsed;
+			// Hide the totals without collapsing them, so the status text keeps its column.
+			FolderTotals.Opacity = selected == null ? 0 : 1;
+			FolderTotals.IsHitTestVisible = selected != null;
+			EmptyFolder.IsVisible = false;
 			ArchiveButton.IsEnabled = JunkButton.IsEnabled = DeleteButton.IsEnabled = false;
 			ReplyButton.IsEnabled = ReplyAllButton.IsEnabled = ForwardButton.IsEnabled = false;
 
@@ -395,7 +397,7 @@ namespace DoodleMail.Desktop {
 				? FolderSortPreference.Account (account, selected.Folder)
 				: FolderSortPreference.Local (selected.Kind == Destination.Outbox ? LocalMailbox.Outbox : selected.LocalId));
 
-			Reconnect.Visibility = selected.Account == null ? Visibility.Collapsed : Visibility.Visible;
+			Reconnect.IsVisible = selected.Account != null;
 
 			if (selected.Account != null)
 				lastAccount = selected.Account;

@@ -1,0 +1,29 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Window x:Class="DoodleMail.Desktop.MoveFolderWindow" x:ClassModifier="internal"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Move folder" Width="490" Height="580" MinWidth="340" MinHeight="320"
+    WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <Grid Margin="22,16" RowDefinitions="Auto,Auto,Auto,*,Auto">
+    <TextBlock Text="{Binding $parent[Window].Title}" FontSize="20" FontWeight="SemiBold"/>
+    <TextBlock Grid.Row="1" Text="Choose a destination folder." Margin="0,8,0,12"/>
+    <TextBox x:Name="Filter" Grid.Row="2" Margin="0,0,0,10" Padding="7,5" Watermark="Type a folder name"
+        AutomationProperties.Name="Filter destination folders" TextChanged="OnFilterChanged"/>
+    <TreeView Grid.Row="3" x:Name="Destinations" Padding="6" AutomationProperties.Name="Destination folders"
+        SelectionChanged="OnSelectionChanged">
+      <TreeView.Styles>
+        <Style Selector="TreeViewItem">
+          <Setter Property="Padding" Value="3,4"/>
+          <Setter Property="MinHeight" Value="0"/>
+        </Style>
+      </TreeView.Styles>
+    </TreeView>
+    <DockPanel Grid.Row="4" Margin="0,10,0,0" LastChildFill="False">
+      <Button x:Name="NewFolder" DockPanel.Dock="Left" Padding="12,4" Content="_New folder" Click="OnNewFolder"/>
+      <Button DockPanel.Dock="Right" MinWidth="78" Padding="12,4" IsCancel="True" Content="_Cancel" Click="OnCancel"/>
+      <Button x:Name="Move" DockPanel.Dock="Right" MinWidth="78" Padding="12,4" Margin="6,0"
+          IsEnabled="False" IsDefault="True" Content="_Move" Click="OnMove"/>
+    </DockPanel>
+  </Grid>
+</Window>

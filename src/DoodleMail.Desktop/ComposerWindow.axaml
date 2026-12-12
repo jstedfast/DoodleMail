@@ -1,0 +1,526 @@
+﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Window x:Class="DoodleMail.Desktop.ComposerWindow"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="New mail | DoodleMail" Width="980" Height="730" MinWidth="480" MinHeight="500"
+        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" FontSize="14"
+        WindowStartupLocation="CenterScreen" Icon="/Assets/Icons/DoodleMail.ico">
+  <Window.Resources>
+    <!-- Outline glyphs drawn with the Path.glyph style (16 x 16). -->
+    <StreamGeometry x:Key="UndoGlyph">M5,3 L2,6 L5,9 M2,6 H10 A4,4 0 0 1 10,14 H7</StreamGeometry>
+    <StreamGeometry x:Key="RedoGlyph">M11,3 L14,6 L11,9 M14,6 H6 A4,4 0 0 0 6,14 H9</StreamGeometry>
+    <StreamGeometry x:Key="PasteGlyph">M5,2.5 H3 V15 H13 V2.5 H11 M5.5,1.5 H10.5 V4 H5.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="CaretGlyph">M0,0 L4,4 L8,0</StreamGeometry>
+    <StreamGeometry x:Key="LinkGlyph">M6.5,9.5 L9.5,6.5 M7,5 L8.5,3.5 A2.8,2.8 0 0 1 12.5,7.5 L11,9 M9,11 L7.5,12.5 A2.8,2.8 0 0 1 3.5,8.5 L5,7</StreamGeometry>
+    <StreamGeometry x:Key="SignatureGlyph">M1,13 C3,5 5,5 5,9 C5,12 7,12 8,9 C9,7 10,9 11,10 M10,13 L15,2 M1,15 H15</StreamGeometry>
+    <StreamGeometry x:Key="EmojiGlyph">M15,8 A7,7 0 1 1 1,8 A7,7 0 1 1 15,8 Z M5,10 Q8,13 11,10 M6,5.5 V7 M10,5.5 V7</StreamGeometry>
+    <StreamGeometry x:Key="AttachGlyph">M11,5 L5.5,10.5 A1.5,1.5 0 0 0 7.5,12.5 L13,7 A3,3 0 0 0 9,3 L3.5,8.5 A4.2,4.2 0 0 0 9.5,14.5 L14,10</StreamGeometry>
+    <StreamGeometry x:Key="SendGlyph">M1,2 L15,8 L1,14 L3,8 Z M3,8 H9</StreamGeometry>
+    <StreamGeometry x:Key="ScheduleGlyph">M15,8 A7,7 0 1 1 1,8 A7,7 0 1 1 15,8 Z M8,4 V8 L11,10</StreamGeometry>
+    <StreamGeometry x:Key="ShieldGlyph">M8,1 L14,3 V8 Q14,13 8,15 Q2,13 2,8 V3 Z</StreamGeometry>
+    <StreamGeometry x:Key="FileGlyph">M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13</StreamGeometry>
+    <StreamGeometry x:Key="BrushGlyph">M3,14 Q3,10 6,10 L13,3 L14,4 L7,11 Q7,14 3,14 Z</StreamGeometry>
+    <StreamGeometry x:Key="LineSpacingGlyph">M0,2 H8 M0,7 H8 M0,12 H8 M13,1 V13 M10,4 L13,1 L16,4 M10,10 L13,13 L16,10</StreamGeometry>
+    <StreamGeometry x:Key="PictureGlyph">M2,2.5 H16 V13.5 H2 Z M3,12 L7,7 L10,10 L13,5 L16,12</StreamGeometry>
+    <StreamGeometry x:Key="SaveAsGlyph">M8,1 V11.5 M3.5,7 L8,11.5 L12.5,7 M1,14.5 H15</StreamGeometry>
+    <StreamGeometry x:Key="PrintGlyph">M4,5 V1.5 H12 V5 M4,12 H1.5 V5.5 H14.5 V12 H12 M4,9.5 H12 V14.5 H4 Z M11,7.5 H13</StreamGeometry>
+    <StreamGeometry x:Key="OptionsGlyph">M9,4 H1 V14 H15 V8 M1,4 L8,10 L11,7</StreamGeometry>
+    <StreamGeometry x:Key="SparkleGlyph">M12,0.8 L13,3 L15.3,4 L13,5 L12,7.3 L11,5 L8.7,4 L11,3 Z</StreamGeometry>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="Button">
+      <Setter Property="Theme" Value="{StaticResource EditorToolbarButton}"/>
+    </Style>
+    <Style Selector="Button.split-primary">
+      <Setter Property="Padding" Value="4,5,2,5"/>
+    </Style>
+    <Style Selector="Button.split-options">
+      <Setter Property="Padding" Value="2,5,4,5"/>
+    </Style>
+    <Style Selector="Button.blue-tool">
+      <Setter Property="Foreground" Value="{DynamicResource SystemFillColorAttentionBrush}"/>
+    </Style>
+    <Style Selector="Button.gold-tool">
+      <Setter Property="Foreground" Value="{DynamicResource SystemFillColorCautionBrush}"/>
+    </Style>
+    <Style Selector="Button.send">
+      <Setter Property="Theme" Value="{StaticResource AccentActionButton}"/>
+    </Style>
+    <Style Selector="Path.glyph">
+      <Setter Property="Width" Value="16"/>
+      <Setter Property="Height" Value="16"/>
+      <Setter Property="StrokeThickness" Value="1.2"/>
+      <Setter Property="StrokeLineCap" Value="Round"/>
+      <Setter Property="StrokeJoin" Value="Round"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Stroke" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Button Path.glyph">
+      <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}"/>
+    </Style>
+    <Style Selector="Path.caret">
+      <Setter Property="Data" Value="{StaticResource CaretGlyph}"/>
+      <Setter Property="Width" Value="8"/>
+      <Setter Property="Height" Value="5"/>
+      <Setter Property="Margin" Value="4,0,0,0"/>
+      <Setter Property="StrokeThickness" Value="1.2"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}"/>
+    </Style>
+    <Style Selector="Label.recipient">
+      <Setter Property="Width" Value="56"/>
+      <Setter Property="Margin" Value="0,0,10,0"/>
+      <Setter Property="Padding" Value="0,2"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource SurfaceStrokeColorDefaultBrush}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Label.from">
+      <Setter Property="Width" Value="66"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="ScrollViewer.recipient-row">
+      <Setter Property="MaxHeight" Value="96"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+      <Setter Property="Focusable" Value="False"/>
+    </Style>
+    <Style Selector="TextBox.field">
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Padding" Value="3,6"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="MinHeight" Value="0"/>
+    </Style>
+    <Style Selector="TextBox.field:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="TextBox.field:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="TextBox.recipient">
+      <Setter Property="MinWidth" Value="130"/>
+      <Setter Property="ToolTip.Tip" Value="Press Enter or type a semicolon to finish an address. Comma-separated addresses are also supported."/>
+    </Style>
+    <Style Selector="Border.rule">
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    </Style>
+    <Style Selector="Border.field-rule">
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+    </Style>
+    <Style Selector="Border.text-field-rule">
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+      <Setter Property="Padding" Value="0,0,0,1"/>
+    </Style>
+    <Style Selector="Border.text-field-rule:focus-within">
+      <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,2"/>
+      <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="Border.surface">
+      <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorQuarternaryBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="7"/>
+    </Style>
+    <Style Selector="ContextMenu">
+      <Setter Property="Placement" Value="BottomEdgeAlignedLeft"/>
+    </Style>
+  </Window.Styles>
+  <DockPanel Margin="12,6,12,12">
+    <StackPanel x:Name="ClosePrompt" DockPanel.Dock="Bottom" IsVisible="False" Margin="8">
+      <TextBlock Text="Save changes before closing? Discard keeps the last saved version." TextWrapping="Wrap"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+        <Button x:Name="SaveAndClose" Content="_Save" Click="OnSaveAndClose" Padding="10,3" Margin="4,0" Focusable="True"/>
+        <Button Content="_Discard edits" Click="OnDiscardAndClose" Padding="10,3" Margin="4,0"/>
+        <Button Content="_Cancel" Click="OnCancelClose" Padding="10,3" Margin="4,0"/>
+      </StackPanel>
+    </StackPanel>
+    <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Margin="8,7,8,0" FontSize="12" TextWrapping="Wrap"
+               IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+               AutomationProperties.LiveSetting="Polite"/>
+    <DockPanel x:Name="Editor">
+      <StackPanel DockPanel.Dock="Top" Background="{DynamicResource ComposeToolbarStrip}" Margin="0,0,0,10">
+        <Menu Background="Transparent">
+          <MenuItem x:Name="FileMenu" Header="_File" Padding="{DynamicResource FileMenuHeaderPadding}">
+            <MenuItem Header="_Save draft" InputGesture="Ctrl+S" Click="OnDraft">
+              <MenuItem.Icon><PathIcon Data="{StaticResource Save}" Width="16" Height="16"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Save _as..." Click="OnExportMessage">
+              <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource SaveAsGlyph}"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="_Print" Click="OnPrintDraft">
+              <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource PrintGlyph}"/></MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem Header="_Message options" Click="OnMessageOptions">
+              <MenuItem.Icon>
+                <Grid>
+                  <Path Classes="glyph" Data="{StaticResource OptionsGlyph}"/>
+                  <Path Classes="glyph" Data="{StaticResource SparkleGlyph}" Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                </Grid>
+              </MenuItem.Icon>
+            </MenuItem>
+            <Separator/>
+            <MenuItem x:Name="FileSettings" Header="Se_ttings" Click="OnFileSettings">
+              <MenuItem.Icon><PathIcon Data="{StaticResource Settings}" Width="16" Height="16" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/></MenuItem.Icon>
+            </MenuItem>
+          </MenuItem>
+        </Menu>
+        <Border Classes="EditorToolbarSurface" Background="{DynamicResource ComposeSurface}">
+          <WrapPanel x:Name="Toolbar">
+            <Button x:Name="DraftButton" Click="OnDraft" Padding="4,5" Focusable="False" ToolTip.Tip="Save draft (Ctrl+S)" AutomationProperties.Name="Save draft">
+              <PathIcon Data="{StaticResource Save}" Width="16" Height="16"/>
+            </Button>
+            <StackPanel Orientation="Horizontal">
+              <Button Classes="split-primary" Click="OnUndo" Focusable="False" ToolTip.Tip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo">
+                <Path Classes="glyph" Data="{StaticResource UndoGlyph}"/>
+              </Button>
+              <Button Classes="split-options" Click="OnMenu" Focusable="False" ToolTip.Tip="Undo options" AutomationProperties.Name="Undo options">
+                <Path Classes="caret" Margin="0"/>
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="_Undo" InputGesture="Ctrl+Z" Click="OnUndo">
+                      <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource UndoGlyph}"/></MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem Header="_Redo" InputGesture="Ctrl+Y" Click="OnRedo">
+                      <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource RedoGlyph}"/></MenuItem.Icon>
+                    </MenuItem>
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+              <Button Classes="gold-tool" Padding="4,5,2,5" Click="OnPaste" Focusable="False" ToolTip.Tip="Paste (Ctrl+V)" AutomationProperties.Name="Paste">
+                <Path Classes="glyph" Data="{StaticResource PasteGlyph}"/>
+              </Button>
+              <Button Classes="split-options" Click="OnMenu" Focusable="False" ToolTip.Tip="Paste options" AutomationProperties.Name="Paste options">
+                <Path Classes="caret" Margin="0"/>
+                <Button.ContextMenu>
+                  <local:PasteOptionsMenu x:Name="PasteMenu"/>
+                </Button.ContextMenu>
+              </Button>
+            </StackPanel>
+            <WrapPanel x:Name="Formatting" MaxWidth="{Binding #Toolbar.Bounds.Width}">
+              <ComboBox x:Name="FontList" Width="{StaticResource FontFamilyPickerWidth}" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font"
+                        AutomationProperties.Name="Font" ItemContainerTheme="{StaticResource FontPreviewItem}"/>
+              <ComboBox x:Name="SizeList" Width="104" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font size (points)" AutomationProperties.Name="Font size in points"/>
+              <ToggleButton x:Name="BoldButton" Theme="{StaticResource EditorFormatToggle}" Content="B" FontWeight="Bold" Click="OnBold" ToolTip.Tip="Bold (Ctrl+B)" AutomationProperties.Name="Bold"/>
+              <ToggleButton x:Name="ItalicButton" Theme="{StaticResource EditorFormatToggle}" Content="I" FontStyle="Italic" Click="OnItalic" ToolTip.Tip="Italic (Ctrl+I)" AutomationProperties.Name="Italic"/>
+              <ToggleButton x:Name="UnderlineButton" Theme="{StaticResource EditorFormatToggle}" Click="OnUnderline" ToolTip.Tip="Underline (Ctrl+U)" AutomationProperties.Name="Underline">
+                <TextBlock Text="U" TextDecorations="Underline"/>
+              </ToggleButton>
+              <ToggleButton x:Name="StrikeButton" Theme="{StaticResource EditorFormatToggle}" Click="OnStrike" ToolTip.Tip="Strikethrough" AutomationProperties.Name="Strikethrough">
+                <TextBlock Text="S" TextDecorations="Strikethrough"/>
+              </ToggleButton>
+              <Button Click="OnMenu" Focusable="False" ToolTip.Tip="Styles" AutomationProperties.Name="Text styles">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Grid Width="19" Height="18">
+                    <TextBlock Text="A" FontSize="13" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+                    <Path Classes="glyph" Data="{StaticResource BrushGlyph}" Width="11" Height="11" Stretch="Uniform"
+                          HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                  </Grid>
+                  <Path Classes="caret"/>
+                </StackPanel>
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="Normal" Click="OnStyle"/>
+                    <MenuItem Header="Heading 1" FontSize="22" FontWeight="Bold" Click="OnStyle"/>
+                    <MenuItem Header="Heading 2" FontSize="19" FontWeight="Bold" Click="OnStyle"/>
+                    <MenuItem Header="Heading 3" FontSize="16" FontWeight="Bold" Click="OnStyle"/>
+                    <MenuItem Header="Quote" FontStyle="Italic" Click="OnStyle"/>
+                    <Separator/>
+                    <MenuItem Header="Clear formatting" Click="OnStyle"/>
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+              <Button Click="OnMenu" Focusable="False" ToolTip.Tip="Line spacing" AutomationProperties.Name="Line spacing">
+                <StackPanel Orientation="Horizontal">
+                  <Path Classes="glyph" Stretch="Uniform" Data="{StaticResource LineSpacingGlyph}"/>
+                  <Path Classes="caret"/>
+                </StackPanel>
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="1.0" Click="OnLineSpacing"/>
+                    <MenuItem Header="1.15" Click="OnLineSpacing"/>
+                    <MenuItem Header="1.5" Click="OnLineSpacing"/>
+                    <MenuItem Header="2.0" Click="OnLineSpacing"/>
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+              <Button Click="OnMenu" Focusable="False" ToolTip.Tip="More formatting options" AutomationProperties.Name="More formatting options">
+                <PathIcon Data="{StaticResource More}" Width="16" Height="16"/>
+                <Button.ContextMenu>
+                  <local:FormattingOptionsMenu x:Name="FormatMenu"/>
+                </Button.ContextMenu>
+              </Button>
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="InsertLinkButton" Classes="split-primary" Click="OnInsertLink" Focusable="False" ToolTip.Tip="Insert or edit link (Ctrl+K)"
+                        AutomationProperties.Name="Insert link" AutomationProperties.AccessKey="Alt+L">
+                  <Path Classes="glyph" Data="{StaticResource LinkGlyph}"/>
+                </Button>
+                <Button Classes="split-options" Click="OnMenu" Focusable="False" ToolTip.Tip="Link options" AutomationProperties.Name="Link options">
+                  <Path Classes="caret" Margin="0"/>
+                  <Button.ContextMenu>
+                    <ContextMenu Opening="OnLinkOptionsOpening">
+                      <MenuItem Header="Insert hyperlink" Click="OnInsertLink"/>
+                      <MenuItem x:Name="RemoveLink" Header="Remove hyperlink" Click="OnRemoveLink"/>
+                    </ContextMenu>
+                  </Button.ContextMenu>
+                </Button>
+              </StackPanel>
+            </WrapPanel>
+            <Button Classes="blue-tool" Click="OnMenu" Focusable="False" ToolTip.Tip="Attach one of your email signatures to this message." AutomationProperties.Name="Signatures">
+              <StackPanel Orientation="Horizontal">
+                <Path Classes="glyph" Data="{StaticResource SignatureGlyph}"/>
+                <Path Classes="caret"/>
+              </StackPanel>
+              <Button.ContextMenu>
+                <ContextMenu Opening="OnSignatureMenuOpening"/>
+              </Button.ContextMenu>
+            </Button>
+            <Button x:Name="InsertPictureButton" Classes="blue-tool" IsVisible="{Binding #Formatting.IsVisible}" Click="OnInsertPicture" Focusable="False"
+                    ToolTip.Tip="Insert a picture from this device" AutomationProperties.Name="Insert picture" AutomationProperties.AccessKey="Alt+P">
+              <Path Classes="glyph" Width="18" Data="{StaticResource PictureGlyph}"/>
+            </Button>
+            <Button x:Name="EmojiButton" Classes="gold-tool" Click="OnToggleEmojiPane" Focusable="False" ToolTip.Tip="Insert emoji" AutomationProperties.Name="Insert emoji">
+              <Path Classes="glyph" Data="{StaticResource EmojiGlyph}"/>
+            </Button>
+            <Button Click="OnMenu" IsVisible="{Binding #Formatting.IsVisible}" Focusable="False" ToolTip.Tip="Insert table" AutomationProperties.Name="Insert table">
+              <StackPanel Orientation="Horizontal">
+                <Path Classes="glyph" Data="{StaticResource InsertTableGlyph}"/>
+                <Path Classes="caret"/>
+              </StackPanel>
+              <Button.ContextMenu>
+                <local:TablePickerMenu x:Name="TableMenu"/>
+              </Button.ContextMenu>
+            </Button>
+            <Button x:Name="AttachButton" Click="OnAttach" Focusable="False" ToolTip.Tip="Attach file" AutomationProperties.Name="Attach file" AutomationProperties.AccessKey="Alt+A">
+              <Path Classes="glyph" Data="{StaticResource AttachGlyph}"/>
+            </Button>
+            <Button Click="OnMenu" Focusable="False" ToolTip.Tip="More message options" AutomationProperties.Name="More message options">
+              <PathIcon Data="{StaticResource More}" Width="16" Height="16"/>
+              <Button.ContextMenu>
+                <ContextMenu>
+                  <MenuItem Header="Tags" IsEnabled="False" FontWeight="SemiBold"/>
+                  <MenuItem x:Name="HighImportance" Header="High importance" ToggleType="CheckBox" Click="OnImportance">
+                    <MenuItem.Icon><Path Classes="glyph" Stroke="#C42B1C" Data="M6.5,2 Q8,-0.5 9.5,2 L9,10 Q8,12 7,10 Z M9.25,14 A1.25,1.25 0 1 1 6.75,14 A1.25,1.25 0 1 1 9.25,14 Z"/></MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem x:Name="LowImportance" Header="Low importance" ToggleType="CheckBox" Click="OnImportance">
+                    <MenuItem.Icon><Path Classes="glyph" Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" Data="M8,1 V14 M2,8 L8,14 L14,8"/></MenuItem.Icon>
+                  </MenuItem>
+                  <Separator/>
+                  <MenuItem Header="Print" IsEnabled="False" FontWeight="SemiBold"/>
+                  <MenuItem Header="Print draft" Click="OnPrintDraft">
+                    <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource PrintGlyph}"/></MenuItem.Icon>
+                  </MenuItem>
+                  <Separator/>
+                  <MenuItem Header="Options" IsEnabled="False" FontWeight="SemiBold"/>
+                  <MenuItem Header="Auto format options" Click="OnAutoFormatOptions">
+                    <MenuItem.Icon>
+                      <Grid>
+                        <Path Classes="glyph" Data="M1,14 L7,2 H15 M5,6 H13"/>
+                        <Path Classes="glyph" Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}" Data="M14,11 A3.5,3.5 0 1 1 7,11 A3.5,3.5 0 1 1 14,11 Z"/>
+                      </Grid>
+                    </MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="Save as..." Click="OnExportMessage">
+                    <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource SaveAsGlyph}"/></MenuItem.Icon>
+                  </MenuItem>
+                  <MenuItem Header="More options" Click="OnMessageOptions">
+                    <MenuItem.Icon>
+                      <Grid>
+                        <Path Classes="glyph" Data="{StaticResource OptionsGlyph}"/>
+                        <Path Classes="glyph" Data="{StaticResource SparkleGlyph}" Stroke="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+                      </Grid>
+                    </MenuItem.Icon>
+                  </MenuItem>
+                </ContextMenu>
+              </Button.ContextMenu>
+            </Button>
+          </WrapPanel>
+        </Border>
+      </StackPanel>
+      <Grid x:Name="BodyGrid">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="0" MaxWidth="310"/></Grid.ColumnDefinitions>
+        <Border Grid.Column="1" x:Name="EmojiPane" IsVisible="False" Classes="surface" Margin="8,0,0,0" Padding="10">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top">
+              <Button DockPanel.Dock="Right" Content="&#x2715;" ToolTip.Tip="Close emoji pane" AutomationProperties.Name="Close emoji pane" Click="OnToggleEmojiPane"/>
+              <TextBlock Text="Graphics" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </DockPanel>
+            <Panel x:Name="EmojiBrowserHost" Margin="0,8,0,0"/>
+          </DockPanel>
+        </Border>
+        <Border Classes="surface" Background="{DynamicResource ComposeSurface}">
+          <DockPanel>
+            <Border DockPanel.Dock="Top" Classes="rule" Padding="12,8">
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Click="OnMenu" Focusable="False" AutomationProperties.Name="Message security">
+                  <Button.ContextMenu>
+                    <ContextMenu>
+                      <MenuItem Header="OpenPGP">
+                        <MenuItem Header="Sign (unavailable)" IsEnabled="False"/>
+                        <MenuItem Header="Encrypt (unavailable)" IsEnabled="False"/>
+                      </MenuItem>
+                      <MenuItem Header="S/MIME">
+                        <MenuItem x:Name="SignMessage" Header="Digitally sign on send" ToggleType="CheckBox" Click="OnSecurityChoice"/>
+                        <MenuItem x:Name="EncryptMessage" Header="Encrypt on send (drafts are not encrypted)" ToggleType="CheckBox" Click="OnSecurityChoice"/>
+                      </MenuItem>
+                    </ContextMenu>
+                  </Button.ContextMenu>
+                  <StackPanel Orientation="Horizontal">
+                    <Path Classes="glyph" Data="{StaticResource ShieldGlyph}" Margin="0,0,7,0"/>
+                    <TextBlock x:Name="SecurityLabel" Text="Security" VerticalAlignment="Center"/>
+                    <Path Classes="caret"/>
+                  </StackPanel>
+                </Button>
+                <ComboBox DockPanel.Dock="Right" x:Name="FormatList" Width="110" Margin="4,0" VerticalAlignment="Center"
+                          ToolTip.Tip="Message format" AutomationProperties.Name="Message format">
+                  <ComboBoxItem>HTML</ComboBoxItem>
+                  <ComboBoxItem>Plain text</ComboBoxItem>
+                </ComboBox>
+                <StackPanel x:Name="SendActions" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="SendButton" Classes="send" Click="OnSend" MinWidth="78" MinHeight="32" Padding="8,4" AutomationProperties.Name="Send"
+                          ToolTip.Tip="Send now">
+                    <Button.Resources><CornerRadius x:Key="ButtonCorners">4,0,0,4</CornerRadius></Button.Resources>
+                    <StackPanel Orientation="Horizontal">
+                      <Path Classes="glyph" Data="{StaticResource SendGlyph}" Margin="0,0,7,0"/>
+                      <AccessText Text="_Send" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
+                  </Button>
+                  <Button Classes="send" Click="OnMenu" Width="24" Padding="0" Margin="1,0,0,0" AutomationProperties.Name="Send options"
+                          ToolTip.Tip="Send options">
+                    <Button.Resources><CornerRadius x:Key="ButtonCorners">0,4,4,0</CornerRadius></Button.Resources>
+                    <Path Classes="caret" Margin="0"/>
+                    <Button.ContextMenu>
+                      <ContextMenu>
+                        <MenuItem Header="_Send" Click="OnSend">
+                          <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource SendGlyph}"/></MenuItem.Icon>
+                        </MenuItem>
+                        <MenuItem Header="S_chedule Send" Click="OnSchedule">
+                          <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource ScheduleGlyph}"/></MenuItem.Icon>
+                        </MenuItem>
+                      </ContextMenu>
+                    </Button.ContextMenu>
+                  </Button>
+                </StackPanel>
+              </DockPanel>
+            </Border>
+            <StackPanel DockPanel.Dock="Top" Margin="18,2,18,0">
+              <Border x:Name="FromRow" Classes="field-rule" Padding="0,5">
+                <DockPanel>
+                  <Button x:Name="FolderSettings" DockPanel.Dock="Right" Content="Choose filing folders…" Click="OnReviewFolders" IsVisible="False"/>
+                  <StackPanel x:Name="FromSelector" Orientation="Horizontal">
+                    <Label Classes="from" Target="{Binding #AccountList}" Content="_From"/>
+                    <ComboBox x:Name="AccountList" MinWidth="150" DisplayMemberBinding="{Binding Label}" AutomationProperties.Name="Sending account"/>
+                  </StackPanel>
+                </DockPanel>
+              </Border>
+              <Border Classes="text-field-rule">
+                <DockPanel MinHeight="39">
+                  <Label Classes="recipient" Target="{Binding #ToField}" Content="_To"/>
+                  <Button x:Name="ShowBccButton" DockPanel.Dock="Right" Content="_Bcc" Click="OnShowBcc" ToolTip.Tip="Show blind copy recipients"
+                          FontSize="12" Padding="5,2" MinHeight="24" VerticalAlignment="Center"/>
+                  <ScrollViewer Classes="recipient-row">
+                    <WrapPanel x:Name="ToRow" Background="Transparent">
+                      <TextBox x:Name="ToField" Classes="field recipient" AutomationProperties.Name="To"/>
+                    </WrapPanel>
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
+              <Border Classes="text-field-rule">
+                <DockPanel MinHeight="39">
+                  <Label Classes="recipient" Target="{Binding #CcField}" Content="_Cc"/>
+                  <ScrollViewer Classes="recipient-row">
+                    <WrapPanel x:Name="CcRow" Background="Transparent">
+                      <TextBox x:Name="CcField" Classes="field recipient" AutomationProperties.Name="Cc"/>
+                    </WrapPanel>
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
+              <Border x:Name="BccRow" Classes="text-field-rule" IsVisible="False">
+                <DockPanel MinHeight="39">
+                  <Label Classes="recipient" Target="{Binding #BccField}" Content="_Bcc"/>
+                  <ScrollViewer Classes="recipient-row">
+                    <WrapPanel x:Name="BccFieldRow" Background="Transparent">
+                      <TextBox x:Name="BccField" Classes="field recipient" AutomationProperties.Name="Bcc"/>
+                    </WrapPanel>
+                  </ScrollViewer>
+                </DockPanel>
+              </Border>
+              <Border Classes="text-field-rule">
+                <Grid MinHeight="43" ColumnDefinitions="*,Auto">
+                  <TextBox x:Name="SubjectField" Classes="field" Watermark="Add a subject" AutomationProperties.Name="Subject"/>
+                  <TextBlock x:Name="DraftSavedAt" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
+                             Foreground="{DynamicResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
+                </Grid>
+              </Border>
+            </StackPanel>
+            <Border x:Name="AttachmentPanel" DockPanel.Dock="Top" Classes="rule" Margin="24,0" Padding="0,8,0,2" IsVisible="False">
+              <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl x:Name="AttachmentList" AutomationProperties.Name="Attachments">
+                  <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Classes="surface" CornerRadius="4" Padding="8,4,2,4" Width="238" Margin="0,0,6,6">
+                        <DockPanel>
+                          <Path DockPanel.Dock="Left" Classes="glyph" Data="{StaticResource FileGlyph}" Margin="0,0,7,0"/>
+                          <Button DockPanel.Dock="Right" Click="OnMenu" ToolTip.Tip="Attachment actions"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Actions for {0}'}">
+                            <Path Classes="caret" Margin="0"/>
+                            <Button.ContextMenu>
+                              <ContextMenu>
+                                <MenuItem Header="_Remove attachment" Click="OnRemove"/>
+                              </ContextMenu>
+                            </Button.ContextMenu>
+                          </Button>
+                          <StackPanel VerticalAlignment="Center" ToolTip.Tip="{Binding Name}">
+                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding Detail}" FontSize="11"/>
+                          </StackPanel>
+                        </DockPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </Border>
+            <Grid Margin="18,4,18,10">
+              <Popup x:Name="EmojiPopup" PlacementTarget="{Binding #HtmlField}" Placement="AnchorAndGravity"
+                     PlacementAnchor="TopLeft" PlacementGravity="BottomRight" Focusable="False">
+                <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" Padding="2">
+                  <StackPanel x:Name="EmojiMatches"/>
+                </Border>
+              </Popup>
+              <TextBox x:Name="BodyField" Padding="6,12" VerticalContentAlignment="Top" AcceptsReturn="True" TextWrapping="Wrap"
+                       ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Plain text message body"/>
+              <local:HtmlEditor x:Name="HtmlField" IsVisible="False" AutomationProperties.Name="Rich text message body"/>
+              <Border Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" IsHitTestVisible="False">
+                <Border.IsVisible>
+                  <MultiBinding Converter="{x:Static BoolConverters.Or}">
+                    <Binding ElementName="HtmlField" Path="IsKeyboardFocusWithin"/>
+                    <Binding ElementName="BodyField" Path="IsKeyboardFocusWithin"/>
+                  </MultiBinding>
+                </Border.IsVisible>
+              </Border>
+            </Grid>
+          </DockPanel>
+        </Border>
+      </Grid>
+    </DockPanel>
+  </DockPanel>
+</Window>

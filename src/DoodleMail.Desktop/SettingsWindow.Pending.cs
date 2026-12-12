@@ -2,10 +2,12 @@
 
 using System.Runtime.CompilerServices;
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Animation;
+using Avalonia.Animation;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Threading;
 
 namespace DoodleMail.Desktop {
 	public partial class SettingsWindow
@@ -35,16 +37,29 @@ namespace DoodleMail.Desktop {
 		{
 			bool visible = pending.Count != 0;
 
-			if (visible == (PreferenceFooter.Visibility == Visibility.Visible))
+			if (visible == PreferenceFooter.IsVisible)
 				return;
 
-			PreferenceFooter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+			PreferenceFooter.IsVisible = visible;
 
-			if (visible && SystemParameters.ClientAreaAnimation)
-				FooterSlide.BeginAnimation (TranslateTransform.YProperty, new DoubleAnimation (44, 0, TimeSpan.FromMilliseconds (160)));
+			if (visible && SystemTheme.ClientAreaAnimation)
+				_ = SlideFooterAsync ();
 		}
 
-		bool SavePreferences ()
+		Task SlideFooterAsync ()
+		{
+			var slide = new Animation {
+				Duration = TimeSpan.FromMilliseconds (160),
+				Children = {
+					new KeyFrame { Cue = new Cue (0), Setters = { new Setter (TranslateTransform.YProperty, 44.0) } },
+					new KeyFrame { Cue = new Cue (1), Setters = { new Setter (TranslateTransform.YProperty, 0.0) } }
+				}
+			};
+
+			return slide.RunAsync (footerSlide);
+		}
+
+		async Task<bool> SavePreferences ()
 		{
 			try {
 				Preferences.User.Update (p => {
@@ -52,7 +67,7 @@ namespace DoodleMail.Desktop {
 						edit.Write (p);
 				});
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				MessageBox.Show (this, "Cannot save settings: " + ex.Message, "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, "Cannot save settings: " + ex.Message, "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
 				return false;
 			}
 
@@ -80,56 +95,108 @@ namespace DoodleMail.Desktop {
 			UpdateFooter ();
 		}
 
-		void OnSavePreferences (object sender, RoutedEventArgs e)
+		async void OnSavePreferences (object? sender, RoutedEventArgs e)
 		{
-			SavePreferences ();
+			await SavePreferences ();
 		}
 
-		void OnDiscardPreferences (object sender, RoutedEventArgs e)
+		void OnDiscardPreferences (object? sender, RoutedEventArgs e)
 		{
 			DiscardPreferences ();
 		}
 
-		bool CanLeavePage ()
+		async Task<bool> CanLeavePage ()
 		{
 			if (pending.Count == 0)
 				return true;
 
-			switch (MessageBox.Show (this, "Save your changes before leaving this page?\nChoose No to discard them, or Cancel to keep editing.",
+			switch (await MessageBox.ShowAsync (this, "Save your changes before leaving this page?\nChoose No to discard them, or Cancel to keep editing.",
 				"Settings", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel)) {
-			case MessageBoxResult.Yes: return SavePreferences ();
+			case MessageBoxResult.Yes: return await SavePreferences ();
 			case MessageBoxResult.No: DiscardPreferences (); return true;
 			default: return false;
 			}
 		}
 
-		void OnCategoryChanged (object sender, SelectionChangedEventArgs e)
+		async void OnClosingWindow (object? sender, WindowClosingEventArgs e)
 		{
-			if (e.OriginalSource == Categories && !restoring && e.RemovedItems.Count != 0 && !CanLeavePage ()) {
-				restoring = true;
-				Categories.SelectedItem = e.RemovedItems[0];
-				restoring = false;
-			}
-		}
-
-		void OnSubpageUnchecked (object sender, RoutedEventArgs e)
-		{
-			if (!restoring && sender is RadioButton { Parent: Panel panel } page)
-				selectedPages[panel] = page;
-		}
-
-		void OnSubpageChecked (object sender, RoutedEventArgs e)
-		{
-			if (sender is not RadioButton { Parent: Panel panel } page || restoring)
+			if (e.Cancel || closeConfirmed || pending.Count == 0)
 				return;
 
-			if (selectedPages.TryGetValue (panel, out var previous) && previous != page && !CanLeavePage ()) {
-				restoring = true;
-				previous.IsChecked = true;
-				restoring = false;
-			} else {
-				selectedPages[panel] = page;
+			// The confirmation is asynchronous: cancel this close and close again once the user has decided.
+			e.Cancel = true;
+
+			if (await CanLeavePage ()) {
+				closeConfirmed = true;
+				Close ();
 			}
+		}
+
+		void OnCategoryChanged (object? sender, SelectionChangedEventArgs e)
+		{
+			if (e.Source != Categories || restoring || e.RemovedItems.Count == 0)
+				return;
+
+			if (pending.Count == 0) {
+				CheckDigitalIdVisibility ();
+				return;
+			}
+
+			var previous = e.RemovedItems[0];
+			var target = Categories.SelectedItem;
+
+			// Stay on the current category while the asynchronous prompt is open, then move if the user allows it.
+			Dispatcher.UIThread.Post (async () => {
+				SelectCategory (previous);
+
+				if (await CanLeavePage ()) {
+					SelectCategory (target);
+					CheckDigitalIdVisibility ();
+				}
+			});
+		}
+
+		void SelectCategory (object? item)
+		{
+			restoring = true;
+
+			try {
+				Categories.SelectedItem = item;
+			} finally {
+				restoring = false;
+			}
+		}
+
+		void SelectSubpage (Panel panel, RadioButton page)
+		{
+			restoring = true;
+
+			try {
+				page.IsChecked = true;
+			} finally {
+				restoring = false;
+			}
+
+			selectedPages[panel] = page;
+		}
+
+		void OnSubpageCheckedChanged (object? sender, RoutedEventArgs e)
+		{
+			if (sender is not RadioButton { IsChecked: true, Parent: Panel panel } page || restoring)
+				return;
+
+			if (!selectedPages.TryGetValue (panel, out var previous) || previous == page || pending.Count == 0) {
+				selectedPages[panel] = page;
+				return;
+			}
+
+			// Keep the previous page selected while the asynchronous prompt is open.
+			Dispatcher.UIThread.Post (async () => {
+				SelectSubpage (panel, previous);
+
+				if (await CanLeavePage ())
+					SelectSubpage (panel, page);
+			});
 		}
 	}
 }

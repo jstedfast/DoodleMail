@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!--
+  Class-based styles shared by several windows. Apply them with Classes="Name".
+  (WPF keyed styles for elements that have no control theme, such as Border, became style classes.)
+-->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Rounded strip behind toolbars. -->
+  <Style Selector="Border.EditorToolbarSurface">
+    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource ApplicationBackgroundBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="7"/>
+    <Setter Property="Padding" Value="6"/>
+  </Style>
+  <!-- Thin vertical separator between toolbar groups. -->
+  <Style Selector="Border.ActionDivider">
+    <Setter Property="Width" Value="1"/>
+    <Setter Property="Height" Value="18"/>
+    <Setter Property="Margin" Value="4,0"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Background" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+  </Style>
+</Styles>

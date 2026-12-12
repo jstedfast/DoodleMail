@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.IO;
-using System.Windows;
-using System.Windows.Documents;
-using System.Windows.Input;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 
 namespace DoodleMail.Desktop {
 	public partial class ComposerWindow
 	{
-		void OnAutoFormatOptions (object sender, RoutedEventArgs e)
+		/// <summary>
+		/// Sends the current auto format options to the HTML editor, which applies them while typing.
+		/// </summary>
+		/// <remarks>
+		/// The editor page implements the rules: ordinal superscripts, hyphen pairs to an em dash, common fractions,
+		/// "*", "-" or "1." and a space to start a list, and "---" and Enter for a horizontal line. The plain-text body
+		/// applies only the dash and fraction rules, as before.
+		/// </remarks>
+		void ApplyAutoFormat ()
 		{
-			var dialog = new AutoFormatWindow (superscriptOrdinals, replaceHyphens, replaceFractions, automaticBullets, automaticNumbering, automaticLines, suggestEmoji) { Owner = this };
+			HtmlField.SetAutoFormat (superscriptOrdinals, replaceHyphens, replaceFractions, automaticBullets, automaticNumbering, automaticLines, suggestEmoji);
+		}
 
-			if (dialog.ShowDialog () != true)
+		async void OnAutoFormatOptions (object? sender, RoutedEventArgs e)
+		{
+			var dialog = new AutoFormatWindow (superscriptOrdinals, replaceHyphens, replaceFractions, automaticBullets, automaticNumbering, automaticLines, suggestEmoji);
+
+			if (await dialog.ShowDialog<bool?> (this) != true)
 				return;
 
 			try {
@@ -53,133 +65,50 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 				Status.Text = "Cannot save auto format options: " + ex.Message;
 			}
+
+			ApplyAutoFormat ();
 		}
 
-		void OnListMarkerSpace (object sender, TextCompositionEventArgs e)
+		void OnPlainTextInput (object? sender, TextInputEventArgs e)
 		{
-			var selection = HtmlField.Selection;
-
-			if ((!automaticBullets && !automaticNumbering) || e.Text != " " || !selection.IsEmpty || selection.Start.Paragraph is not { } paragraph || paragraph.Parent is ListItem)
-				return;
-
-			var end = paragraph.ContentEnd.GetInsertionPosition (LogicalDirection.Backward);
-			var start = paragraph.ContentStart.GetInsertionPosition (LogicalDirection.Forward);
-			var next = start.GetNextInsertionPosition (LogicalDirection.Forward);
-
-			if (selection.Start.GetInsertionPosition (LogicalDirection.Backward).CompareTo (end) != 0 ||
-				(next?.CompareTo (end) != 0 && next?.GetNextInsertionPosition (LogicalDirection.Forward)?.CompareTo (end) != 0))
-				return;
-
-			var command = new TextRange (start, end).Text switch {
-				"*" or "-" when automaticBullets => EditingCommands.ToggleBullets,
-				"1." when automaticNumbering => EditingCommands.ToggleNumbering,
-				_ => null
-			};
-
-			if (command == null || !command.CanExecute (null, HtmlField))
-				return;
-
-			selection.Text = " ";
-			HtmlField.CaretPosition = selection.End;
-
-			using (HtmlField.DeclareChangeBlock ()) {
-				new TextRange (paragraph.ContentStart, paragraph.ContentEnd).Text = "";
-				HtmlField.CaretPosition = paragraph.ContentStart.GetInsertionPosition (LogicalDirection.Forward);
-				command.Execute (null, HtmlField);
-			}
-
-			e.Handled = true;
+			if (e.Text == "-" && replaceHyphens)
+				e.Handled = ReplacePlainText (1, "-", _ => "—", before => before.EndsWith ('-'));
+			else if (e.Text == " " && replaceFractions)
+				e.Handled = ReplacePlainText (3, " ", before => FractionCharacter (before) + " ", before => FractionCharacter (before) != null);
 		}
 
-		void OnHorizontalLine (object sender, KeyEventArgs e)
+		/// <summary>
+		/// Replaces the characters before the caret and the typed text in the plain-text body.
+		/// </summary>
+		/// <param name="count">How many characters before the caret to replace.</param>
+		/// <param name="typed">The text being typed.</param>
+		/// <param name="replacement">Computes the replacement from the text before the caret.</param>
+		/// <param name="applies">Checks the text before the caret.</param>
+		/// <returns>Whether the text was replaced, in which case the typed text was consumed.</returns>
+		bool ReplacePlainText (int count, string typed, Func<string, string> replacement, Func<string, bool> applies)
 		{
-			if (!automaticLines || e.Key != Key.Return || Keyboard.Modifiers != ModifierKeys.None || !HtmlField.Selection.IsEmpty ||
-				HtmlField.CaretPosition.Paragraph is not { } paragraph || paragraph.Parent is ListItem)
-				return;
+			var text = BodyField.Text ?? "";
+			int caret = BodyField.CaretIndex;
 
-			var end = paragraph.ContentEnd.GetInsertionPosition (LogicalDirection.Backward);
-			var start = paragraph.ContentStart.GetInsertionPosition (LogicalDirection.Forward);
+			if (BodyField.SelectionStart != BodyField.SelectionEnd || caret < count || caret > text.Length)
+				return false;
 
-			if (HtmlField.CaretPosition.GetInsertionPosition (LogicalDirection.Backward).CompareTo (end) != 0)
-				return;
+			var before = text[..caret];
 
-			var position = start;
+			if (!applies (before))
+				return false;
 
-			for (int i = 0; i < 3 && position.CompareTo (end) < 0; i++)
-				position = position.GetNextInsertionPosition (LogicalDirection.Forward);
+			// Commit the typed text first so that Undo restores the literal characters.
+			BodyField.SelectedText = typed;
 
-			if (position.CompareTo (end) != 0)
-				return;
+			var value = replacement (before);
 
-			var marker = new TextRange (start, end);
+			BodyField.SelectionStart = caret - count;
+			BodyField.SelectionEnd = caret + typed.Length;
+			BodyField.SelectedText = value;
+			BodyField.CaretIndex = caret - count + value.Length;
 
-			if (marker.Text == "\u2014-" && typedDashParagraph == paragraph)
-				marker.Text = "---";
-			else if (marker.Text != "---")
-				return;
-
-			using (HtmlField.DeclareChangeBlock ()) {
-				marker.Text = "";
-
-				var next = paragraph.ContentEnd.InsertParagraphBreak ();
-				paragraph.BorderBrush = System.Windows.Media.Brushes.Gray;
-				paragraph.BorderThickness = new Thickness (0, 0, 0, 1);
-				HtmlField.CaretPosition = next;
-			}
-
-			e.Handled = true;
-		}
-
-		void OnHyphen (object sender, TextCompositionEventArgs e)
-		{
-			if (!replaceHyphens || e.Text != "-")
-				return;
-
-			// Commit the typed hyphen before replacing the pair so Undo restores literal "--".
-			if (sender == BodyField) {
-				int caret = BodyField.CaretIndex;
-
-				if (BodyField.SelectionLength != 0 || caret == 0 || BodyField.Text[caret - 1] != '-')
-					return;
-
-				BodyField.SelectedText = "-";
-				BodyField.CaretIndex = caret + 1;
-
-				using (BodyField.DeclareChangeBlock ()) {
-					BodyField.Select (caret - 1, 2);
-					BodyField.SelectedText = "\u2014";
-					BodyField.CaretIndex = caret;
-				}
-			} else {
-				var selection = HtmlField.Selection;
-				var end = HtmlField.CaretPosition.GetInsertionPosition (LogicalDirection.Backward);
-				var start = end.GetNextInsertionPosition (LogicalDirection.Backward);
-
-				if (automaticLines && typedDashParagraph != null && typedDashParagraph == end.Paragraph && selection.IsEmpty &&
-					start != null && new TextRange (start, end).Text == "\u2014") {
-					selection.Text = "-";
-					HtmlField.CaretPosition = selection.End;
-					typedDashParagraph = end.Paragraph;
-					e.Handled = true;
-					return;
-				}
-
-				if (!selection.IsEmpty || start == null || new TextRange (start, end).Text != "-")
-					return;
-
-				selection.Text = "-";
-				HtmlField.CaretPosition = selection.End;
-
-				using (HtmlField.DeclareChangeBlock ()) {
-					selection.Select (start, HtmlField.CaretPosition);
-					selection.Text = "\u2014";
-					HtmlField.CaretPosition = selection.End;
-				}
-
-				typedDashParagraph = HtmlField.CaretPosition.Paragraph;
-			}
-
-			e.Handled = true;
+			return true;
 		}
 
 		static string? FractionCharacter (ReadOnlySpan<char> beforeCaret)
@@ -188,106 +117,8 @@ namespace DoodleMail.Desktop {
 				return null;
 
 			return beforeCaret[^3..] switch {
-				"1/2" => "\u00bd", "1/4" => "\u00bc", "3/4" => "\u00be", _ => null
+				"1/2" => "½", "1/4" => "¼", "3/4" => "¾", _ => null
 			};
-		}
-
-		void OnFractionSpace (object sender, TextCompositionEventArgs e)
-		{
-			if (!replaceFractions || e.Text != " ")
-				return;
-
-			if (sender == BodyField) {
-				int caret = BodyField.CaretIndex;
-
-				if (BodyField.SelectionLength != 0 || FractionCharacter (BodyField.Text.AsSpan (0, caret)) is not { } fraction)
-					return;
-
-				BodyField.SelectedText = " ";
-				BodyField.CaretIndex = caret + 1;
-
-				using (BodyField.DeclareChangeBlock ()) {
-					BodyField.Select (caret - 3, 3);
-					BodyField.SelectedText = fraction;
-					BodyField.CaretIndex = caret - 1;
-				}
-			} else {
-				var selection = HtmlField.Selection;
-				var end = HtmlField.CaretPosition.GetInsertionPosition (LogicalDirection.Backward);
-
-				if (!selection.IsEmpty || ComposerLinkWindow.LinkAt (end) != null)
-					return;
-
-				var start = end;
-
-				for (int i = 0; i < 3; i++) {
-					start = start.GetNextInsertionPosition (LogicalDirection.Backward);
-
-					if (start == null || start.Paragraph != end.Paragraph)
-						return;
-				}
-
-				var previous = start.GetNextInsertionPosition (LogicalDirection.Backward);
-				var context = previous?.Paragraph == end.Paragraph && previous != null ? previous : start;
-
-				if (new TextRange (start, end).Text.Length != 3 || FractionCharacter (new TextRange (context, end).Text) is not { } fraction)
-					return;
-
-				selection.Text = " ";
-				HtmlField.CaretPosition = selection.End;
-
-				using (HtmlField.DeclareChangeBlock ()) {
-					var space = HtmlField.CaretPosition.GetNextInsertionPosition (LogicalDirection.Backward);
-					new TextRange (start, space).Text = fraction;
-				}
-			}
-
-			e.Handled = true;
-		}
-
-		void OnOrdinalSpace (object sender, TextCompositionEventArgs e)
-		{
-			if (!superscriptOrdinals || e.Text != " " || !HtmlField.Selection.IsEmpty)
-				return;
-
-			var end = HtmlField.CaretPosition.GetInsertionPosition (LogicalDirection.Backward);
-
-			if (ComposerLinkWindow.LinkAt (end) != null || end.GetPointerContext (LogicalDirection.Backward) != TextPointerContext.Text)
-				return;
-
-			var buffer = new char[128];
-			int length = end.GetTextInRun (LogicalDirection.Backward, buffer, 0, buffer.Length);
-			int lastDigit = length - 3;
-
-			if (lastDigit < 0 || !char.IsAsciiDigit (buffer[lastDigit]))
-				return;
-
-			int first = lastDigit;
-
-			while (first > 0 && char.IsAsciiDigit (buffer[first - 1]))
-				first--;
-
-			if (first == 0 ? length == buffer.Length : !char.IsWhiteSpace (buffer[first - 1]) && buffer[first - 1] is not ('(' or '[' or '"' or '\''))
-				return;
-
-			string expected = lastDigit > first && buffer[lastDigit - 1] == '1' ? "th" : buffer[lastDigit] switch {
-				'1' => "st", '2' => "nd", '3' => "rd", _ => "th"
-			};
-
-			if (!buffer.AsSpan (length - 2, 2).Equals (expected, StringComparison.OrdinalIgnoreCase))
-				return;
-
-			var start = end.GetPositionAtOffset (-2);
-
-			using (HtmlField.DeclareChangeBlock ()) {
-				HtmlField.Selection.Text = " ";
-				HtmlField.CaretPosition = HtmlField.Selection.End;
-
-				var suffix = new TextRange (start, start.GetPositionAtOffset (2));
-				suffix.ApplyPropertyValue (Typography.VariantsProperty, FontVariants.Superscript);
-			}
-
-			e.Handled = true;
 		}
 	}
 }

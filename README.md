@@ -257,13 +257,14 @@ queue fills, it drops timing records rather than delaying the UI.
 ## Local parser diagnostics
 
 When a mail library throws a format, argument, or protocol exception, DoodleMail
-writes a separate `parser-errors-*.tsv` file in `%LOCALAPPDATA%\DoodleMail\Logs`.
+writes a separate `parser-errors-*.tsv` file in `%LOCALAPPDATA%\DoodleMail\Logs`
+(`~/.local/share/DoodleMail/Logs` on Linux).
 These first-chance records include handled exceptions; a record alone does not
 mean the operation failed. By default each row contains a UTC timestamp,
 exception type, and method names, never exception messages, arguments, source
 paths, headers, or addresses. Nothing is uploaded.
 
-The default Visual Studio launch profile sets `DOODLEMAIL_DEVELOPER=1`.
+The default launch profile sets `DOODLEMAIL_DEVELOPER=1`.
 `dotnet run` uses the same profile; use `--no-launch-profile` to skip it.
 When launching the executable directly, developer diagnostics are off unless
 you set the variable yourself.
@@ -288,6 +289,12 @@ $env:DOODLEMAIL_IMAP_PROTOCOL_LOG = '1'
 dotnet run --project src\DoodleMail.Desktop
 ```
 
+or from a Linux shell:
+
+```bash
+DOODLEMAIL_DEVELOPER=1 DOODLEMAIL_IMAP_PROTOCOL_LOG=1 dotnet run --project src/DoodleMail.Desktop
+```
+
 Both switches must be `1`. Developer mode alone does not capture IMAP traffic.
 Each IMAP client writes a timestamped `imap-*.log` in `%LOCALAPPDATA%\DoodleMail\Logs`,
 capped at 8 MiB per file. POP3 and SMTP are not recorded. MailKit redacts
@@ -305,10 +312,21 @@ DoodleMail pins a revision of MailKit's `offline-imap` branch in
 the pinned MailKit and MimeKit revisions. To test a different MailKit checkout,
 set the `MailKitSourceRoot` MSBuild property.
 
-On Windows with the .NET 10 SDK and Visual Studio's .NET desktop development
-workload, open `DoodleMail.slnx`, set `DoodleMail.Desktop` as the startup
-project, and press F5. Alternatively, run
-`dotnet run --project src\DoodleMail.Desktop`. On first launch enter an email
+DoodleMail uses [Avalonia](https://avaloniaui.net/) and runs on Windows and Linux
+(x64). With the .NET 10 SDK (or newer), run
+`dotnet run --project src/DoodleMail.Desktop`, or open `DoodleMail.slnx` in
+Visual Studio or Rider, set `DoodleMail.Desktop` as the startup project, and
+start it. Message bodies, the composer and the emoji picker are rendered by an
+embedded Chromium (CEF, through [CefGlue](https://github.com/OutSystems/CefGlue));
+its binaries are restored from NuGet with the rest of the build.
+
+On Linux, Chromium needs the usual desktop libraries (GTK 3, NSS, libdrm, libgbm,
+ALSA, CUPS); a desktop installation normally has them. Saved credentials are kept
+in the desktop keyring through libsecret, and new-mail alerts use libnotify. On
+NixOS, `nix-shell` in the repository root provides all of these:
+`nix-shell --run "dotnet run --project src/DoodleMail.Desktop"`.
+
+On first launch enter an email
 address, or cancel to use the local archive. Use
 **File → Account info → Add account** for additional mailboxes.
 Open **File** with **Alt+F** to refresh, find in the current folder, or
@@ -323,7 +341,7 @@ receipt-time order, which may differ for imported mail. On servers without SORT,
 DoodleMail can open a selected message between sort batches. DoodleMail reads
 summaries from the offline cache and fills gaps from IMAP. Selecting a message
 shows its headers and body. IMAP bodies are downloaded on demand and remain
-available offline. The reading pane uses the Microsoft Edge WebView2 Runtime to
+available offline. The reading pane uses the embedded Chromium to
 render sanitized HTML. Plain text, including `format=flowed`, is converted to
 HTML by MimeKit. Embedded raster images are displayed from the message itself;
 scripts, remote resources, and link navigation are blocked.
@@ -491,7 +509,7 @@ formatted editor. DoodleMail keeps a rich-text alternative in its drafts to rest
 editor formatting; this alternative is not sent. Drafts with body structures
 the editor cannot preserve (such as signed messages) remain available in the reader.
 
-The composer's **Insert emoji** button opens a searchable color picker in WebView2.
+The composer's **Insert emoji** button opens a searchable color picker in the embedded Chromium.
 It works offline using the bundled Unicode Emoji 18.0 `emoji-test.txt` catalog
 and Noto Color Emoji (Google Fonts v50); their licenses are in
 `src\DoodleMail.Desktop\Assets\Emoji`. Selecting an emoji inserts Unicode text,
@@ -523,6 +541,14 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    dotnet run --project src\DoodleMail.Desktop\DoodleMail.Desktop.csproj
    ```
 
+   On Linux (requires `jq`):
+
+   ```bash
+   export DOODLEMAIL_GOOGLE_CLIENT_ID=$(jq -r .installed.client_id ~/path/to/doodlemail-client.json)
+   export DOODLEMAIL_GOOGLE_CLIENT_SECRET=$(jq -r .installed.client_secret ~/path/to/doodlemail-client.json)
+   dotnet run --project src/DoodleMail.Desktop
+   ```
+
 4. **Verify reading and sending.** In **Add account**, choose Google / Gmail
    and use browser sign-in with the authorized account. DoodleMail requests
    `https://mail.google.com/` for IMAP and SMTP; neither Calendar nor Contacts
@@ -530,7 +556,10 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    it arrives.
 
 DoodleMail verifies mailbox access before saving a profile. OAuth credentials
-and generic mail passwords are encrypted with Windows current-user DPAPI;
-profile names and server addresses are not encrypted. Profiles live in
-`%LOCALAPPDATA%\DoodleMail\accounts.db`, separately from local messages. Do not
+and generic mail passwords are encrypted with Windows current-user DPAPI, or on
+Linux with AES-GCM under a key kept in the desktop keyring (Secret Service); without
+a keyring the key falls back to a file readable only by you. Profile names and
+server addresses are not encrypted. Profiles live in
+`%LOCALAPPDATA%\DoodleMail\accounts.db` (`~/.local/share/DoodleMail/accounts.db`
+on Linux), separately from local messages. Do not
 commit registration secrets or account data.

@@ -2,6 +2,7 @@
 
 using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Search;
@@ -65,7 +66,7 @@ namespace DoodleMail.Desktop {
 
 						timing.Mark ("folder-open");
 						index = await Task.Run (() => FindImapDateAsync (state.Target.Account!, folder, result, before, state.Query.Descending,
-							() => Dispatcher.InvokeAsync (() => ServicePendingReadAsync (state.Target)).Task.Unwrap (), stop), stop);
+							() => Dispatcher.UIThread.InvokeAsync (() => ServicePendingReadAsync (state.Target)), stop), stop);
 					}
 
 					if (stop.IsCancellationRequested || search != state || !ReferenceEquals (Messages.SelectableResult, result))

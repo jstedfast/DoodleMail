@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Runtime.InteropServices;
 using System.IO;
 using System.Text.Json;
-using System.Windows;
+using Avalonia.Interactivity;
 using DoodleMail.Storage;
 using MimeKit;
 
@@ -21,7 +20,7 @@ namespace DoodleMail.Desktop {
 			ReplyButton.IsEnabled = ReplyAllButton.IsEnabled = ForwardButton.IsEnabled = enabled;
 			ContextReply.IsEnabled = ContextReplyAll.IsEnabled = ContextForward.IsEnabled = singleContextMessage && enabled;
 			ContextSave.IsEnabled = singleContextMessage && Body.CanSave;
-			EditDraftButton.Visibility = ContextEditDraft.Visibility = IsDraftFolder (location) ? Visibility.Visible : Visibility.Collapsed;
+			EditDraftButton.IsVisible = ContextEditDraft.IsVisible = IsDraftFolder (location);
 			EditDraftButton.IsEnabled = selected;
 			ContextEditDraft.IsEnabled = singleContextMessage && selected;
 		}
@@ -70,7 +69,7 @@ namespace DoodleMail.Desktop {
 			try {
 				await ShowComposerAsync (book.List (), location.Account ?? lastAccount);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
-				MessageBox.Show (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
@@ -81,8 +80,7 @@ namespace DoodleMail.Desktop {
 
 		void OnForwardMenu (object sender, RoutedEventArgs e)
 		{
-			ForwardButton.ContextMenu.PlacementTarget = ForwardButton;
-			ForwardButton.ContextMenu.IsOpen = true;
+			ForwardButton.ContextMenu?.Open (ForwardButton);
 		}
 
 		async void OnForward (object sender, RoutedEventArgs e)
@@ -90,7 +88,7 @@ namespace DoodleMail.Desktop {
 			await ComposeResponseAsync (sender == ForwardAttachment ? ResponseKind.ForwardAttachment : ResponseKind.Forward);
 		}
 
-		async void OnEditDraft (object sender, RoutedEventArgs e)
+		async void OnEditDraft (object? sender, RoutedEventArgs e)
 		{
 			var folder = location;
 
@@ -144,7 +142,7 @@ namespace DoodleMail.Desktop {
 
 				await ShowComposerAsync (accounts, preferred, draft, archive!.GetDraftReplyTarget (revision), revision);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
-				MessageBox.Show (this, ex.Message, "Cannot edit draft", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot edit draft", MessageBoxButton.OK, MessageBoxImage.Error);
 			} finally {
 				if (preparing) {
 					preparingResponse = false;
@@ -221,8 +219,8 @@ namespace DoodleMail.Desktop {
 
 					await ShowComposerAsync (accounts, preferred, initial, target);
 				}
-			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or COMException or JsonException) {
-				MessageBox.Show (this, ex.Message, "Cannot prepare message", MessageBoxButton.OK, MessageBoxImage.Error);
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or JsonException) {
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot prepare message", MessageBoxButton.OK, MessageBoxImage.Error);
 			} finally {
 				if (preparing) {
 					preparingResponse = false;

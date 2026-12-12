@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows.Media;
+using Avalonia.Media;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -11,7 +11,7 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class MailFontChoices
 	{
-		internal static readonly string[] Families = Fonts.SystemFontFamilies.Select (font => font.Source)
+		internal static readonly string[] Families = FontManager.Current.SystemFonts.Select (font => font.Name)
 			.Distinct ().Order (StringComparer.CurrentCultureIgnoreCase).ToArray ();
 	}
 }

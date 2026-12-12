@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
-using System.Windows.Media;
+using Avalonia.Controls;
+using Avalonia.Media;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Defines the accent brushes shared by mail views, primary actions and WPF control templates.
+	/// Defines the accent brushes shared by mail views, primary actions and Avalonia control themes.
 	/// </summary>
 	internal sealed class ThemePalette
 	{
 		/// <summary>
-		/// Creates the palette for the chosen swatch, substituting Windows system colors in high contrast.
+		/// Creates the palette for the chosen swatch, substituting the desktop's selection colors in high contrast.
 		/// </summary>
 		internal ThemePalette (AccentColorChoice choice, bool highContrast, bool dark)
 		{
 			var swatch = Swatch (choice);
 			var color = swatch.Color;
-			double luminance = 0.2126 * color.ScR + 0.7152 * color.ScG + 0.0722 * color.ScB;
+			double luminance = 0.2126 * Linear (color.R) + 0.7152 * Linear (color.G) + 0.0722 * Linear (color.B);
 
-			Accent = highContrast ? SystemColors.HighlightBrush : swatch;
-			AccentForeground = highContrast ? SystemColors.WindowTextBrush : swatch;
-			AccentText = highContrast ? SystemColors.HighlightTextBrush : luminance > 0.179 ? Brushes.Black : Brushes.White;
-			PrimaryButtonForeground = highContrast ? SystemColors.HighlightTextBrush : Brushes.White;
-			MouseOverRowBackground = highContrast ? Brushes.Transparent : Brush (Color.FromArgb (28, color.R, color.G, color.B));
+			Accent = highContrast ? Brush (SystemTheme.HighlightColor) : swatch;
+			AccentForeground = highContrast ? Brush (SystemTheme.WindowTextColor) : swatch;
+			AccentText = highContrast ? Brush (SystemTheme.HighlightTextColor) : Brush (luminance > 0.179 ? Colors.Black : Colors.White);
+			PrimaryButtonForeground = Brush (highContrast ? SystemTheme.HighlightTextColor : Colors.White);
+			MouseOverRowBackground = highContrast ? Brush (Colors.Transparent) : Brush (Color.FromArgb (28, color.R, color.G, color.B));
 
 			if (dark && !highContrast && choice == AccentColorChoice.Orange) {
 				FolderRowHoverBackground = Brush (Color.FromRgb (0x73, 0x1F, 0x06));
@@ -35,7 +35,7 @@ namespace DoodleMail.Desktop {
 				PrimaryButtonBackground = highContrast ? Accent : Darken (color, 0.93);
 				PrimaryButtonHover = highContrast ? Accent : Darken (color, 0.9);
 				PrimaryButtonPressed = highContrast ? Accent : Darken (color, 0.8);
-				UnreadForeground = highContrast ? SystemColors.WindowTextBrush : PrimaryButtonBackground;
+				UnreadForeground = highContrast ? Brush (SystemTheme.WindowTextColor) : PrimaryButtonBackground;
 			}
 
 			SelectedRowBackground = highContrast ? Accent : Brush (Color.FromArgb (60, color.R, color.G, color.B));
@@ -119,19 +119,31 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Applies the Settings navigation and page surfaces for the resolved WPF theme.
+		/// Applies the Settings navigation and page surfaces for the resolved Avalonia theme variant.
 		/// </summary>
 		internal static void ApplySettingsSurfaces (Window window)
 		{
-			bool dark = !SystemParameters.HighContrast && window.Background is SolidColorBrush { Color: { R: < 128, G: < 128, B: < 128 } };
+			bool dark = !SystemTheme.HighContrast && window.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark;
 			var resources = window.Resources;
 
-			resources["SettingsRailBackground"] = dark ? Brush (Color.FromRgb (0x14, 0x14, 0x14)) : window.FindResource ("SolidBackgroundFillColorBaseBrush");
-			resources["SettingsPageBackground"] = dark ? Brush (Color.FromRgb (0x29, 0x29, 0x29)) : window.FindResource ("SolidBackgroundFillColorQuarternaryBrush");
-			resources["SettingsRailDivider"] = dark ? Brush (Color.FromRgb (0x52, 0x52, 0x52)) : window.FindResource ("ControlStrokeColorDefaultBrush");
-			resources["SettingsPageDivider"] = dark ? Brush (Color.FromRgb (0x3D, 0x3D, 0x3D)) : window.FindResource ("ControlStrokeColorDefaultBrush");
-			resources["SettingsSelectedPageBackground"] = dark ? Brushes.Transparent : window.FindResource ("SolidBackgroundFillColorTertiaryBrush");
-			resources["SettingsSelectedCategoryBackground"] = dark ? Brushes.Transparent : window.FindResource ("ApplicationBackgroundBrush");
+			resources["SettingsRailBackground"] = dark ? Brush (Color.FromRgb (0x14, 0x14, 0x14)) : Lookup (window, "SolidBackgroundFillColorBaseBrush");
+			resources["SettingsPageBackground"] = dark ? Brush (Color.FromRgb (0x29, 0x29, 0x29)) : Lookup (window, "SolidBackgroundFillColorQuarternaryBrush");
+			resources["SettingsRailDivider"] = dark ? Brush (Color.FromRgb (0x52, 0x52, 0x52)) : Lookup (window, "ControlStrokeColorDefaultBrush");
+			resources["SettingsPageDivider"] = dark ? Brush (Color.FromRgb (0x3D, 0x3D, 0x3D)) : Lookup (window, "ControlStrokeColorDefaultBrush");
+			resources["SettingsSelectedPageBackground"] = dark ? Brush (Colors.Transparent) : Lookup (window, "SolidBackgroundFillColorTertiaryBrush");
+			resources["SettingsSelectedCategoryBackground"] = dark ? Brush (Colors.Transparent) : Lookup (window, "ApplicationBackgroundBrush");
+		}
+
+		static object? Lookup (Window window, string key)
+		{
+			return window.TryFindResource (key, window.ActualThemeVariant, out var value) ? value : null;
+		}
+
+		static double Linear (byte channel)
+		{
+			double value = channel / 255d;
+
+			return value <= 0.04045 ? value / 12.92 : Math.Pow ((value + 0.055) / 1.055, 2.4);
 		}
 
 		static SolidColorBrush Darken (Color color, double factor)
@@ -141,10 +153,7 @@ namespace DoodleMail.Desktop {
 
 		static SolidColorBrush Brush (Color color)
 		{
-			var brush = new SolidColorBrush (color);
-
-			brush.Freeze ();
-			return brush;
+			return new SolidColorBrush (color);
 		}
 	}
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Globalization;
-using System.Windows.Data;
+using Avalonia.Data.Converters;
 using DoodleMail.Storage;
 
 namespace DoodleMail.Desktop {
@@ -24,7 +24,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="parameter">Optional binding parameter; unused.</param>
 		/// <param name="culture">Binding culture; unused.</param>
 		/// <returns>The delivery error on the archive row (including one wrapped in a conversation), or null when absent.</returns>
-		public object? Convert (object value, Type targetType, object parameter, CultureInfo culture)
+		public object? Convert (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
 			var entry = value is ConversationRow thread ? thread.Content : value;
 			return (entry as ArchiveRow)?.DeliveryError;
@@ -44,7 +44,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="NotSupportedException">
 		/// Delivery errors are for display, not editing.
 		/// </exception>
-		public object ConvertBack (object value, Type targetType, object parameter, CultureInfo culture)
+		public object? ConvertBack (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
 			throw new NotSupportedException ();
 		}

@@ -2,26 +2,26 @@
 
 ## Build and test
 
-Use PowerShell from the repository root on Windows with the .NET 10 SDK. For Visual Studio, install the **.NET desktop development** workload. The WPF reader uses the Edge WebView2 Runtime.
+The desktop app uses Avalonia 11 and runs on Windows and Linux with the .NET 10 SDK (or newer). Message bodies, the HTML composer and the emoji picker run in an embedded Chromium (CefGlue); `Web/HtmlView.cs` is the only place that talks to it. On NixOS, run commands inside `nix-shell` from the repository root, which provides the native libraries Avalonia and Chromium load.
 
-```powershell
+```bash
 git submodule update --init --recursive
 dotnet build DoodleMail.slnx
-dotnet run --project src\DoodleMail.Desktop\DoodleMail.Desktop.csproj
+dotnet run --project src/DoodleMail.Desktop
 
-$tests = 'tests\DoodleMail.Storage.Tests\DoodleMail.Storage.Tests.csproj'
+tests=tests/DoodleMail.Storage.Tests/DoodleMail.Storage.Tests.csproj
 dotnet test $tests
 dotnet test $tests --filter 'FullyQualifiedName=DoodleMail.Storage.Tests.OutboxSubmissionTests.FilingFailureRollsBackTheDequeueWithoutResending'
 ```
 
-MailKit's offline IMAP library and MimeKit build from pinned submodules. To try a different MailKit checkout, pass `-p:MailKitSourceRoot=C:\src\MailKit` to a **project** build. For edits inside either dependency, follow its own `.github\copilot-instructions.md`. The DoodleMail NUnit project also links non-WPF desktop code: composer serialization, filing, scheduling and cache behavior can be exercised there without opening a window or using a real mailbox.
+MailKit's offline IMAP library and MimeKit build from pinned submodules. To try a different MailKit checkout, pass `-p:MailKitSourceRoot=/path/to/MailKit` to a **project** build. For edits inside either dependency, follow its own `.github\copilot-instructions.md`. The DoodleMail NUnit project also links UI-free desktop code: composer serialization, filing, scheduling and cache behavior can be exercised there without opening a window or using a real mailbox.
 
 ## Architecture
 
 - **Local mail:** `LocalStore` and `LocalFolder` expose a SQLite-backed archive through MailKit's store/folder APIs. `Connect("localhost")` establishes a local session, not a network connection. Each archived message has immutable `.eml` bytes and an archive-wide ID; each folder membership has its own UID and flags. A copy shares the bytes, not the read state. Keep both identities distinct from the MIME `Message-Id`.
-- **IMAP reading:** `MainWindow` coordinates folder work; `IFolderSource` separates local and IMAP reads from the WPF list. Reader operations borrow the authenticated IMAP client through the serialized folder-work queue. `VirtualMessageList` indexes must not perform I/O: page requests load cached summaries first, fetch missing rows, and leave full MIME bodies for the reader. IMAP sequence positions are valid only for the mailbox snapshot they came from.
+- **IMAP reading:** `MainWindow` coordinates folder work; `IFolderSource` separates local and IMAP reads from the Avalonia list. Reader operations borrow the authenticated IMAP client through the serialized folder-work queue. `VirtualMessageList` indexes must not perform I/O: page requests load cached summaries first, fetch missing rows, and leave full MIME bodies for the reader. IMAP sequence positions are valid only for the mailbox snapshot they came from.
 - **Composition and filing:** `ComposerMessage` serializes with MimeKit; `OutboxDispatcher` starts from a committed Outbox entry, not from the composer window. Persist SMTP acceptance **before** filing. After restart, retry filing for accepted mail, never SMTP; hold an interrupted send with unknown outcome for explicit review. IMAP uses mapped remote Sent/Drafts folders; skip a duplicate Sent append when the server saves its own copy. IMAP drafts stay staged locally until upload succeeds. POP3 uses local folders.
-- **Rendering and diagnostics:** `MessageContent` prepares sanitized HTML and MIME resources for WebView2. Keep embedded resources distinct from external URLs. Preferences live in `settings.json`, profiles and caller-protected credentials in `accounts.db`, and mail in the archive or per-account IMAP cache. Use `ActionTiming` for local performance measurements without logging addresses, subjects or message content. See the README before sharing parser diagnostics: the default launch profile enables developer mode.
+- **Rendering and diagnostics:** `MessageContent` prepares sanitized HTML and MIME resources for the reader's `HtmlView`, which serves them from memory and blocks every other request. Keep embedded resources distinct from external URLs. Preferences live in `settings.json`, profiles and caller-protected credentials in `accounts.db`, and mail in the archive or per-account IMAP cache. Use `ActionTiming` for local performance measurements without logging addresses, subjects or message content. See the README before sharing parser diagnostics: the default launch profile enables developer mode.
 
 ## C# and documentation conventions
 

@@ -1,0 +1,84 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<UserControl x:Class="DoodleMail.Desktop.MessageReaderView"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <UserControl.Template>
+    <ControlTemplate TargetType="UserControl">
+      <Border CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{TemplateBinding Background}" ClipToBounds="True"
+              BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+        <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+      </Border>
+    </ControlTemplate>
+  </UserControl.Template>
+  <Grid>
+  <DockPanel Margin="10">
+    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <TextBlock Name="Subject" FontWeight="Bold" FontSize="18" TextWrapping="Wrap"/>
+      <DockPanel>
+        <ContentControl x:Name="ReaderAvatar" Width="44" Height="44" Margin="0,4,10,0" VerticalAlignment="Top"
+                        IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>
+        <TextBlock Name="Headers" TextWrapping="Wrap"/>
+      </DockPanel>
+      <ScrollViewer MaxHeight="112" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ItemsControl Name="Attachments" AutomationProperties.Name="Attachments">
+          <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Button Margin="0,6,6,0" Padding="8,4" Click="OnAttachmentMenu" AutomationProperties.Name="{Binding Name}">
+                <DockPanel>
+                  <Path DockPanel.Dock="Left" Width="12" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"
+                        StrokeThickness="1.2" StrokeLineCap="Round" Stroke="{Binding $parent[Button].Foreground}"
+                        Data="M11,4 V11 A3,3 0 0 1 5,11 V3.5 A2,2 0 0 1 9,3.5 V10.5 A1,1 0 0 1 7,10.5 V5"/>
+                  <Path DockPanel.Dock="Right" Width="10" Height="6" Stretch="Uniform" VerticalAlignment="Center" Margin="8,0,0,0"
+                        StrokeThickness="1.2" StrokeLineCap="Round" StrokeJoin="Round" Stroke="{Binding $parent[Button].Foreground}"
+                        Data="M2,5 L8,11 L14,5"/>
+                  <StackPanel MaxWidth="190">
+                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}"/>
+                    <TextBlock Text="{Binding MimeType}" FontSize="11" Opacity=".75"/>
+                  </StackPanel>
+                </DockPanel>
+              </Button>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </ScrollViewer>
+      <WrapPanel x:Name="ImageActions" IsVisible="False" Margin="0,6,0,0">
+        <Button Content="Download images" Click="OnDownloadImages" Padding="8,3" ToolTip.Tip="Load images for this message only. Image hosts may learn that you opened it."/>
+        <Button Content="&#x25BE;" Click="OnImageMenu" Padding="6,3" AutomationProperties.Name="Image permissions by host"/>
+      </WrapPanel>
+      <TextBlock x:Name="ImageStatus" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </StackPanel>
+    <Grid>
+      <!-- The HtmlView is created in code-behind and placed here; hidden documents keep their layout space. -->
+      <Decorator x:Name="BrowserHost" Opacity="0" IsHitTestVisible="False" AutomationProperties.Name="Message content"/>
+      <TextBlock Name="Notice" TextWrapping="Wrap"/>
+    </Grid>
+  </DockPanel>
+  <Border x:Name="EmptyState" CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12">
+      <Viewbox Width="112" Height="112" HorizontalAlignment="Center">
+        <Canvas Width="112" Height="112">
+          <Path Data="M4,52 L51,9 Q56,4 61,9 L108,52 56,99 Z">
+            <Path.Fill>
+              <LinearGradientBrush StartPoint="0%,100%" EndPoint="80%,0%">
+                <GradientStop Color="#469FE8" Offset="0"/>
+                <GradientStop Color="#9665D8" Offset="1"/>
+              </LinearGradientBrush>
+            </Path.Fill>
+          </Path>
+          <Rectangle Canvas.Left="20" Canvas.Top="22" Width="72" Height="72" RadiusX="5" RadiusY="5"
+                     Fill="#FAFBFD" Stroke="#CDD3DC"/>
+          <Path Data="M4,52 L56,86 108,52 V101 Q108,108 101,108 H11 Q4,108 4,101 Z"
+                Fill="#DAE0E8" Stroke="#BFC8D4" StrokeJoin="Round"/>
+          <Path Data="M108,52 V101 Q108,108 101,108 H23 Z" Fill="#E8ECF1"/>
+        </Canvas>
+      </Viewbox>
+      <TextBlock Text="Select an item to read" FontSize="14" FontWeight="SemiBold" Margin="0,18,0,4"
+                 TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <TextBlock Text="Nothing is selected" TextAlignment="Center" TextWrapping="Wrap"
+                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </StackPanel>
+  </Border>
+  </Grid>
+</UserControl>

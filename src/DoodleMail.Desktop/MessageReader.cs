@@ -142,8 +142,9 @@ namespace DoodleMail.Desktop {
 
 			var preview = new HtmlPreview (cancellationToken, Preferences.User.Typography);
 			var html = preview.Render (message, out bool plainText);
-			var screenColors = plainText ? "@media screen and (prefers-color-scheme:dark) and (forced-colors:none){" +
-				":root{color-scheme:dark;background:#292929;color:#fff}a:any-link{color:#db97ff}}" : "";
+			// Chromium has no per-browser preferred color scheme, so the reader marks the root element of a dark document instead.
+			var screenColors = plainText ? "@media screen and (forced-colors:none){" +
+				":root.doodlemail-dark{color-scheme:dark;background:#292929;color:#fff}.doodlemail-dark a:any-link{color:#db97ff}}" : "";
 
 			cancellationToken.ThrowIfCancellationRequested ();
 

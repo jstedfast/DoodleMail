@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
 using System.Collections.ObjectModel;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
@@ -31,10 +32,10 @@ namespace DoodleMail.Desktop {
 		{
 			var (read, unread, flag, clear) = Messages.SelectedMarkActions ();
 
-			ContextMarkRead.Visibility = read ? Visibility.Visible : Visibility.Collapsed;
-			ContextMarkUnread.Visibility = unread ? Visibility.Visible : Visibility.Collapsed;
-			ContextFlag.Visibility = flag ? Visibility.Visible : Visibility.Collapsed;
-			ContextClearFlag.Visibility = clear ? Visibility.Visible : Visibility.Collapsed;
+			ContextMarkRead.IsVisible = read;
+			ContextMarkUnread.IsVisible = unread;
+			ContextFlag.IsVisible = flag;
+			ContextClearFlag.IsVisible = clear;
 			ContextMarkRead.IsEnabled = ContextMarkUnread.IsEnabled = ContextFlag.IsEnabled = ContextClearFlag.IsEnabled = HasMarkableSelection;
 		}
 
@@ -87,7 +88,7 @@ namespace DoodleMail.Desktop {
 			if (clicked == null) {
 				manualMarks.Add (request);
 				marking = request;
-				MarkPanel.Visibility = Visibility.Visible;
+				MarkPanel.IsVisible = true;
 				MarkProgress.Text = writeEarly ? "Saving follow-up flags locally..." : "Waiting to update follow-up flags...";
 				StopMark.Content = "Cancel";
 				StopMark.IsEnabled = true;
@@ -302,7 +303,7 @@ namespace DoodleMail.Desktop {
 		void OnStopMark (object sender, RoutedEventArgs e)
 		{
 			if (marking == null) {
-				MarkPanel.Visibility = Visibility.Collapsed;
+				MarkPanel.IsVisible = false;
 			} else {
 				marking.Cancel ();
 				StopMark.IsEnabled = false;
@@ -351,7 +352,7 @@ namespace DoodleMail.Desktop {
 			if (!automatic && clicked == null) {
 				manualMarks.Add (request);
 				marking = request;
-				MarkPanel.Visibility = Visibility.Visible;
+				MarkPanel.IsVisible = true;
 				MarkProgress.Text = $"Waiting to mark {total:N0} selected...";
 				StopMark.Content = "Cancel";
 				StopMark.IsEnabled = true;
@@ -572,7 +573,7 @@ namespace DoodleMail.Desktop {
 				do {
 					yielded = false;
 					totalRejected += await Task.Run (() => cache.ReplayFlagChangesAsync (client,
-						folder => Dispatcher.InvokeAsync (() => acknowledgedFolders.Add (target with { Folder = folder.FullName })).Task,
+						folder => Dispatcher.UIThread.InvokeAsync (() => acknowledgedFolders.Add (target with { Folder = folder.FullName })).GetTask (),
 						() => yielded = Volatile.Read (ref pendingRead) != null, cancellationToken), cancellationToken);
 
 					// DownloadMessageAsync needs the same cache gate that replay holds inside its callbacks.

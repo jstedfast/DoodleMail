@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Threading;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Primitives.PopupPositioning;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 
 namespace DoodleMail.Desktop {
 	public partial class ComposerWindow
@@ -17,60 +20,36 @@ namespace DoodleMail.Desktop {
 			new EmojiAlias ("❤️", "heart"), new EmojiAlias ("🎉", "party")
 		];
 
+		Control? emojiTarget;
+		int emojiSelection;
+		bool plainLetterTyped;
 		bool suggestEmoji;
 
 		void InitializeEmojiSuggestions ()
 		{
 			suggestEmoji = Preferences.User.SuggestEmoji;
 
-			foreach (var editor in new TextBoxBase[] { HtmlField, BodyField }) {
-				editor.AddHandler (TextCompositionManager.TextInputEvent, new TextCompositionEventHandler (OnEmojiTextInput), true);
-				editor.PreviewKeyDown += OnEmojiSuggestionKey;
-				editor.SelectionChanged += (_, _) => EmojiPopup.IsOpen = false;
-				editor.TextChanged += (_, _) => EmojiPopup.IsOpen = false;
-				editor.LostKeyboardFocus += (_, _) => EmojiPopup.IsOpen = false;
-				editor.AddHandler (ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler ((_, e) => {
-					if (e.VerticalChange != 0 || e.HorizontalChange != 0)
-						EmojiPopup.IsOpen = false;
-				}));
-			}
+			HtmlField.EmojiQuery += (_, e) => ShowEmojiSuggestions (HtmlField, e.Before, e.Caret);
+			HtmlField.EmojiClosed += (_, _) => CloseEmojiSuggestions ();
+			HtmlField.LostFocus += (_, _) => CloseEmojiSuggestions ();
 
-			Deactivated += (_, _) => EmojiPopup.IsOpen = false;
+			BodyField.AddHandler (TextInputEvent, (_, e) => plainLetterTyped = suggestEmoji && e.Text is { Length: 1 } text && char.IsAsciiLetter (text[0]),
+				RoutingStrategies.Tunnel);
+			BodyField.TextChanged += (_, _) => Dispatcher.UIThread.Post (ShowPlainEmojiSuggestions, DispatcherPriority.Background);
+			BodyField.LostFocus += (_, _) => CloseEmojiSuggestions ();
+			BodyField.AddHandler (PointerPressedEvent, (_, _) => CloseEmojiSuggestions (), RoutingStrategies.Tunnel, true);
+
+			Deactivated += (_, _) => CloseEmojiSuggestions ();
 		}
 
-		void OnEmojiTextInput (object sender, TextCompositionEventArgs e)
+		void CloseEmojiSuggestions ()
 		{
-			if (suggestEmoji && e.Text.Length == 1 && char.IsAsciiLetter (e.Text[0])) {
-				var editor = (TextBoxBase) sender;
-
-				// WPF can defer inserting composed text until after the routed input event.
-				Dispatcher.BeginInvoke (DispatcherPriority.Background, () => ShowEmojiSuggestions (editor));
-			}
+			EmojiPopup.IsOpen = false;
+			emojiTarget = null;
 		}
 
-		string? EmojiPrefix (TextBoxBase editor)
+		static string? EmojiPrefix (ReadOnlySpan<char> before)
 		{
-			ReadOnlySpan<char> before;
-			const int limit = 32;
-
-			if (editor == BodyField) {
-				if (BodyField.SelectionLength != 0)
-					return null;
-
-				int caret = BodyField.CaretIndex;
-
-				before = BodyField.Text.AsSpan (Math.Max (0, caret - limit), Math.Min (caret, limit));
-			} else {
-				if (!HtmlField.Selection.IsEmpty)
-					return null;
-
-				var end = HtmlField.CaretPosition.GetInsertionPosition (LogicalDirection.Backward);
-				var buffer = new char[limit];
-				int count = end.GetTextInRun (LogicalDirection.Backward, buffer, 0, limit);
-
-				before = buffer.AsSpan (0, count);
-			}
-
 			int colon = before.LastIndexOf (':');
 
 			if (colon < 0 || colon == before.Length - 1 ||
@@ -85,10 +64,47 @@ namespace DoodleMail.Desktop {
 			return before[(colon + 1)..].ToString ();
 		}
 
-		void ShowEmojiSuggestions (TextBoxBase editor)
+		string? PlainTextBeforeCaret ()
 		{
-			if (!suggestEmoji || !editor.IsKeyboardFocused || EmojiPrefix (editor) is not { } prefix)
+			const int limit = 32;
+			var text = BodyField.Text ?? "";
+			int caret = BodyField.CaretIndex;
+
+			if (BodyField.SelectionStart != BodyField.SelectionEnd || caret > text.Length)
+				return null;
+
+			return text.Substring (Math.Max (0, caret - limit), Math.Min (caret, limit));
+		}
+
+		void ShowPlainEmojiSuggestions ()
+		{
+			bool typed = plainLetterTyped;
+
+			plainLetterTyped = false;
+
+			if (!typed || !BodyField.IsKeyboardFocusWithin || PlainTextBeforeCaret () is not { } before ||
+				BodyField.GetVisualDescendants ().OfType<TextPresenter> ().FirstOrDefault () is not { } presenter) {
+				if (emojiTarget == BodyField)
+					CloseEmojiSuggestions ();
 				return;
+			}
+
+			var caret = presenter.TextLayout.HitTestTextPosition (BodyField.CaretIndex);
+
+			if (presenter.TranslatePoint (caret.TopLeft, BodyField) is not { } point) {
+				CloseEmojiSuggestions ();
+				return;
+			}
+
+			ShowEmojiSuggestions (BodyField, before, new Rect (point, new Size (1, caret.Height)));
+		}
+
+		void ShowEmojiSuggestions (Control target, string before, Rect caret)
+		{
+			if (!suggestEmoji || EmojiPrefix (before) is not { } prefix) {
+				CloseEmojiSuggestions ();
+				return;
+			}
 
 			EmojiMatches.Children.Clear ();
 
@@ -96,70 +112,109 @@ namespace DoodleMail.Desktop {
 				if (!item.Alias.StartsWith (prefix, StringComparison.OrdinalIgnoreCase))
 					continue;
 
-				EmojiMatches.Children.Add (new Button {
+				var button = new Button {
 					Content = $"{item.Glyph}  :{item.Alias}", Tag = item, Focusable = false,
-					HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness (6, 2, 6, 2)
-				});
+					HorizontalAlignment = HorizontalAlignment.Stretch,
+					HorizontalContentAlignment = HorizontalAlignment.Left, Padding = new Thickness (6, 2, 6, 2), MinHeight = 0
+				};
+
+				button.Click += OnEmojiSuggestionClick;
+				EmojiMatches.Children.Add (button);
 			}
 
-			var rect = editor == HtmlField ? HtmlField.CaretPosition.GetCharacterRect (LogicalDirection.Forward) :
-				BodyField.GetRectFromCharacterIndex (BodyField.CaretIndex);
-
-			if (rect.IsEmpty || EmojiMatches.Children.Count == 0)
+			if (EmojiMatches.Children.Count == 0) {
+				CloseEmojiSuggestions ();
 				return;
+			}
 
-			EmojiPopup.PlacementTarget = editor;
-			EmojiPopup.HorizontalOffset = rect.Left;
-			EmojiPopup.VerticalOffset = rect.Bottom;
+			emojiTarget = target;
+			emojiSelection = 0;
+			HighlightEmojiSuggestion ();
+			EmojiPopup.PlacementTarget = target;
+			EmojiPopup.Placement = PlacementMode.AnchorAndGravity;
+			EmojiPopup.PlacementRect = caret;
+			EmojiPopup.PlacementAnchor = PopupAnchor.BottomLeft;
+			EmojiPopup.PlacementGravity = PopupGravity.BottomRight;
 			EmojiPopup.IsOpen = true;
 		}
 
-		void OnEmojiSuggestionKey (object sender, KeyEventArgs e)
+		void HighlightEmojiSuggestion ()
 		{
-			if (!EmojiPopup.IsOpen || EmojiPopup.PlacementTarget != sender || Keyboard.Modifiers != ModifierKeys.None)
-				return;
+			for (int i = 0; i < EmojiMatches.Children.Count; i++) {
+				var button = (Button) EmojiMatches.Children[i];
 
-			if (e.Key == Key.Tab) {
-				e.Handled = AcceptEmojiSuggestion ((Button) EmojiMatches.Children[0]);
-			} else if (e.Key == Key.Escape) {
-				EmojiPopup.IsOpen = false;
-				e.Handled = true;
+				if (i == emojiSelection)
+					button.Bind (BackgroundProperty, button.GetResourceObservable ("SubtleFillColorTertiaryBrush"));
+				else
+					button.ClearValue (BackgroundProperty);
 			}
 		}
 
-		void OnEmojiSuggestionClick (object sender, RoutedEventArgs e)
+		/// <summary>
+		/// Handles suggestion keys before the editor sees them: Tab accepts, Up and Down choose, Escape dismisses.
+		/// </summary>
+		/// <returns>Whether the key was consumed.</returns>
+		bool OnEmojiSuggestionKey (KeyEventArgs e)
 		{
-			if (e.OriginalSource is Button button)
-				AcceptEmojiSuggestion (button);
-		}
-
-		bool AcceptEmojiSuggestion (Button button)
-		{
-			EmojiPopup.IsOpen = false;
-
-			if (EmojiPopup.PlacementTarget is not TextBoxBase editor || EmojiPrefix (editor) is not { } prefix ||
-				button.Tag is not EmojiAlias { Alias: string name, Glyph: string emoji } || !name.StartsWith (prefix, StringComparison.OrdinalIgnoreCase))
+			if (!EmojiPopup.IsOpen || emojiTarget == null || !emojiTarget.IsKeyboardFocusWithin || e.KeyModifiers != KeyModifiers.None)
 				return false;
 
-			int length = prefix.Length + 1;
-
-			using (editor.DeclareChangeBlock ()) {
-				if (editor == BodyField) {
-					int start = BodyField.CaretIndex - length;
-
-					BodyField.Select (start, length);
-					BodyField.SelectedText = emoji;
-					BodyField.CaretIndex = start + emoji.Length;
-				} else {
-					var end = HtmlField.CaretPosition.GetInsertionPosition (LogicalDirection.Backward);
-
-					HtmlField.Selection.Select (end.GetPositionAtOffset (-length), end);
-					HtmlField.Selection.Text = emoji;
-					HtmlField.CaretPosition = HtmlField.Selection.End;
-				}
+			switch (e.Key) {
+			case Key.Tab:
+				e.Handled = true;
+				_ = AcceptEmojiSuggestionAsync ((Button) EmojiMatches.Children[emojiSelection]);
+				break;
+			case Key.Escape:
+				e.Handled = true;
+				CloseEmojiSuggestions ();
+				break;
+			case Key.Up or Key.Down:
+				e.Handled = true;
+				emojiSelection = (emojiSelection + (e.Key == Key.Down ? 1 : -1) + EmojiMatches.Children.Count) % EmojiMatches.Children.Count;
+				HighlightEmojiSuggestion ();
+				break;
+			case Key.Left or Key.Right or Key.Home or Key.End or Key.PageUp or Key.PageDown or Key.Enter:
+				CloseEmojiSuggestions ();
+				break;
 			}
 
-			return true;
+			return e.Handled;
+		}
+
+		async void OnEmojiSuggestionClick (object? sender, RoutedEventArgs e)
+		{
+			if (sender is Button button)
+				await AcceptEmojiSuggestionAsync (button);
+		}
+
+		async Task AcceptEmojiSuggestionAsync (Button button)
+		{
+			var target = emojiTarget;
+
+			CloseEmojiSuggestions ();
+
+			if (button.Tag is not EmojiAlias { Alias: string name, Glyph: string emoji })
+				return;
+
+			if (target == HtmlField) {
+				// The page checks that the typed prefix is still before the caret.
+				var before = await HtmlField.GetTextBeforeCaretAsync ();
+
+				if (EmojiPrefix (before) is { } prefix && name.StartsWith (prefix, StringComparison.OrdinalIgnoreCase))
+					await HtmlField.ReplaceBeforeCaretAsync (":" + prefix, emoji);
+
+				HtmlField.FocusEditor ();
+			} else if (target == BodyField && PlainTextBeforeCaret () is { } before && EmojiPrefix (before) is { } prefix &&
+				name.StartsWith (prefix, StringComparison.OrdinalIgnoreCase)) {
+				int length = prefix.Length + 1;
+				int start = BodyField.CaretIndex - length;
+
+				BodyField.SelectionStart = start;
+				BodyField.SelectionEnd = start + length;
+				BodyField.SelectedText = emoji;
+				BodyField.CaretIndex = start + emoji.Length;
+				BodyField.Focus ();
+			}
 		}
 	}
 }

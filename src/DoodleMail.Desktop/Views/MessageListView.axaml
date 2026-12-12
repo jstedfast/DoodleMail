@@ -1,0 +1,598 @@
+﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<UserControl x:Class="DoodleMail.Desktop.MessageListView"
+    xmlns="https://github.com/avaloniaui"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DoodleMail.Desktop"
+    xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+    xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage">
+  <UserControl.Resources>
+    <local:ReceivedDateFormatter x:Key="ReceivedDate"/>
+    <local:DeliveryErrorConverter x:Key="DeliveryError"/>
+    <!-- MainWindow replaces these with the current folder's capabilities. -->
+    <sys:Boolean x:Key="CanQuickMove">True</sys:Boolean>
+    <sys:Boolean x:Key="CanQuickDelete">True</sys:Boolean>
+    <sys:Boolean x:Key="CanQuickArchive">True</sys:Boolean>
+    <StreamGeometry x:Key="FilledFlag">M2,1 L13,1 10,5 13,9 3.5,9 3.5,15 2,15 Z</StreamGeometry>
+    <StreamGeometry x:Key="ClosedEnvelope">M1,5 Q1,4 2,4 H14 Q15,4 15,5 V12.5 Q15,14 13.5,14 H2.5 Q1,14 1,12.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="OpenEnvelope">M1,6 L8,1.5 15,6 V12.5 Q15,14 13.5,14 H2.5 Q1,14 1,12.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="ChevronRight">M 0,0 L 4,4 L 0,8</StreamGeometry>
+    <StreamGeometry x:Key="ChevronDown">M 0,0 L 4,4 L 8,0</StreamGeometry>
+    <StreamGeometry x:Key="FilledStar">M8,1 L10.1,5.6 15,6.1 11.3,9.4 12.4,14.3 8,11.8 3.6,14.3 4.7,9.4 1,6.1 5.9,5.6 Z</StreamGeometry>
+
+    <!-- Transparent, padded face for the glyph buttons drawn on message rows. -->
+    <ControlTheme x:Key="RowGlyphButton" TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Padding" Value="4,2"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+
+    <!-- Table column header: a flat face that sorts on click. -->
+    <ControlTheme x:Key="ColumnHeaderButton" TargetType="Button">
+      <Setter Property="Background" Value="{DynamicResource MailColumnHeaderBackground}"/>
+      <Setter Property="Foreground" Value="{DynamicResource MailRowForeground}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="HeaderFace" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              HorizontalAlignment="Left" VerticalAlignment="Center"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover /template/ Border#HeaderFace">
+        <Setter Property="Background" Value="{DynamicResource NeutralHoverBackground}"/>
+      </Style>
+    </ControlTheme>
+
+    <!-- Message row container. The code-behind sets Tag to the message and the row classes
+         unread, flagged, answered, struck and real (a loaded message rather than a placeholder). -->
+    <ControlTheme x:Key="MessageRow" TargetType="ListBoxItem">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Foreground" Value="{DynamicResource MailRowForeground}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <StackPanel>
+            <TextBlock Name="DayHeading" Text="{Binding $parent[ListBoxItem].(AutomationProperties.ItemStatus)}"
+                       IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                       Margin="6,6,0,2" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            <Panel Name="RowBody">
+              <Border Height="1" VerticalAlignment="Bottom" Background="{DynamicResource MailRowDivider}" IsHitTestVisible="False"/>
+              <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+                <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                  HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+              </Border>
+              <Border Name="UnreadBar" Width="4" HorizontalAlignment="Left" Background="{DynamicResource Accent}"
+                      IsHitTestVisible="False" IsVisible="False"/>
+            </Panel>
+          </StackPanel>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^.unread">
+        <Setter Property="FontWeight" Value="Bold"/>
+      </Style>
+      <Style Selector="^.unread /template/ Border#UnreadBar">
+        <Setter Property="IsVisible" Value="True"/>
+      </Style>
+      <Style Selector="^.unread:not(:selected)">
+        <Setter Property="Foreground" Value="{DynamicResource UnreadForeground}"/>
+      </Style>
+      <Style Selector="^:pointerover">
+        <Setter Property="Background" Value="{DynamicResource MouseOverRowBackground}"/>
+      </Style>
+      <Style Selector="^:selected">
+        <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      </Style>
+    </ControlTheme>
+    <ControlTheme x:Key="TableRow" TargetType="ListBoxItem" BasedOn="{StaticResource MessageRow}">
+      <Setter Property="Padding" Value="{DynamicResource TableRowPadding}"/>
+    </ControlTheme>
+
+    <!-- Sender avatar, row checkbox, or nothing, depending on the ListSenderDisplay preference (see the view's classes). -->
+    <DataTemplate x:Key="LeadingVisual">
+      <Panel>
+        <ContentControl Classes="avatar" Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
+        <CheckBox Classes="rowCheck" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False"
+                  AutomationProperties.Name="{Binding Subject, StringFormat='Select message: {0}'}"/>
+      </Panel>
+    </DataTemplate>
+
+    <!-- Quick actions shown on the hovered row; the code-behind handles their clicks by class. -->
+    <DataTemplate x:Key="QuickActions">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Classes="quick move" Theme="{StaticResource RowGlyphButton}">
+          <Viewbox Width="14" Height="14">
+            <Canvas Width="16" Height="16">
+              <Path Classes="folderInterior" Data="M1.5,6.5 H5.6 L8.2,4.5 H12.5 Q14.5,4.5 14.5,6.5 V6.89 A5.5,5.5 0 0 0 6.38,13.5 H3.5 Q1.5,13.5 1.5,11.5 Z"/>
+              <Ellipse Classes="arrowBacking" Canvas.Left="8.5" Canvas.Top="8.5" Width="6" Height="6"/>
+              <Path Data="{DynamicResource FolderArrowRight}" Fill="{Binding $parent[Button].Foreground}"/>
+            </Canvas>
+          </Viewbox>
+        </Button>
+        <Button Classes="quick read" Theme="{StaticResource RowGlyphButton}">
+          <Viewbox Width="14" Height="14">
+            <Canvas Width="16" Height="16">
+              <Path Classes="envelope" Data="{StaticResource ClosedEnvelope}" Stroke="{Binding $parent[Button].Foreground}" StrokeJoin="Round"/>
+              <Path Classes="seam" Data="M1.5,6 L8,10 14.5,6" Stroke="{Binding $parent[Button].Foreground}" StrokeJoin="Round"/>
+            </Canvas>
+          </Viewbox>
+        </Button>
+        <Button Classes="flag" Theme="{StaticResource RowGlyphButton}">
+          <Path Classes="glyph" Data="{DynamicResource Flag}" Fill="{DynamicResource TextFillColorSecondaryBrush}" Width="14" Height="14" Stretch="Uniform"/>
+        </Button>
+        <Button Classes="quick archive" Theme="{StaticResource RowGlyphButton}">
+          <Viewbox Width="14" Height="14">
+            <Canvas Width="16" Height="16">
+              <Path Classes="tray" Data="M2,6 H14 V13 Q14,14 13,14 H3 Q2,14 2,13 Z" Stroke="{Binding $parent[Button].Foreground}"/>
+              <Rectangle Canvas.Left="0.5" Canvas.Top="2" Width="15" Height="4" RadiusX="1" RadiusY="1" Stroke="{Binding $parent[Button].Foreground}"/>
+              <Path Classes="handle" Data="M6,8.5 H10" Stroke="{Binding $parent[Button].Foreground}" StrokeLineCap="Round"/>
+            </Canvas>
+          </Viewbox>
+        </Button>
+        <Button Classes="quick delete" Theme="{StaticResource RowGlyphButton}">
+          <Viewbox Width="14" Height="14">
+            <!-- Crop to the Fluent Delete glyph's ink bounds; all layers use its original coordinates. -->
+            <Canvas Width="16" Height="16.5">
+              <Canvas Canvas.Left="-2" Canvas.Top="-1.5">
+                <Path Data="{DynamicResource Delete}" Fill="{Binding $parent[Button].Foreground}"/>
+                <Path Classes="body" Data="M4.1,4.5 H16 L14.75,15.3 Q14.5,17.5 12.27,17.5 H7.73 Q5.5,17.5 5.24,15.3 Z"/>
+                <Path Classes="ribs" Data="M8.5,8 V14 M11.5,8 V14" StrokeLineCap="Round"/>
+              </Canvas>
+            </Canvas>
+          </Viewbox>
+        </Button>
+        <Path Classes="answered" Data="{DynamicResource Reply}" Fill="{Binding $parent[ListBoxItem].Foreground}" Stretch="Uniform"
+              Width="15" Height="14" Margin="4,0" VerticalAlignment="Center" ToolTip.Tip="Replied" AutomationProperties.Name="Replied"/>
+      </StackPanel>
+    </DataTemplate>
+
+    <!-- Subject and preview snippet; the view's preview classes choose the arrangement. -->
+    <DataTemplate x:Key="SubjectWithPreview">
+      <DockPanel Classes="preview" VerticalAlignment="Center">
+        <TextBlock Classes="subject" Text="{Binding Subject}" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Classes="snippet" Text="{Binding Preview}"/>
+      </DockPanel>
+    </DataTemplate>
+
+    <DataTemplate x:Key="Card">
+      <Border Padding="{DynamicResource CardPadding}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
+        <Grid ColumnDefinitions="Auto,*">
+          <ContentControl Classes="leading" Width="32" Height="32" Margin="2,0,6,0" VerticalAlignment="Center"
+                          Content="{Binding}" ContentTemplate="{StaticResource LeadingVisual}"/>
+          <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto">
+            <DockPanel Classes="senderLine">
+              <ContentControl DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource QuickActions}"/>
+              <TextBlock DockPanel.Dock="Right" FontSize="{DynamicResource ListSecondarySize}" Margin="6,0,0,0" Opacity=".8" VerticalAlignment="Center">
+                <TextBlock.Text>
+                  <MultiBinding Converter="{StaticResource ReceivedDate}">
+                    <Binding Path="Received"/>
+                    <Binding Path="ReceivedDatePattern" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+                    <Binding Path="ReceivedTimePattern" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+                  </MultiBinding>
+                </TextBlock.Text>
+              </TextBlock>
+              <TextBlock Text="{Binding Converter={StaticResource Badge}}" ToolTip.Tip="{Binding Sender}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            </DockPanel>
+            <ContentControl Classes="subjectLine" Content="{Binding}" ContentTemplate="{StaticResource SubjectWithPreview}"/>
+            <TextBlock Grid.Row="2" Classes="deliveryWarning" Text="Delivery on hold"
+                       ToolTip.Tip="{Binding Converter={StaticResource DeliveryError}}"
+                       IsVisible="{Binding $self.(ToolTip.Tip), Converter={x:Static ObjectConverters.IsNotNull}}"/>
+          </Grid>
+        </Grid>
+      </Border>
+    </DataTemplate>
+
+    <DataTemplate x:Key="Disclosure">
+      <Button Classes="disclosure" Classes.expanded="{Binding Expanded}" Classes.leaf="{Binding !Disclosure}"
+              Theme="{StaticResource RowGlyphButton}" Padding="0" Width="20" Height="24"
+              ToolTip.Tip="{Binding Action}" AutomationProperties.Name="{Binding Action}">
+        <Path Classes="chevron" Data="{StaticResource ChevronRight}" Stroke="{DynamicResource TextFillColorSecondaryBrush}" StrokeJoin="Round"/>
+      </Button>
+    </DataTemplate>
+
+    <DataTemplate x:Key="ThreadCard">
+      <DockPanel>
+        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource Disclosure}"/>
+        <ContentControl Content="{Binding Content}" ContentTemplate="{StaticResource Card}"/>
+      </DockPanel>
+    </DataTemplate>
+
+    <DataTemplate x:Key="TableSender">
+      <DockPanel ToolTip.Tip="{Binding Sender}">
+        <ContentControl DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource QuickActions}"/>
+        <TextBlock Classes="deliveryWarning" Text="Delivery on hold"
+                   ToolTip.Tip="{Binding Converter={StaticResource DeliveryError}}"
+                   IsVisible="{Binding $self.(ToolTip.Tip), Converter={x:Static ObjectConverters.IsNotNull}}"/>
+        <ContentControl Classes="leading" Width="24" Height="24" Margin="0,1,6,1"
+                        Content="{Binding}" ContentTemplate="{StaticResource LeadingVisual}"/>
+        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="{Binding Converter={StaticResource Badge}}"/>
+      </DockPanel>
+    </DataTemplate>
+
+    <!-- Table rows: cells in logical order From, Subject, Received; MessageTableRow applies the column widths and display order. -->
+    <DataTemplate x:Key="TableCells">
+      <local:MessageTableRow>
+        <ContentControl Margin="6,0" Content="{Binding}" ContentTemplate="{StaticResource TableSender}"/>
+        <ContentControl Margin="6,0" Content="{Binding}" ContentTemplate="{StaticResource SubjectWithPreview}" VerticalAlignment="Center"/>
+        <TextBlock Margin="6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+          <TextBlock.Text>
+            <MultiBinding Converter="{StaticResource ReceivedDate}">
+              <Binding Path="Received"/>
+              <Binding Path="ReceivedDatePattern" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+              <Binding Path="ReceivedTimePattern" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+            </MultiBinding>
+          </TextBlock.Text>
+        </TextBlock>
+      </local:MessageTableRow>
+    </DataTemplate>
+    <DataTemplate x:Key="ThreadTableCells">
+      <local:MessageTableRow>
+        <DockPanel Margin="6,0">
+          <ContentControl Content="{Binding}" ContentTemplate="{StaticResource Disclosure}"/>
+          <ContentControl Content="{Binding Content}" ContentTemplate="{StaticResource TableSender}"/>
+        </DockPanel>
+        <ContentControl Margin="6,0" Content="{Binding Content}" ContentTemplate="{StaticResource SubjectWithPreview}" VerticalAlignment="Center"/>
+        <TextBlock Margin="6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+          <TextBlock.Text>
+            <MultiBinding Converter="{StaticResource ReceivedDate}">
+              <Binding Path="Received"/>
+              <Binding Path="ReceivedDatePattern" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+              <Binding Path="ReceivedTimePattern" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+            </MultiBinding>
+          </TextBlock.Text>
+        </TextBlock>
+      </local:MessageTableRow>
+    </DataTemplate>
+  </UserControl.Resources>
+
+  <UserControl.Styles>
+    <!-- Toolbar-style buttons in the list header. -->
+    <Style Selector="Button.bar">
+      <Setter Property="Theme" Value="{StaticResource EditorToolbarButton}"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="5,1"/>
+      <Setter Property="Margin" Value="4,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- Whole-result selection paints every row as selected. -->
+    <Style Selector="ListBox.allSelected ListBoxItem">
+      <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+
+    <!-- Subject decorations and preview snippet. -->
+    <Style Selector="ListBoxItem.struck TextBlock.subject">
+      <Setter Property="TextDecorations" Value="Strikethrough"/>
+    </Style>
+    <Style Selector="DockPanel.preview TextBlock.subject">
+      <Setter Property="DockPanel.Dock" Value="Top"/>
+    </Style>
+    <Style Selector="TextBlock.snippet">
+      <Setter Property="FontSize" Value="{DynamicResource ListSecondarySize}"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="Opacity" Value=".68"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="IsVisible" Value="{Binding Preview, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected TextBlock.snippet, ListBox.allSelected TextBlock.snippet">
+      <Setter Property="Foreground" Value="{Binding $parent[ListBoxItem].Foreground}"/>
+      <Setter Property="Opacity" Value="1"/>
+    </Style>
+    <Style Selector="local|MessageListView.previewInline DockPanel.preview TextBlock.subject">
+      <Setter Property="DockPanel.Dock" Value="Left"/>
+    </Style>
+    <Style Selector="local|MessageListView.previewInline TextBlock.snippet">
+      <Setter Property="Margin" Value="8,0,0,0"/>
+    </Style>
+    <Style Selector="local|MessageListView.previewTwoLines TextBlock.snippet">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="LineHeight" Value="{DynamicResource PreviewLineHeight}"/>
+      <Setter Property="MaxHeight" Value="{DynamicResource TwoPreviewLinesHeight}"/>
+    </Style>
+    <Style Selector="local|MessageListView.previewOff TextBlock.snippet">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+
+    <!-- Cards put the subject line first when the SubjectFirst preference is set. -->
+    <Style Selector="ContentControl.subjectLine">
+      <Setter Property="Grid.Row" Value="1"/>
+    </Style>
+    <Style Selector="local|MessageListView.subjectFirst DockPanel.senderLine">
+      <Setter Property="Grid.Row" Value="1"/>
+    </Style>
+    <Style Selector="local|MessageListView.subjectFirst ContentControl.subjectLine">
+      <Setter Property="Grid.Row" Value="0"/>
+    </Style>
+
+    <Style Selector="TextBlock.deliveryWarning">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,0,5,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- Leading visual chosen by ListSenderDisplay. -->
+    <Style Selector="CheckBox.rowCheck">
+      <Setter Property="IsVisible" Value="False"/>
+      <Setter Property="IsChecked" Value="{Binding $parent[ListBoxItem].IsSelected, Mode=OneWay}"/>
+    </Style>
+    <Style Selector="local|MessageListView.checkboxes ContentControl.avatar">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="local|MessageListView.checkboxes CheckBox.rowCheck">
+      <Setter Property="IsVisible" Value="True"/>
+    </Style>
+    <Style Selector="local|MessageListView.nameOnly ContentControl.leading">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="ListBox.allSelected CheckBox.rowCheck">
+      <Setter Property="IsChecked" Value="True"/>
+      <Setter Property="IsEnabled" Value="False"/>
+      <Setter Property="ToolTip.Tip" Value="Clear Select all to change individual messages"/>
+    </Style>
+
+    <!-- Quick actions: hidden until the pointer is over a loaded row; the app preferences and folder capabilities decide which apply. -->
+    <Style Selector="Button.quick">
+      <Setter Property="IsVisible" Value="False"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+      <Setter Property="AutomationProperties.Name" Value="{Binding $self.(ToolTip.Tip)}"/>
+    </Style>
+    <Style Selector="Button.quick:pointerover">
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonBackground}"/>
+    </Style>
+    <Style Selector="Button.read">
+      <Setter Property="ToolTip.Tip" Value="Mark as unread"/>
+    </Style>
+    <Style Selector="ListBoxItem.unread Button.read">
+      <Setter Property="ToolTip.Tip" Value="Mark as read"/>
+    </Style>
+    <Style Selector="ListBoxItem.unread Button.read Path.envelope">
+      <Setter Property="Data" Value="{StaticResource OpenEnvelope}"/>
+    </Style>
+    <Style Selector="Button.read:pointerover Path.envelope">
+      <Setter Property="Fill" Value="{DynamicResource PrimaryButtonBackground}"/>
+    </Style>
+    <Style Selector="Button.read:pointerover Path.seam">
+      <Setter Property="Stroke" Value="{DynamicResource PrimaryButtonForeground}"/>
+    </Style>
+    <Style Selector="Button.move">
+      <Setter Property="ToolTip.Tip" Value="Move to folder"/>
+      <Setter Property="IsEnabled" Value="{DynamicResource CanQuickMove}"/>
+    </Style>
+    <Style Selector="Button.move:pointerover Path.folderInterior">
+      <Setter Property="Fill" Value="{DynamicResource PrimaryButtonBackground}"/>
+    </Style>
+    <Style Selector="Button.move:pointerover Ellipse.arrowBacking">
+      <Setter Property="Fill" Value="{DynamicResource PrimaryButtonForeground}"/>
+    </Style>
+    <Style Selector="Button.archive">
+      <Setter Property="ToolTip.Tip" Value="Archive"/>
+      <Setter Property="IsEnabled" Value="{DynamicResource CanQuickArchive}"/>
+    </Style>
+    <Style Selector="Button.archive:pointerover Path.tray">
+      <Setter Property="Fill" Value="{DynamicResource PrimaryButtonBackground}"/>
+    </Style>
+    <Style Selector="Button.archive:pointerover Path.handle">
+      <Setter Property="Stroke" Value="{DynamicResource PrimaryButtonForeground}"/>
+    </Style>
+    <Style Selector="Button.delete">
+      <Setter Property="ToolTip.Tip" Value="Delete"/>
+      <Setter Property="IsEnabled" Value="{DynamicResource CanQuickDelete}"/>
+    </Style>
+    <Style Selector="Button.delete:pointerover Path.body">
+      <Setter Property="Fill" Value="{DynamicResource PrimaryButtonBackground}"/>
+    </Style>
+    <Style Selector="Button.delete:pointerover Path.ribs">
+      <Setter Property="Stroke" Value="{DynamicResource PrimaryButtonForeground}"/>
+    </Style>
+    <Style Selector="ListBoxItem.real:pointerover Button.read">
+      <Setter Property="IsVisible" Value="{DynamicResource ReadQuickActionVisible}"/>
+    </Style>
+    <Style Selector="ListBoxItem.real:pointerover Button.move">
+      <Setter Property="IsVisible" Value="{DynamicResource MoveQuickActionVisible}"/>
+    </Style>
+    <Style Selector="ListBoxItem.real:pointerover Button.archive">
+      <Setter Property="IsVisible" Value="{DynamicResource ArchiveQuickActionVisible}"/>
+    </Style>
+    <Style Selector="ListBoxItem.real:pointerover Button.delete">
+      <Setter Property="IsVisible" Value="{DynamicResource DeleteQuickActionVisible}"/>
+    </Style>
+
+    <!-- Follow-up flag: keeps its space; shown on hover when the preference allows, and always on flagged rows. -->
+    <Style Selector="Button.flag">
+      <Setter Property="IsEnabled" Value="{DynamicResource ShowFlagQuickAction}"/>
+      <Setter Property="Opacity" Value="0"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Setter Property="ToolTip.Tip" Value="Flag for follow-up"/>
+      <Setter Property="AutomationProperties.Name" Value="{Binding $self.(ToolTip.Tip)}"/>
+    </Style>
+    <Style Selector="ListBoxItem.real:pointerover Button.flag:not(:disabled), ListBoxItem.flagged Button.flag">
+      <Setter Property="Opacity" Value="1"/>
+      <Setter Property="IsHitTestVisible" Value="True"/>
+    </Style>
+    <Style Selector="ListBoxItem.flagged Button.flag">
+      <Setter Property="ToolTip.Tip" Value="Clear flag"/>
+    </Style>
+    <Style Selector="ListBoxItem.flagged Button.flag:disabled">
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Setter Property="ToolTip.Tip" Value="Flagged for follow-up"/>
+    </Style>
+    <Style Selector="ListBoxItem.flagged Button.flag Path.glyph, Button.flag:pointerover Path.glyph">
+      <Setter Property="Data" Value="{StaticResource FilledFlag}"/>
+      <Setter Property="Fill" Value="#BA1325"/>
+    </Style>
+
+    <!-- Replied indicator keeps its space so the quick actions don't shift. -->
+    <Style Selector="Path.answered">
+      <Setter Property="Opacity" Value="0"/>
+    </Style>
+    <Style Selector="ListBoxItem.answered Path.answered">
+      <Setter Property="Opacity" Value="1"/>
+    </Style>
+
+    <!-- Conversation disclosure toggle. -->
+    <Style Selector="Button.disclosure">
+      <Setter Property="Margin" Value="{Binding Indent}"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="local|MessageListView.flatThreads Button.disclosure">
+      <Setter Property="Margin" Value="0"/>
+    </Style>
+    <Style Selector="Button.disclosure.leaf">
+      <Setter Property="Opacity" Value="0"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style Selector="Button.disclosure.expanded Path.chevron">
+      <Setter Property="Data" Value="{StaticResource ChevronDown}"/>
+    </Style>
+
+    <!-- Table header divider grip. -->
+    <Style Selector="Border.gripper">
+      <Setter Property="Width" Value="6"/>
+      <Setter Property="HorizontalAlignment" Value="Right"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Cursor" Value="SizeWestEast"/>
+    </Style>
+
+    <Style Selector="ToggleButton#FavoriteButton:checked Path">
+      <Setter Property="Data" Value="{StaticResource FilledStar}"/>
+      <Setter Property="Fill" Value="{Binding $parent[ToggleButton].Foreground}"/>
+    </Style>
+  </UserControl.Styles>
+
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" SharedSizeGroup="ListHeader"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <DockPanel>
+      <Button x:Name="SortButton" Classes="bar" DockPanel.Dock="Right" HorizontalAlignment="Right" Click="OnSortMenu">
+        <StackPanel Orientation="Horizontal">
+          <Path x:Name="SortGlyph" Stroke="{Binding #SortButton.Foreground}" Width="16" Height="16" VerticalAlignment="Center"
+                Data="M1,2.5 H10 M3,6 H10 M5,9.5 H10 M12.5,2 V14 M9.5,11 L12.5,14 L15.5,11"/>
+          <TextBlock x:Name="SortLabel" Margin="5,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Button>
+      <Button x:Name="FilterButton" Classes="bar" DockPanel.Dock="Right" Click="OnFilterMenu">
+        <Button.ContextMenu>
+          <ContextMenu Placement="BottomEdgeAlignedLeft">
+            <MenuItem Header="All" ToggleType="CheckBox" CommandParameter="{x:Static storage:FolderFilter.All}" Click="OnChooseFilter">
+              <MenuItem.Icon><PathIcon Data="{DynamicResource Inbox}" Width="16" Height="16"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Unread" ToggleType="CheckBox" CommandParameter="{x:Static storage:FolderFilter.Unread}" Click="OnChooseFilter">
+              <MenuItem.Icon><PathIcon Data="{DynamicResource Mail}" Width="16" Height="16"/></MenuItem.Icon>
+            </MenuItem>
+            <MenuItem Header="Flagged" ToggleType="CheckBox" CommandParameter="{x:Static storage:FolderFilter.Flagged}" Click="OnChooseFilter">
+              <MenuItem.Icon><PathIcon Data="{DynamicResource Flag}" Width="16" Height="16"/></MenuItem.Icon>
+            </MenuItem>
+          </ContextMenu>
+        </Button.ContextMenu>
+        <StackPanel Orientation="Horizontal">
+          <Path Stroke="{Binding #FilterButton.Foreground}" Width="16" Height="16" Data="{StaticResource FilterGlyph}"/>
+          <TextBlock x:Name="FilterLabel" Margin="5,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Button>
+      <Panel DockPanel.Dock="Right" VerticalAlignment="Center">
+        <Button x:Name="JumpButton" Classes="bar" Content="↳  Jump to" AutomationProperties.Name="Jump to date" IsEnabled="False" Click="OnJumpMenu"/>
+        <Popup x:Name="JumpPopup" PlacementTarget="{Binding #JumpButton}" Placement="Bottom" IsLightDismissEnabled="True">
+          <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" Padding="6">
+            <StackPanel>
+              <StackPanel.Styles>
+                <Style Selector="Button.preset">
+                  <Setter Property="Theme" Value="{StaticResource EditorToolbarButton}"/>
+                  <Setter Property="MinHeight" Value="0"/>
+                  <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                  <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                  <Setter Property="Padding" Value="8,4"/>
+                </Style>
+              </StackPanel.Styles>
+              <Button Classes="preset" Content="Today" Click="OnJumpPreset"/>
+              <Button Classes="preset" Content="Yesterday" Click="OnJumpPreset"/>
+              <Button Classes="preset" Content="Last week" Click="OnJumpPreset"/>
+              <Button Classes="preset" Content="Last month" Click="OnJumpPreset"/>
+              <Button Classes="preset" Content="Last year" Click="OnJumpPreset"/>
+              <Separator/>
+              <CalendarDatePicker x:Name="JumpDate" AutomationProperties.Name="Jump date"/>
+              <Button Classes="preset" Content="Go" HorizontalAlignment="Right" Click="OnJumpDate"/>
+            </StackPanel>
+          </Border>
+        </Popup>
+      </Panel>
+      <Button x:Name="NewMessages" Classes="bar" DockPanel.Dock="Right" IsVisible="False"
+              Click="OnJumpToArrivals" ToolTip.Tip="Jump to the newest message"/>
+      <CheckBox x:Name="SelectAllMessages" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="8,0,0,0"
+                IsEnabled="False" ToolTip.Tip="Select all messages in this list" AutomationProperties.Name="Select all messages in this list"
+                Click="OnSelectAllMessages"/>
+      <Grid HorizontalAlignment="Left" Margin="8,0,0,0" ColumnDefinitions="*,Auto">
+        <TextBlock x:Name="FolderTitle" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <ToggleButton x:Name="FavoriteButton" Grid.Column="1" IsVisible="False" Margin="3,0,0,0" Padding="4,1"
+                      VerticalAlignment="Center" Click="OnToggleFavorite">
+          <ToggleButton.Template>
+            <ControlTemplate>
+              <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+                <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+            </ControlTemplate>
+          </ToggleButton.Template>
+          <Path Data="{DynamicResource Star}" Fill="{Binding #FavoriteButton.Foreground}" Width="14" Height="14" Stretch="Uniform"/>
+        </ToggleButton>
+      </Grid>
+    </DockPanel>
+    <StackPanel x:Name="SearchFeedback" Grid.Row="1" IsVisible="False" Margin="6,4">
+      <TextBlock x:Name="SearchFeedbackText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <ProgressBar x:Name="SearchActivity" Height="3" MinHeight="3" Margin="0,3,0,0" IsIndeterminate="True" Foreground="{DynamicResource Accent}"
+                   AutomationProperties.LabeledBy="{Binding #SearchFeedbackText}"/>
+    </StackPanel>
+    <!-- Table column headers; the code-behind fills the cells in logical order From, Subject, Received. -->
+    <local:MessageTableRow x:Name="TableHeader" Grid.Row="2" IsVisible="False" Background="{DynamicResource MailColumnHeaderBackground}">
+      <Panel>
+        <Button x:Name="FromHeader" Theme="{StaticResource ColumnHeaderButton}" Tag="From" Content="From" Click="OnColumnClick"/>
+        <Border Classes="gripper" Tag="0"><Border Width="1" Height="16" HorizontalAlignment="Right" Background="{DynamicResource MailRowDivider}"/></Border>
+      </Panel>
+      <Panel>
+        <Button x:Name="SubjectHeader" Theme="{StaticResource ColumnHeaderButton}" Tag="Subject" Content="Subject" Click="OnColumnClick"/>
+        <Border Classes="gripper" Tag="1"><Border Width="1" Height="16" HorizontalAlignment="Right" Background="{DynamicResource MailRowDivider}"/></Border>
+      </Panel>
+      <Panel>
+        <Button x:Name="ReceivedHeader" Theme="{StaticResource ColumnHeaderButton}" Tag="Received" Content="Received" Click="OnColumnClick"/>
+        <Border Classes="gripper" Tag="2"><Border Width="1" Height="16" HorizontalAlignment="Right" Background="{DynamicResource MailRowDivider}"/></Border>
+      </Panel>
+    </local:MessageTableRow>
+    <ListBox x:Name="Messages" Grid.Row="3" Background="Transparent" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
+             FontSize="{DynamicResource ListTextSize}" SelectionMode="Multiple" AutomationProperties.Name="Messages"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="OnSelect"
+             AutoScrollToSelectedItem="False" IsTextSearchEnabled="False">
+      <!-- Programmatic selection must not scroll (keyboard focus still brings rows into view), and text search
+           would enumerate a virtual result. -->
+      <ListBox.ItemsPanel>
+        <ItemsPanelTemplate>
+          <VirtualizingStackPanel/>
+        </ItemsPanelTemplate>
+      </ListBox.ItemsPanel>
+    </ListBox>
+  </Grid>
+</UserControl>

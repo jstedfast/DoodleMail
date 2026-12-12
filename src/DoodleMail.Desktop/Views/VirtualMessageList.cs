@@ -3,16 +3,18 @@
 using System.Collections;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
-using System.Windows.Threading;
+using Avalonia.Threading;
 
 namespace DoodleMail.Desktop {
-	// An unsorted ListCollectionView can use this IList directly. Indexing (including WPF
-	// probing the first/last item) must never imply I/O or grow the resident window.
+	// Avalonia's ItemsSourceView uses this IList directly, without copying it. Indexing (including
+	// the virtualizing panel probing realized or focused items) must never imply I/O or grow the resident window.
 	/// <summary>
 	/// Presents a mailbox as an indexed list while keeping only a window of rows resident.
 	/// </summary>
 	/// <remarks>
-	/// WPF may probe the first or last index merely to lay out the list. Indexing returns a placeholder for an unloaded row; viewport changes drive the actual I/O.
+	/// The virtualizing panel indexes only realized slots, but it may probe an index merely to lay out the list. Indexing
+	/// returns a placeholder for an unloaded row; viewport changes drive the actual I/O. Nothing in the list view enumerates
+	/// a virtual source: text search is disabled for it and selection works with indices.
 	/// </remarks>
 	internal sealed class VirtualMessageList : IList, INotifyCollectionChanged, IDisposable
 	{
@@ -20,7 +22,7 @@ namespace DoodleMail.Desktop {
 		/// Supplies bindable display values for a message outside the loaded window.
 		/// </summary>
 		/// <remarks>
-		/// WPF may probe arbitrary indices. Creating a placeholder does not start I/O;
+		/// The list control may probe arbitrary indices. Creating a placeholder does not start I/O;
 		/// the viewport determines which rows the loader requests.
 		/// </remarks>
 		/// <param name="Owner">List whose unloaded slot this object represents.</param>
@@ -184,7 +186,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			pumping = true;
-			ViewportWork = dispatcher.InvokeAsync (PumpAsync, DispatcherPriority.Background).Task.Unwrap ();
+			ViewportWork = dispatcher.InvokeAsync (new Func<Task> (PumpAsync), DispatcherPriority.Background);
 		}
 
 		/// <summary>
@@ -351,7 +353,7 @@ namespace DoodleMail.Desktop {
 		/// Replaces a resident row or returns its slot to placeholder state.
 		/// </summary>
 		/// <remarks>
-		/// A replacement notification keeps WPF's collection index stable during loading and eviction.
+		/// A replacement notification keeps the list control's item index stable during loading and eviction.
 		/// </remarks>
 		/// <param name="index">Zero-based result slot to update.</param>
 		/// <param name="row">New resident row, or null to evict it.</param>

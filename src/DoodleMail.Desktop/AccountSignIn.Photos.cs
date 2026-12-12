@@ -31,7 +31,7 @@ namespace DoodleMail.Desktop {
 			MailAccount account, bool directory, byte[]? credential, CancellationToken cancellationToken)
 		{
 			var entropy = account.Id.ToByteArray ();
-			byte[]? cache = credential == null ? null : ProtectedData.Unprotect (credential, entropy, DataProtectionScope.CurrentUser);
+			byte[]? cache = credential == null ? null : CredentialProtection.Unprotect (credential, entropy);
 			byte[]? next = null;
 
 			try {
@@ -51,7 +51,8 @@ namespace DoodleMail.Desktop {
 					});
 
 					var result = credential == null ?
-						await app.AcquireTokenInteractive (scopes).WithLoginHint (account.Login).WithUseEmbeddedWebView (false).ExecuteAsync (cancellationToken) :
+						await app.AcquireTokenInteractive (scopes).WithLoginHint (account.Login).WithUseEmbeddedWebView (false)
+							.WithSystemWebViewOptions (new SystemWebViewOptions { OpenBrowserAsync = OpenSystemBrowserAsync }).ExecuteAsync (cancellationToken) :
 						await app.AcquireTokenSilent (scopes, account.Login).ExecuteAsync (cancellationToken);
 
 					if (!StringComparer.OrdinalIgnoreCase.Equals (result.Account.Username, account.Login))
@@ -71,7 +72,7 @@ namespace DoodleMail.Desktop {
 					UserCredential user;
 
 					if (cache == null) {
-						user = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (account.Login, cancellationToken);
+						user = await new AuthorizationCodeInstalledApp (flow, new BrowserCodeReceiver ()).AuthorizeAsync (account.Login, cancellationToken);
 						var identity = await GoogleJsonWebSignature.ValidateAsync (user.Token.IdToken,
 							new GoogleJsonWebSignature.ValidationSettings { Audience = [clientId] });
 
@@ -94,7 +95,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				cancellationToken.ThrowIfCancellationRequested ();
-				return (access, expires, next != null ? ProtectedData.Protect (next, entropy, DataProtectionScope.CurrentUser) :
+				return (access, expires, next != null ? CredentialProtection.Protect (next, entropy) :
 					credential ?? throw new InvalidOperationException ("The provider did not grant offline access to contact photos."));
 			} finally {
 				if (cache != null)

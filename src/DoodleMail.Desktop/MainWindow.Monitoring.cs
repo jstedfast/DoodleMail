@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Collections.ObjectModel;
-using System.Windows;
-using System.Windows.Threading;
+using Avalonia.Controls;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Net.Pop3;
-using System.Windows.Interop;
 
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
@@ -17,12 +16,20 @@ namespace DoodleMail.Desktop {
 		IReadOnlyList<MailAccount> notificationAccounts = [];
 		CancellationTokenSource? statusPoll;
 		InboxArrivalTracker? arrivalTracker;
-		System.Drawing.Icon? notificationIcon;
-		
+		bool notificationShown;
 
+		const string WindowTitle = "Doodle Mail";
+
+		/// <summary>
+		/// Marks the window title while any account has unacknowledged Inbox arrivals.
+		/// </summary>
+		/// <remarks>
+		/// Avalonia has no taskbar overlay icon, so the envelope badge becomes a title prefix that the
+		/// taskbar and window switcher show on every desktop.
+		/// </remarks>
 		void UpdateTaskbarEnvelope ()
 		{
-			TaskbarItemInfo.Overlay = badgedAccounts.Count == 0 ? null : (System.Windows.Media.ImageSource) FindResource ("TaskbarEnvelopeImage");
+			Title = badgedAccounts.Count == 0 ? WindowTitle : "New mail - " + WindowTitle;
 		}
 
 		static bool IsDisplayedInbox (Location? selected, MailAccount account)
@@ -55,7 +62,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (!desktop)
-				DisposeNotificationIcon ();
+				RemoveNotification ();
 
 			if (enabled == (arrivalTracker != null))
 				return;
@@ -66,29 +73,21 @@ namespace DoodleMail.Desktop {
 				PollFolderCounts (null);
 		}
 
-		void DisposeNotificationIcon ()
+		void RemoveNotification ()
 		{
-			if (notificationIcon == null)
+			if (!notificationShown)
 				return;
 
-			MailAlert.Remove (new WindowInteropHelper (this).Handle);
-			notificationIcon.Dispose ();
-			notificationIcon = null;
+			MailAlert.Remove (this);
+			notificationShown = false;
 		}
 
 		void NotifyInboxArrival ()
 		{
-			if (notificationIcon == null) {
-				using var stream = Application.GetResourceStream (new Uri ("Assets/Icons/DoodleMail.ico", UriKind.Relative)).Stream;
-				using var icon = new System.Drawing.Icon (stream);
+			notificationShown = true;
 
-				notificationIcon = (System.Drawing.Icon) icon.Clone ();
-			}
-
-			if (!MailAlert.Show (new WindowInteropHelper (this).Handle, notificationIcon.Handle))
-				Status.Text = "Windows could not show the new mail notification.";
-			else if (Preferences.User.PlayMailSound && !MailAlert.PlayWindowsSound ())
-				Status.Text = "Windows could not play the new mail sound.";
+			if (MailAlert.Show (this, Preferences.User.PlayMailSound) is { } problem)
+				Status.Text = problem;
 		}
 
 		void PollVisibleFolders (object? sender, EventArgs e)
@@ -190,7 +189,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			SetFolderTotals (state.Target, total: total);
-			CoveragePanel.Visibility = Visibility.Visible;
+			CoveragePanel.IsVisible = true;
 
 			bool complete = cached == total;
 			double percent = total > 0 ? 100d * cached / total : 0;
@@ -198,10 +197,10 @@ namespace DoodleMail.Desktop {
 			CoverageBar.Value = Math.Min (100, percent);
 			CoverageLabel.Text = complete ? "All message summaries cached" :
 				cached > total ? "Cached summaries out of date" : "Synchronizing folder...";
-			CoverageBar.Visibility = cached < total ? Visibility.Visible : Visibility.Collapsed;
-			CoveragePercent.Visibility = !complete && cached < total ? Visibility.Visible : Visibility.Collapsed;
+			CoverageBar.IsVisible = cached < total;
+			CoveragePercent.IsVisible = !complete && cached < total;
 			CoveragePercent.Text = $"{percent:F2}%";
-			CoveragePanel.ToolTip = $"{cached:N0} message {(cached == 1 ? "summary" : "summaries")} cached; {total:N0} {(total == 1 ? "message" : "messages")} on server";
+			ToolTip.SetTip (CoveragePanel, $"{cached:N0} message {(cached == 1 ? "summary" : "summaries")} cached; {total:N0} {(total == 1 ? "message" : "messages")} on server");
 		}
 
 		async Task UpdateCoverageAsync (FolderSearch state, ImapClient client, IMailFolder folder,
@@ -237,7 +236,7 @@ namespace DoodleMail.Desktop {
 			var stop = watch.Token;
 
 			try {
-				// Publish the queue tail before WPF selection events can enqueue more work.
+				// Publish the queue tail before UI selection events can enqueue more work.
 				await Task.Yield ();
 				await work (previous);
 

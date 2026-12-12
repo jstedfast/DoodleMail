@@ -2,13 +2,20 @@
 
 using System.Diagnostics;
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Media;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
+using Avalonia.Data;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
+using Avalonia.Styling;
 using DoodleMail.Storage;
 using MailKit;
-using ShapePath = System.Windows.Shapes.Path;
+using Path = Avalonia.Controls.Shapes.Path;
 
 namespace DoodleMail.Desktop {
 	public partial class FolderTreeView
@@ -16,8 +23,10 @@ namespace DoodleMail.Desktop {
 		const string FavoritesSetting = "folderTreeFavorites";
 		const string OrderSetting = "folderTreeSiblingOrder";
 
-		static readonly DependencyProperty InsertionOrderProperty = DependencyProperty.RegisterAttached (
-			"InsertionOrder", typeof (long), typeof (FolderTreeView), new PropertyMetadata (0L));
+		static readonly AttachedProperty<long> InsertionOrderProperty =
+			AvaloniaProperty.RegisterAttached<FolderTreeView, TreeViewItem, long> ("InsertionOrder");
+		static readonly AttachedProperty<string> RowKeyProperty =
+			AvaloniaProperty.RegisterAttached<FolderTreeView, TreeViewItem, string> ("RowKey", "");
 		readonly Dictionary<Location, TreeViewItem> aliases = new Dictionary<Location, TreeViewItem> ();
 		readonly Preferences preferences;
 
@@ -55,36 +64,50 @@ namespace DoodleMail.Desktop {
 
 		static MailboxDetails Details (TreeViewItem row)
 		{
-			return (MailboxDetails) ((DockPanel) row.Header).Tag;
+			return (MailboxDetails) ((DockPanel) row.Header!).Tag!;
 		}
 
 		void ConfigureMailbox (TreeViewItem row, Location target, string key, MailboxDetails details, int unread)
 		{
-			var header = (DockPanel) row.Header;
-			var actions = new ContentPresenter { Content = header.Children[header.Children.Count - 1], ContentTemplate = (DataTemplate) Resources["FolderRowActions"] };
+			var header = (DockPanel) row.Header!;
+			var actions = new Grid ();
+			var count = new TextBlock {
+				TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness (4, 0),
+				FontWeight = FontWeight.Bold
+			};
+			var button = new Button { Width = 24, HorizontalAlignment = HorizontalAlignment.Right, Theme = (ControlTheme?) Resource ("FolderActionsButton") };
 
-			row.Uid = key;
+			count.Classes.Add ("FolderCount");
+			count.Bind (TextBlock.FontSizeProperty, count.GetResourceObservable ("ListSecondarySize"));
+			count.Bind (TextBlock.ForegroundProperty, count.GetResourceObservable (SystemTheme.HighContrast ? "TextFillColorPrimaryBrush" : "UnreadForeground"));
+			button.Classes.Add ("FolderActions");
+			ToolTip.SetTip (button, "Folder actions");
+			button.Click += OnFolderActions;
+			actions.Children.Add (count);
+			actions.Children.Add (button);
+
+			SetRowKey (row, key);
 			row.Tag = target;
 			header.Tag = details;
 			DockPanel.SetDock (actions, Dock.Right);
 			header.Children.Insert (1, actions);
 
-			ShowUnread (row, TextSearch.GetText (row), unread);
+			ShowUnread (row, TextSearch.GetText (row) ?? "", unread);
 		}
 
-		void OnFolderActions (object sender, RoutedEventArgs e)
+		void OnFolderActions (object? sender, RoutedEventArgs e)
 		{
-			var button = (Button) sender;
+			var button = (Button) sender!;
 
 			e.Handled = true;
 
-			if (ItemsControl.ContainerFromElement (null, button) is TreeViewItem row && IsCurrentRow (row))
+			if (button.FindLogicalAncestorOfType<TreeViewItem> () is { } row && IsCurrentRow (row))
 				OpenMenu (row, button);
 		}
 
 		bool IsCurrentRow (TreeViewItem row)
 		{
-			var target = (Location) row.Tag;
+			var target = (Location) row.Tag!;
 
 			return nodes.GetValueOrDefault (target) == row || aliases.GetValueOrDefault (target) == row;
 		}
@@ -110,7 +133,7 @@ namespace DoodleMail.Desktop {
 			if (!IsOrdinary (node))
 				return false;
 
-			var target = (Location) node.Tag;
+			var target = (Location) node.Tag!;
 			var details = Details (node);
 
 			if (target.Account != null && details.Separator != '\0') {
@@ -122,7 +145,7 @@ namespace DoodleMail.Desktop {
 					return false;
 			}
 
-			return (node.HasItems || !details.Attributes.HasFlag (FolderAttributes.HasChildren)) &&
+			return (node.ItemCount > 0 || !details.Attributes.HasFlag (FolderAttributes.HasChildren)) &&
 				node.Items.Cast<TreeViewItem> ().All (CanRelocate);
 		}
 
@@ -150,13 +173,14 @@ namespace DoodleMail.Desktop {
 		{
 			var location = row.Tag as Location;
 			var icon = location != null ? Details (row).Icon : root && branch.Tag is Location { Account: not null } ? "Person" : "Folder";
-			var copy = FolderNode (TextSearch.GetText (row), icon);
+			var copy = FolderNode (TextSearch.GetText (row) ?? "", icon);
 
+			copy.ClearValue (ThemeProperty);
 			copy.IsExpanded = root || row.IsExpanded;
 			if (root || CanHostChildren (row))
 				copy.Tag = new MoveFolderChoice (location, row == branch.Parent);
 
-			foreach (TreeViewItem child in row.Items) {
+			foreach (TreeViewItem child in row.Items.Cast<TreeViewItem> ()) {
 				if (child != branch)
 					copy.Items.Add (CopyMoveRow (child, branch, false));
 			}
@@ -177,9 +201,9 @@ namespace DoodleMail.Desktop {
 
 				var path = new Stack<string> ();
 				for (TreeViewItem? ancestor = row; ancestor != null; ancestor = ancestor.Parent as TreeViewItem)
-					path.Push (TextSearch.GetText (ancestor));
+					path.Push (TextSearch.GetText (ancestor) ?? "");
 
-				yield return (target, row.Uid, TextSearch.GetText (row), string.Join (" › ", path));
+				yield return (target, RowKey (row), TextSearch.GetText (row) ?? "", string.Join (" › ", path));
 			}
 		}
 
@@ -189,6 +213,7 @@ namespace DoodleMail.Desktop {
 		internal TreeViewItem FilingTree (HashSet<Location> eligible)
 		{
 			var root = FolderNode ("All folders");
+			root.ClearValue (ThemeProperty);
 			root.IsExpanded = true;
 			foreach (var branch in roots.Values.Prepend (localRoot)) {
 				if (FilingBranch (branch, eligible) is { } copy)
@@ -199,52 +224,57 @@ namespace DoodleMail.Desktop {
 
 		TreeViewItem? FilingBranch (TreeViewItem row, HashSet<Location> eligible)
 		{
-			var copy = FolderNode (TextSearch.GetText (row), row.Tag is Location ? Details (row).Icon : "Folder");
+			var copy = FolderNode (TextSearch.GetText (row) ?? "", row.Tag is Location ? Details (row).Icon : "Folder");
+			copy.ClearValue (ThemeProperty);
 			copy.IsExpanded = row.IsExpanded;
 			if (row.Tag is Location target && eligible.Contains (target))
 				copy.Tag = new MoveFolderChoice (target, false);
 
-			foreach (TreeViewItem child in row.Items) {
+			foreach (TreeViewItem child in row.Items.Cast<TreeViewItem> ()) {
 				if (FilingBranch (child, eligible) is { } branch)
 					copy.Items.Add (branch);
 			}
-			return copy.Tag != null || copy.HasItems ? copy : null;
+			return copy.Tag != null || copy.ItemCount > 0 ? copy : null;
 		}
 
 		void OpenMenu (TreeViewItem row, Button button)
 		{
-			var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom, FontWeight = FontWeights.Normal };
+			var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedLeft, FontWeight = FontWeight.Normal };
 			var counts = new MenuItem { Header = "Loading counts…", IsEnabled = false };
-			var target = (Location) row.Tag;
+			var target = (Location) row.Tag!;
 			bool favorite = aliases.ContainsKey (target);
 			var node = nodes[target];
 			bool relocate = CanRelocate (node);
+			var header = (DockPanel) row.Header!;
 
 			menu.Items.Add (counts);
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, "Create new subfolder", "create", OutlineIcon ("MenuCreateSubfolder"), CanHostChildren (node));
 			menu.Items.Add (new Separator ());
-			AddCommand (menu, row, "Rename", "rename", "\uE8AC", relocate);
+			AddCommand (menu, row, "Rename", "rename", OutlineIcon ("MenuRename"), relocate);
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, "Move", "move", OutlineIcon ("MenuMoveMail"), relocate);
-			AddCommand (menu, row, "Delete", "delete", "\uE74D", relocate && !node.HasItems);
-			AddCommand (menu, row, "Empty", "empty", (ShapePath) Resources["MenuEmptyFolder"], FolderEmptying.CanEmpty (Details (node).Attributes) &&
+			AddCommand (menu, row, "Delete", "delete", FilledIcon ("Delete"), relocate && node.ItemCount == 0);
+			AddCommand (menu, row, "Empty", "empty", FilledIcon ("EmptyFolderIcon"), FolderEmptying.CanEmpty (Details (node).Attributes) &&
 				target.Folder != target.Account?.Sent && target.Folder != target.Account?.Drafts && target.Folder != target.Account?.Archive);
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, "Mark all as read", "read", OutlineIcon ("MenuMarkAllRead"), true);
 			menu.Items.Add (new Separator ());
-			AddCommand (menu, row, favorite ? "Remove from Favorites" : "Add to Favorites", "favorite", favorite ? "\uE735" : "\uE734", node.Uid.Length != 0);
-			AddCommand (menu, row, "Move up", "up", "\uE74A", CanReorder (row, -1));
-			AddCommand (menu, row, "Move down", "down", "\uE74B", CanReorder (row, 1));
+			AddCommand (menu, row, favorite ? "Remove from Favorites" : "Add to Favorites", "favorite", FilledIcon (favorite ? "StarFilled" : "Star"), RowKey (node).Length != 0);
+			AddCommand (menu, row, "Move up", "up", OutlineIcon ("MenuMoveUp"), CanReorder (row, -1));
+			AddCommand (menu, row, "Move down", "down", OutlineIcon ("MenuMoveDown"), CanReorder (row, 1));
 
 			button.ContextMenu = menu;
+			header.Classes.Add ("menu");
 
 			menu.Closed += (_, _) => {
+				header.Classes.Remove ("menu");
+
 				if (button.ContextMenu == menu)
 					button.ContextMenu = null;
 			};
 
-			menu.IsOpen = true;
+			menu.Open (button);
 
 			_ = ShowCountsAsync (counts, target);
 		}
@@ -261,21 +291,26 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		ShapePath OutlineIcon (string key)
+		Path OutlineIcon (string key)
 		{
-			return new ShapePath {
-				Data = (Geometry) Resources[key], Style = (Style) Resources["FolderMenuOutline"]
+			var icon = new Path {
+				Data = (Geometry?) Resource (key), Width = 16, Height = 16, StrokeThickness = 1.2,
+				StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round
 			};
+
+			icon.Bind (Shape.StrokeProperty, new Binding (nameof (MenuItem.Foreground)) {
+				RelativeSource = new RelativeSource (RelativeSourceMode.FindAncestor) { AncestorType = typeof (MenuItem) }
+			});
+
+			return icon;
 		}
 
-		void AddCommand (ContextMenu menu, TreeViewItem row, string label, string command, string glyph, bool enabled)
+		PathIcon FilledIcon (string key)
 		{
-			var icon = new TextBlock { FontFamily = new FontFamily ("Segoe MDL2 Assets"), FontSize = 16, Text = glyph };
-
-			AddCommand (menu, row, label, command, icon, enabled);
+			return new PathIcon { Data = (Geometry?) Resource (key), Width = 16, Height = 16 };
 		}
 
-		void AddCommand (ContextMenu menu, TreeViewItem row, string label, string command, FrameworkElement icon, bool enabled)
+		void AddCommand (ContextMenu menu, TreeViewItem row, string label, string command, Control icon, bool enabled)
 		{
 			var item = new MenuItem { Header = label, IsEnabled = enabled, Icon = icon };
 
@@ -283,7 +318,7 @@ namespace DoodleMail.Desktop {
 				if (!IsCurrentRow (row))
 					return;
 
-				var target = (Location) row.Tag;
+				var target = (Location) row.Tag!;
 				switch (command) {
 				case "favorite": ToggleFavorite (target); break;
 				case "up": Reorder (row, -1); break;
@@ -299,18 +334,16 @@ namespace DoodleMail.Desktop {
 		{
 			var node = nodes[target];
 			var details = Details (node);
-			var header = (DockPanel) node.Header;
-			var text = (TextBlock) header.Children[header.Children.Count - 1];
 			var path = new Stack<string> ();
 
 			for (TreeViewItem? current = node; current != null; current = current.Parent as TreeViewItem)
-				path.Push (TextSearch.GetText (current));
+				path.Push (TextSearch.GetText (current) ?? "");
 
-			var alias = FolderNode (TextSearch.GetText (node), details.Icon);
+			var alias = FolderNode (TextSearch.GetText (node) ?? "", details.Icon);
 
-			alias.ToolTip = string.Join (" › ", path);
+			ToolTip.SetTip (alias, string.Join (" › ", path));
 
-			ConfigureMailbox (alias, target, node.Uid, details, (int) text.Tag);
+			ConfigureMailbox (alias, target, RowKey (node), details, Unread (node));
 			aliases.Add (target, alias);
 			InsertOrdered (favoritesRoot, alias);
 		}
@@ -331,7 +364,7 @@ namespace DoodleMail.Desktop {
 			if (!visible && Folders.SelectedItem is TreeViewItem { Tag: Location target } selected && selected.Parent == favoritesRoot)
 				SelectCanonicalRow (nodes[target]);
 
-			favoritesRoot.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+			favoritesRoot.IsVisible = visible;
 		}
 
 		void SelectCanonicalRow (TreeViewItem node)
@@ -353,7 +386,7 @@ namespace DoodleMail.Desktop {
 		/// <returns>True if favorited, false if eligible but not favorited, or null for an unknown or unkeyed mailbox.</returns>
 		internal bool? FavoriteState (Location target)
 		{
-			return nodes.TryGetValue (target, out var node) && node.Uid.Length != 0 ? aliases.ContainsKey (target) : null;
+			return nodes.TryGetValue (target, out var node) && RowKey (node).Length != 0 ? aliases.ContainsKey (target) : null;
 		}
 
 		/// <summary>
@@ -365,16 +398,16 @@ namespace DoodleMail.Desktop {
 		/// <param name="target">Mailbox to toggle. Unknown locations and folders without a stable key are ignored.</param>
 		internal void ToggleFavorite (Location target)
 		{
-			if (!nodes.TryGetValue (target, out var node) || node.Uid.Length == 0)
+			if (!nodes.TryGetValue (target, out var node) || RowKey (node).Length == 0)
 				return;
 
 			var keys = new List<string> (favoriteKeys);
 			bool remove = aliases.TryGetValue (target, out var alias);
 
 			if (remove)
-				keys.RemoveAll (key => key == node.Uid);
+				keys.RemoveAll (key => key == RowKey (node));
 			else
-				keys.Add (node.Uid);
+				keys.Add (RowKey (node));
 
 			if (!SavePreference (FavoritesSetting, keys))
 				return;
@@ -382,7 +415,7 @@ namespace DoodleMail.Desktop {
 			favoriteKeys = keys;
 
 			if (remove) {
-				if (alias!.IsSelected)
+				if (Folders.SelectedItem == alias)
 					SelectCanonicalRow (node);
 
 				favoritesRoot.Items.Remove (alias);
@@ -401,7 +434,8 @@ namespace DoodleMail.Desktop {
 				preferences.Set (key, value);
 				return true;
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				MessageBox.Show (Window.GetWindow (this), ex.Message, "Cannot save folder preferences",
+				// The caller rolls back synchronously; the error is reported without waiting for it to be dismissed.
+				_ = MessageBox.ShowAsync (TopLevel.GetTopLevel (this) as Window, ex.Message, "Cannot save folder preferences",
 					MessageBoxButton.OK, MessageBoxImage.Error);
 				return false;
 			}
@@ -429,13 +463,13 @@ namespace DoodleMail.Desktop {
 			rebuilding = true;
 
 			try {
-				foreach (TreeViewItem root in Folders.Items) {
+				foreach (TreeViewItem root in Folders.Items.Cast<TreeViewItem> ()) {
 					if (root != favoritesRoot)
 						SortBranch (root);
 				}
 
-				if (selected != null && !selected.IsSelected)
-					selected.IsSelected = true;
+				if (selected != null)
+					Reselect (selected);
 			} finally {
 				rebuilding = previous;
 			}
@@ -444,20 +478,20 @@ namespace DoodleMail.Desktop {
 		void SortBranch (TreeViewItem parent)
 		{
 			var children = parent.Items.Cast<TreeViewItem> ().ToArray ();
-			var custom = siblingOrder.GetValueOrDefault (parent.Uid);
-			var ordered = alphabeticalOrder ? children.OrderBy (TextSearch.GetText, StringComparer.CurrentCultureIgnoreCase) :
-				children.OrderBy (row => custom == null ? int.MaxValue : Rank (custom, row.Uid));
-			var sorted = ordered.ThenBy (row => (long) row.GetValue (InsertionOrderProperty)).ToArray ();
+			var custom = siblingOrder.GetValueOrDefault (RowKey (parent));
+			var ordered = alphabeticalOrder ? children.OrderBy (row => TextSearch.GetText (row) ?? "", StringComparer.CurrentCultureIgnoreCase) :
+				children.OrderBy (row => custom == null ? int.MaxValue : Rank (custom, RowKey (row)));
+			var sorted = ordered.ThenBy (row => row.GetValue (InsertionOrderProperty)).ToArray ();
 
 			if (!children.SequenceEqual (sorted)) {
-				parent.Items.Clear ();
+				ClearRows (parent);
 
 				foreach (var row in sorted)
 					parent.Items.Add (row);
 			}
 
 			foreach (var child in children) {
-				if (child.HasItems)
+				if (child.ItemCount > 0)
 					SortBranch (child);
 			}
 		}
@@ -465,8 +499,8 @@ namespace DoodleMail.Desktop {
 		void InsertOrdered (TreeViewItem parent, TreeViewItem node)
 		{
 			node.SetValue (InsertionOrderProperty, insertionOrder++);
-			IList<string>? order = parent == favoritesRoot ? favoriteKeys : siblingOrder.GetValueOrDefault (parent.Uid);
-			int rank = order == null ? int.MaxValue : Rank (order, node.Uid);
+			IList<string>? order = parent == favoritesRoot ? favoriteKeys : siblingOrder.GetValueOrDefault (RowKey (parent));
+			int rank = order == null ? int.MaxValue : Rank (order, RowKey (node));
 			bool alphabetical = alphabeticalOrder && parent != favoritesRoot;
 
 			if (alphabetical || (order != null && rank != int.MaxValue)) {
@@ -475,9 +509,9 @@ namespace DoodleMail.Desktop {
 				while (low < high) {
 					int mid = low + (high - low) / 2;
 
-					var sibling = (TreeViewItem) parent.Items[mid];
+					var sibling = (TreeViewItem) parent.Items[mid]!;
 					int comparison = alphabetical ? StringComparer.CurrentCultureIgnoreCase.Compare (TextSearch.GetText (sibling), TextSearch.GetText (node)) :
-						Rank (order!, sibling.Uid).CompareTo (rank);
+						Rank (order!, RowKey (sibling)).CompareTo (rank);
 
 					if (comparison <= 0)
 						low = mid + 1;
@@ -493,7 +527,7 @@ namespace DoodleMail.Desktop {
 
 		bool CanReorder (TreeViewItem row, int step)
 		{
-			if (row.Uid.Length == 0 || row.Parent is not TreeViewItem parent || (alphabeticalOrder && parent != favoritesRoot))
+			if (RowKey (row).Length == 0 || row.Parent is not TreeViewItem parent || (alphabeticalOrder && parent != favoritesRoot))
 				return false;
 
 			int next = parent.Items.IndexOf (row) + step;
@@ -506,13 +540,13 @@ namespace DoodleMail.Desktop {
 			if (!CanReorder (row, step))
 				return;
 
-			var parent = (TreeViewItem) row.Parent;
+			var parent = (TreeViewItem) row.Parent!;
 			int index = parent.Items.IndexOf (row), next = index + step;
-			string neighbor = ((TreeViewItem) parent.Items[next]).Uid;
+			string neighbor = RowKey ((TreeViewItem) parent.Items[next]!);
 
 			if (parent == favoritesRoot) {
 				var keys = new List<string> (favoriteKeys);
-				int i = keys.IndexOf (row.Uid), j = keys.IndexOf (neighbor);
+				int i = keys.IndexOf (RowKey (row)), j = keys.IndexOf (neighbor);
 
 				(keys[i], keys[j]) = (keys[j], keys[i]);
 
@@ -522,11 +556,11 @@ namespace DoodleMail.Desktop {
 				favoriteKeys = keys;
 			} else {
 				var order = new Dictionary<string, string[]> (siblingOrder);
-				var keys = parent.Items.Cast<TreeViewItem> ().Select (item => item.Uid).ToArray ();
+				var keys = parent.Items.Cast<TreeViewItem> ().Select (RowKey).ToArray ();
 
 				(keys[index], keys[next]) = (keys[next], keys[index]);
 
-				order[parent.Uid] = keys;
+				order[RowKey (parent)] = keys;
 
 				if (!SavePreference (OrderSetting, order))
 					return;
@@ -541,11 +575,37 @@ namespace DoodleMail.Desktop {
 				parent.Items.RemoveAt (index);
 				parent.Items.Insert (next, row);
 
-				if (selected != null && !selected.IsSelected)
-					SelectRow (selected);
+				if (selected != null)
+					Reselect (selected);
 			} finally {
 				rebuilding = false;
 			}
+		}
+
+		/// <summary>
+		/// Restores a selection after its row was detached and reinserted.
+		/// </summary>
+		/// <remarks>
+		/// Reinserting a row can leave its selected state out of step with the tree, so both are set again.
+		/// </remarks>
+		void Reselect (TreeViewItem selected)
+		{
+			if (Folders.SelectedItem != selected)
+				SelectRow (selected);
+			else
+				selected.IsSelected = true;
+		}
+
+		/// <summary>
+		/// Removes rows one at a time so each one leaves the logical tree.
+		/// </summary>
+		/// <remarks>
+		/// Individual removals detach each row from its parent, which the ancestor walks in this type rely on.
+		/// </remarks>
+		static void ClearRows (ItemsControl parent)
+		{
+			for (int i = parent.Items.Count - 1; i >= 0; i--)
+				parent.Items.RemoveAt (i);
 		}
 	}
 }

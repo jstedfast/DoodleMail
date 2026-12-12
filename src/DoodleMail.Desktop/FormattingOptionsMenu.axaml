@@ -1,0 +1,181 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<ContextMenu x:Class="DoodleMail.Desktop.FormattingOptionsMenu"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Placement="BottomEdgeAlignedLeft">
+  <ContextMenu.Resources>
+    <ItemsPanelTemplate x:Key="ColorPalettePanel">
+      <WrapPanel Width="160" Background="{DynamicResource ApplicationBackgroundBrush}"/>
+    </ItemsPanelTemplate>
+    <ControlTheme x:Key="PaletteRow" TargetType="MenuItem">
+      <Setter Property="Width" Value="160"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="12,7"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="Row" Background="Transparent" Padding="{TemplateBinding Padding}">
+            <ContentPresenter Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:selected /template/ Border#Row">
+        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+      </Style>
+      <Style Selector="^:pointerover /template/ Border#Row">
+        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+      </Style>
+    </ControlTheme>
+    <ControlTheme x:Key="PaletteTitle" TargetType="MenuItem" BasedOn="{StaticResource PaletteRow}">
+      <Setter Property="IsEnabled" Value="False"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="12,10,8,6"/>
+    </ControlTheme>
+    <ControlTheme x:Key="PaletteDivider" TargetType="Separator">
+      <Setter Property="Width" Value="160"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Height="1" Margin="8,5" Background="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
+    <ControlTheme x:Key="ColorSwatch" TargetType="MenuItem">
+      <Setter Property="Width" Value="24"/>
+      <Setter Property="Height" Value="24"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="Cell" Background="Transparent" CornerRadius="3">
+            <Ellipse Width="16" Height="16" Fill="{TemplateBinding Background}" StrokeThickness="1"
+                     Stroke="{DynamicResource SurfaceStrokeColorDefaultBrush}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:selected /template/ Border#Cell">
+        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+      </Style>
+      <Style Selector="^:pointerover /template/ Border#Cell">
+        <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+      </Style>
+    </ControlTheme>
+    <StreamGeometry x:Key="ParagraphDirectionGlyph">M1,10 L4,2 L7,10 M2,7 H6 M8,5 H15 M13,3 L15,5 L13,7 M1,13 H13 M11,11 L13,13 L11,15</StreamGeometry>
+  </ContextMenu.Resources>
+  <ContextMenu.Styles>
+    <Style Selector="Path.stroke">
+      <Setter Property="Width" Value="16"/>
+      <Setter Property="Height" Value="16"/>
+      <Setter Property="Stroke" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="StrokeThickness" Value="1"/>
+      <Setter Property="StrokeJoin" Value="Round"/>
+    </Style>
+    <Style Selector="Path.accent">
+      <Setter Property="Stroke" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+    </Style>
+  </ContextMenu.Styles>
+  <MenuItem x:Name="HighlightColorMenu" Header="Text highlight color" ItemsPanel="{StaticResource ColorPalettePanel}">
+    <MenuItem.Icon>
+      <Grid Width="16" Height="16">
+        <Border Background="Yellow" Height="4" CornerRadius="1" VerticalAlignment="Bottom"/>
+        <Path Classes="stroke" Data="M2,11 L3,8 L10,1 Q11,0 12,1 L14,3 L6,11 Z M3,8 L6,11"/>
+      </Grid>
+    </MenuItem.Icon>
+    <MenuItem Header="Text highlight color" Theme="{StaticResource PaletteTitle}"/>
+    <Separator Theme="{StaticResource PaletteDivider}"/>
+    <MenuItem Header="No color" Theme="{StaticResource PaletteRow}" Click="OnClearHighlight"/>
+  </MenuItem>
+  <MenuItem x:Name="FontColorMenu" Header="Font color" ItemsPanel="{StaticResource ColorPalettePanel}">
+    <MenuItem.Icon>
+      <Grid Width="16" Height="16">
+        <Path Classes="stroke" Data="M4,10 L8,1 L12,10 M5.5,7 H10.5"/>
+        <Border Background="#C42B1C" Height="4" CornerRadius="1" VerticalAlignment="Bottom"/>
+      </Grid>
+    </MenuItem.Icon>
+    <MenuItem Header="Font color" Theme="{StaticResource PaletteTitle}"/>
+    <MenuItem Header="Automatic" Theme="{StaticResource PaletteRow}" Click="OnAutomaticFontColor"/>
+    <Separator Theme="{StaticResource PaletteDivider}"/>
+    <MenuItem Header="More colors..." Theme="{StaticResource PaletteRow}" Click="OnCustomFontColor"/>
+  </MenuItem>
+  <MenuItem Header="Quote" Click="OnStyle">
+    <MenuItem.Icon><TextBlock Text="&#x201D;" FontFamily="Georgia, serif" FontSize="18" HorizontalAlignment="Center"/></MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Bullets" Tag="insertUnorderedList" Click="OnCommand">
+    <MenuItem.Icon>
+      <Grid>
+        <Path Classes="stroke" Data="M5,2.5 H16 M5,8 H16 M5,13.5 H16"/>
+        <Path Classes="stroke accent" StrokeThickness="2.5" Data="M0,2.5 H2.5 M0,8 H2.5 M0,13.5 H2.5"/>
+      </Grid>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Numbering" Tag="insertOrderedList" Click="OnCommand">
+    <MenuItem.Icon>
+      <Grid>
+        <Path Classes="stroke" Data="M5,2.5 H16 M5,8 H16 M5,13.5 H16"/>
+        <TextBlock FontSize="6" LineHeight="5.3" Text="1&#xA;2&#xA;3"
+                   Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+      </Grid>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Decrease indent" Tag="outdent" Click="OnCommand">
+    <MenuItem.Icon>
+      <Grid>
+        <Path Classes="stroke" Data="M0,1.5 H16 M9,5.5 H16 M9,10.5 H16 M0,14.5 H16"/>
+        <Path Classes="stroke accent" Data="M7,8 H1 M4,5 L1,8 L4,11"/>
+      </Grid>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Increase indent" Tag="indent" Click="OnCommand">
+    <MenuItem.Icon>
+      <Grid>
+        <Path Classes="stroke" Data="M0,1.5 H16 M9,5.5 H16 M9,10.5 H16 M0,14.5 H16"/>
+        <Path Classes="stroke accent" Data="M0,8 H6 M3,5 L6,8 L3,11"/>
+      </Grid>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Align">
+    <MenuItem.Icon><Path Classes="stroke" Data="M3,3.5 H13 M0,8 H16 M4,12.5 H12"/></MenuItem.Icon>
+    <MenuItem Header="Align left" Tag="justifyLeft" Click="OnCommand">
+      <MenuItem.Icon><Path Classes="stroke" Data="M0,3.5 H12 M0,8.5 H16 M0,13.5 H9"/></MenuItem.Icon>
+    </MenuItem>
+    <MenuItem Header="Align center" Tag="justifyCenter" Click="OnCommand">
+      <MenuItem.Icon><Path Classes="stroke" Data="M2,3.5 H14 M0,8.5 H16 M4,13.5 H12"/></MenuItem.Icon>
+    </MenuItem>
+    <MenuItem Header="Align right" Tag="justifyRight" Click="OnCommand">
+      <MenuItem.Icon><Path Classes="stroke" Data="M4,3.5 H16 M0,8.5 H16 M7,13.5 H16"/></MenuItem.Icon>
+    </MenuItem>
+    <MenuItem Header="Justify" Tag="justifyFull" Click="OnCommand">
+      <MenuItem.Icon><Path Classes="stroke" Data="M0,3.5 H16 M0,8.5 H16 M0,13.5 H16"/></MenuItem.Icon>
+    </MenuItem>
+  </MenuItem>
+  <MenuItem Header="Clear formatting" Click="OnStyle">
+    <MenuItem.Icon>
+      <Grid>
+        <Path Classes="stroke" Data="M0.5,10 L4,1 L7.5,10 M2,7 H6 M8.5,2 V6 Q12,3 12,6"/>
+        <Path Classes="stroke accent" Data="M7,11 L12,6 L15,9 L10,14 H9 Z M10,14 H15"/>
+      </Grid>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Subscript" Tag="subscript" Click="OnCommand">
+    <MenuItem.Icon>
+      <TextBlock HorizontalAlignment="Center">X<Run Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Text="&#x2082;"/></TextBlock>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Superscript" Tag="superscript" Click="OnCommand">
+    <MenuItem.Icon>
+      <TextBlock HorizontalAlignment="Center">X<Run Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" Text="&#xB2;"/></TextBlock>
+    </MenuItem.Icon>
+  </MenuItem>
+  <MenuItem Header="Paragraph direction">
+    <MenuItem.Icon>
+      <Path Classes="stroke" Data="{StaticResource ParagraphDirectionGlyph}"/>
+    </MenuItem.Icon>
+    <MenuItem Header="Left-to-right" Tag="ltr" Click="OnParagraphDirection">
+      <MenuItem.Icon><Path Classes="stroke" Data="{StaticResource ParagraphDirectionGlyph}"/></MenuItem.Icon>
+    </MenuItem>
+    <MenuItem Header="Right-to-left" Tag="rtl" Click="OnParagraphDirection">
+      <MenuItem.Icon>
+        <Path Classes="stroke" Data="{StaticResource ParagraphDirectionGlyph}" RenderTransformOrigin="0.5,0.5">
+          <Path.RenderTransform><ScaleTransform ScaleX="-1"/></Path.RenderTransform>
+        </Path>
+      </MenuItem.Icon>
+    </MenuItem>
+  </MenuItem>
+</ContextMenu>

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
 using DoodleMail.Storage;
 using MailKit;
 
@@ -36,7 +35,7 @@ namespace DoodleMail.Desktop {
 			return await counts.Task;
 		}
 
-		void OnFolderAction (Location target, string action)
+		async void OnFolderAction (Location target, string action)
 		{
 			if (archive == null || changingFolder || emptyingFolder != null || !FolderTree.ContainsLocation (target))
 				return;
@@ -47,13 +46,13 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				PromptFolderAction (target, action);
+				await PromptFolderAction (target, action);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
-				MessageBox.Show (this, ex.Message, "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
-		void PromptFolderAction (Location target, string action)
+		async Task PromptFolderAction (Location target, string action)
 		{
 			bool remote = target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 };
 			string path = remote ? target.Folder : GetLocalFolder (target).FullName;
@@ -62,13 +61,13 @@ namespace DoodleMail.Desktop {
 			string name = "";
 
 			if (action == "delete") {
-				if (MessageBox.Show (this, $"Permanently delete the folder {label} and all messages in it?",
+				if (await MessageBox.ShowAsync (this, $"Permanently delete the folder {label} and all messages in it?",
 					"Delete folder", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 					return;
 			} else if (action == "move") {
-				var dialog = new MoveFolderWindow (FolderTree.MoveTree (target)) { Owner = this };
+				var dialog = new MoveFolderWindow (FolderTree.MoveTree (target));
 
-				if (dialog.ShowDialog () != true)
+				if (await dialog.ShowDialog<bool?> (this) != true)
 					return;
 
 				parent = dialog.Choice.Parent;
@@ -77,12 +76,12 @@ namespace DoodleMail.Desktop {
 				if (parent != null && (parent.Account?.Id != target.Account?.Id || !FolderTree.ContainsLocation (parent)))
 					throw new InvalidOperationException ("The selected destination is no longer available in this folder's store.");
 			} else if (action != "read") {
-				var dialog = new NewLocalFolderWindow { Owner = this };
+				var dialog = new NewLocalFolderWindow ();
 				string leaf = FolderTree.FolderLabel (target);
 
 				dialog.ConfigureAction (action, label, leaf);
 
-				if (dialog.ShowDialog () != true)
+				if (await dialog.ShowDialog<bool?> (this) != true)
 					return;
 
 				name = dialog.FolderName;
@@ -142,7 +141,7 @@ namespace DoodleMail.Desktop {
 
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
-					MessageBox.Show (this, $"{label}: {ex.Message}", "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
+					await MessageBox.ShowAsync (this, $"{label}: {ex.Message}", "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
 
 					if (FolderTree.SelectedLocation == target || (action == "move" && FolderTree.SelectedLocation != location))
 						OnFolderSelected (FolderTree.SelectedLocation);

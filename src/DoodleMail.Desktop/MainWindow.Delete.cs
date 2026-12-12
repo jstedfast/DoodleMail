@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
+using Avalonia.Interactivity;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
@@ -102,7 +102,7 @@ namespace DoodleMail.Desktop {
 				row.PendingMove = move;
 		}
 
-		void MoveSelection (SpecialFolder role, IFolderEntry? clicked = null)
+		async void MoveSelection (SpecialFolder role, IFolderEntry? clicked = null)
 		{
 			if (!CanMoveSelection (role, singleRow: clicked != null))
 				return;
@@ -124,7 +124,7 @@ namespace DoodleMail.Desktop {
 			var stop = deliveryStop.Token;
 			bool remote = IsRemote;
 
-			if (clicked == null && Messages.SelectedResult != null && MessageBox.Show (this, $"{verb} all {result!.Count:N0} messages in this result?",
+			if (clicked == null && Messages.SelectedResult != null && await MessageBox.ShowAsync (this, $"{verb} all {result!.Count:N0} messages in this result?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
@@ -197,7 +197,7 @@ namespace DoodleMail.Desktop {
 					if (location == target)
 						Status.Text = message;
 
-					MessageBox.Show (this, message, $"{verb} messages", MessageBoxButton.OK, MessageBoxImage.Error);
+					await MessageBox.ShowAsync (this, message, $"{verb} messages", MessageBoxButton.OK, MessageBoxImage.Error);
 				} finally {
 					movingSelection = false;
 					UpdateFilingButtons ();

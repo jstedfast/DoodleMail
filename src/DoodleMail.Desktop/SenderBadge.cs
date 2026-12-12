@@ -2,8 +2,8 @@
 
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Windows.Data;
-using System.Windows.Media;
+using Avalonia.Data.Converters;
+using Avalonia.Media;
 using DoodleMail.Storage;
 using MimeKit;
 
@@ -23,7 +23,7 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	public sealed class SenderBadge : IValueConverter
 	{
-		static readonly Brush[] Palette = [Brushes.Teal, Brushes.SteelBlue, Brushes.DarkSlateBlue, Brushes.DarkMagenta,
+		static readonly IBrush[] Palette = [Brushes.Teal, Brushes.SteelBlue, Brushes.DarkSlateBlue, Brushes.DarkMagenta,
 			Brushes.Sienna, Brushes.DarkGreen, Brushes.Indigo, Brushes.Brown];
 		readonly ConditionalWeakTable<IFolderEntry, Display> displayed = new ConditionalWeakTable<IFolderEntry, Display> ();
 
@@ -71,7 +71,7 @@ namespace DoodleMail.Desktop {
 			/// <remarks>
 			/// The same sender identity maps to the same palette entry across app restarts.
 			/// </remarks>
-			public Brush Background { get; }
+			public IBrush Background { get; }
 
 			/// <summary>
 			/// Retains the sender label from which avatar initials will be derived.
@@ -133,7 +133,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="parameter">Use <c>initials</c>, <c>background</c>, or <c>address</c> for the avatar; otherwise the full name is used.</param>
 		/// <param name="culture">Culture for formatting the label.</param>
 		/// <returns>The formatted label, initials, background brush, or account-scoped photo key (empty if unavailable).</returns>
-		public object Convert (object value, Type targetType, object parameter, CultureInfo culture)
+		public object? Convert (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
 			if (value is VirtualMessageList.Placeholder placeholder)
 				return Equals (parameter, "background") ? Brushes.DimGray : Equals (parameter, "address") ? "" : placeholder.Sender;
@@ -174,7 +174,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="NotSupportedException">
 		/// This converter only supports display bindings.
 		/// </exception>
-		public object ConvertBack (object value, Type targetType, object parameter, CultureInfo culture)
+		public object? ConvertBack (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
 			throw new NotSupportedException ();
 		}

@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<ContextMenu x:Class="DoodleMail.Desktop.TablePickerMenu"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Placement="BottomEdgeAlignedLeft" Opening="OnTablePickerOpening">
+  <ContextMenu.Resources>
+    <ControlTheme x:Key="TableCell" TargetType="MenuItem">
+      <Setter Property="Width" Value="18"/>
+      <Setter Property="Height" Value="18"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="Cell" Margin="1" BorderThickness="1" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
+                  Background="Transparent"/>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^.on /template/ Border#Cell">
+        <Setter Property="Background" Value="{DynamicResource Accent}"/>
+      </Style>
+    </ControlTheme>
+  </ContextMenu.Resources>
+  <ContextMenu.Template>
+    <ControlTemplate>
+      <Border Background="{DynamicResource MailSurfaceBackground}" Padding="8" BorderThickness="1"
+              BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}">
+        <StackPanel>
+          <TextBlock Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                     FontWeight="SemiBold" Margin="0,0,0,6"/>
+          <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}"/>
+          <Separator Margin="0,6"/>
+          <Button Name="CustomTable" HorizontalContentAlignment="Left" Theme="{StaticResource EditorToolbarButton}"
+                  Foreground="{DynamicResource TextFillColorPrimaryBrush}" AutomationProperties.Name="Insert table...">
+            <StackPanel Orientation="Horizontal">
+              <Path Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,8,0"
+                    Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1" Data="{StaticResource InsertTableGlyph}"/>
+              <TextBlock Text="Insert table..."/>
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </Border>
+    </ControlTemplate>
+  </ContextMenu.Template>
+  <ContextMenu.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="10"/></ItemsPanelTemplate></ContextMenu.ItemsPanel>
+</ContextMenu>

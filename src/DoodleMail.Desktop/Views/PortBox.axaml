@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<TextBox x:Class="DoodleMail.Desktop.PortBox"
+         xmlns="https://github.com/avaloniaui"
+         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+         MaxLength="5" MinHeight="24" InputMethod.IsInputMethodEnabled="False"
+         VerticalContentAlignment="Center">
+  <TextBox.InnerRightContent>
+    <UniformGrid Columns="1" Width="18">
+      <RepeatButton Click="OnIncrement" Focusable="False" Padding="0" MinHeight="0" Background="Transparent"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    AutomationProperties.Name="Increase port">
+        <Path Data="M0,4 L4,0 8,4 Z" Fill="{Binding $parent[RepeatButton].Foreground}"/>
+      </RepeatButton>
+      <RepeatButton Click="OnDecrement" Focusable="False" Padding="0" MinHeight="0" Background="Transparent"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    AutomationProperties.Name="Decrease port">
+        <Path Data="M0,0 L4,4 8,0 Z" Fill="{Binding $parent[RepeatButton].Foreground}"/>
+      </RepeatButton>
+    </UniformGrid>
+  </TextBox.InnerRightContent>
+</TextBox>

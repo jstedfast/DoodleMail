@@ -1,0 +1,68 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Window x:Class="DoodleMail.Desktop.AccountWindow"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Mail account" SizeToContent="Height" Width="520"
+        Icon="/Assets/Icons/DoodleMail.ico"
+        WindowStartupLocation="CenterOwner" CanResize="False">
+  <Window.Styles>
+    <Style Selector="Label"><Setter Property="Padding" Value="0,5,0,3"/></Style>
+    <Style Selector="TextBox"><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+    <!-- Links that flow inside a sentence: no button padding, baseline-aligned with the surrounding text. -->
+    <Style Selector="HyperlinkButton.InlineLink"><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,-4"/></Style>
+  </Window.Styles>
+  <Grid Margin="16" RowDefinitions="*,Auto,Auto">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="2,0,12,4">
+    <StackPanel x:Name="AddressPage">
+      <TextBlock Text="Add an email account" FontSize="20" FontWeight="Bold" Margin="0,0,0,6"/>
+      <TextBlock Text="DoodleMail will look up the mail servers for your address." TextWrapping="Wrap"/>
+      <Label Target="{Binding #Email}" Margin="0,12,0,0">_Email address</Label>
+      <TextBox x:Name="Email" TextChanged="OnWizardChanged"/>
+    </StackPanel>
+    <StackPanel x:Name="IdentityDetails" IsVisible="False">
+      <TextBlock x:Name="ServerTitle" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,6"/>
+      <Label Target="{Binding #AccountDescription}">Account _description</Label>
+      <TextBox x:Name="AccountDescription"/>
+      <StackPanel x:Name="SenderIdentity">
+        <Label Target="{Binding #SenderName}">Display _name for outgoing mail</Label>
+        <TextBox x:Name="SenderName"/>
+      </StackPanel>
+      <Label Target="{Binding #Protocol}">Server _type</Label>
+      <ComboBox x:Name="Protocol" SelectedIndex="0" HorizontalAlignment="Stretch"><ComboBoxItem>IMAP</ComboBoxItem><ComboBoxItem>POP3</ComboBoxItem></ComboBox>
+    </StackPanel>
+    <StackPanel x:Name="ServerPage" IsVisible="False">
+      <local:ServerSettingsForm x:Name="Servers"/>
+    </StackPanel>
+    <StackPanel>
+      <CheckBox x:Name="EditFolders" IsVisible="False" Content="Review Sent, Drafts and Archive folders"/>
+      <CheckBox x:Name="DownloadPop" IsVisible="False" Content="Download new messages to Local Inbox (leave originals on server)"/>
+    </StackPanel>
+    </StackPanel>
+    </ScrollViewer>
+    <StackPanel Grid.Row="1" Margin="0,8">
+      <TextBlock x:Name="Info" TextWrapping="Wrap"/>
+      <StackPanel x:Name="MicrosoftImapHelp" IsVisible="False">
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Personal Outlook.com account:</Bold> Open
+          <InlineUIContainer><HyperlinkButton Classes="InlineLink" Tag="https://go.microsoft.com/fwlink/?linkid=875424" Click="OnOpenImapHelp">Forwarding and IMAP settings</HyperlinkButton></InlineUIContainer>,
+          turn on "Let devices and apps use IMAP", select Save, then retry.</TextBlock>
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Work or school account:</Bold> Ask your administrator to check that IMAP is enabled for your mailbox using
+          <InlineUIContainer><HyperlinkButton Classes="InlineLink" Tag="https://learn.microsoft.com/exchange/recipients-in-exchange-online/manage-user-mailboxes/managing-email-apps-for-user-mailboxes" Click="OnOpenImapHelp">Microsoft's Exchange instructions</HyperlinkButton></InlineUIContainer>.</TextBlock>
+      </StackPanel>
+      <StackPanel x:Name="GmailImapHelp" IsVisible="False">
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Personal Gmail account:</Bold> IMAP is always on. See
+          <InlineUIContainer><HyperlinkButton Classes="InlineLink" Tag="https://support.google.com/mail/answer/7126229" Click="OnOpenImapHelp">Google's Gmail sign-in guide</HyperlinkButton></InlineUIContainer>.</TextBlock>
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Work or school account:</Bold> Ask your Google Workspace administrator to check that IMAP is enabled for your mailbox and that DoodleMail is allowed. See
+          <InlineUIContainer><HyperlinkButton Classes="InlineLink" Tag="https://support.google.com/a/answer/105694" Click="OnOpenImapHelp">Google's instructions for administrators</HyperlinkButton></InlineUIContainer>.</TextBlock>
+      </StackPanel>
+    </StackPanel>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button Margin="4" Padding="10,4" x:Name="Back" IsVisible="False" Content="_Back" Click="OnBack"/>
+      <Button Margin="4" Padding="10,4" IsCancel="True" Content="_Cancel" Click="OnCancel"/>
+      <Button Margin="4" Padding="10,4" IsDefault="True" x:Name="Connect" Content="_Connect" Click="OnConnect"/>
+      <Button Margin="4" Padding="12,4" IsDefault="True" x:Name="Continue" IsEnabled="False" Content="C_ontinue" Click="OnContinue"/>
+    </StackPanel>
+  </Grid>
+</Window>

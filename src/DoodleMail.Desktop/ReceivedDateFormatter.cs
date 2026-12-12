@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Globalization;
-using System.Windows.Data;
+using Avalonia.Data.Converters;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -50,28 +50,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="parameter">Optional binding parameter; unused.</param>
 		/// <param name="culture">Culture for formatting the label.</param>
 		/// <returns>The local date or time label, or an empty string if the timestamp is unavailable.</returns>
-		public object Convert (object[] values, Type targetType, object parameter, CultureInfo culture)
+		public object? Convert (IList<object?> values, Type targetType, object? parameter, CultureInfo culture)
 		{
 			return values is [DateTimeOffset received, string pattern, string timePattern] ? Format (received.LocalDateTime, DateTime.Today, culture, pattern, timePattern) : "";
-		}
-
-		/// <summary>
-		/// Rejects conversion from the display value back to the source.
-		/// </summary>
-		/// <remarks>
-		/// A label such as a weekday and time does not retain the original date and UTC offset.
-		/// </remarks>
-		/// <param name="value">The displayed value; ignored.</param>
-		/// <param name="targetTypes">Binding source types; unused.</param>
-		/// <param name="parameter">Optional binding parameter; unused.</param>
-		/// <param name="culture">Binding culture; unused.</param>
-		/// <returns>This one-way converter does not return a source value.</returns>
-		/// <exception cref="NotSupportedException">
-		/// This converter only supports display bindings.
-		/// </exception>
-		public object[] ConvertBack (object value, Type[] targetTypes, object parameter, CultureInfo culture)
-		{
-			throw new NotSupportedException ();
 		}
 	}
 }

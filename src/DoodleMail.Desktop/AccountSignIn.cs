@@ -76,7 +76,8 @@ namespace DoodleMail.Desktop {
 	/// Authenticates mail accounts and coordinates incoming mail, submission, and filing.
 	/// </summary>
 	/// <remarks>
-	/// Provider tokens or passwords are protected for the current Windows user before being saved.
+	/// Provider tokens or passwords are protected for the current user before being saved (DPAPI on Windows, a keyring-backed key elsewhere).
+	/// Browser sign-in opens the system browser and receives the authorization response on a loopback (<c>http://localhost</c>) redirect.
 	/// </remarks>
 	internal static partial class AccountSignIn
 	{
@@ -221,6 +222,37 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Receives the Google authorization code on a loopback listener after opening the system browser.
+		/// </summary>
+		/// <remarks>
+		/// The base receiver hosts the <c>http://127.0.0.1</c> callback; this subclass only replaces how the authorization
+		/// page is opened so every platform uses <see cref="DesktopLauncher"/>.
+		/// </remarks>
+		sealed class BrowserCodeReceiver : LocalServerCodeReceiver
+		{
+			/// <summary>
+			/// Opens the Google authorization page in the user's default browser.
+			/// </summary>
+			/// <remarks>
+			/// The loopback listener is already waiting when this is called; returning false makes the library report that no browser could be started.
+			/// </remarks>
+			/// <param name="url">Authorization request URL.</param>
+			/// <returns>True when the browser was launched.</returns>
+			protected override bool OpenBrowser (string url)
+			{
+				return DesktopLauncher.Open (url);
+			}
+		}
+
+		static Task OpenSystemBrowserAsync (Uri url)
+		{
+			if (!DesktopLauncher.Open (url.AbsoluteUri))
+				throw new InvalidOperationException ("Could not open a web browser for Microsoft sign-in.");
+
+			return Task.CompletedTask;
+		}
+
 		static async Task<(string Login, string Token, byte[] Cache)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
 			bool interactive, bool submission, CancellationToken cancellationToken)
 		{
@@ -242,10 +274,10 @@ namespace DoodleMail.Desktop {
 							try {
 								await credential.RefreshTokenAsync (cancellationToken);
 							} catch (TokenResponseException ex) when (interactive && ex.Error?.Error == "invalid_grant") {
-								credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
+								credential = await new AuthorizationCodeInstalledApp (flow, new BrowserCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
 							}
 						} else if (interactive) {
-							credential = await new AuthorizationCodeInstalledApp (flow, new LocalServerCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
+							credential = await new AuthorizationCodeInstalledApp (flow, new BrowserCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
 						} else {
 							throw new InvalidOperationException ("Reconnect this account to renew browser sign-in.");
 						}
@@ -271,7 +303,8 @@ namespace DoodleMail.Desktop {
 					try {
 						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (cancellationToken);
 					} catch (MsalUiRequiredException) when (interactive) {
-						result = await app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false).ExecuteAsync (cancellationToken);
+						result = await app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false)
+							.WithSystemWebViewOptions (new SystemWebViewOptions { OpenBrowserAsync = OpenSystemBrowserAsync }).ExecuteAsync (cancellationToken);
 					}
 
 					if (saved != null && !StringComparer.OrdinalIgnoreCase.Equals (login, result.Account.Username))
@@ -324,12 +357,12 @@ namespace DoodleMail.Desktop {
 		/// The greeting failed on port 993 without implicit TLS.
 		/// </exception>
 		public static async Task<(MailAccount Account, int Messages, InboxRow[]? Page)> ConnectAsync (AccountBook book, MailAccount account,
-			string? password, bool existing, Func<MailAccount, FolderChoices, MailAccount?>? chooseFolders, LocalStore? downloadTo, CancellationToken cancellationToken,
+			string? password, bool existing, Func<MailAccount, FolderChoices, Task<MailAccount?>>? chooseFolders, LocalStore? downloadTo, CancellationToken cancellationToken,
 			bool interactive = true, string folderName = "INBOX", UniqueId? before = null, Guid? downloadMessage = null,
 			ReaderConnection? connection = null, string[]? statusFolders = null, string? smtpPassword = null, MessageReadProgress? progress = null,
 			Func<MailService, Task>? checkInbox = null)
 		{
-			byte[]? saved = existing ? ProtectedData.Unprotect (book.ReadCredential (account.Id), account.Id.ToByteArray (), DataProtectionScope.CurrentUser) : null;
+			byte[]? saved = existing ? CredentialProtection.Unprotect (book.ReadCredential (account.Id), account.Id.ToByteArray ()) : null;
 			MailService? client = null;
 			string login = account.Login;
 			string? accessToken = null;
@@ -394,9 +427,9 @@ namespace DoodleMail.Desktop {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (folders != null && chooseFolders != null)
-					account = chooseFolders (account, folders) ?? throw new OperationCanceledException ();
+					account = await chooseFolders (account, folders) ?? throw new OperationCanceledException ();
 
-				book.Save (account, ProtectedData.Protect (next, account.Id.ToByteArray (), DataProtectionScope.CurrentUser), unread,
+				book.Save (account, CredentialProtection.Protect (next, account.Id.ToByteArray ()), unread,
 					string.IsNullOrEmpty (smtpPassword) ? null : ProtectPassword (smtpPassword, account.Id));
 
 				if (connection != null && client is ImapClient authenticated) {
@@ -557,7 +590,7 @@ namespace DoodleMail.Desktop {
 				current.Port != account.Port || current.Security != account.Security)
 				throw new InvalidOperationException ("The incoming account settings changed. Retry with the updated account.");
 
-			var saved = ProtectedData.Unprotect (encrypted, account.Id.ToByteArray (), DataProtectionScope.CurrentUser);
+			var saved = CredentialProtection.Unprotect (encrypted, account.Id.ToByteArray ());
 			byte[]? cache = null;
 
 			try {
@@ -642,7 +675,7 @@ namespace DoodleMail.Desktop {
 		static async Task AuthenticateSubmissionAsync (SmtpClient client, MailAccount account, SmtpSettings smtp, byte[] encrypted,
 			bool oauth, CancellationToken cancellationToken)
 		{
-			var saved = ProtectedData.Unprotect (encrypted, account.Id.ToByteArray (), DataProtectionScope.CurrentUser);
+			var saved = CredentialProtection.Unprotect (encrypted, account.Id.ToByteArray ());
 			byte[]? cache = null;
 
 			try {
@@ -671,35 +704,35 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Protects an account password for storage under the current Windows user.
+		/// Protects an account password for storage under the current user.
 		/// </summary>
 		/// <remarks>
-		/// The account ID supplies additional DPAPI entropy and must match when decrypting.
+		/// The account ID supplies additional entropy (DPAPI entropy on Windows, authenticated data elsewhere) and must match when decrypting.
 		/// </remarks>
 		/// <param name="password">Plaintext password to protect.</param>
 		/// <param name="id">Account identifier associated with the credential.</param>
 		/// <returns>Protected password bytes suitable for the account book.</returns>
 		/// <exception cref="CryptographicException">
-		/// Windows could not protect the credential.
+		/// The platform could not protect the credential.
 		/// </exception>
 		internal static byte[] ProtectPassword (string password, Guid id)
 		{
 			var bytes = Encoding.UTF8.GetBytes (password);
 
 			try {
-				return ProtectedData.Protect (bytes, id.ToByteArray (), DataProtectionScope.CurrentUser);
+				return CredentialProtection.Protect (bytes, id.ToByteArray ());
 			} finally {
 				CryptographicOperations.ZeroMemory (bytes);
 			}
 		}
 
 		/// <summary>
-		/// Recovers the saved account password for the current Windows user.
+		/// Recovers the saved account password for the current user.
 		/// </summary>
 		/// <remarks>
 		/// The intermediate plaintext bytes are cleared, but the returned string still contains the credential.
 		/// </remarks>
-		/// <param name="encrypted">DPAPI-protected credential.</param>
+		/// <param name="encrypted">Credential protected by <see cref="ProtectPassword"/>.</param>
 		/// <param name="id">Account identifier used to protect the password.</param>
 		/// <returns>The decoded plaintext password.</returns>
 		/// <exception cref="CryptographicException">
@@ -707,7 +740,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal static string UnprotectPassword (byte[] encrypted, Guid id)
 		{
-			var bytes = ProtectedData.Unprotect (encrypted, id.ToByteArray (), DataProtectionScope.CurrentUser);
+			var bytes = CredentialProtection.Unprotect (encrypted, id.ToByteArray ());
 
 			try {
 				return Encoding.UTF8.GetString (bytes);

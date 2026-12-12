@@ -1,51 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Globalization;
-using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
-using System.Windows.Threading;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 
 namespace DoodleMail.Desktop {
 	public partial class MessageListView
 	{
-		static readonly DependencyProperty ShowDateHeadersProperty = DependencyProperty.Register (
-			"ShowDateHeaders", typeof (bool), typeof (MessageListView), new PropertyMetadata (false, OnShowDateHeadersChanged));
+		static readonly StyledProperty<bool> ShowDateHeadersProperty =
+			AvaloniaProperty.Register<MessageListView, bool> ("ShowDateHeaders");
 
-		readonly HashSet<ListViewItem> dateRows = new HashSet<ListViewItem> ();
+		// Realized row containers; the container callbacks in the main file add and remove them.
+		readonly HashSet<ListBoxItem> dateRows = new HashSet<ListBoxItem> ();
 		readonly DispatcherTimer dateRollover = new DispatcherTimer ();
 		bool dateHeadersPending;
 
 		bool DatesVisible {
-			get { return (bool) GetValue (ShowDateHeadersProperty) && !threaded && SortField == MailSortField.Date; }
-		}
-
-		static void OnShowDateHeadersChanged (DependencyObject sender, DependencyPropertyChangedEventArgs e)
-		{
-			((MessageListView) sender).QueueDateHeaders (true);
-		}
-
-		void OnDateRowLoaded (object sender, RoutedEventArgs e)
-		{
-			dateRows.Add ((ListViewItem) sender);
-			QueueDateHeaders ();
-		}
-
-		void OnDateRowUnloaded (object sender, RoutedEventArgs e)
-		{
-			var row = (ListViewItem) sender;
-			dateRows.Remove (row);
-			SetDayHeading (row, null);
+			get { return GetValue (ShowDateHeadersProperty) && !threaded && SortField == MailSortField.Date; }
 		}
 
 		void QueueDateHeaders (bool force = false)
 		{
-			if (dateHeadersPending || (!force && !(bool) GetValue (ShowDateHeadersProperty)))
+			if (dateHeadersPending || (!force && !GetValue (ShowDateHeadersProperty)))
 				return;
 
 			dateHeadersPending = true;
-			Dispatcher.InvokeAsync (() => {
+			Dispatcher.UIThread.Post (() => {
 				dateHeadersPending = false;
 
 				var now = DateTimeOffset.Now;
@@ -63,14 +46,14 @@ namespace DoodleMail.Desktop {
 			}, DispatcherPriority.Loaded);
 		}
 
-		string? DayHeading (ListViewItem row, DateTime today)
+		string? DayHeading (ListBoxItem row, DateTime today)
 		{
-			var date = LocalDay (row.Content);
+			var date = LocalDay (Messages.ItemFromContainer (row));
 
 			if (date == null)
 				return null;
 
-			int index = Messages.ItemContainerGenerator.IndexFromContainer (row);
+			int index = Messages.IndexFromContainer (row);
 			if (index < 0)
 				return null;
 
@@ -104,10 +87,11 @@ namespace DoodleMail.Desktop {
 			_ => null
 		};
 
-		void SetDayHeading (ListViewItem row, string? heading)
+		// The row template shows the item status above the row, so assistive technology and the display share one heading.
+		static void SetDayHeading (ListBoxItem row, string? heading)
 		{
 			if (heading == null) {
-				if (row.ReadLocalValue (AutomationProperties.ItemStatusProperty) != DependencyProperty.UnsetValue)
+				if (row.IsSet (AutomationProperties.ItemStatusProperty))
 					row.ClearValue (AutomationProperties.ItemStatusProperty);
 			} else if (AutomationProperties.GetItemStatus (row) != heading) {
 				AutomationProperties.SetItemStatus (row, heading);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.IO;
-using System.Windows;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
@@ -40,7 +41,7 @@ namespace DoodleMail.Desktop {
 				await AccountSignIn.SendSmtpAsync (book, account, message, cancellationToken).ConfigureAwait (false);
 			}, (notice, filed) => {
 				if (!deliveryStop.IsCancellationRequested)
-					Dispatcher.InvokeAsync (() => DeliveryChanged (notice, filed));
+					Dispatcher.UIThread.Post (() => DeliveryChanged (notice, filed));
 			}, ex => IsConnectionError (ex) || ex is ArgumentException, async (id, accountId, draft, cancellationToken) => {
 				var account = FilingAccount (accountId);
 				var folder = FilingFolder.For (account, draft);
@@ -56,7 +57,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				return true;
-			}, MarkOriginalAnsweredAsync, target => Dispatcher.InvokeAsync (() => ShowAnswered (target)), async (id, accountId, cancellationToken) => {
+			}, MarkOriginalAnsweredAsync, target => Dispatcher.UIThread.Post (() => ShowAnswered (target)), async (id, accountId, cancellationToken) => {
 				var account = FilingAccount (accountId);
 
 				if (store.BeginDraftUpload (id, account.Drafts) is not { } upload)
@@ -144,9 +145,9 @@ namespace DoodleMail.Desktop {
 
 		void ShowSubmission ()
 		{
-			DeliveryPanel.Visibility = Visibility.Collapsed;
+			DeliveryPanel.IsVisible = false;
 			DeliveryDetails.Text = string.Empty;
-			RetryDelivery.Visibility = Visibility.Collapsed;
+			RetryDelivery.IsVisible = false;
 
 			if (location.Kind != Destination.Outbox || Messages.SelectedItem is not ArchiveRow row)
 				return;
@@ -161,20 +162,20 @@ namespace DoodleMail.Desktop {
 					item.SendAt > DateTimeOffset.UtcNow ? $"Scheduled for {item.SendAt.ToLocalTime ():f}" : "Waiting to send";
 
 				if (!item.Claimed && item.Error != null)
-					RetryDelivery.Visibility = Visibility.Visible;
+					RetryDelivery.IsVisible = true;
 			} catch (Exception ex) when (IsConnectionError (ex)) {
 				DeliveryDetails.Text = "Cannot read delivery status: " + ex.Message;
 			}
 
-			DeliveryPanel.Visibility = Visibility.Visible;
+			DeliveryPanel.IsVisible = true;
 		}
 
-		void OnRetryDelivery (object sender, RoutedEventArgs e)
+		async void OnRetryDelivery (object sender, RoutedEventArgs e)
 		{
 			if (location.Kind != Destination.Outbox || Messages.SelectedItem is not ArchiveRow row)
 				return;
 
-			if (MessageBox.Show (this, "If the SMTP connection was interrupted, the server may already have accepted this message. Send it now?",
+			if (await MessageBox.ShowAsync (this, "If the SMTP connection was interrupted, the server may already have accepted this message. Send it now?",
 				"Retry delivery", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
@@ -183,7 +184,7 @@ namespace DoodleMail.Desktop {
 
 				OnRefreshFolder (sender, e);
 			} catch (Exception ex) when (IsConnectionError (ex)) {
-				MessageBox.Show (this, ex.Message, "Cannot retry delivery", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot retry delivery", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 	}

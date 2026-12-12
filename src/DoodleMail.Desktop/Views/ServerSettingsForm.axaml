@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<UserControl x:Class="DoodleMail.Desktop.ServerSettingsForm"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:DoodleMail.Desktop">
+  <StackPanel>
+    <StackPanel x:Name="IncomingSection">
+    <TextBlock x:Name="IncomingHeading" Text="Incoming mail (IMAP)" FontWeight="SemiBold" Margin="0,12,0,2"/>
+    <Label Target="{Binding #IncomingUser}">Username</Label><TextBox x:Name="IncomingUser"/>
+    <Label x:Name="PasswordLabel" Target="{Binding #IncomingPassword}">_Password</Label>
+    <TextBlock x:Name="SecretHint" IsVisible="False" TextWrapping="Wrap" Text="This account uses browser sign-in, not a saved password."/>
+    <Border x:Name="PasswordBorder" BorderThickness="1"><local:PasswordReveal x:Name="IncomingPassword"/></Border>
+    <Grid Margin="0,6,0,0" ColumnDefinitions="*,96">
+      <StackPanel Margin="0,0,12,0"><Label Target="{Binding #IncomingHost}">_Hostname</Label>
+        <Border x:Name="HostBorder" BorderThickness="1"><TextBox x:Name="IncomingHost"/></Border></StackPanel>
+      <StackPanel Grid.Column="1"><Label Target="{Binding #IncomingPort}">Port</Label>
+        <Border x:Name="PortBorder" BorderThickness="1"><local:PortBox x:Name="IncomingPort"/></Border></StackPanel>
+    </Grid>
+    <Label Target="{Binding #IncomingSecurity}">Secure connection type</Label>
+    <Border x:Name="SecurityBorder" BorderThickness="1"><ComboBox x:Name="IncomingSecurity" HorizontalAlignment="Stretch"/></Border>
+    </StackPanel>
+    <StackPanel x:Name="OutgoingSection">
+    <TextBlock Text="Outgoing mail (SMTP)" FontWeight="SemiBold" Margin="0,12,0,2"/>
+    <Label Target="{Binding #SmtpUser}">Username</Label><TextBox x:Name="SmtpUser"/>
+    <Label Target="{Binding #SmtpPassword}">Password (optional)</Label><local:PasswordReveal x:Name="SmtpPassword"/>
+    <Grid Margin="0,6,0,0" ColumnDefinitions="*,96">
+      <StackPanel Margin="0,0,12,0"><Label Target="{Binding #SmtpHost}">Hostname</Label><TextBox x:Name="SmtpHost"/></StackPanel>
+      <StackPanel Grid.Column="1"><Label Target="{Binding #SmtpPort}">Port</Label><local:PortBox x:Name="SmtpPort"/></StackPanel>
+    </Grid>
+    <Label Target="{Binding #SmtpSecurity}">Secure connection type</Label>
+    <ComboBox x:Name="SmtpSecurity" HorizontalAlignment="Stretch"/>
+    </StackPanel>
+  </StackPanel>
+</UserControl>

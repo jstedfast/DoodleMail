@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Windows;
-using System.Windows.Automation;
-using System.Windows.Controls;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Threading;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Documents;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
@@ -23,14 +25,14 @@ namespace DoodleMail.Desktop {
 
 			confirmationTimer.Stop ();
 			ActionConfirmation.Text = message;
-			ActionConfirmation.Visibility = Visibility.Visible;
+			ActionConfirmation.IsVisible = true;
 			confirmationTimer.Start ();
 		}
 
 		void ClearActionConfirmation (object? sender, EventArgs e)
 		{
 			confirmationTimer.Stop ();
-			ActionConfirmation.Visibility = Visibility.Collapsed;
+			ActionConfirmation.IsVisible = false;
 		}
 
 		bool CanTransferSelection {
@@ -62,9 +64,10 @@ namespace DoodleMail.Desktop {
 
 		void BuildFilingMenu (MenuItem menu, bool move, Location source, (Location Target, string Key, string Name, string Path)[] folders, string[] recent)
 		{
-			var filter = new TextBox { Template = (ControlTemplate) FindResource ("FilingSearchBox"), Height = 30 };
+			var filter = new TextBox { Watermark = "Search folders", Height = 30, InnerLeftContent = SearchGlyph () };
+			filter.Classes.Add ("FilingSearch");
 			AutomationProperties.SetName (filter, "Search folders");
-			var field = new MenuItem { Header = filter, Width = 260, StaysOpenOnClick = true, Template = (ControlTemplate) FindResource ("FilingSearchRow") };
+			var field = new MenuItem { Header = filter, Width = 260, StaysOpenOnClick = true, Theme = (ControlTheme?) Resources["FilingSearchRow"] };
 			var heading = new MenuItem { IsEnabled = false };
 			var browse = new MenuItem { Header = "Select a different folder..." };
 
@@ -73,24 +76,41 @@ namespace DoodleMail.Desktop {
 			menu.Items.Add (new Separator ());
 			menu.Items.Add (browse);
 
-			filter.TextChanged += (_, _) => ShowFilingMatches (menu, heading, filter.Text.Trim (), move, source, folders, recent);
+			filter.TextChanged += (_, _) => ShowFilingMatches (menu, heading, (filter.Text ?? "").Trim (), move, source, folders, recent);
 			filter.Loaded += (_, _) => filter.Focus ();
-			filter.PreviewKeyDown += (_, e) => {
+			filter.AddHandler (KeyDownEvent, (_, e) => {
 				if (e.Key == Key.Down && menu.Items.OfType<MenuItem> ().FirstOrDefault (row => row != field && row.IsEnabled) is { } first) {
 					first.Focus ();
 					e.Handled = true;
 				}
-			};
+			}, RoutingStrategies.Tunnel);
 
-			browse.Click += (_, _) => {
+			browse.Click += async (_, _) => {
 				var tree = FolderTree.FilingTree (folders.Select (item => item.Target).ToHashSet ());
-				var dialog = new MoveFolderWindow (tree, move) { Owner = this };
+				var dialog = new MoveFolderWindow (tree, move);
 
-				if (dialog.ShowDialog () == true && dialog.Choice.Parent is { } target)
+				if (await dialog.ShowDialog<bool?> (this) == true && dialog.Choice.Parent is { } target)
 					FileSelection (folders.First (item => item.Target == target), move);
 			};
 
 			ShowFilingMatches (menu, heading, "", move, source, folders, recent);
+		}
+
+		/// <summary>
+		/// Draws the magnifier shown inside the folder filter box.
+		/// </summary>
+		static Avalonia.Controls.Shapes.Path SearchGlyph ()
+		{
+			var glyph = new Avalonia.Controls.Shapes.Path {
+				StrokeThickness = 1.4,
+				Margin = new Avalonia.Thickness (8, 0, 8, 0),
+				VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+				Data = Geometry.Parse ("M 11,6 A 5,5 0 1 1 1,6 A 5,5 0 1 1 11,6 M 9.5,9.5 L 15,15")
+			};
+
+			glyph.Bind (Avalonia.Controls.Shapes.Shape.StrokeProperty, glyph.GetResourceObservable ("TextFillColorPrimaryBrush"));
+
+			return glyph;
 		}
 
 		void ShowFilingMatches (MenuItem menu, MenuItem heading, string query, bool move, Location source,
@@ -100,8 +120,8 @@ namespace DoodleMail.Desktop {
 			while (menu.Items.Count > 4)
 				menu.Items.RemoveAt (2);
 
-			var title = new TextBlock { Text = query.Length == 0 ? "Most Recent" : "Matching Folders", FontWeight = FontWeights.Bold };
-			title.SetResourceReference (TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+			var title = new TextBlock { Text = query.Length == 0 ? "Most Recent" : "Matching Folders", FontWeight = FontWeight.Bold };
+			title.Bind (TextBlock.ForegroundProperty, title.GetResourceObservable ("TextFillColorPrimaryBrush"));
 			heading.Header = title;
 
 			var matches = query.Length == 0
@@ -116,13 +136,14 @@ namespace DoodleMail.Desktop {
 				var account = group.First ().Target.Account?.Login ?? "Local Folders";
 				var label = FilingLabel (account, "");
 
-				label.SetResourceReference (TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
-				menu.Items.Insert (index++, new MenuItem { Header = label, Icon = FindResource ("Person"), IsEnabled = false });
+				label.Bind (TextBlock.ForegroundProperty, label.GetResourceObservable ("TextFillColorSecondaryBrush"));
+				menu.Items.Insert (index++, new MenuItem { Header = label, Icon = MenuIcon ("Person"), IsEnabled = false });
 
 				foreach (var item in group) {
 					var name = FilingLabel (item.Name, query);
-					var choice = new MenuItem { Header = name, ToolTip = item.Path, Icon = FindResource ("Folder") };
+					var choice = new MenuItem { Header = name, Icon = MenuIcon ("Folder") };
 
+					ToolTip.SetTip (choice, item.Path);
 					AutomationProperties.SetName (choice, item.Name);
 					choice.Click += (_, _) => FileSelection (item, move);
 					menu.Items.Insert (index++, choice);
@@ -130,9 +151,18 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Creates a menu icon from one of the Fluent geometry resources.
+		/// </summary>
+		static PathIcon MenuIcon (string key)
+		{
+			return new PathIcon { Data = (Geometry?) App.Current.Resource (key), Width = 16, Height = 16 };
+		}
+
 		static TextBlock FilingLabel (string text, string query)
 		{
 			var label = new TextBlock { MaxWidth = 185, TextTrimming = TextTrimming.CharacterEllipsis };
+			var inlines = new InlineCollection ();
 			int start = 0;
 
 			while (query.Length != 0) {
@@ -141,12 +171,16 @@ namespace DoodleMail.Desktop {
 				if (match < 0)
 					break;
 
-				label.Inlines.Add (new Run (text[start..match]));
+				inlines.Add (new Run (text[start..match]));
 				start = match + query.Length;
-				label.Inlines.Add (new Bold (new Run (text[match..start])));
+
+				var bold = new Bold ();
+				bold.Inlines.Add (new Run (text[match..start]));
+				inlines.Add (bold);
 			}
 
-			label.Inlines.Add (new Run (text[start..]));
+			inlines.Add (new Run (text[start..]));
+			label.Inlines = inlines;
 
 			return label;
 		}
@@ -159,7 +193,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void ChooseRowDestination (IFolderEntry row)
+		async void ChooseRowDestination (IFolderEntry row)
 		{
 			if (!CanQuickMove)
 				return;
@@ -168,13 +202,13 @@ namespace DoodleMail.Desktop {
 			var source = origin.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : origin;
 			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
 			var tree = FolderTree.FilingTree (folders.Select (item => item.Target).ToHashSet ());
-			var dialog = new MoveFolderWindow (tree, moveMessages: true) { Owner = this };
+			var dialog = new MoveFolderWindow (tree, moveMessages: true);
 
-			if (dialog.ShowDialog () == true && dialog.Choice.Parent is { } destination && location == origin)
+			if (await dialog.ShowDialog<bool?> (this) == true && dialog.Choice.Parent is { } destination && location == origin)
 				FileSelection (folders.First (item => item.Target == destination), move: true, clicked: row);
 		}
 
-		void FileSelection ((Location Target, string Key, string Name, string Path) choice, bool move, IFolderEntry? clicked = null)
+		async void FileSelection ((Location Target, string Key, string Name, string Path) choice, bool move, IFolderEntry? clicked = null)
 		{
 			var destination = choice.Target;
 
@@ -194,7 +228,7 @@ namespace DoodleMail.Desktop {
 			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
 			var verb = move ? "Move" : "Copy";
 
-			if (clicked == null && Messages.SelectedResult != null && MessageBox.Show (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
+			if (clicked == null && Messages.SelectedResult != null && await MessageBox.ShowAsync (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
@@ -282,8 +316,10 @@ namespace DoodleMail.Desktop {
 
 					var caution = attempted ? " Check both folders before retrying; part of the transfer may have completed." : "";
 
-					Status.Text = $"{verb} failed: {ex.Message}{caution}";
-					MessageBox.Show (this, Status.Text, $"{verb} messages", MessageBoxButton.OK, MessageBoxImage.Error);
+					var failure = $"{verb} failed: {ex.Message}{caution}";
+
+					Status.Text = failure;
+					await MessageBox.ShowAsync (this, failure, $"{verb} messages", MessageBoxButton.OK, MessageBoxImage.Error);
 				} finally {
 					movingSelection = false;
 					UpdateFilingButtons ();

@@ -2,9 +2,8 @@
 
 using System.Globalization;
 using System.Text;
-using System.Windows;
-using System.Windows.Data;
-using System.Windows.Media;
+using Avalonia.Data.Converters;
+using Avalonia.Media;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -21,13 +20,15 @@ namespace DoodleMail.Desktop {
 		static FontFamily Preview (string name)
 		{
 			var family = new FontFamily (name);
-			var face = new Typeface (family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-			if (!face.TryGetGlyphTypeface (out var glyphs) || glyphs.Symbol)
-				return SystemFonts.MessageFontFamily;
+
+			// Symbol fonts and families that cannot draw their own name fall back to the interface font.
+			if (!FontManager.Current.TryGetGlyphTypeface (new Typeface (family), out var glyphs) ||
+				!string.Equals (glyphs.FamilyName, family.Name, StringComparison.OrdinalIgnoreCase))
+				return SystemTheme.MessageFontFamily;
 
 			foreach (var rune in name.EnumerateRunes ()) {
-				if (!Rune.IsWhiteSpace (rune) && (!glyphs.CharacterToGlyphMap.TryGetValue (rune.Value, out var glyph) || glyph == 0))
-					return SystemFonts.MessageFontFamily;
+				if (!Rune.IsWhiteSpace (rune) && (!glyphs.TryGetGlyph ((uint) rune.Value, out var glyph) || glyph == 0))
+					return SystemTheme.MessageFontFamily;
 			}
 			return family;
 		}
@@ -43,10 +44,10 @@ namespace DoodleMail.Desktop {
 		/// <param name="parameter">Optional binding parameter; unused.</param>
 		/// <param name="culture">Binding culture; unused.</param>
 		/// <returns>The family to preview, or the system message font when the name cannot be rendered.</returns>
-		public object Convert (object value, Type targetType, object parameter, CultureInfo culture)
+		public object? Convert (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
 			if (value is not string name || name.Length == 0)
-				return SystemFonts.MessageFontFamily;
+				return SystemTheme.MessageFontFamily;
 			if (!previews.TryGetValue (name, out var family))
 				previews[name] = family = Preview (name);
 			return family;
@@ -66,7 +67,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="NotSupportedException">
 		/// A preview typeface cannot be converted back to a selection.
 		/// </exception>
-		public object ConvertBack (object value, Type targetType, object parameter, CultureInfo culture)
+		public object? ConvertBack (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
 			throw new NotSupportedException ();
 		}

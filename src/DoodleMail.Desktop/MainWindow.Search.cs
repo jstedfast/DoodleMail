@@ -2,9 +2,9 @@
 
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Windows;
-using System.Windows.Input;
-using System.Windows.Threading;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
@@ -177,18 +177,18 @@ namespace DoodleMail.Desktop {
 			loadingExtras?.Cancel ();
 			Messages.SetSelectableResult (null);
 			Messages.SetSearchFeedback (null);
-			CoveragePanel.Visibility = Visibility.Collapsed;
+			CoveragePanel.IsVisible = false;
 			searchRequest?.Cancel ();
 			search = null;
 			SearchBox.Clear ();
 		}
 
-		void OnSearchKey (object sender, KeyEventArgs e)
+		void OnSearchKey (object? sender, KeyEventArgs e)
 		{
 			if (e.Key == Key.Enter)
-				OnSearch (sender, e);
+				OnSearch (SearchBox, e);
 			else if (e.Key == Key.Escape)
-				OnClearSearch (sender, e);
+				OnClearSearch (SearchBox, e);
 			else
 				return;
 
@@ -210,11 +210,11 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnSearchOptions (object sender, RoutedEventArgs e)
+		async void OnSearchOptions (object? sender, RoutedEventArgs e)
 		{
-			var dialog = new SearchOptionsWindow (SearchBox.Text, Preferences.User.SearchSyntax) { Owner = this };
+			var dialog = new SearchOptionsWindow (SearchBox.Text ?? "", Preferences.User.SearchSyntax);
 
-			if (dialog.ShowDialog () != true)
+			if (await dialog.ShowDialog<bool?> (this) != true)
 				return;
 
 			SearchBox.Text = dialog.Query;
@@ -234,7 +234,7 @@ namespace DoodleMail.Desktop {
 
 		void OnSearch (object sender, RoutedEventArgs e)
 		{
-			var text = SearchBox.Text.Trim ();
+			var text = (SearchBox.Text ?? "").Trim ();
 
 			if (text.Length == 0) {
 				OnClearSearch (sender, e);
@@ -299,7 +299,7 @@ namespace DoodleMail.Desktop {
 
 			Messages.BeginFilterQuery (text);
 			Messages.SetSearchFeedback (query.IsFiltered ? "Searching this folder..." : null, query.IsFiltered);
-			CoveragePanel.Visibility = Visibility.Collapsed;
+			CoveragePanel.IsVisible = false;
 			timing ??= ActionTiming.Start (query.IsFiltered ? "folder.search" : "folder.open");
 
 			object[]? preview = null;
@@ -568,14 +568,14 @@ namespace DoodleMail.Desktop {
 					pending.Clear ();
 					interval.Restart ();
 
-					published = Dispatcher.InvokeAsync (() => {
+					published = Dispatcher.UIThread.InvokeAsync ((Action) (() => {
 						if (search != state || cancellationToken.IsCancellationRequested)
 							return;
 
 						state.CachedKeys.AddRange (batch);
 						Messages.SetSearchFeedback ($"{state.ServerError ?? "Searching IMAP"} · {state.CachedKeys.Count:N0} cached matches · {examined:N0} checked", true);
 						ReadCachedSearchPage (state);
-					}, DispatcherPriority.Normal, cancellationToken).Task;
+					}), DispatcherPriority.Normal, cancellationToken).GetTask ();
 				}, cancellationToken);
 
 				await published;

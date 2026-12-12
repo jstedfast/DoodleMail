@@ -1,0 +1,71 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.InsertTableWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Insert table" Width="328" SizeToContent="Height" CanResize="False" SystemDecorations="None"
+        Background="{DynamicResource MailSurfaceBackground}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontSize="14">
+  <Window.Styles>
+    <Style Selector="RepeatButton.Stepper">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="CornerRadius" Value="2"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="RepeatButton.Stepper:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="RepeatButton.Stepper:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+    </Style>
+    <Style Selector="RepeatButton.Stepper Path">
+      <Setter Property="Stroke" Value="{Binding $parent[RepeatButton].Foreground}"/>
+      <Setter Property="StrokeThickness" Value="1"/>
+    </Style>
+    <Style Selector="TextBox.Dimension">
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+  </Window.Styles>
+  <Border BorderThickness="1" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}">
+  <StackPanel Margin="24">
+    <TextBlock Text="Insert table" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,10"/>
+    <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto">
+      <Label Content="Number of _columns:" Target="{Binding #ColumnCount}" VerticalAlignment="Center" Padding="0,0,10,0"/>
+      <TextBox x:Name="ColumnCount" Classes="Dimension" Grid.Column="1" Text="3" AutomationProperties.Name="Number of columns"/>
+      <UniformGrid Grid.Column="2" Columns="1" Width="22" Margin="2,0,0,0">
+        <RepeatButton Classes="Stepper" Tag="{Binding #ColumnCount}" Click="OnStepUp" AutomationProperties.Name="Increase columns">
+          <Path Data="M0,5 L5,0 L10,5"/>
+        </RepeatButton>
+        <RepeatButton Classes="Stepper" Tag="{Binding #ColumnCount}" Click="OnStepDown" AutomationProperties.Name="Decrease columns">
+          <Path Data="M0,0 L5,5 L10,0"/>
+        </RepeatButton>
+      </UniformGrid>
+      <Label Grid.Row="1" Content="Number of _rows:" Target="{Binding #RowCount}" VerticalAlignment="Center" Padding="0" Margin="0,6,0,0"/>
+      <TextBox x:Name="RowCount" Classes="Dimension" Grid.Row="1" Grid.Column="1" Text="3" Margin="0,6,0,0" AutomationProperties.Name="Number of rows"/>
+      <UniformGrid Grid.Row="1" Grid.Column="2" Columns="1" Width="22" Margin="2,6,0,0">
+        <RepeatButton Classes="Stepper" Tag="{Binding #RowCount}" Click="OnStepUp" AutomationProperties.Name="Increase rows">
+          <Path Data="M0,5 L5,0 L10,5"/>
+        </RepeatButton>
+        <RepeatButton Classes="Stepper" Tag="{Binding #RowCount}" Click="OnStepDown" AutomationProperties.Name="Decrease rows">
+          <Path Data="M0,0 L5,5 L10,0"/>
+        </RepeatButton>
+      </UniformGrid>
+    </Grid>
+    <TextBlock x:Name="Feedback" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+               IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+    <Button Content="OK" IsDefault="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Height="32" Margin="0,14,0,0"
+            Click="OnAccept" Theme="{StaticResource AccentActionButton}"/>
+    <Button Content="Cancel" IsCancel="True" HorizontalAlignment="Stretch" Height="32" Margin="0,8,0,0" Click="OnCancel"
+            HorizontalContentAlignment="Center" Background="Transparent" BorderThickness="1" BorderBrush="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+  </StackPanel>
+  </Border>
+</Window>

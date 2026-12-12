@@ -1,0 +1,196 @@
+﻿<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<Window x:Class="DoodleMail.Desktop.SignatureWindow"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Add signature" Width="720" Height="600" CanResize="False"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="/Assets/Icons/DoodleMail.ico">
+  <Window.Resources>
+    <StreamGeometry x:Key="UndoGlyph">M5,3 L2,6 L5,9 M2,6 H10 A4,4 0 0 1 10,14 H7</StreamGeometry>
+    <StreamGeometry x:Key="RedoGlyph">M11,3 L14,6 L11,9 M14,6 H6 A4,4 0 0 0 6,14 H9</StreamGeometry>
+    <StreamGeometry x:Key="PasteGlyph">M5,2.5 H3 V15 H13 V2.5 H11 M5.5,1.5 H10.5 V4 H5.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="CaretGlyph">M0,0 L4,4 L8,0</StreamGeometry>
+    <StreamGeometry x:Key="LinkGlyph">M6.5,9.5 L9.5,6.5 M7,5 L8.5,3.5 A2.8,2.8 0 0 1 12.5,7.5 L11,9 M9,11 L7.5,12.5 A2.8,2.8 0 0 1 3.5,8.5 L5,7</StreamGeometry>
+    <StreamGeometry x:Key="PictureGlyph">M2,2.5 H16 V13.5 H2 Z M3,12 L7,7 L10,10 L13,5 L16,12</StreamGeometry>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="Button.tool">
+      <Setter Property="Theme" Value="{StaticResource EditorToolbarButton}"/>
+      <Setter Property="Padding" Value="4,5"/>
+      <Setter Property="Focusable" Value="False"/>
+    </Style>
+    <Style Selector="Path.glyph">
+      <Setter Property="Width" Value="16"/>
+      <Setter Property="Height" Value="16"/>
+      <Setter Property="StrokeThickness" Value="1.2"/>
+      <Setter Property="StrokeLineCap" Value="Round"/>
+      <Setter Property="StrokeJoin" Value="Round"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Stroke" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Button Path.glyph">
+      <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}"/>
+    </Style>
+    <Style Selector="Path.caret">
+      <Setter Property="Data" Value="{StaticResource CaretGlyph}"/>
+      <Setter Property="Width" Value="8"/>
+      <Setter Property="Height" Value="5"/>
+      <Setter Property="StrokeThickness" Value="1.2"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}"/>
+    </Style>
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="8,2,8,3"/>
+      <Setter Property="Margin" Value="0,0,2,4"/>
+    </Style>
+    <Style Selector="TabItem:selected">
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="ContextMenu">
+      <Setter Property="Placement" Value="BottomEdgeAlignedLeft"/>
+    </Style>
+  </Window.Styles>
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Bottom">
+      <WrapPanel Margin="4,8,0,0">
+        <CheckBox x:Name="NewMessageDefault" Content="Set default for new messages" Margin="0,0,12,4"/>
+        <CheckBox x:Name="ResponseDefault" Content="Set default for replies and forwards" Margin="0,0,0,4"/>
+      </WrapPanel>
+      <TextBlock x:Name="Error" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <DockPanel Margin="0,8,0,0">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="SaveButton" Content="_Save" Click="OnSave" Width="96" Height="32" FontWeight="SemiBold"
+                  Theme="{StaticResource AccentActionButton}"/>
+          <Button Content="Cancel" IsCancel="True" Width="96" Height="32" Margin="8,0,0,0" Click="OnCancel"
+                  HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+        </StackPanel>
+        <DockPanel x:Name="NameWarning" IsVisible="False" VerticalAlignment="Center" Margin="0,0,8,0">
+          <Path Width="16" Height="16" Margin="0,0,6,0" VerticalAlignment="Center" StrokeThickness="1.2" StrokeJoin="Round"
+                Stroke="{DynamicResource SystemFillColorCautionBrush}" Data="M8,1.5 L15,14.5 H1 Z M8,6 V10 M8,12 V12.5"/>
+          <TextBlock Text="Please enter a signature name." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+      </DockPanel>
+    </StackPanel>
+    <TextBlock DockPanel.Dock="Top" Text="{Binding $parent[Window].Title}"
+               FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"/>
+    <TabControl DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,4">
+      <TabItem Header="Format text">
+        <Border Classes="EditorToolbarSurface" TextElement.FontSize="14">
+          <WrapPanel>
+            <StackPanel Orientation="Horizontal">
+              <Button Classes="tool" Click="OnUndo" ToolTip.Tip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo" Padding="4,5,2,5">
+                <Path Classes="glyph" Data="{StaticResource UndoGlyph}"/>
+              </Button>
+              <Button x:Name="UndoOptions" Classes="tool" Click="OnOptions" ToolTip.Tip="Undo options" AutomationProperties.Name="Undo options" Padding="2,5,4,5">
+                <Path Classes="caret"/>
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="_Undo" InputGesture="Ctrl+Z" Click="OnUndo">
+                      <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource UndoGlyph}"/></MenuItem.Icon>
+                    </MenuItem>
+                    <MenuItem Header="_Redo" InputGesture="Ctrl+Y" Click="OnRedo">
+                      <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource RedoGlyph}"/></MenuItem.Icon>
+                    </MenuItem>
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal">
+              <Button Classes="tool" Click="OnPaste" ToolTip.Tip="Paste (Ctrl+V)" AutomationProperties.Name="Paste" Padding="4,5,2,5">
+                <Path Classes="glyph" Data="{StaticResource PasteGlyph}"/>
+              </Button>
+              <Button Classes="tool" Click="OnOptions" ToolTip.Tip="Paste options" AutomationProperties.Name="Paste options" Padding="2,5,4,5">
+                <Path Classes="caret"/>
+                <Button.ContextMenu><local:PasteOptionsMenu x:Name="PasteMenu"/></Button.ContextMenu>
+              </Button>
+            </StackPanel>
+            <ComboBox x:Name="FontList" Width="{StaticResource FontFamilyPickerWidth}" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font"
+                      AutomationProperties.Name="Font" ItemContainerTheme="{StaticResource FontPreviewItem}"/>
+            <ComboBox x:Name="SizeList" Width="104" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font size (points)" AutomationProperties.Name="Font size in points"/>
+            <Button x:Name="IncreaseSize" Classes="tool" Click="OnSizeStep" Width="30" ToolTip.Tip="Increase font size" AutomationProperties.Name="Increase font size">
+              <Grid Width="18">
+                <TextBlock Text="A" FontSize="15"/>
+                <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" Data="M0,3 L3,0 L6,3"
+                      Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1"/>
+              </Grid>
+            </Button>
+            <Button x:Name="DecreaseSize" Classes="tool" Click="OnSizeStep" Width="30" ToolTip.Tip="Decrease font size" AutomationProperties.Name="Decrease font size">
+              <Grid Width="18">
+                <TextBlock Text="A" FontSize="15"/>
+                <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" Data="M0,0 L3,3 L6,0"
+                      Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1"/>
+              </Grid>
+            </Button>
+            <ToggleButton x:Name="BoldButton" Theme="{StaticResource EditorFormatToggle}" Content="B" FontWeight="Bold" Click="OnBold" ToolTip.Tip="Bold (Ctrl+B)" AutomationProperties.Name="Bold"/>
+            <ToggleButton x:Name="ItalicButton" Theme="{StaticResource EditorFormatToggle}" Content="I" FontStyle="Italic" Click="OnItalic" ToolTip.Tip="Italic (Ctrl+I)" AutomationProperties.Name="Italic"/>
+            <ToggleButton x:Name="UnderlineButton" Theme="{StaticResource EditorFormatToggle}" Click="OnUnderline" ToolTip.Tip="Underline (Ctrl+U)" AutomationProperties.Name="Underline">
+              <TextBlock Text="U" TextDecorations="Underline"/>
+            </ToggleButton>
+            <ToggleButton x:Name="StrikeButton" Theme="{StaticResource EditorFormatToggle}" Click="OnStrike" ToolTip.Tip="Strikethrough" AutomationProperties.Name="Strikethrough">
+              <TextBlock Text="S" TextDecorations="Strikethrough"/>
+            </ToggleButton>
+            <Button Classes="tool" Click="OnOptions" ToolTip.Tip="Text highlight color" AutomationProperties.Name="Text highlight color" Width="30">
+              <Grid Width="16" Height="16">
+                <Border Background="Yellow" Height="4" CornerRadius="1" VerticalAlignment="Bottom"/>
+                <Path Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1" Data="M2,11 L3,8 L10,1 Q11,0 12,1 L14,3 L6,11 Z M3,8 L6,11"/>
+              </Grid>
+              <Button.ContextMenu><ContextMenu x:Name="HighlightPalette"/></Button.ContextMenu>
+            </Button>
+            <Button Classes="tool" Click="OnOptions" ToolTip.Tip="More formatting options" AutomationProperties.Name="More formatting options" Width="30">
+              <PathIcon Data="{StaticResource More}" Width="16" Height="16"/>
+              <Button.ContextMenu><local:FormattingOptionsMenu x:Name="FormatMenu"/></Button.ContextMenu>
+            </Button>
+          </WrapPanel>
+        </Border>
+      </TabItem>
+      <TabItem x:Name="InsertTab" Header="Insert">
+        <Border Classes="EditorToolbarSurface" TextElement.FontSize="14">
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="InsertLinkButton" Classes="tool" Click="OnInsertLink"
+                    Padding="4,5,2,5" ToolTip.Tip="Insert or edit link (Ctrl+K)" AutomationProperties.Name="Insert or edit link">
+              <StackPanel Orientation="Horizontal">
+                <Path Classes="glyph" Data="{StaticResource LinkGlyph}" Margin="0,0,4,0"/>
+                <TextBlock Text="Link" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button Classes="tool" Click="OnOptions" Padding="2,5,4,5" ToolTip.Tip="Link options" AutomationProperties.Name="Link options">
+              <Path Classes="caret"/>
+              <Button.ContextMenu>
+                <ContextMenu Opening="OnLinkOptionsOpening">
+                  <MenuItem Header="Insert hyperlink" Click="OnInsertLink" InputGesture="Ctrl+K"/>
+                  <MenuItem x:Name="RemoveLink" Header="Remove hyperlink" Click="OnRemoveLink"/>
+                </ContextMenu>
+              </Button.ContextMenu>
+            </Button>
+            <Button Classes="tool" Click="OnInsertPicture" Padding="6,5" ToolTip.Tip="Insert a picture from this device" AutomationProperties.Name="Insert picture">
+              <StackPanel Orientation="Horizontal">
+                <Path Classes="glyph" Width="18" Data="{StaticResource PictureGlyph}" Margin="0,0,4,0"/>
+                <TextBlock Text="Pictures" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button Classes="tool" Click="OnOptions" Padding="6,5" ToolTip.Tip="Insert table" AutomationProperties.Name="Insert table">
+              <StackPanel Orientation="Horizontal">
+                <Path Classes="glyph" Data="{StaticResource InsertTableGlyph}" Margin="0,0,4,0"/>
+                <TextBlock Text="Table" VerticalAlignment="Center"/>
+                <Path Classes="caret" Margin="4,0,0,0"/>
+              </StackPanel>
+              <Button.ContextMenu><local:TablePickerMenu x:Name="TableMenu"/></Button.ContextMenu>
+            </Button>
+          </StackPanel>
+        </Border>
+      </TabItem>
+    </TabControl>
+    <Border BorderThickness="1" CornerRadius="3" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
+            Background="{DynamicResource ApplicationBackgroundBrush}">
+      <DockPanel>
+        <TextBox x:Name="SignatureName" DockPanel.Dock="Top" Padding="8,6" VerticalContentAlignment="Center" BorderThickness="0" Background="Transparent"
+                 Watermark="Add a signature name" AutomationProperties.Name="Signature name" AutomationProperties.AccessKey="Alt+N"/>
+        <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource SurfaceStrokeColorDefaultBrush}"/>
+        <local:HtmlEditor x:Name="Body" AutomationProperties.Name="Signature text" AutomationProperties.AccessKey="Alt+T"/>
+      </DockPanel>
+    </Border>
+  </DockPanel>
+</Window>

@@ -1,0 +1,30 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ScheduleSendWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Schedule send" Width="430" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner" FontSize="14">
+  <StackPanel x:Name="Inputs" Margin="20">
+    <TextBlock Text="Choose a date and time" FontWeight="SemiBold" FontSize="18"/>
+    <Grid Margin="0,12" ColumnDefinitions="Auto,*">
+      <StackPanel>
+        <Label Content="_Date" Target="{Binding #Day}"/>
+        <Calendar x:Name="Day" AutomationProperties.Name="Send date" SelectionMode="SingleDate"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Margin="16,0,0,0">
+        <Label Content="_Time" Target="{Binding #Clock}"/>
+        <ComboBox x:Name="Clock" Padding="5,4" HorizontalAlignment="Stretch"
+                  MaxDropDownHeight="300" AutomationProperties.Name="Local send time"/>
+      </StackPanel>
+    </Grid>
+    <TextBlock x:Name="ZoneLabel" TextWrapping="Wrap"/>
+    <TextBlock Text="If DoodleMail is closed at the scheduled time, it will send when you reopen the app."
+               Margin="0,5,0,0" TextWrapping="Wrap"/>
+    <TextBlock x:Name="Feedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
+               Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+      <Button Content="_Schedule send" IsDefault="True" Padding="12,5" Click="OnSchedule"/>
+      <Button Content="Cancel" IsCancel="True" Padding="12,5" Margin="8,0,0,0" Click="OnCancel"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

@@ -289,8 +289,22 @@ namespace DoodleMail.Desktop {
 		internal string? DraftHtml { get; init; }
 
 		/// <summary>
+		/// Gets the HTML body produced by the HTML editor.
+		/// </summary>
+		/// <remarks>
+		/// Takes precedence over <see cref="Rtf"/>. Pictures are referenced as <c>cid:</c> URLs of their
+		/// <see cref="ComposerPicture.ContentId"/>; <see cref="Text"/> remains the plain-text alternative.
+		/// </remarks>
+		/// <value>A complete HTML document, or null to use <see cref="Rtf"/> or <see cref="Text"/>.</value>
+		internal string? Html { get; init; }
+
+		/// <summary>
 		/// Gets the pictures present in this editor snapshot, excluding removed pictures and ordinary attachments.
 		/// </summary>
+		/// <remarks>
+		/// The body references each picture either by its <see cref="ComposerPicture.Marker"/> text, which is replaced by an
+		/// image element, or directly by a <c>cid:</c> URL of its <see cref="ComposerPicture.ContentId"/>.
+		/// </remarks>
 		internal IReadOnlyList<ComposerPicture> Pictures { get; init; } = [];
 
 		/// <summary>
@@ -348,13 +362,13 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Reads the CID resources accompanying a supported draft's rich-text snapshot, never external URLs.
+		/// Reads the CID resources accompanying a supported draft's HTML body or rich-text snapshot, never external URLs.
 		/// </summary>
 		internal static IEnumerable<ComposerPicture> ReadDraftPictures (MimeMessage draft)
 		{
 			var body = draft.Body is Multipart mixed && mixed.ContentType.IsMimeType ("multipart", "mixed") ? mixed.FirstOrDefault () : draft.Body;
 
-			if (body is not MultipartAlternative { Count: 3 } parts || parts[2] is not MultipartRelated related || !IsPictureBody (related))
+			if (body is not MultipartAlternative { Count: 2 or 3 } parts || parts[^1] is not MultipartRelated related || !IsPictureBody (related))
 				yield break;
 
 			foreach (var resource in related.Skip (1).Cast<MimePart> ()) {
@@ -432,7 +446,7 @@ namespace DoodleMail.Desktop {
 
 			if (body is MultipartAlternative alternative) {
 				return DraftRichText (draft) != null || alternative.Count == 2 && alternative[0] is TextPart { IsPlain: true, IsAttachment: false } &&
-					alternative[1] is TextPart { IsHtml: true, IsAttachment: false };
+					(alternative[1] is TextPart { IsHtml: true, IsAttachment: false } || IsPictureBody (alternative[1]));
 			}
 
 			return body == null || body is TextPart { IsAttachment: false } text && (text.IsHtml || text.IsPlain);
@@ -556,6 +570,8 @@ namespace DoodleMail.Desktop {
 			if (DraftHtml != null) {
 				builder.HtmlBody = DraftHtml;
 				builder.TextBody = Initial?.HtmlBody == DraftHtml ? Initial.TextBody : new HtmlToText ().Convert (DraftHtml);
+			} else if (Format == TextFormat.Html && Html != null) {
+				builder.HtmlBody = Html;
 			} else if (Format == TextFormat.Html && Rtf != null) {
 				using var source = new MemoryStream (Rtf, false);
 				using var writer = new StringWriter ();
@@ -620,12 +636,13 @@ namespace DoodleMail.Desktop {
 			foreach (var picture in Pictures) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
-				if (builder.HtmlBody == null || !builder.HtmlBody.Contains (picture.Marker, StringComparison.Ordinal))
+				if (builder.HtmlBody?.Contains (picture.Marker, StringComparison.Ordinal) == true)
+					builder.HtmlBody = builder.HtmlBody.Replace (picture.Marker, $"<img src=\"cid:{picture.ContentId}\" alt=\"Picture\">", StringComparison.Ordinal);
+				else if (builder.HtmlBody?.Contains ("cid:" + picture.ContentId, StringComparison.OrdinalIgnoreCase) != true)
 					throw new FormatException ("An inline picture is missing from the formatted body.");
 
 				string fileName = string.IsNullOrWhiteSpace (picture.Name) ? $"picture.{picture.Subtype}" : picture.Name;
 
-				builder.HtmlBody = builder.HtmlBody.Replace (picture.Marker, $"<img src=\"cid:{picture.ContentId}\" alt=\"Picture\">", StringComparison.Ordinal);
 				builder.LinkedResources.Add (new MimePart ("image", picture.Subtype) {
 					ContentDisposition = new ContentDisposition (ContentDisposition.Inline),
 					ContentId = picture.ContentId,
@@ -637,7 +654,7 @@ namespace DoodleMail.Desktop {
 
 			message.Body = builder.ToMessageBody ();
 
-			if (draft && Format == TextFormat.Html && Rtf != null && message.Body is MultipartAlternative alternatives) {
+			if (draft && Format == TextFormat.Html && Html == null && Rtf != null && message.Body is MultipartAlternative alternatives) {
 				alternatives.Insert (0, new MimePart ("text", "rtf") {
 					Content = new MimeContent (new MemoryStream (Rtf, false)),
 					ContentTransferEncoding = ContentEncoding.Base64

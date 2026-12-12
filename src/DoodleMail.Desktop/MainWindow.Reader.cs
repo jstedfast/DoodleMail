@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Collections.ObjectModel;
-using System.Windows.Controls;
-using System.Windows;
 using System.IO;
-using System.Windows.Threading;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using MimeKit;
@@ -44,7 +42,7 @@ namespace DoodleMail.Desktop {
 			readTimer.Stop ();
 			readTimer.Tick -= UpdateReadProgress;
 			readProgress = null;
-			ReadPanel.Visibility = Visibility.Collapsed;
+			ReadPanel.IsVisible = false;
 		}
 
 		async Task ServicePendingReadAsync (Location target)
@@ -59,7 +57,7 @@ namespace DoodleMail.Desktop {
 		{
 			autoReadTimer.Stop ();
 
-			MessageMenu.IsOpen = false;
+			MessageMenu.Close ();
 
 			ShowSubmission ();
 			UpdateFilingButtons ();
@@ -98,7 +96,7 @@ namespace DoodleMail.Desktop {
 			var request = reading = new CancellationTokenSource ();
 			var progress = readProgress = new MessageReadProgress ();
 
-			ReadPanel.Visibility = Visibility.Visible;
+			ReadPanel.IsVisible = true;
 			UpdateReadProgress (null, EventArgs.Empty);
 			readTimer.Tick += UpdateReadProgress;
 			readTimer.Interval = TimeSpan.FromMilliseconds (100);
@@ -182,12 +180,12 @@ namespace DoodleMail.Desktop {
 
 			pendingReceipt = null;
 
-			// Leave the WebView2 navigation callback before opening a modal consent prompt.
+			// Leave the browser's load callback before opening a modal consent prompt.
 			if (pending is { } item)
-				Dispatcher.InvokeAsync (() => ProcessReadReceipt (item));
+				Dispatcher.UIThread.Post (() => ProcessReadReceipt (item));
 		}
 
-		void ProcessReadReceipt ((Location Folder, IFolderEntry Row, ReadReceiptRequest Request) item)
+		async void ProcessReadReceipt ((Location Folder, IFolderEntry Row, ReadReceiptRequest Request) item)
 		{
 			if (archive == null || !Body.IsVisible || !Body.IsDocumentVisible || deliveryStop.IsCancellationRequested ||
 				location != item.Folder || FolderTree.SelectedLocation != location || Messages.SelectedItem is not IFolderEntry current ||
@@ -225,7 +223,7 @@ namespace DoodleMail.Desktop {
 				if (archive.HasReadReceiptDecision (account, key))
 					return;
 
-				if (confirm && MessageBox.Show (this, $"Send a read receipt from {identity.Address} to {request.Destination.Address}?",
+				if (confirm && await MessageBox.ShowAsync (this, $"Send a read receipt from {identity.Address} to {request.Destination.Address}?",
 					"Read receipt", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) {
 					archive.DecideReadReceipt (account, key, null);
 					return;

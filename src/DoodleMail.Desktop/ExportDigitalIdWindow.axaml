@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ExportDigitalIdWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
+        Title="Export Digital ID" Width="480" SizeToContent="Height" CanResize="False"
+        Icon="/Assets/Icons/DoodleMail.ico"
+        WindowStartupLocation="CenterOwner" FontSize="14">
+  <StackPanel Margin="20">
+    <TextBlock TextWrapping="Wrap" Text="Back up a personal email certificate and its private key. Protect the file with a strong password and keep it somewhere safe."/>
+    <Label Content="_Digital ID" Target="{Binding #Browse}" Padding="0" Margin="0,14,0,4"/>
+    <DockPanel>
+      <Button x:Name="Browse" DockPanel.Dock="Right" Content="_Browse..." Click="OnBrowse" Padding="12,3" Margin="8,0,0,0"/>
+      <TextBox x:Name="Identity" IsReadOnly="True" AutomationProperties.Name="Selected digital ID"/>
+    </DockPanel>
+    <ListBox x:Name="Certificates" IsVisible="False" MaxHeight="180" Margin="0,8,0,0" SelectionMode="Single"
+             SelectionChanged="OnCertificateSelected" AutomationProperties.Name="Personal email certificates">
+      <ListBox.ItemTemplate>
+        <DataTemplate>
+          <StackPanel Margin="0,2">
+            <TextBlock Text="{Binding Subject}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding Issuer}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding Expires}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <Label Content="_Password" Target="{Binding #Password}" Padding="0" Margin="0,12,0,4"/>
+    <local:PasswordReveal x:Name="Password" PasswordChanged="OnPasswordChanged"/>
+    <Label Content="_Confirm password" Target="{Binding #Confirm}" Padding="0" Margin="0,8,0,4"/>
+    <local:PasswordReveal x:Name="Confirm" PasswordChanged="OnPasswordChanged"/>
+    <TextBlock x:Name="Feedback" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+    <WrapPanel Margin="0,14,0,0">
+      <Button x:Name="Export" IsDefault="True" IsEnabled="False" Content="Export..." Click="OnExport" Padding="16,4"/>
+      <Button Content="Discard" IsCancel="True" Click="OnDiscard" Padding="16,4" Margin="8,0,0,0"/>
+    </WrapPanel>
+  </StackPanel>
+</Window>

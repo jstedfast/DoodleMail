@@ -1,0 +1,90 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!--
+  Keyed control themes shared by several windows. Apply them with Theme="{StaticResource Key}".
+  (WPF keyed styles and ControlTemplate resources became Avalonia ControlThemes.)
+-->
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:DoodleMail.Desktop">
+  <local:FontPreviewConverter x:Key="FontPreview"/>
+
+  <!-- Flat toolbar button: transparent until hovered, dimmed while pressed or disabled. -->
+  <ControlTheme x:Key="EditorToolbarButton" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="Padding" Value="10,5"/>
+    <Setter Property="MinHeight" Value="30"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Face" CornerRadius="{DynamicResource ButtonCorners}" Background="{TemplateBinding Background}"
+                BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}">
+          <Grid>
+            <Border Name="Hover" CornerRadius="{DynamicResource ButtonCorners}" IsVisible="False" IsHitTestVisible="False"
+                    Background="{DynamicResource SubtleFillColorTertiaryBrush}" BorderThickness="1"
+                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding Padding}" RecognizesAccessKey="True"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:pointerover:not(:disabled) /template/ Border#Hover">
+      <Setter Property="IsVisible" Value="True"/>
+    </Style>
+    <Style Selector="^:pressed /template/ Border#Face">
+      <Setter Property="Opacity" Value="0.75"/>
+    </Style>
+    <Style Selector="^:disabled /template/ Border#Face">
+      <Setter Property="Opacity" Value="0.5"/>
+    </Style>
+  </ControlTheme>
+
+  <!-- Square formatting toggle (bold, italic, lists) that stays highlighted while checked. -->
+  <ControlTheme x:Key="EditorFormatToggle" TargetType="ToggleButton" BasedOn="{StaticResource EditorToolbarButton}">
+    <Setter Property="Width" Value="32"/>
+    <Setter Property="Height" Value="32"/>
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="Padding" Value="4"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Style Selector="^:checked">
+      <Setter Property="Background" Value="{DynamicResource SolidBackgroundFillColorSecondaryBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+    </Style>
+  </ControlTheme>
+
+  <!-- Primary action (New mail, Send): accent fill that darkens on hover and press. -->
+  <ControlTheme x:Key="AccentActionButton" TargetType="Button">
+    <Setter Property="Background" Value="{DynamicResource PrimaryButtonBackground}"/>
+    <Setter Property="Foreground" Value="{DynamicResource PrimaryButtonForeground}"/>
+    <Setter Property="Padding" Value="10,5"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Face" CornerRadius="{DynamicResource ButtonCorners}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+          <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:pointerover /template/ Border#Face">
+      <Setter Property="Background" Value="{DynamicResource PrimaryButtonHover}"/>
+    </Style>
+    <Style Selector="^:pressed /template/ Border#Face">
+      <Setter Property="Background" Value="{DynamicResource PrimaryButtonPressed}"/>
+    </Style>
+    <Style Selector="^:disabled /template/ Border#Face">
+      <Setter Property="Opacity" Value="0.5"/>
+    </Style>
+  </ControlTheme>
+
+  <!-- Font picker entries drawn in their own typeface (falls back to the UI font for symbol fonts). -->
+  <ControlTheme x:Key="FontPreviewItem" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
+    <Setter Property="FontFamily" Value="{Binding Converter={StaticResource FontPreview}}"/>
+  </ControlTheme>
+</ResourceDictionary>

@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.MessageOptionsWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Message options" Width="420" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontSize="14">
+  <StackPanel Margin="20">
+    <Label Content="_Sensitivity" Target="{Binding #SensitivityList}" Padding="0,0,0,4"/>
+    <ComboBox x:Name="SensitivityList" SelectedValueBinding="{Binding Tag}" HorizontalAlignment="Stretch" AutomationProperties.Name="Sensitivity">
+      <ComboBoxItem Content="Normal" Tag="normal"/>
+      <ComboBoxItem Content="Personal" Tag="personal"/>
+      <ComboBoxItem Content="Private" Tag="private"/>
+      <ComboBoxItem Content="Confidential" Tag="company-confidential"/>
+    </ComboBox>
+    <CheckBox x:Name="ReadReceipt" Content="Request a read receipt" Margin="0,10,0,0"/>
+    <CheckBox x:Name="DeliveryReceipt" Content="Request a delivery receipt" Margin="0,6,0,0"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+      <Button Content="OK" IsDefault="True" Padding="16,4" Click="OnAccept"/>
+      <Button Content="Cancel" IsCancel="True" Padding="12,4" Margin="6,0,0,0" Click="OnCancel"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

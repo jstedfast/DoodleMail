@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Diagnostics;
-using System.Windows;
+using Avalonia;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Search;
@@ -37,15 +37,15 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets the visibility of the reply toggle.
+		/// Gets whether the reply toggle is shown.
 		/// </summary>
 		/// <remarks>
-		/// Leaves keep the space occupied by a parent's disclosure button.
+		/// Leaves keep the space occupied by a parent's disclosure button: the list draws a hidden toggle for them.
 		/// </remarks>
-		/// <value>Visible for parents; hidden for leaves to preserve alignment.</value>
-		public Visibility Disclosure {
+		/// <value>True for parents; false for leaves.</value>
+		public bool Disclosure {
 			get {
-				return HasReplies ? Visibility.Visible : Visibility.Hidden;
+				return HasReplies;
 			}
 		}
 

@@ -8,10 +8,8 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Media.Imaging;
+using Avalonia.Controls;
+using Avalonia.Media.Imaging;
 using DoodleMail.Storage;
 using Google.Apis.Auth;
 using MailWindow = DoodleMail.Desktop.MainWindow;
@@ -32,7 +30,7 @@ namespace DoodleMail.Desktop
 		/// </summary>
 		/// <param name="Source">Decoded photo, or null to keep the initials badge.</param>
 		/// <param name="Status">Identifies the photo source or explains why no image was displayed.</param>
-		sealed record PhotoResult (BitmapSource? Source, string Status);
+		sealed record PhotoResult (Bitmap? Source, string Status);
 
 		/// <summary>
 		/// Holds one mailbox's consent and token state for contact and optional directory photo lookups.
@@ -93,7 +91,7 @@ namespace DoodleMail.Desktop
 		readonly SemaphoreSlim photoSlots = new SemaphoreSlim (4);
 		readonly Dictionary<SenderPhotoKey, (Task<PhotoResult> Photo, DateTime Expires)> photos = new Dictionary<SenderPhotoKey, (Task<PhotoResult>, DateTime)> ();
 		readonly Dictionary<Guid, PhotoGrant> grants = new Dictionary<Guid, PhotoGrant> ();
-		readonly HashSet<Image> badges = new HashSet<Image> ();
+		readonly HashSet<SenderPhoto> badges = new HashSet<SenderPhoto> ();
 		CancellationTokenSource? photoSession;
 		bool useGravatar;
 
@@ -151,56 +149,59 @@ namespace DoodleMail.Desktop
 				UpdatePhoto (image);
 		}
 
-		void OnPhotoAddressUpdated (object sender, DataTransferEventArgs e)
+		/// <summary>
+		/// Tracks an avatar while it is in the visual tree and starts its lookup.
+		/// </summary>
+		internal void AttachPhoto (SenderPhoto image)
 		{
-			if (e.Property == FrameworkElement.TagProperty)
-				UpdatePhoto ((Image) sender);
+			badges.Add (image);
+			UpdatePhoto (image);
 		}
 
-		void OnPhotoLoaded (object sender, RoutedEventArgs e)
+		/// <summary>
+		/// Stops refreshing an avatar that left the visual tree.
+		/// </summary>
+		internal void DetachPhoto (SenderPhoto image)
 		{
-			badges.Add ((Image) sender);
-			UpdatePhoto ((Image) sender);
+			badges.Remove (image);
 		}
 
-		void OnPhotoUnloaded (object sender, RoutedEventArgs e)
+		/// <summary>
+		/// Restarts the lookup after an avatar's sender or visibility changed.
+		/// </summary>
+		internal void RefreshPhoto (SenderPhoto image)
 		{
-			badges.Remove ((Image) sender);
+			UpdatePhoto (image);
 		}
 
-		void OnPhotoVisibilityChanged (object sender, DependencyPropertyChangedEventArgs e)
-		{
-			UpdatePhoto ((Image) sender);
-		}
-
-		async void UpdatePhoto (Image image)
+		async void UpdatePhoto (SenderPhoto image)
 		{
 			image.Source = null;
-			image.ToolTip = "No sender address to look up.";
+			ToolTip.SetTip (image, "No sender address to look up.");
 
-			if (image.Tag is not SenderPhotoKey address || address.Address.IndexOf ('@') <= 0)
+			if (image.Key is not { } address || address.Address.IndexOf ('@') <= 0)
 				return;
 
 			var grant = address.AccountId.HasValue ? grants.GetValueOrDefault (address.AccountId.Value) : null;
 
 			if (photoSession == null || !useGravatar && grant == null) {
-				image.ToolTip = "Sender photos are off for this mailbox.";
+				ToolTip.SetTip (image, "Sender photos are off for this mailbox.");
 				return;
 			}
 
-			if (!image.IsVisible)
+			if (!image.IsEffectivelyVisible)
 				return;
 
 			var stop = photoSession.Token;
 
-			image.ToolTip = "Looking up sender photo...";
+			ToolTip.SetTip (image, "Looking up sender photo...");
 
 			try {
 				if (!photos.TryGetValue (address, out var entry) || entry.Expires <= DateTime.UtcNow) {
 					await photoSlots.WaitAsync (stop);
 
 					try {
-						if (stop.IsCancellationRequested || !image.IsVisible || !Equals (image.Tag, address))
+						if (stop.IsCancellationRequested || !image.IsEffectivelyVisible || !Equals (image.Key, address))
 							return;
 
 						if (!photos.TryGetValue (address, out entry) || entry.Expires <= DateTime.UtcNow) {
@@ -219,9 +220,9 @@ namespace DoodleMail.Desktop
 
 				var result = await entry.Photo;
 
-				if (!stop.IsCancellationRequested && image.IsVisible && Equals (image.Tag, address)) {
+				if (!stop.IsCancellationRequested && image.IsEffectivelyVisible && Equals (image.Key, address)) {
 					image.Source = result.Source;
-					image.ToolTip = result.Status;
+					ToolTip.SetTip (image, result.Status);
 				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// The user changed the photo permissions while this badge was waiting.
@@ -265,7 +266,7 @@ namespace DoodleMail.Desktop
 
 				status = $"{provider} has no matching photo.";
 			} catch (Exception ex) when (MailWindow.IsConnectionError (ex) ||
-				ex is JsonException or InvalidJwtException or COMException) {
+				ex is JsonException or InvalidJwtException or COMException or ArgumentException) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				Trace.TraceWarning ("{0} photo lookup failed ({1}).", provider, ex.GetType ().Name);
@@ -282,19 +283,9 @@ namespace DoodleMail.Desktop
 			return photo with { Status = status + " " + photo.Status };
 		}
 
-		static BitmapImage DecodePhoto (Stream stream)
+		static Bitmap DecodePhoto (Stream stream)
 		{
-			var image = new BitmapImage ();
-
-			image.BeginInit ();
-			image.CacheOption = BitmapCacheOption.OnLoad;
-			image.DecodePixelWidth = 64;
-			image.DecodePixelHeight = 64;
-			image.StreamSource = stream;
-			image.EndInit ();
-			image.Freeze ();
-
-			return image;
+			return Bitmap.DecodeToWidth (stream, 64, BitmapInterpolationMode.MediumQuality);
 		}
 
 		static Task<PhotoResult> LoadPhotoAsync (string address, CancellationToken cancellationToken)
@@ -325,7 +316,7 @@ namespace DoodleMail.Desktop
 				Trace.TraceWarning ("Gravatar lookup returned HTTP {0}.", (int) status);
 
 				return new PhotoResult (null, $"Gravatar lookup failed (HTTP {(int) status}).");
-			} catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or FormatException or NotSupportedException or COMException ||
+			} catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or FormatException or NotSupportedException or COMException or ArgumentException ||
 				ex is OperationCanceledException && !cancellationToken.IsCancellationRequested) {
 				Trace.TraceWarning ("Cannot load Gravatar photo ({0}).", ex.GetType ().Name);
 
