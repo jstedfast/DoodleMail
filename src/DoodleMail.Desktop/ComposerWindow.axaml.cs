@@ -555,7 +555,7 @@ namespace DoodleMail.Desktop {
 		void InsertSignature (MailSignature signature, bool belowMessage)
 		{
 			try {
-				var html = SignatureHtml (signature);
+				var html = signature.Html;
 
 				if (FormatList.SelectedIndex == 0) {
 					if (belowMessage) {

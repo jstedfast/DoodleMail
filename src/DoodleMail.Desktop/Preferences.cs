@@ -224,12 +224,12 @@ namespace DoodleMail.Desktop {
 	}
 
 	/// <summary>
-	/// Stores the user-visible signature name and the RTF bytes of its formatted body.
+	/// Stores the user-visible signature name and its formatted HTML fragment.
 	/// </summary>
-	internal sealed record MailSignature (string Name, byte[] Rtf)
+	internal sealed record MailSignature (string Name, string Html)
 	{
 		/// <summary>
-		/// Gets the embedded picture payloads referenced by markers in the RTF body.
+		/// Gets the embedded picture payloads referenced by <c>cid:</c> URLs in the HTML body.
 		/// </summary>
 		public ComposerPicture[] Pictures { get; init; } = [];
 
@@ -935,7 +935,7 @@ namespace DoodleMail.Desktop {
 					var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
 
 					foreach (var signature in signatures) {
-						if (signature == null || string.IsNullOrWhiteSpace (signature.Name) || signature.Rtf is not { Length: > 0 } || !names.Add (signature.Name))
+						if (signature == null || string.IsNullOrWhiteSpace (signature.Name) || string.IsNullOrEmpty (signature.Html) || !names.Add (signature.Name))
 							throw new IOException ("Invalid saved signatures.");
 
 						if (signature.Pictures == null || signature.Pictures.Any (p => p == null || p.Bytes is not { Length: > 0 and <= ComposerPicture.MaxBytes } ||

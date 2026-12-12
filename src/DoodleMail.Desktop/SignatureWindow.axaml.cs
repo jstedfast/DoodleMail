@@ -2,7 +2,6 @@
 
 using System.ComponentModel;
 using System.IO;
-using System.Text;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -12,9 +11,8 @@ namespace DoodleMail.Desktop {
 	/// Edits a named formatted signature without changing the saved copy until Save is accepted.
 	/// </summary>
 	/// <remarks>
-	/// The body is edited in an <see cref="HtmlEditor"/> and saved as UTF-8 HTML in <see cref="MailSignature.Rtf"/>, with
-	/// pictures referenced as <c>cid:</c> URLs of <see cref="MailSignature.Pictures"/>. Signatures saved as RTF by the
-	/// Windows rich-text editor are converted when they are opened.
+	/// The body is edited in an <see cref="HtmlEditor"/> and saved in <see cref="MailSignature.Html"/>, with
+	/// pictures referenced as <c>cid:</c> URLs of <see cref="MailSignature.Pictures"/>.
 	/// </remarks>
 	internal partial class SignatureWindow : Window
 	{
@@ -55,11 +53,12 @@ namespace DoodleMail.Desktop {
 				ResponseDefault.IsChecked = original.DefaultForResponses;
 
 				try {
-					Body.SetHtml (ComposerWindow.SignatureHtml (original), original.Pictures);
+					Body.SetHtml (original.Html, original.Pictures);
 				} catch (Exception ex) when (ex is FormatException or ArgumentException or NotSupportedException) {
 					Error.Text = "Cannot read signature: " + ex.Message;
 				}
 			}
+
 			FontList.ItemsSource = MailFontChoices.Families;
 			SizeList.ItemsSource = MailFont.Sizes;
 			FontList.SelectionChanged += OnFontChanged;
@@ -135,13 +134,17 @@ namespace DoodleMail.Desktop {
 		void UpdateFont (HtmlEditorState state)
 		{
 			updatingFont = true;
+
 			FormatMenu.UpdateFormatButtons (BoldButton, ItalicButton, UnderlineButton, StrikeButton);
 			FontList.SelectedItem = MailFontChoices.Families.FirstOrDefault (name => string.Equals (name, state.Family, StringComparison.OrdinalIgnoreCase));
+
 			double points = state.Size;
+
 			if (!MailFont.Sizes.Contains (points))
 				SizeList.ItemsSource = MailFont.Sizes.Append (points).Order ().ToArray ();
 			else if (SizeList.ItemCount != MailFont.Sizes.Length)
 				SizeList.ItemsSource = MailFont.Sizes;
+
 			SizeList.SelectedItem = points;
 			UpdateSizeSteps ();
 			updatingFont = false;
@@ -242,6 +245,7 @@ namespace DoodleMail.Desktop {
 				SignatureName.Focus ();
 				return;
 			}
+
 			if (otherNames.Contains (name)) {
 				Error.Text = "A signature already uses that name.";
 				SignatureName.Focus ();
@@ -249,6 +253,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			saving = true;
+
 			try {
 				if (await Body.IsBlankAsync ()) {
 					Error.Text = "Enter signature text.";
@@ -257,7 +262,8 @@ namespace DoodleMail.Desktop {
 				}
 
 				var content = await Body.CaptureAsync ();
-				Signature = new MailSignature (name, Encoding.UTF8.GetBytes (content.Html)) {
+
+				Signature = new MailSignature (name, content.Html) {
 					Pictures = content.Pictures,
 					DefaultForNewMessages = NewMessageDefault.IsChecked == true,
 					DefaultForResponses = ResponseDefault.IsChecked == true
@@ -268,6 +274,7 @@ namespace DoodleMail.Desktop {
 			} finally {
 				saving = false;
 			}
+
 			Close (true);
 		}
 	}

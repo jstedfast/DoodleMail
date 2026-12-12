@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Text;
 using AngleSharp.Html.Parser;
 using MimeKit.Text;
 
@@ -38,30 +37,6 @@ namespace DoodleMail.Desktop
 			HtmlField.SetHtml (html, pictures);
 
 			return own || (initial != null && ComposerMessage.DraftRichText (initial) != null);
-		}
-
-		/// <summary>
-		/// Gets a signature's body as an HTML fragment whose pictures are <c>cid:</c> references to its pictures.
-		/// </summary>
-		/// <remarks>
-		/// Signatures saved by the Windows rich-text editor are RTF with text markers in place of pictures; they are
-		/// converted with MimeKit's <see cref="RtfToHtml"/>. Signatures saved since are UTF-8 HTML.
-		/// </remarks>
-		internal static string SignatureHtml (MailSignature signature)
-		{
-			var bytes = signature.Rtf;
-			string html;
-
-			if (bytes.AsSpan ().StartsWith (@"{\rtf"u8)) {
-				html = new RtfToHtml { OutputHtmlFragment = true }.Convert (Encoding.ASCII.GetString (bytes));
-
-				foreach (var picture in signature.Pictures)
-					html = html.Replace (picture.Marker, $"<img src=\"cid:{picture.ContentId}\" alt=\"Picture\">", StringComparison.Ordinal);
-			} else {
-				html = Encoding.UTF8.GetString (bytes);
-			}
-
-			return html;
 		}
 
 		/// <summary>

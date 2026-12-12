@@ -213,14 +213,14 @@ namespace DoodleMail.Storage.Tests {
 		public void NamedSignaturesPreserveRichTextAndOtherPreferences ()
 		{
 			var preferences = new Preferences (path);
-			var formatted = System.Text.Encoding.ASCII.GetBytes (@"{\rtf1\ansi{\b Regards}}");
+			const string formatted = "<b>Regards</b>";
 			var logo = new ComposerPicture (Guid.NewGuid (), "gif", "GIF89a"u8.ToArray (), "logo.gif");
 			preferences.Density = ListDensity.Large;
 			preferences.Signatures = [new MailSignature ("Work", formatted) { DefaultForResponses = true, Pictures = [logo] }, new MailSignature ("Personal", formatted) { DefaultForNewMessages = true }];
 
 			var reopened = new Preferences (path);
 			Assert.That (reopened.Signatures.Select (s => s.Name), Is.EqualTo (new[] { "Work", "Personal" }));
-			Assert.That (reopened.Signatures[0].Rtf, Is.EqualTo (formatted));
+			Assert.That (reopened.Signatures[0].Html, Is.EqualTo (formatted));
 			var picture = reopened.Signatures[0].Pictures.Single ();
 			Assert.That (picture.Marker, Is.EqualTo (logo.Marker));
 			Assert.That (picture.Bytes, Is.EqualTo (logo.Bytes));
@@ -232,6 +232,15 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (preferences.Signatures.Single ().DefaultForNewMessages, Is.True);
 			Assert.That (preferences.Signatures.Any (s => s.DefaultForResponses), Is.False);
 			Assert.That (preferences.Density, Is.EqualTo (ListDensity.Large));
+		}
+
+		[Test]
+		public void SavedSignatureRequiresHtml ()
+		{
+			var preferences = new Preferences (path);
+			preferences.Set ("signatures", new[] { new { name = "Work", rtf = "<b>Regards</b>"u8.ToArray () } });
+
+			Assert.That (() => preferences.Signatures, Throws.TypeOf<IOException> ());
 		}
 
 		[Test]
