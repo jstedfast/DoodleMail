@@ -60,8 +60,7 @@
           </Button>
         </StackPanel>
         <DockPanel x:Name="NameWarning" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,8,0">
-          <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7BA;" Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                     FontSize="16" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource WarningGlyph}" Margin="0,0,6,0" Stroke="{DynamicResource SystemFillColorCautionBrush}"/>
           <TextBlock Text="Please enter a signature name." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
       </DockPanel>
@@ -102,18 +101,18 @@
             <StackPanel Orientation="Horizontal">
               <Button Command="ApplicationCommands.Undo" CommandTarget="{Binding ElementName=Body}" Focusable="False"
                       ToolTip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo" Padding="4,5,2,5">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7A7;"/>
+                <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource UndoGlyph}"/>
               </Button>
               <Button x:Name="UndoOptions" DataContext="{Binding ElementName=Body}" Click="OnOptions"
                       ToolTip="Undo options" AutomationProperties.Name="Undo options" Padding="2,5,4,5">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70D;" FontSize="9"/>
+                <Path Style="{StaticResource EditorCaret}"/>
                 <Button.ContextMenu>
                   <ContextMenu Placement="Bottom" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                     <MenuItem Header="_Undo" Command="ApplicationCommands.Undo" CommandTarget="{Binding}" InputGestureText="Ctrl+Z">
-                      <MenuItem.Icon><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7A7;" FontSize="16"/></MenuItem.Icon>
+                      <MenuItem.Icon><Path Style="{StaticResource EditorGlyph}" Data="{StaticResource UndoGlyph}"/></MenuItem.Icon>
                     </MenuItem>
                     <MenuItem Header="_Redo" Command="ApplicationCommands.Redo" CommandTarget="{Binding}" InputGestureText="Ctrl+Y">
-                      <MenuItem.Icon><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7A6;" FontSize="16"/></MenuItem.Icon>
+                      <MenuItem.Icon><Path Style="{StaticResource EditorGlyph}" Data="{StaticResource RedoGlyph}"/></MenuItem.Icon>
                     </MenuItem>
                   </ContextMenu>
                 </Button.ContextMenu>
@@ -122,11 +121,11 @@
             <StackPanel Orientation="Horizontal">
               <Button Command="ApplicationCommands.Paste" CommandTarget="{Binding ElementName=Body}" Focusable="False"
                       ToolTip="Paste (Ctrl+V)" AutomationProperties.Name="Paste" Padding="4,5,2,5">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77F;"/>
+                <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource PasteGlyph}"/>
               </Button>
               <Button DataContext="{Binding ElementName=Body}" Click="OnOptions" Focusable="False"
                       ToolTip="Paste options" AutomationProperties.Name="Paste options" Padding="2,5,4,5">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70D;" FontSize="9"/>
+                <Path Style="{StaticResource EditorCaret}"/>
                 <Button.ContextMenu><local:PasteOptionsMenu x:Name="PasteMenu"/></Button.ContextMenu>
               </Button>
             </StackPanel>
@@ -136,7 +135,7 @@
             <Button x:Name="IncreaseSize" Click="OnSizeStep" Width="30" Focusable="False"
                     ToolTip="Increase font size" AutomationProperties.Name="Increase font size">
               <Grid Width="18">
-                <TextBlock Text="A" FontSize="15"/>
+                <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource FontGlyph}" HorizontalAlignment="Left"/>
                 <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" Data="M0,3 L3,0 L6,3"
                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
               </Grid>
@@ -144,16 +143,20 @@
             <Button x:Name="DecreaseSize" Click="OnSizeStep" Width="30" Focusable="False"
                     ToolTip="Decrease font size" AutomationProperties.Name="Decrease font size">
               <Grid Width="18">
-                <TextBlock Text="A" FontSize="15"/>
+                <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource FontGlyph}" HorizontalAlignment="Left"/>
                 <Path HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0" Data="M0,0 L3,3 L6,0"
                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
               </Grid>
             </Button>
-            <ToggleButton x:Name="BoldButton" Content="B" FontWeight="Bold" Command="EditingCommands.ToggleBold" CommandTarget="{Binding ElementName=Body}" ToolTip="Bold (Ctrl+B)" AutomationProperties.Name="Bold"/>
-            <ToggleButton x:Name="ItalicButton" Content="I" FontStyle="Italic" Command="EditingCommands.ToggleItalic" CommandTarget="{Binding ElementName=Body}" ToolTip="Italic (Ctrl+I)" AutomationProperties.Name="Italic"/>
-            <ToggleButton x:Name="UnderlineButton" Command="EditingCommands.ToggleUnderline" CommandTarget="{Binding ElementName=Body}" ToolTip="Underline (Ctrl+U)" AutomationProperties.Name="Underline"><TextBlock Text="U" TextDecorations="Underline"/></ToggleButton>
+            <ToggleButton x:Name="BoldButton" Command="EditingCommands.ToggleBold" CommandTarget="{Binding ElementName=Body}" ToolTip="Bold (Ctrl+B)" AutomationProperties.Name="Bold">
+              <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource BoldGlyph}" StrokeThickness="2.2"/>
+            </ToggleButton>
+            <ToggleButton x:Name="ItalicButton" Command="EditingCommands.ToggleItalic" CommandTarget="{Binding ElementName=Body}" ToolTip="Italic (Ctrl+I)" AutomationProperties.Name="Italic">
+              <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource ItalicGlyph}"/>
+            </ToggleButton>
+            <ToggleButton x:Name="UnderlineButton" Command="EditingCommands.ToggleUnderline" CommandTarget="{Binding ElementName=Body}" ToolTip="Underline (Ctrl+U)" AutomationProperties.Name="Underline"><Path Style="{StaticResource EditorGlyph}" Data="{StaticResource UnderlineGlyph}"/></ToggleButton>
             <ToggleButton x:Name="StrikeButton" Click="OnStrike" ToolTip="Strikethrough" AutomationProperties.Name="Strikethrough">
-              <TextBlock Text="S" TextDecorations="Strikethrough"/>
+              <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource StrikeGlyph}"/>
             </ToggleButton>
             <Button Click="OnOptions" ToolTip="Text highlight color" AutomationProperties.Name="Text highlight color" Width="30" Focusable="False">
               <Grid Width="16" Height="16">
@@ -163,7 +166,7 @@
               <Button.ContextMenu><ContextMenu x:Name="HighlightPalette" Placement="Bottom"/></Button.ContextMenu>
             </Button>
             <Button Click="OnOptions" ToolTip="More formatting options" AutomationProperties.Name="More formatting options" Width="30" Focusable="False">
-              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE712;"/>
+              <Path Style="{StaticResource EditorFilledGlyph}" Data="{StaticResource More}"/>
               <Button.ContextMenu><local:FormattingOptionsMenu x:Name="FormatMenu"/></Button.ContextMenu>
             </Button>
           </WrapPanel>
@@ -175,13 +178,13 @@
             <Button x:Name="InsertLinkButton" Style="{StaticResource EditorToolbarButton}" Click="OnInsertLink" Focusable="False"
                     Padding="4,5,2,5" ToolTip="Insert or edit link (Ctrl+K)" AutomationProperties.Name="Insert or edit link">
               <StackPanel Orientation="Horizontal">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71B;" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource LinkGlyph}" Margin="0,0,4,0"/>
                 <TextBlock Text="Link"/>
               </StackPanel>
             </Button>
             <Button Style="{StaticResource EditorToolbarButton}" Click="OnOptions" Focusable="False"
                     Padding="2,5,4,5" ToolTip="Link options" AutomationProperties.Name="Link options">
-              <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70D;" FontSize="9"/>
+              <Path Style="{StaticResource EditorCaret}"/>
               <Button.ContextMenu>
                 <ContextMenu Placement="Bottom" Opened="OnLinkOptionsOpened">
                   <MenuItem Header="Insert hyperlink" Click="OnInsertLink" InputGestureText="Ctrl+K"/>
@@ -192,7 +195,7 @@
             <Button Style="{StaticResource EditorToolbarButton}" Click="OnInsertPicture" Focusable="False"
                     Padding="6,5" ToolTip="Insert a picture from this device" AutomationProperties.Name="Insert picture">
               <StackPanel Orientation="Horizontal">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEB9F;" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                <Path Style="{StaticResource EditorGlyph}" Data="{StaticResource PictureGlyph}" Margin="0,0,4,0" Width="18"/>
                 <TextBlock Text="Pictures"/>
               </StackPanel>
             </Button>
@@ -203,7 +206,7 @@
                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                       Data="{StaticResource InsertTableGlyph}"/>
                 <TextBlock Text="Table"/>
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70D;" FontSize="9" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                <Path Style="{StaticResource EditorCaret}" Margin="4,0,0,0"/>
               </StackPanel>
               <Button.ContextMenu><local:TablePickerMenu/></Button.ContextMenu>
             </Button>

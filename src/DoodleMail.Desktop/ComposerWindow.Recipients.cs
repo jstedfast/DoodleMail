@@ -50,7 +50,7 @@ namespace DoodleMail.Desktop {
 					VerticalAlignment = VerticalAlignment.Center,
 					MaxWidth = 240
 				};
-				var remove = new Button { Content = "\u00d7", MinHeight = 20, Padding = new Thickness (5, 0, 5, 0) };
+				var remove = new Button { Content = FindResource ("RemoveRecipientIcon"), MinHeight = 20, Padding = new Thickness (5, 0, 5, 0) };
 				var contents = new StackPanel { Orientation = Orientation.Horizontal };
 				var chip = new Border {
 					Tag = address, ToolTip = address.ToString (),

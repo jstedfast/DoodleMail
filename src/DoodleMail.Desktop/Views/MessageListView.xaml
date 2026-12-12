@@ -593,8 +593,14 @@
       </StackPanel>
     </Button>
     <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
-      <Button x:Name="JumpButton" Content="↳  Jump to" AutomationProperties.Name="Jump to date"
-              Style="{StaticResource {x:Static ToolBar.ButtonStyleKey}}" Margin="4,0" Padding="5,1" IsEnabled="False" Click="OnJumpMenu"/>
+      <Button x:Name="JumpButton" AutomationProperties.Name="Jump to date"
+              Style="{StaticResource {x:Static ToolBar.ButtonStyleKey}}" Margin="4,0" Padding="5,1" IsEnabled="False" Click="OnJumpMenu">
+        <StackPanel Orientation="Horizontal">
+          <Path Stroke="{Binding Foreground, ElementName=JumpButton}" Width="16" Height="16" VerticalAlignment="Center"
+                Data="M3.5,2 V10.5 H13 M9.5,7 L13,10.5 9.5,14"/>
+          <TextBlock Text="Jump to" Margin="5,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+      </Button>
       <Popup x:Name="JumpPopup" PlacementTarget="{Binding ElementName=JumpButton}" Placement="Bottom" StaysOpen="False">
         <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" Padding="6">
           <StackPanel>
