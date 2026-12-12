@@ -1,0 +1,79 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.SearchOptionsWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Search options" Width="560" MinWidth="420" SizeToContent="Height"
+        MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FocusManager.FocusedElement="{Binding ElementName=SenderText}">
+  <Window.Resources><ResourceDictionary Source="AccentTextBoxResources.xaml"/></Window.Resources>
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <TextBlock x:Name="ErrorText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button IsCancel="True" Padding="12,4" Margin="4" Content="_Cancel"/>
+        <Button IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch"
+                Template="{StaticResource AccentActionTemplate}" Background="{DynamicResource PrimaryButtonBackground}"
+                Foreground="{DynamicResource PrimaryButtonForeground}"/>
+      </StackPanel>
+    </StackPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel>
+        <TextBlock Text="Search the current folder. Blank fields add no restriction." Margin="0,0,0,8"/>
+        <Grid>
+          <Grid.Resources>
+            <Style TargetType="Label" BasedOn="{StaticResource {x:Type Label}}">
+              <Setter Property="VerticalAlignment" Value="Center"/>
+              <Setter Property="Margin" Value="0,2,8,2"/>
+            </Style>
+            <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+              <Setter Property="Margin" Value="0,2"/>
+            </Style>
+          </Grid.Resources>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
+          <Label Target="{Binding ElementName=BaseQuery}" Content="Current _query"/>
+          <TextBox x:Name="BaseQuery" Grid.Column="1"/>
+          <Label Grid.Row="1" Target="{Binding ElementName=SenderText}" Content="_From"/>
+          <TextBox Grid.Row="1" Grid.Column="1" x:Name="SenderText"/>
+          <Label Grid.Row="2" Target="{Binding ElementName=RecipientText}" Content="_To"/>
+          <TextBox Grid.Row="2" Grid.Column="1" x:Name="RecipientText"/>
+          <Label Grid.Row="3" Target="{Binding ElementName=SubjectText}" Content="S_ubject"/>
+          <TextBox Grid.Row="3" Grid.Column="1" x:Name="SubjectText"/>
+          <Label Grid.Row="4" Target="{Binding ElementName=IncludeText}" Content="_Includes phrase"/>
+          <TextBox Grid.Row="4" Grid.Column="1" x:Name="IncludeText"/>
+          <Label Grid.Row="5" Target="{Binding ElementName=ExcludeText}" Content="_Excludes phrase"/>
+          <TextBox Grid.Row="5" Grid.Column="1" x:Name="ExcludeText"/>
+          <Label Grid.Row="6" Target="{Binding ElementName=SizeText}" Content="Si_ze"/>
+          <DockPanel Grid.Row="6" Grid.Column="1" Margin="0,2">
+            <ComboBox x:Name="SizeComparison" SelectedIndex="0" Margin="0,0,4,0" AutomationProperties.Name="Size comparison">
+              <ComboBoxItem>Greater than</ComboBoxItem><ComboBoxItem>Less than</ComboBoxItem>
+            </ComboBox>
+            <ComboBox DockPanel.Dock="Right" x:Name="SizeUnit" SelectedIndex="2" Margin="4,0,0,0" AutomationProperties.Name="Size unit">
+              <ComboBoxItem>B</ComboBoxItem><ComboBoxItem>KB</ComboBoxItem><ComboBoxItem>MB</ComboBoxItem><ComboBoxItem>GB</ComboBoxItem>
+            </ComboBox>
+            <TextBox x:Name="SizeText"/>
+          </DockPanel>
+          <Label Grid.Row="7" Target="{Binding ElementName=ReceivedDate}" Content="_Received"/>
+          <DockPanel Grid.Row="7" Grid.Column="1" Margin="0,2">
+            <ComboBox x:Name="DateWindow" SelectedIndex="0" Margin="0,0,4,0" AutomationProperties.Name="Received date interval">
+              <ComboBoxItem Tag="0">On date</ComboBoxItem><ComboBoxItem Tag="1">Within 1 day of</ComboBoxItem>
+              <ComboBoxItem Tag="7">Within 7 days of</ComboBoxItem><ComboBoxItem Tag="30">Within 30 days of</ComboBoxItem>
+            </ComboBox>
+            <DatePicker x:Name="ReceivedDate" DateValidationError="OnInvalidDate"/>
+          </DockPanel>
+        </Grid>
+        <WrapPanel Margin="0,8">
+          <CheckBox x:Name="Unread" Content="Unread only" Margin="0,0,12,0"/>
+          <CheckBox x:Name="Attachments" Content="Has attachments"/>
+        </WrapPanel>
+        <Expander Header="More search examples">
+          <TextBlock x:Name="Examples" TextWrapping="Wrap" Margin="4"/>
+        </Expander>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

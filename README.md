@@ -13,20 +13,93 @@ for the full terms. Third-party dependencies retain their own licenses.
   not upgraded automatically. Back up existing data and verify the schema before
   converting it; a version number alone does not identify a compatible layout.
 
-## Future idea: Gmail-style folder search
+## Folder search
 
-Start with `from:`, `to:`, and `subject:`, including quoted phrases. For
-example, `from:someone@example.com subject:"release notes"` should require
-both conditions. Keep plain-text searches working as they do today.
+Type a word or phrase to search the current folder. To narrow the results without
+learning operators, select the **Search options** sliders at the right of the search
+box. The dialog lets you filter by sender, recipient, subject, included or excluded
+phrase, message size, received date, unread state, and attachments. A date interval
+includes the selected day and the specified number of days on either side. Choose
+**Search** to apply the options or **Cancel** to leave the search alone. The resulting query
+stays in the search box for editing. **More search examples** shows date, phrase
+and alternative-sender searches in your selected syntax.
 
-For structured searches, pass the original expression to MailKit's
-`SearchQuery.GMailRawSearch` (`X-GM-RAW`) when the connected IMAP server
-advertises `X-GM-EXT-1`, including Gmail accounts added as ordinary IMAP.
-On other servers, translate supported operators to standard IMAP search
-criteria such as `FROM` and `SUBJECT`. Apply the same supported subset to
-local or cached searches. If an operator needs Gmail or a live connection,
-say so rather than silently dropping it and returning broader results.
-Keep searches scoped to the current folder and its active filters.
+Choose **Settings → Mail → Other mail settings → Search syntax** to use
+**Gmail-style** (default) or **Outlook-style** queries across all accounts.
+Plain text still searches the whole phrase in the subject, sender, or body.
+Both dialects support `from:`, `to:`, `cc:`, `bcc:`, `subject:`, quoted phrases,
+parentheses, `AND` and `OR`. Search stays within the current folder and its
+active filter. For example, these find unread messages from Amy with attachments:
+
+| Gmail-style | Outlook-style |
+|---|---|
+| `from:amy is:unread has:attachment` | `from:amy read:no hasattachment:yes` |
+
+For date and size filters, try `after:2026/06/01 before:2026/07/01 larger:5M`
+or `received:06/01/2026..06/30/2026 messagesize:>5MB`. In a local archive,
+received dates use the stored internal date (usually the import date unless
+one was supplied); Outlook-style `sent:` searches the message's Date header.
+
+On ordinary IMAP servers DoodleMail translates the supported fields to MailKit
+search criteria. For attachment checks it uses cached MIME structure or fetches
+`BODYSTRUCTURE` for undecided candidates, without downloading attachments or
+marking messages read. In offline previews a missing structure is **unknown**,
+not evidence that the message has no attachment. Local archives inspect the
+stored MIME message when indexed fields cannot decide a match.
+
+On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use
+`X-GM-RAW`, including Gmail-only operators such as `label:`. Outlook-style
+input is never sent as Gmail syntax. Unsupported operators are reported rather
+than silently dropping part of the query.
+
+Relative day searches such as `newer_than:2d` and `older_than:7d` use the
+IMAP `YOUNGER` and `OLDER` keys only when the connection advertises
+[`WITHIN`](https://www.rfc-editor.org/rfc/rfc5032).
+Otherwise DoodleMail searches a broad date range and checks message
+`INTERNALDATE` timestamps against one fixed cutoff, preserving rolling
+24-hour periods even under `OR` and negation. The server clock is used for
+native `WITHIN`; local refinement uses the client clock. Relative calendar
+months and years remain Gmail-native rather than approximated as fixed days.
+`fuzzy:invoice` requests server-defined approximate matching in either syntax
+and requires [`SEARCH=FUZZY`](https://www.rfc-editor.org/rfc/rfc6203);
+offline or on an unsupported server, DoodleMail
+reports the limitation instead of substituting an exact search.
+
+### Gmail and Outlook search syntax
+
+These are mail search-box examples, not IMAP commands or a list of features
+already implemented in DoodleMail.
+
+| Find messages by... | Gmail | Outlook |
+|---|---|---|
+| Sender | `from:amy@example.com` | `from:amy@example.com` |
+| Recipient | `to:lee@example.com` | `to:lee@example.com` |
+| Cc or Bcc | `cc:lee@example.com`, `bcc:lee@example.com` | Same |
+| Exact phrase in subject | `subject:"release notes"` | `subject:"release notes"` |
+| Both terms in subject, any order | `subject:(release notes)` | `subject:(release notes)` on Outlook.com |
+| Both conditions | `from:amy AND subject:budget` | `from:amy AND subject:budget` |
+| Either condition | `from:amy OR from:lee` or `{from:amy from:lee}` | `from:amy OR from:lee` |
+| Exclude a match | `budget -from:amy` | `budget NOT from:amy`; Outlook.com also documents `budget -from:amy` |
+| Body text only | No documented `body:` operator | `body:invoice` or `content:invoice` on Outlook.com |
+| Unread | `is:unread` | `read:no` |
+| Starred or flagged | `is:starred` | `hasflag:true`; Outlook.com: `isflagged:yes` |
+| Has an attachment | `has:attachment` | `hasattachment:yes` |
+| Has no attachment | `-has:attachment` | `hasattachment:no` |
+| Message larger than 5 MB | `larger:5M` | `messagesize:>5 MB` |
+| Received during June | `after:2026/06/01 before:2026/07/01` | `received:06/01/2026..06/30/2026` on Outlook.com |
+| Relative time | `newer_than:7d` (rolling seven days) | `received:"this week"` (calendar week, not a rolling interval) |
+| User-applied classification | `label:project-x` | `category:project-x` |
+| Folder or location | `in:inbox`; `in:anywhere` includes Spam and Trash | Select a folder or mailbox in the search scope |
+| Words near each other | `budget AROUND 5 forecast` | No equivalent in the cited search-box references |
+
+Treat different spellings as aliases only when they mean the same thing:
+`is:unread` and `read:no` both select unread messages. Conversely, Gmail's
+`category:promotions` selects an inbox classification; the same expression in
+Outlook searches for a user-assigned category.
+
+References: [Gmail search operators](https://support.google.com/mail/answer/7190?hl=en),
+[Outlook search reference](https://support.microsoft.com/en-us/outlook/getstarted/how-to-search-in-outlook),
+and [Outlook.com Advanced Query Search](https://support.microsoft.com/en-us/outlook/search-mail-and-people-in-outlook-com).
 
 ## Future idea: optional AI assistance
 

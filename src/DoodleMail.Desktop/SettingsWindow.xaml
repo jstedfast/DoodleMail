@@ -908,6 +908,10 @@
           <TextBlock Text="Sender photos" FontSize="18" Margin="0,0,0,8"/>
           <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnGravatar"/>
           <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Sends a hash of each displayed sender's email address to Gravatar. Colored initials are shown when no photo is available."/>
+          <TextBlock Text="Search syntax" FontSize="18" Margin="0,20,0,8"/>
+          <TextBlock TextWrapping="Wrap" Text="Choose how to write searches in any folder, regardless of the account." Margin="0,0,0,6"/>
+          <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
+          <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>
         </StackPanel>
           </ScrollViewer>
         </Grid>

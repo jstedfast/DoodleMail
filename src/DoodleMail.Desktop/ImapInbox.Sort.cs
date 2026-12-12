@@ -109,7 +109,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static (Guid FolderKey, uint Validity, Guid[] Keys) CachedSorted (MailAccount account, string name, SearchQuery query, MailSortField field, bool descending, CancellationToken cancellationToken)
+		public static (Guid FolderKey, uint Validity, Guid[] Keys) CachedSorted (MailAccount account, string name, ImapSearchCriteria query, MailSortField field, bool descending, CancellationToken cancellationToken)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -123,7 +123,11 @@ namespace DoodleMail.Desktop {
 			if (folder == null)
 				return (Guid.Empty, 0, []);
 
-			var matches = query == SearchQuery.All ? null : cache.SearchIndex (folder.Key, query, cancellationToken: cancellationToken).Matches.ToHashSet ();
+			HashSet<Guid>? matches = null;
+			if (query.NeedsRefinement || query.Candidates != SearchQuery.All) {
+				matches = [];
+				query.ScanCache (cache, folder.Key, (_, keys) => matches.UnionWith (keys), cancellationToken);
+			}
 			var hits = new List<SortHit<Guid>> ();
 
 			for (int offset = 0; matches == null || matches.Count != 0;) {

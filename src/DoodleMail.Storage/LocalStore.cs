@@ -74,6 +74,7 @@ namespace DoodleMail.Storage {
 
 				// Pre-release archives also used version 1 but did not track draft revisions.
 				cmd.CommandText = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='draft_revisions'";
+
 				if (cmd.ExecuteScalar () == null)
 					throw new InvalidDataException ("Unrecognized archive schema; preserve the directory for recovery.");
 			}
@@ -1345,6 +1346,12 @@ namespace DoodleMail.Storage {
 		{
 			using var file = OpenMessage (email);
 			using var message = MimeMessage.Load (file, MimeContentStorage.Source, cancellationToken);
+
+			return BodyContains (message, text, cancellationToken);
+		}
+
+		static bool BodyContains (MimeMessage message, string text, CancellationToken cancellationToken)
+		{
 			using var iter = new MimeIterator (message);
 
 			while (iter.MoveNext ()) {

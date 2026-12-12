@@ -35,6 +35,19 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void FolderSearchSyntaxDefaultsToGmailAndPersistsTheSavedChoice ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.SearchSyntax, Is.EqualTo (SearchSyntax.Gmail));
+			preferences.Update (edit => edit.SearchSyntax = SearchSyntax.Outlook);
+			Assert.That (new Preferences (path).SearchSyntax, Is.EqualTo (SearchSyntax.Outlook));
+
+			preferences.Set ("searchSyntax", "Unknown");
+			Assert.That (new Preferences (path).SearchSyntax, Is.EqualTo (SearchSyntax.Gmail));
+		}
+
+		[Test]
 		public void PageSavePreservesOtherSettingsAndCommitsOnlyACompleteEdit ()
 		{
 			var preferences = new Preferences (path);

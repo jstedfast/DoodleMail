@@ -82,6 +82,110 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
+		[TestCase ("has:attachment", new uint[] { 1 })]
+		[TestCase ("-has:attachment", new uint[] { 2 })]
+		[TestCase ("subject:known OR has:attachment", new uint[] { 2, 1 })]
+		public async Task AttachmentSearchUsesStructureNotBodiesAndOmitsVanishedUids (string text, uint[] expected)
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			listener.Start ();
+			var wire = new List<string> ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, attachmentSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				UniqueId[] ids = [new UniqueId (17, 3), new UniqueId (17, 2), new UniqueId (17, 1)];
+				await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], ids.Length, stop.Token);
+				var snapshot = cache.CreateQuerySnapshot (key, 17, ids);
+				var plan = MailSearchPlan.Parse (text, SearchSyntax.Gmail);
+				var criteria = new ImapSearchCriteria (plan.WithAttachments, plan.WithoutAttachments);
+				int before = wire.Count;
+
+				var cached = new List<Guid> ();
+				criteria.ScanCache (cache, key, (_, matches) => cached.AddRange (matches), stop.Token);
+				Assert.That (cached.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (expected.Where (uid => uid == 2)));
+				var matches = await criteria.RefineAsync (folder, 17, ids,
+					(start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token), () => Task.CompletedTask, stop.Token);
+
+				Assert.That (matches.Select (uid => uid.Id), Is.EqualTo (expected));
+				var fetch = wire.Skip (before).Where (s => s.StartsWith ("UID FETCH ")).Single ();
+				Assert.That (fetch, Does.Contain ("BODYSTRUCTURE").And.Not.Contain ("BODY["));
+				Assert.That (fetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }), "The cached inline part must not be fetched again.");
+				if (text.Contains (" OR "))
+					Assert.That (wire.Skip (before), Does.Contain ("UID SEARCH SUBJECT known"));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Checks the widened wire predicate, exact second-resolution result and cache-only preview without WITHIN.
+		/// </summary>
+		[TestCase ("older_than:1d", "BEFORE 3-Feb-2025", new uint[] { 1 })]
+		[TestCase ("newer_than:1d", "SINCE 31-Jan-2025", new uint[] { 2, 1 })]
+		[TestCase ("-older_than:1d", "NOT BEFORE 31-Jan-2025", new uint[] { 2 })]
+		[TestCase ("older_than:1d OR subject:known", "OR BEFORE 3-Feb-2025 SUBJECT known", new uint[] { 2, 1 })]
+		[TestCase ("newer_than:1d has:attachment", "SINCE 31-Jan-2025", new uint[] { 1 })]
+		[TestCase ("-(older_than:1d has:attachment)", "ALL", new uint[] { 2 })]
+		public async Task AgeSearchRefinesMetadataWithoutWithin (string text, string coarse, uint[] expected)
+		{
+			var directory = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			listener.Start ();
+			var wire = new List<string> ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, attachmentSearch: true, ageSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "age", true);
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+				var query = FolderQuery.Parse (text, MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+				var criteria = query.Criteria (false, client.Capabilities);
+				int before = wire.Count;
+
+				Assert.That (criteria.AgeReference, Is.EqualTo (query.Plan!.ReferenceTime));
+				criteria = criteria with { AgeReference = new DateTimeOffset (2025, 2, 2, 0, 0, 0, 500, TimeSpan.Zero) };
+				var cached = new List<Guid> ();
+				criteria.ScanCache (cache, key, (_, hits) => cached.AddRange (hits), stop.Token);
+				Assert.That (cached.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (expected.Where (uid => uid == 2)));
+				Assert.That (wire.Count, Is.EqualTo (before));
+
+				Assert.That (criteria.NeedsRefinement, Is.True);
+				var ids = (await folder.SearchAsync (criteria.Candidates, stop.Token)).Reverse ().ToArray ();
+				var snapshot = cache.CreateQuerySnapshot (key, 17, ids);
+				var matches = await criteria.RefineAsync (folder, 17, ids,
+					(start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token), () => Task.CompletedTask, stop.Token);
+
+				Assert.That (matches.Select (uid => uid.Id), Is.EqualTo (expected));
+				var commands = wire.Skip (before).ToArray ();
+				Assert.That (commands[0], Is.EqualTo ("UID SEARCH " + coarse));
+				var dateFetch = commands.Single (s => s.StartsWith ("UID FETCH ") && s.Contains ("INTERNALDATE"));
+				Assert.That (dateFetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }));
+				Assert.That (dateFetch, Does.EndWith ("(UID INTERNALDATE)"));
+				Assert.That (commands.Any (s => s.Contains ("OLDER") || s.Contains ("YOUNGER") || s.Contains ("BODY[") || s.Contains ("BODY.PEEK")), Is.False);
+				if (text.Contains ("subject:known"))
+					Assert.That (commands, Does.Contain ("UID SEARCH UID 2 SUBJECT known"));
+				if (text.Contains ("has:attachment"))
+					Assert.That (commands, Does.Contain ("UID FETCH 1 (UID BODYSTRUCTURE)"));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
 		[Test]
 		public async Task DraftRefreshPrunesOnlyExpungedCachedMemberships ()
 		{
@@ -653,7 +757,7 @@ namespace DoodleMail.Storage.Tests
 		static async Task ServeAsync (TcpListener listener, CancellationToken cancellationToken, bool readOnly = false, bool dropStore = false,
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
-			TaskCompletionSource? stalled = null, bool idle = false)
+			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -693,6 +797,11 @@ namespace DoodleMail.Storage.Tests
 					await writer.WriteLineAsync ("* 3 EXISTS\r\n* FLAGS (\\Seen \\Flagged \\Deleted)\r\n* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)] flags\r\n* OK [UIDVALIDITY 17] valid");
 				else if (command.StartsWith ("UID FETCH 2 ", StringComparison.Ordinal) && command.Contains ("BODY.PEEK[]", StringComparison.Ordinal))
 					await writer.WriteLineAsync ("* 2 FETCH (UID 2 BODY[] {4}\r\ntest)");
+				else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)"))
+					await writer.WriteLineAsync ("* 1 FETCH (UID 1 INTERNALDATE \"01-Feb-2025 13:00:00 +1300\")");
+				else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID BODYSTRUCTURE)", StringComparison.Ordinal))
+					await writer.WriteLineAsync ("* 1 FETCH (UID 1 BODYSTRUCTURE (\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" NIL)))\r\n" +
+						"* 2 FETCH (UID 2 BODYSTRUCTURE (\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL)))");
 				else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID FLAGS)", StringComparison.Ordinal))
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 FLAGS (\\Flagged{(seen ? " \\Seen" : "")}))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS (\\Seen))");
 				else if (movingToTrash && command.StartsWith ("UID MOVE ")) {
@@ -718,14 +827,23 @@ namespace DoodleMail.Storage.Tests
 				} else if (movingToTrash && command.StartsWith ("FETCH ")) {
 					for (int i = 1; i <= count; i++) {
 						int uid = moved && !inTrash ? 2 : i;
-						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"test\" NIL NIL NIL NIL NIL NIL NIL NIL))");
+						var structure = attachmentSearch && uid == 2 ? " BODYSTRUCTURE (\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL))" : "";
+						var date = ageSearch && uid == 2 ? " INTERNALDATE \"31-Jan-2025 14:00:01 -1000\"" : "";
+						var subject = attachmentSearch && uid == 2 ? "known" : "test";
+						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL NIL NIL){structure}{date})");
 					}
 				} else if (inboxArrivals && command.StartsWith ("UID FETCH ", StringComparison.Ordinal)) {
 					for (int uid = 1026; uid <= 1030; uid += 2)
 						await writer.WriteLineAsync ($"* {uid / 2 - removed} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
-				} else if (movingToTrash && command.StartsWith ("UID SEARCH ") && command.Contains ("UID 1,3"))
+				} else if (ageSearch && command == "UID SEARCH UID 2 SUBJECT known")
+					await writer.WriteLineAsync ("* SEARCH 2");
+				else if (ageSearch && command.StartsWith ("UID SEARCH "))
+					await writer.WriteLineAsync ("* SEARCH 1 2 3");
+				else if (movingToTrash && command.StartsWith ("UID SEARCH ") && command.Contains ("UID 1,3"))
 					await writer.WriteLineAsync (moved ? "* SEARCH" : "* SEARCH 1 3");
 				else if (movingToTrash && moved && !inTrash && command == "UID SEARCH ALL")
+					await writer.WriteLineAsync ("* SEARCH 2");
+				else if (command == "UID SEARCH SUBJECT known")
 					await writer.WriteLineAsync ("* SEARCH 2");
 				else if (command.StartsWith ("UID SEARCH ", StringComparison.Ordinal))
 					await writer.WriteLineAsync (count == 0 || (seen && command.EndsWith ("UNSEEN", StringComparison.Ordinal)) ? "* SEARCH" : "* SEARCH 1");

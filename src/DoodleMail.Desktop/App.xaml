@@ -11,6 +11,7 @@
         <SolidColorBrush x:Key="MessageInk" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
         <SolidColorBrush x:Key="MessageTableBorder" Color="{DynamicResource {x:Static SystemColors.ControlDarkColorKey}}"/>
         <CornerRadius x:Key="ButtonCorners">4</CornerRadius>
+        <Geometry x:Key="FilterGlyph">M1,3.5 H15 M3.5,8 H12.5 M6,12.5 H10</Geometry>
         <Geometry x:Key="InsertTableGlyph">M1,2 H15 V14 H1 Z M1,6 H15 M1,10 H15 M6,2 V14 M10,2 V14</Geometry>
         <ControlTemplate x:Key="AccentActionTemplate" TargetType="Button">
             <Border x:Name="Face" CornerRadius="{DynamicResource ButtonCorners}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">

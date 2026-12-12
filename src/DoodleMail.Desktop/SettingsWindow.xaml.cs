@@ -140,6 +140,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Message List → Display order", "layout sender name first subject first", MailTab, SenderFirstChoice),
 				new SearchEntry ("Mail → Message List → Show date headers", "day headings today yesterday", MailTab, DateHeaders),
 				new SearchEntry ("Mail → Sender photos", "gravatar initials pictures", MailTab, GravatarPhotos),
+				new SearchEntry ("Mail → Other mail settings → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
 				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
 				new SearchEntry ("Mail → Compose → Default paste in HTML messages", "cut copy clipboard text only merge keep source formatting", MailTab, HtmlPasteChoice),
@@ -172,6 +173,7 @@ namespace DoodleMail.Desktop {
 			savedBelow = below;
 			this.setGravatar = setGravatar;
 			GravatarPhotos.IsChecked = Preferences.User.Get<bool> ("gravatarPhotos");
+			ShowSearchSyntax (Preferences.User.SearchSyntax);
 			this.addAccount = addAccount;
 			this.saveAccount = saveAccount;
 			this.deleteAccount = deleteAccount;
@@ -407,6 +409,24 @@ namespace DoodleMail.Desktop {
 		/// Notifies the folder tree when the mailbox sort mode has been saved.
 		/// </summary>
 		internal event Action<bool>? FolderSortChanged;
+
+		/// <summary>
+		/// Notifies the main window after the folder search syntax has been saved.
+		/// </summary>
+		internal event Action<SearchSyntax>? SearchSyntaxChanged;
+
+		void ShowSearchSyntax (SearchSyntax syntax)
+		{
+			(syntax == SearchSyntax.Outlook ? OutlookSearch : GmailSearch).IsChecked = true;
+		}
+
+		void OnSearchSyntax (object sender, RoutedEventArgs e)
+		{
+			var syntax = sender == OutlookSearch ? SearchSyntax.Outlook : SearchSyntax.Gmail;
+
+			Edit (Preferences.User.SearchSyntax, syntax, (p, v) => p.SearchSyntax = v,
+				ShowSearchSyntax, v => SearchSyntaxChanged?.Invoke (v));
+		}
 
 		void OnFolderSort (object sender, RoutedEventArgs e)
 		{
@@ -1215,8 +1235,8 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var account = row.Account;
-
 			var updated = (reviewedFolders ?? account) with { Description = AccountDescription.Text.Trim () };
+
 			if (account.Provider is MailHost.Other or MailHost.Pop3)
 				updated = updated with { DisplayName = SenderName.Text.Trim () };
 

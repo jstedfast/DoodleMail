@@ -588,7 +588,7 @@
       </Button.ContextMenu>
       <StackPanel Orientation="Horizontal">
         <Path Stroke="{Binding Foreground, ElementName=FilterButton}" Width="16" Height="16"
-              Data="M1,3.5 H15 M3.5,8 H12.5 M6,12.5 H10"/>
+              Data="{StaticResource FilterGlyph}"/>
         <TextBlock x:Name="FilterLabel" Margin="5,0,0,0" VerticalAlignment="Center"/>
       </StackPanel>
     </Button>
@@ -650,7 +650,7 @@
   </DockPanel>
   <StackPanel x:Name="SearchFeedback" Grid.Row="1" Visibility="Collapsed" Margin="6,4">
     <TextBlock x:Name="SearchFeedbackText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-    <ProgressBar x:Name="SearchActivity" Height="3" Margin="0,3,0,0" IsIndeterminate="True"
+    <ProgressBar x:Name="SearchActivity" Height="3" Margin="0,3,0,0" IsIndeterminate="True" Foreground="{DynamicResource Accent}"
                  AutomationProperties.LabeledBy="{Binding ElementName=SearchFeedbackText}"/>
   </StackPanel>
   <ListView x:Name="Messages" Grid.Row="2" Background="Transparent" BorderThickness="0,1,0,0" FontSize="{DynamicResource ListTextSize}" SelectionChanged="OnSelect" PreviewKeyDown="OnMessageKeyDown" ScrollViewer.ScrollChanged="OnMessageScroll"

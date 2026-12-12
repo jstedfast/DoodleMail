@@ -1,0 +1,938 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Globalization;
+using System.Text;
+using MailKit.Search;
+
+namespace DoodleMail.Storage {
+	/// <summary>
+	/// Selects the field and value vocabulary used in a mail search.
+	/// </summary>
+	/// <remarks>
+	/// The dialect follows the user's preference, not the mailbox provider. See Google's
+	/// <see href="https://support.google.com/mail/answer/7190?hl=en">Gmail search operators</see>,
+	/// Microsoft's <see href="https://support.microsoft.com/en-us/outlook/getstarted/how-to-search-in-outlook">Outlook search reference</see>,
+	/// and the <see href="https://support.microsoft.com/en-us/outlook/search-mail-and-people-in-outlook-com">Outlook.com AQS reference</see>.
+	/// These describe the providers' search boxes, not an IMAP wire grammar.
+	/// <see cref="MailSearchPlan.Parse"/> implements a subset and adds the explicit <c>fuzzy:</c> operator.
+	/// </remarks>
+	public enum SearchSyntax
+	{
+		/// <summary>
+		/// Use Gmail operators such as is:unread and has:attachment.
+		/// </summary>
+		Gmail,
+
+		/// <summary>
+		/// Use Outlook operators such as isread:no and hasattachments:yes.
+		/// </summary>
+		Outlook
+	}
+
+	/// <summary>
+	/// Indicates that a well-formed native Gmail expression requires the Gmail search engine.
+	/// </summary>
+	/// <remarks>
+	/// Unlike a general <see cref="FormatException"/>, this signals that the caller may submit the
+	/// original expression unchanged if the server advertises <c>X-GM-EXT-1</c>. Omitting the
+	/// unsupported term would change the result, particularly under negation.
+	/// </remarks>
+	public sealed class UnsupportedSearchOperatorException : FormatException
+	{
+		/// <summary>
+		/// Creates an exception describing the unsupported operator.
+		/// </summary>
+		/// <param name="message">The explanation to present to the caller.</param>
+		public UnsupportedSearchOperatorException (string message) : base (message)
+		{
+		}
+	}
+
+	/// <summary>
+	/// Describes a message search as portable MailKit predicates for messages with and without attachments.
+	/// </summary>
+	/// <remarks>
+	/// A null predicate means no message in that branch can match. When both properties refer to the
+	/// same predicate, the caller does not need to determine whether a message has an attachment.
+	/// Apply the selected branch to the same folder membership, not to all copies of the MIME
+	/// message: flags and internal dates can differ. The plan does not open a folder or negotiate
+	/// server capabilities.
+	/// </remarks>
+	public sealed class MailSearchPlan
+	{
+		MailSearchPlan (SearchQuery? with, SearchQuery? without, bool structured, bool canUseGmailRaw = false)
+		{
+			WithAttachments = with;
+			WithoutAttachments = without;
+			IsStructured = structured;
+			CanUseGmailRaw = canUseGmailRaw;
+		}
+
+		/// <summary>
+		/// Gets the predicate remaining when a message has at least one attachment.
+		/// </summary>
+		/// <value>The MailKit search predicate, or null if a match is impossible.</value>
+		public SearchQuery? WithAttachments { get; }
+
+		/// <summary>
+		/// Gets the predicate remaining when a message has no attachment.
+		/// </summary>
+		/// <value>The MailKit search predicate, or null if a match is impossible.</value>
+		public SearchQuery? WithoutAttachments { get; }
+
+		/// <summary>
+		/// Gets whether the text was interpreted as a search expression.
+		/// </summary>
+		/// <value>False for empty or ordinary whole-phrase searches.</value>
+		public bool IsStructured { get; }
+
+		/// <summary>
+		/// Gets whether a Gmail-capable server can interpret the original text as a native expression.
+		/// </summary>
+		/// <remarks>
+		/// This is a property of the text, not the connection. Check <c>X-GM-EXT-1</c> separately
+		/// and keep any active folder or flag filter when using <c>X-GM-RAW</c>.
+		/// </remarks>
+		/// <value>False for plain text, Outlook syntax, and expressions using portable-only syntax.</value>
+		public bool CanUseGmailRaw { get; }
+
+		/// <summary>
+		/// Gets the UTC instant captured once when this plan was parsed.
+		/// </summary>
+		/// <remarks>
+		/// Reuse this instant for every local comparison, including later fetch batches. A server
+		/// evaluating native <c>OLDER</c> or <c>YOUNGER</c> uses its own clock instead.
+		/// </remarks>
+		/// <value>The reference for relative age comparisons across candidates and folder sources.</value>
+		public DateTimeOffset ReferenceTime { get; private set; }
+
+		/// <summary>
+		/// Evaluates an RFC 5032 age predicate against a message's internal date.
+		/// </summary>
+		/// <remarks>
+		/// Both directions include the cutoff. The comparison uses UTC instants at whole-second
+		/// precision, independent of the offsets and fractional seconds in the input dates.
+		/// </remarks>
+		/// <param name="age">A MailKit OLDER or YOUNGER predicate with its interval in seconds.</param>
+		/// <param name="reference">The reference time for the entire query.</param>
+		/// <param name="internalDate">The message's receipt instant, not its sender's Date header.</param>
+		/// <returns>True when the internal date meets the age criterion.</returns>
+		/// <exception cref="ArgumentNullException">
+		/// The age predicate is null.
+		/// </exception>
+		/// <exception cref="ArgumentException">
+		/// The predicate is not OLDER or YOUNGER.
+		/// </exception>
+		public static bool MatchesAge (NumericSearchQuery age, DateTimeOffset reference, DateTimeOffset internalDate)
+		{
+			ArgumentNullException.ThrowIfNull (age);
+
+			long seconds = reference.ToUnixTimeSeconds () - internalDate.ToUnixTimeSeconds ();
+
+			return age.Term switch {
+				SearchTerm.Older => seconds >= 0 && (ulong) seconds >= age.Value,
+				SearchTerm.Younger => seconds < 0 || (ulong) seconds <= age.Value,
+				_ => throw new ArgumentException ("Expected an OLDER or YOUNGER predicate.", nameof (age))
+			};
+		}
+
+		/// <summary>
+		/// Gets whether either possible attachment state requires fuzzy matching.
+		/// </summary>
+		/// <remarks>
+		/// A true value requires <c>SEARCH=FUZZY</c> for IMAP execution. Exact matching is not a
+		/// fallback: the server decides what counts as an approximate match.
+		/// </remarks>
+		/// <value>True if a remaining predicate contains FUZZY, including within Boolean expressions.</value>
+		public bool RequiresFuzzy => ContainsTerm (SearchTerm.Fuzzy);
+
+		/// <summary>
+		/// Gets whether either possible attachment state requires a relative internal-date comparison.
+		/// </summary>
+		/// <remarks>
+		/// Without <c>WITHIN</c>, a calendar-date search can select candidates but cannot settle
+		/// a rolling interval. Compare their internal dates using <see cref="MatchesAge"/>.
+		/// </remarks>
+		/// <value>True if a remaining predicate contains an RFC 5032 OLDER or YOUNGER term.</value>
+		public bool RequiresWithin => ContainsTerm (SearchTerm.Older, SearchTerm.Younger);
+
+		bool ContainsTerm (SearchTerm first, SearchTerm? second = null)
+		{
+			return ContainsTerm (WithAttachments, first, second) ||
+				(WithoutAttachments != WithAttachments && ContainsTerm (WithoutAttachments, first, second));
+		}
+
+		static bool ContainsTerm (SearchQuery? query, SearchTerm first, SearchTerm? second)
+		{
+			if (query == null)
+				return false;
+
+			if (query.Term == first || query.Term == second)
+				return true;
+
+			return query switch {
+				BinarySearchQuery binary => ContainsTerm (binary.Left, first, second) || ContainsTerm (binary.Right, first, second),
+				UnarySearchQuery unary => ContainsTerm (unary.Operand, first, second),
+				_ => false
+			};
+		}
+
+		/// <summary>
+		/// Parses a Gmail or Outlook expression without contacting a mail store.
+		/// </summary>
+		/// <remarks>
+		/// Plain text matches the entire phrase in subject, sender or body. Structured searches
+		/// support quoted phrases, parentheses, negation, implicit or explicit AND, and OR, in
+		/// descending precedence. Write Boolean keywords in uppercase to distinguish them from prose.
+		/// Gmail after/before compare the received calendar date (inclusive/exclusive); Outlook
+		/// sent/received accept a single date or an inclusive <c>start..end</c> range. Dates use
+		/// year-month-day or US month/day/year; Gmail also accepts year/month/day. Size comparisons
+		/// are strict, use the whole message size in bytes, and use powers of 1024 for unit suffixes.
+		/// Outlook permits a space between the quantity and unit. Gmail exact-word (+word) and
+		/// proximity (word AROUND distance word) searches require Gmail server evaluation.
+		/// Gmail newer_than/older_than accept positive day counts as fixed 24-hour durations;
+		/// months, years and day counts beyond the portable seconds limit require Gmail.
+		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
+		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
+		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
+		/// </remarks>
+		/// <param name="text">The search box text. Empty input matches every message.</param>
+		/// <param name="syntax">The selected field vocabulary.</param>
+		/// <returns>The predicates to execute for the two attachment states.</returns>
+		/// <exception cref="ArgumentNullException">
+		/// The text is null.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The syntax is not a defined dialect.
+		/// </exception>
+		/// <exception cref="UnsupportedSearchOperatorException">
+		/// A recognized Gmail operator or value in a native expression requires server evaluation.
+		/// </exception>
+		/// <exception cref="FormatException">
+		/// The expression is malformed, mixes dialects, or exceeds the size or nesting limits.
+		/// </exception>
+		/// <example>
+		/// <code>
+		/// var gmail = MailSearchPlan.Parse ("subject:\"release notes\" has:attachment", SearchSyntax.Gmail);
+		/// var outlook = MailSearchPlan.Parse ("subject:\"release notes\" hasattachment:yes", SearchSyntax.Outlook);
+		/// </code>
+		/// Both plans require a subject match when an attachment is present and cannot match
+		/// a message without attachments.
+		/// </example>
+		public static MailSearchPlan Parse (string text, SearchSyntax syntax)
+		{
+			ArgumentNullException.ThrowIfNull (text);
+
+			if (syntax is not (SearchSyntax.Gmail or SearchSyntax.Outlook))
+				throw new ArgumentOutOfRangeException (nameof (syntax));
+
+			if (text.Length > 16384)
+				throw new FormatException ("The search text is too long.");
+
+			if (text.Any (c => char.IsControl (c) && !char.IsWhiteSpace (c)))
+				throw new FormatException ("Control characters are not allowed in search text.");
+
+			var plan = new Parser (text, syntax).Parse ();
+			plan.ReferenceTime = DateTimeOffset.UtcNow;
+			return plan;
+		}
+
+		static MailSearchPlan Both (SearchQuery query, bool structured = true)
+		{
+			return new MailSearchPlan (query, query, structured);
+		}
+
+		static SearchQuery Phrase (string text)
+		{
+			return SearchQuery.SubjectContains (text).Or (SearchQuery.FromContains (text)).Or (SearchQuery.BodyContains (text));
+		}
+
+		static SearchQuery? Combine (SearchQuery? left, SearchQuery? right, bool and)
+		{
+			if (left == right)
+				return left;
+
+			if (and) {
+				if (left == null || right == null)
+					return null;
+
+				if (left == SearchQuery.All || right == SearchQuery.All)
+					return left == SearchQuery.All ? right : left;
+
+				return left.And (right);
+			}
+
+			if (left == null || right == null)
+				return left ?? right;
+
+			if (left == SearchQuery.All || right == SearchQuery.All)
+				return SearchQuery.All;
+
+			return left.Or (right);
+		}
+
+		static MailSearchPlan Combine (MailSearchPlan left, MailSearchPlan right, bool and)
+		{
+			var with = Combine (left.WithAttachments, right.WithAttachments, and);
+			var same = left.WithAttachments == left.WithoutAttachments && right.WithAttachments == right.WithoutAttachments;
+			var without = same ? with : Combine (left.WithoutAttachments, right.WithoutAttachments, and);
+
+			return new MailSearchPlan (with, without, true);
+		}
+
+		static SearchQuery? Negate (SearchQuery? query)
+		{
+			if (query == null)
+				return SearchQuery.All;
+
+			if (query == SearchQuery.All)
+				return null;
+
+			if (query is UnarySearchQuery unary && unary.Term == SearchTerm.Not)
+				return unary.Operand;
+
+			return SearchQuery.Not (query);
+		}
+
+		static MailSearchPlan Negate (MailSearchPlan operand)
+		{
+			var with = Negate (operand.WithAttachments);
+			var without = operand.WithAttachments == operand.WithoutAttachments ? with : Negate (operand.WithoutAttachments);
+
+			return new MailSearchPlan (with, without, true);
+		}
+
+		static bool SamePredicate (SearchQuery? left, SearchQuery? right)
+		{
+			if (left == right)
+				return true;
+
+			if (left == null || right == null || left.Term != right.Term)
+				return false;
+
+			return (left, right) switch {
+				(BinarySearchQuery a, BinarySearchQuery b) => SamePredicate (a.Left, b.Left) && SamePredicate (a.Right, b.Right),
+				(UnarySearchQuery a, UnarySearchQuery b) => SamePredicate (a.Operand, b.Operand),
+				(TextSearchQuery a, TextSearchQuery b) => a.Text == b.Text,
+				(DateSearchQuery a, DateSearchQuery b) => a.Date == b.Date,
+				(NumericSearchQuery a, NumericSearchQuery b) => a.Value == b.Value,
+				_ => false
+			};
+		}
+
+		// Field carries the normalized name without the colon. Its argument is a separate
+		// token, so subject:report, subject:"release notes" and subject:(release notes)
+		// enter the same operand rule without losing the distinction between their values.
+		enum Kind { End, Word, Quoted, Field, Open, Close, OpenAny, CloseAny, And, Or, Not, Exact, Around }
+
+		readonly record struct Token (Kind Kind, string Value);
+
+		sealed class Parser
+		{
+			static readonly string[] GmailDates = { "yyyy/M/d", "M/d/yyyy", "yyyy-MM-dd" };
+			static readonly string[] OutlookDates = { "M/d/yyyy", "yyyy-MM-dd" };
+			static readonly HashSet<string> TextFields = new HashSet<string> (StringComparer.Ordinal) {
+				"from", "to", "cc", "bcc", "subject", "body", "content"
+			};
+			static readonly HashSet<string> KnownFields = new HashSet<string> (TextFields, StringComparer.Ordinal) {
+				"fuzzy",
+				// Gmail
+				"is", "has", "after", "before", "newer", "older", "newer_than", "older_than",
+				"larger", "smaller", "size", "in", "category", "label", "filename", "list",
+				"deliveredto", "rfc822msgid", "header",
+				// Outlook
+				"isread", "read", "isunread", "unread", "isflagged", "flagged",
+				"flag", "hasflag", "hasattachment", "hasattachments", "received", "sent", "messagesize"
+			};
+			static readonly HashSet<string> GmailNativeHasValues = new HashSet<string> (StringComparer.Ordinal) {
+				"youtube", "drive", "document", "spreadsheet", "presentation", "userlabels", "nouserlabels",
+				"yellow-star", "orange-star", "red-star", "purple-star", "blue-star", "green-star",
+				"red-bang", "orange-guillemet", "yellow-bang", "green-check", "blue-info", "purple-question"
+			};
+			static readonly HashSet<string> GmailLocations = new HashSet<string> (StringComparer.Ordinal) {
+				"anywhere", "archive", "snoozed", "inbox", "sent", "drafts", "spam", "trash", "scheduled"
+			};
+			static readonly HashSet<string> GmailCategories = new HashSet<string> (StringComparer.Ordinal) {
+				"primary", "social", "promotions", "updates", "forums", "reservations", "purchases"
+			};
+			readonly List<Token> tokens = new List<Token> ();
+			readonly SearchSyntax syntax;
+			readonly string text;
+			int index;
+			string? unsupported;
+			bool gmailExtension;
+			bool inFuzzyGroup;
+
+			/// <summary>
+			/// Creates a parser for one search box expression.
+			/// </summary>
+			/// <param name="text">Original text, retained for literal whole-phrase matching.</param>
+			/// <param name="syntax">Dialect used to interpret fields, units and provider-specific operators.</param>
+			internal Parser (string text, SearchSyntax syntax)
+			{
+				this.text = text;
+				this.syntax = syntax;
+			}
+
+			Token Current => tokens[index];
+
+			static bool Delimiter (char c)
+			{
+				return char.IsWhiteSpace (c) || c is '(' or ')' or '{' or '}' or '"';
+			}
+
+			// A field name starts with an ASCII letter; subsequent characters may also be
+			// digits, '_' or '-'. Colons in URLs, drive paths and reply prefixes are literal.
+			static bool IsField (ReadOnlySpan<char> word, int colon)
+			{
+				if (colon <= 0 || !char.IsAsciiLetter (word[0]))
+					return false;
+
+				for (int i = 1; i < colon; i++) {
+					if (!char.IsAsciiLetterOrDigit (word[i]) && word[i] is not ('_' or '-'))
+						return false;
+				}
+
+				var value = word[(colon + 1)..];
+				var key = word[..colon];
+
+				return !value.StartsWith ("//") && !(colon == 1 && !value.IsEmpty && value[0] is ('\\' or '/'))
+					&& !key.Equals ("mailto", StringComparison.OrdinalIgnoreCase) && !key.Equals ("urn", StringComparison.OrdinalIgnoreCase)
+					&& !key.Equals ("tel", StringComparison.OrdinalIgnoreCase) && !key.Equals ("re", StringComparison.OrdinalIgnoreCase)
+					&& !key.Equals ("fw", StringComparison.OrdinalIgnoreCase) && !key.Equals ("fwd", StringComparison.OrdinalIgnoreCase);
+			}
+
+			static bool ExactWord (ReadOnlySpan<char> word)
+			{
+				if (word.Length < 2 || word[0] != '+' || !char.IsLetter (word[1]))
+					return false;
+
+				for (int i = 2; i < word.Length; i++) {
+					if (!char.IsLetterOrDigit (word[i]))
+						return false;
+				}
+
+				return true;
+			}
+
+			static bool DistanceFollows (ReadOnlySpan<char> rest)
+			{
+				rest = rest.TrimStart ();
+
+				return !rest.IsEmpty && char.IsAsciiDigit (rest[0]);
+			}
+
+			void FinishUrl (ref int offset)
+			{
+				int parentheses = 0;
+
+				while (offset < text.Length) {
+					char c = text[offset];
+
+					if (c == '(')
+						parentheses++;
+					else if (c == ')' && parentheses > 0)
+						parentheses--;
+					else if (Delimiter (c))
+						break;
+
+					offset++;
+				}
+			}
+
+			// Read one nonempty "phrase" after its opening quote. \" and \\ are local
+			// escapes; accepting either prevents forwarding the original text verbatim.
+			string ReadQuoted (ref int offset)
+			{
+				var builder = new StringBuilder ();
+
+				while (offset < text.Length) {
+					char c = text[offset++];
+
+					if (c == '"') {
+						if (builder.Length == 0 || (offset < text.Length && !char.IsWhiteSpace (text[offset]) && text[offset] is not (')' or '}')))
+							throw new FormatException ("Expected a nonempty quoted phrase followed by a delimiter.");
+
+						return builder.ToString ();
+					}
+
+					if (c == '\\' && offset < text.Length && text[offset] is ('\\' or '"')) {
+						gmailExtension = true;
+						c = text[offset++];
+					}
+
+					builder.Append (c);
+				}
+
+				throw new FormatException ("The quoted search phrase is missing its closing quote.");
+			}
+
+			// Recognize uppercase Boolean keywords as operators only outside field values.
+			// Gmail also has +word, {alternatives}, and AROUND followed by a distance.
+			void Tokenize ()
+			{
+				int offset = 0;
+
+				while (offset < text.Length) {
+					int start = offset;
+					char c = text[offset++];
+
+					if (char.IsWhiteSpace (c))
+						continue;
+
+					var kind = c switch {
+						'(' => Kind.Open, ')' => Kind.Close, '{' => Kind.OpenAny, '}' => Kind.CloseAny,
+						'"' => Kind.Quoted, '-' when offset < text.Length && !char.IsWhiteSpace (text[offset]) => Kind.Not,
+						_ => Kind.Word
+					};
+
+					if (kind != Kind.Word) {
+						tokens.Add (new Token (kind, kind == Kind.Quoted ? ReadQuoted (ref offset) : c.ToString ()));
+						continue;
+					}
+
+					while (offset < text.Length && !Delimiter (text[offset]))
+						offset++;
+
+					if (offset < text.Length && text[offset] == '(' && text.AsSpan (start, offset - start).Contains ("://", StringComparison.Ordinal))
+						FinishUrl (ref offset);
+
+					var word = text.AsSpan (start, offset - start);
+					int colon = word.IndexOf (':');
+
+					if (IsField (word, colon)) {
+						var key = word[..colon].ToString ().ToLowerInvariant ();
+
+						if (colon == word.Length - 1 && (offset == text.Length || char.IsWhiteSpace (text[offset])) && !KnownFields.Contains (key)) {
+							gmailExtension = true;
+							tokens.Add (new Token (Kind.Word, word.ToString ()));
+							continue;
+						}
+
+						tokens.Add (new Token (Kind.Field, key));
+						word = word[(colon + 1)..];
+
+						if (word.IsEmpty) {
+							gmailExtension |= offset < text.Length && char.IsWhiteSpace (text[offset]);
+							continue;
+						}
+					} else {
+						kind = word switch {
+							"AND" => Kind.And, "OR" => Kind.Or, "NOT" => Kind.Not,
+							"AROUND" when syntax == SearchSyntax.Gmail && DistanceFollows (text.AsSpan (offset)) => Kind.Around,
+							_ when syntax == SearchSyntax.Gmail && ExactWord (word) => Kind.Exact,
+							_ => Kind.Word
+						};
+					}
+
+					if (offset < text.Length && text[offset] == '"')
+						throw new FormatException ("A quoted phrase must start at the beginning of a value.");
+
+					tokens.Add (new Token (kind, word.ToString ()));
+				}
+
+				tokens.Add (new Token (Kind.End, string.Empty));
+			}
+
+			/// <summary>
+			/// Validates the complete expression and specializes its predicates by attachment state.
+			/// </summary>
+			/// <remarks>
+			/// If every token is an ordinary word, preserve the original text as one search phrase.
+			/// Otherwise adjacent operands imply AND. Structured input permits at most 256 tokens
+			/// (excluding the end marker); recursive operand depth above 32 is rejected.
+			/// </remarks>
+			/// <returns>The portable search plan.</returns>
+			/// <exception cref="UnsupportedSearchOperatorException">
+			/// The complete expression is valid native Gmail syntax but requires Gmail to evaluate it.
+			/// </exception>
+			/// <exception cref="FormatException">
+			/// A token, value, group, or combination of operators is invalid for this dialect.
+			/// </exception>
+			internal MailSearchPlan Parse ()
+			{
+				Tokenize ();
+
+				if (Current.Kind == Kind.End)
+					return Both (SearchQuery.All, false);
+
+				if (tokens.All (t => t.Kind is Kind.Word or Kind.End))
+					return Both (Phrase (text), false);
+
+				if (tokens.Count > 257)
+					throw new FormatException ("The search expression has too many terms.");
+
+				var result = ParseOr (0, null);
+
+				if (Current.Kind != Kind.End)
+					throw new FormatException ("Unexpected delimiter in the search expression.");
+
+				if (unsupported != null) {
+					if (syntax == SearchSyntax.Gmail && gmailExtension)
+						throw new FormatException ("Cannot combine a server-only operator with a non-Gmail operator.");
+
+					throw new UnsupportedSearchOperatorException ($"Unsupported search operator: {unsupported}.");
+				}
+
+				var without = SamePredicate (result.WithAttachments, result.WithoutAttachments) ? result.WithAttachments : result.WithoutAttachments;
+
+				return new MailSearchPlan (result.WithAttachments, without, true, syntax == SearchSyntax.Gmail && !gmailExtension);
+			}
+
+			// expression := conjunction ('OR' conjunction)*. A field scope, if present,
+			// applies to each unqualified operand until its closing parenthesis.
+			MailSearchPlan ParseOr (int depth, string? scope)
+			{
+				var result = ParseAnd (depth, scope);
+
+				while (Current.Kind == Kind.Or) {
+					index++;
+					result = Combine (result, ParseAnd (depth, scope), false);
+				}
+
+				return result;
+			}
+
+			// conjunction := operand (['AND'] operand)*. Stop before OR or a closing
+			// delimiter so that conjunction binds more tightly than disjunction.
+			MailSearchPlan ParseAnd (int depth, string? scope)
+			{
+				var result = ParseOperand (depth, scope);
+
+				while (Current.Kind is not (Kind.Or or Kind.End or Kind.Close or Kind.CloseAny)) {
+					if (Current.Kind == Kind.And)
+						index++;
+
+					result = Combine (result, ParseOperand (depth, scope), true);
+				}
+
+				return result;
+			}
+
+			// An operand is a word, quoted phrase, field:value, prefix negation, or group.
+			// Parentheses group an expression; Gmail braces OR their operands instead.
+			MailSearchPlan ParseOperand (int depth, string? scope)
+			{
+				if (depth > 32)
+					throw new FormatException ("The search expression is nested too deeply.");
+
+				var token = tokens[index++];
+
+				switch (token.Kind) {
+				case Kind.Not:
+					gmailExtension |= token.Value == "NOT";
+					return Negate (ParseOperand (depth + 1, scope));
+				case Kind.Open:
+					var group = ParseOr (depth + 1, scope);
+					if (Current.Kind != Kind.Close)
+						throw new FormatException ("Expected a closing parenthesis.");
+
+					index++;
+					return group;
+				case Kind.OpenAny:
+					if (syntax != SearchSyntax.Gmail)
+						throw new FormatException ("Brace groups are only supported in Gmail searches.");
+
+					var any = ParseOperand (depth + 1, scope);
+
+					while (Current.Kind != Kind.CloseAny) {
+						if (Current.Kind == Kind.Or)
+							index++;
+
+						any = Combine (any, ParseOperand (depth + 1, scope), false);
+					}
+
+					index++;
+					return any;
+				case Kind.Word:
+				case Kind.Quoted:
+					// Gmail proximity is term AROUND positive-integer term. Quoting the
+					// sequence requests ordered proximity. Neither is a substring search.
+					if (syntax == SearchSyntax.Gmail && scope == null) {
+						if (Current.Kind == Kind.Around) {
+							index++;
+
+							if (Current.Kind != Kind.Word || !ValidDistance (tokens[index++].Value) || Current.Kind is not (Kind.Word or Kind.Quoted))
+								throw new FormatException ("Expected AROUND followed by a distance and a search term.");
+
+							index++;
+
+							return Unsupported ("AROUND");
+						}
+
+						if (token.Kind == Kind.Quoted && OrderedProximity (token.Value))
+							return Unsupported ("AROUND");
+					}
+
+					return scope == null ? Both (Phrase (token.Value)) : Field (scope, token.Value);
+				case Kind.Exact:
+					return Unsupported ("+");
+				case Kind.Field:
+					if (scope != null)
+						throw new FormatException ($"An explicit {token.Value}: field cannot appear within a {scope}: group.");
+
+					if (inFuzzyGroup && !TextFields.Contains (token.Value))
+						throw new FormatException ($"Only text criteria are supported within fuzzy: groups, not {token.Value}:.");
+
+					if (token.Value == "fuzzy") {
+						// fuzzy:word, fuzzy:"phrase", or fuzzy:(text expression). Unlike a
+						// field scope, the last form may contain explicit text fields.
+						gmailExtension = true;
+
+						if (Current.Kind == Kind.Open) {
+							inFuzzyGroup = true;
+							var operand = ParseOperand (depth + 1, null);
+							inFuzzyGroup = false;
+
+							return Both (SearchQuery.Fuzzy (operand.WithAttachments!));
+						}
+
+						if (Current.Kind is not (Kind.Word or Kind.Quoted))
+							throw new FormatException ("Expected a word, phrase or group for fuzzy:.");
+
+						return Both (SearchQuery.Fuzzy (Phrase (tokens[index++].Value)));
+					}
+
+					if (Current.Kind == Kind.Open && TextFields.Contains (token.Value))
+						return ParseOperand (depth + 1, token.Value);
+
+					if (Current.Kind is not (Kind.Word or Kind.Quoted))
+						throw new FormatException ($"Expected a value for {token.Value}:.");
+
+					return Field (token.Value, tokens[index++].Value);
+				default:
+					throw new FormatException ("Expected a search term.");
+				}
+			}
+
+			static bool ValidDistance (string value)
+			{
+				return int.TryParse (value, NumberStyles.None, CultureInfo.InvariantCulture, out int distance) && distance > 0;
+			}
+
+			static bool OrderedProximity (string phrase)
+			{
+				var terms = phrase.Split ((char[]?) null, StringSplitOptions.RemoveEmptyEntries);
+
+				for (int i = 1; i + 2 < terms.Length; i++) {
+					if (terms[i] == "AROUND" && ValidDistance (terms[i + 1]))
+						return true;
+				}
+
+				return false;
+			}
+
+			MailSearchPlan Unsupported (string key)
+			{
+				if (inFuzzyGroup)
+					throw new FormatException ($"The server-only {key} search operator cannot appear within a fuzzy: group.");
+
+				// Finish parsing so a server fallback never bypasses structural validation.
+				unsupported ??= key;
+
+				return Both (SearchQuery.All);
+			}
+
+			// Outlook flag fields take one case-insensitive yes/no or true/false value,
+			// not a bare switch: read:no selects messages that have not been read.
+			static bool Boolean (string value)
+			{
+				return value.ToLowerInvariant () switch {
+					"yes" or "true" => true,
+					"no" or "false" => false,
+					_ => throw new FormatException ("Expected yes, no, true, or false.")
+				};
+			}
+
+			static MailSearchPlan Attachment (bool present)
+			{
+				return new MailSearchPlan (present ? SearchQuery.All : null, present ? null : SearchQuery.All, true);
+			}
+
+			static FormatException InvalidValue (string key)
+			{
+				return new FormatException ($"Invalid value for the {key}: search operator.");
+			}
+
+			DateTime ReadDate (string key, string value)
+			{
+				var formats = syntax == SearchSyntax.Gmail ? GmailDates : OutlookDates;
+
+				if (!DateTime.TryParseExact (value, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+					throw InvalidValue (key);
+
+				gmailExtension |= value.Contains ('-');
+
+				return date;
+			}
+
+			// sent:date and received:start..end each take one token. Both range ends
+			// are inclusive, so translate the upper date to BEFORE the following day.
+			MailSearchPlan OutlookDate (string key, string value)
+			{
+				bool sent = key == "sent";
+				int split = value.IndexOf ("..", StringComparison.Ordinal);
+				var start = ReadDate (key, split < 0 ? value : value[..split]);
+
+				if (split < 0)
+					return Both (sent ? SearchQuery.SentOn (start) : SearchQuery.DeliveredOn (start));
+
+				var end = ReadDate (key, value[(split + 2)..]);
+
+				if (start > end)
+					throw InvalidValue (key);
+
+				var lower = sent ? SearchQuery.SentSince (start) : SearchQuery.DeliveredAfter (start);
+
+				if (end == DateTime.MaxValue.Date)
+					return Both (lower);
+
+				var next = end.AddDays (1);
+
+				return Both (lower.And (sent ? SearchQuery.SentBefore (next) : SearchQuery.DeliveredBefore (next)));
+			}
+
+			static long SizeUnit (string suffix)
+			{
+				return suffix.ToUpperInvariant () switch {
+					"" or "B" => 1,
+					"K" or "KB" => 1024,
+					"M" or "MB" => 1024 * 1024,
+					"G" or "GB" => 1024 * 1024 * 1024,
+					_ => 0
+				};
+			}
+
+			// Unsigned decimal byte count with an optional binary unit (B, K/KB, M/MB,
+			// G/GB). Outlook messagesize:>5 MB may consume the following unit token.
+			long ReadSize (string key, ReadOnlySpan<char> value)
+			{
+				int i = 0;
+
+				while (i < value.Length && char.IsAsciiDigit (value[i]))
+					i++;
+
+				if (!long.TryParse (value[..i], NumberStyles.None, CultureInfo.InvariantCulture, out long number))
+					throw InvalidValue (key);
+
+				var suffix = value[i..].ToString ().ToUpperInvariant ();
+
+				if (syntax == SearchSyntax.Outlook) {
+					suffix = suffix.TrimStart ();
+
+					if (suffix.Length == 0 && Current.Kind == Kind.Word && SizeUnit (Current.Value) != 0)
+						suffix = tokens[index++].Value;
+				}
+
+				long unit = SizeUnit (suffix);
+
+				if (unit == 0 || number > long.MaxValue / unit)
+					throw InvalidValue (key);
+
+				gmailExtension |= suffix is not ("" or "M" or "K");
+
+				return number * unit;
+			}
+
+			MailSearchPlan GmailField (string key, string value)
+			{
+				var lower = value.ToLowerInvariant ();
+
+				switch (key) {
+				// after/newer and before/older take absolute dates; larger/smaller/size
+				// take quantities, not comparison signs. size: is delegated to Gmail.
+				case "newer" or "after": return Both (SearchQuery.DeliveredAfter (ReadDate (key, value)));
+				case "older" or "before": return Both (SearchQuery.DeliveredBefore (ReadDate (key, value)));
+				case "larger": return Both (SearchQuery.LargerThan (ReadSize (key, value)));
+				case "smaller": return Both (SearchQuery.SmallerThan (ReadSize (key, value)));
+				case "size":
+					ReadSize (key, value);
+					return Unsupported (key);
+				case "newer_than" or "older_than":
+					// One token: positive integer plus d, m or y. Only fixed 24-hour days
+					// that fit MailKit's interval in seconds can be translated portably.
+					if (lower.Length < 2 || lower[^1] is not ('d' or 'm' or 'y') ||
+						!int.TryParse (lower.AsSpan (0, lower.Length - 1), NumberStyles.None, CultureInfo.InvariantCulture, out int duration) || duration <= 0)
+						throw InvalidValue (key);
+
+					if (lower[^1] != 'd' || duration > int.MaxValue / TimeSpan.SecondsPerDay)
+						return Unsupported (key);
+
+					int seconds = checked (duration * (int) TimeSpan.SecondsPerDay);
+
+					return Both (key == "newer_than" ? SearchQuery.YoungerThan (seconds) : SearchQuery.OlderThan (seconds));
+				case "has":
+					// has: and is: take named features/states, not Outlook booleans.
+					// Recognized native-only values must not turn into literal search text.
+					if (lower == "attachment")
+						return Attachment (true);
+
+					return GmailNativeHasValues.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
+				case "is":
+					switch (lower) {
+					case "read": return Both (SearchQuery.Seen);
+					case "unread": return Both (SearchQuery.NotSeen);
+					case "starred": return Both (SearchQuery.Flagged);
+					case "important" or "muted": return Unsupported (key);
+					case "flagged" or "unflagged" or "unstarred":
+						gmailExtension = true;
+
+						return Both (lower == "flagged" ? SearchQuery.Flagged : SearchQuery.NotFlagged);
+					default: throw InvalidValue (key);
+					}
+				case "in":
+					// in: takes a location and category: a Gmail inbox classification.
+					// label:, filename:, list: and the remaining native-only fields take
+					// a word or quoted value; Gmail interprets that value, not this parser.
+					return GmailLocations.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
+				case "category":
+					return GmailCategories.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
+				case "label" or "filename" or "list" or "deliveredto" or "rfc822msgid" or "header":
+					return Unsupported (key);
+				default:
+					throw new FormatException ($"Unknown Gmail search operator: {key}:.");
+				}
+			}
+
+			MailSearchPlan Field (string key, string value)
+			{
+				// Shared address and subject fields take a word or quoted text. In a
+				// scoped group such as subject:(a OR b), each value arrives separately.
+				// Gmail resolves the special address 'me' using the signed-in identity.
+				if (syntax == SearchSyntax.Gmail && key is ("from" or "to" or "cc" or "bcc") && value.Equals ("me", StringComparison.OrdinalIgnoreCase))
+					return Unsupported (key);
+
+				switch (key) {
+				case "from": return Both (SearchQuery.FromContains (value));
+				case "to": return Both (SearchQuery.ToContains (value));
+				case "cc": return Both (SearchQuery.CcContains (value));
+				case "bcc": return Both (SearchQuery.BccContains (value));
+				case "subject": return Both (SearchQuery.SubjectContains (value));
+				}
+
+				if (syntax == SearchSyntax.Gmail)
+					return GmailField (key, value);
+
+				switch (key) {
+				case "body" or "content": return Both (SearchQuery.BodyContains (value));
+				// Outlook read/unread, flag and attachment aliases all take a Boolean.
+				// sent/received take dates, whereas messagesize requires a leading < or >.
+				case "isread" or "read": return Both (Boolean (value) ? SearchQuery.Seen : SearchQuery.NotSeen);
+				case "isunread" or "unread": return Both (Boolean (value) ? SearchQuery.NotSeen : SearchQuery.Seen);
+				case "isflagged" or "flagged" or "flag" or "hasflag": return Both (Boolean (value) ? SearchQuery.Flagged : SearchQuery.NotFlagged);
+				case "hasattachment" or "hasattachments": return Attachment (Boolean (value));
+				case "received" or "sent": return OutlookDate (key, value);
+				case "messagesize":
+					if (value.Length < 2 || value[0] is not ('>' or '<'))
+						throw InvalidValue (key);
+
+					var bytes = ReadSize (key, value.AsSpan (1));
+
+					return Both (value[0] == '>' ? SearchQuery.LargerThan (bytes) : SearchQuery.SmallerThan (bytes));
+				default:
+					throw new FormatException ($"Unknown Outlook search operator: {key}:.");
+				}
+			}
+		}
+	}
+}

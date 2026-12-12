@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using DoodleMail.Desktop;
+using MailKit.Net.Imap;
+using MailKit.Search;
+using NUnit.Framework;
+
+namespace DoodleMail.Storage.Tests {
+	public class FolderQueryTests
+	{
+		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
+
+		[TestCase (SearchSyntax.Gmail, "is:unread has:attachment")]
+		[TestCase (SearchSyntax.Outlook, "read:no hasattachment:yes")]
+		public void FiltersNarrowBothAlternatives (SearchSyntax syntax, string flags)
+		{
+			var text = FolderQuery.AddFilters ("budget OR forecast", new FolderSearchOptions (Unread: true, Attachments: true), syntax);
+			var plan = MailSearchPlan.Parse (text, syntax);
+
+			Assert.That (text, Is.EqualTo ("(budget OR forecast) " + flags));
+			Assert.That (plan.WithoutAttachments, Is.Null);
+			Assert.That (plan.WithAttachments!.Term, Is.EqualTo (SearchTerm.And));
+		}
+
+		[Test]
+		public void FiltersPreservePlainPhrasesAndLiteralFieldValues ()
+		{
+			var text = FolderQuery.AddFilters ("release notes", new FolderSearchOptions (From: " Amy Lee ", Subject: "a \"quote\" in C:\\mail"), SearchSyntax.Outlook);
+			var plan = MailSearchPlan.Parse (text, SearchSyntax.Outlook);
+			var conjunction = (BinarySearchQuery) plan.WithAttachments!;
+
+			Assert.That (text, Does.StartWith ("\"release notes\" from:\"Amy Lee\""));
+			Assert.That (((TextSearchQuery) conjunction.Right).Text, Is.EqualTo ("a \"quote\" in C:\\mail"));
+		}
+
+		[Test]
+		public void FiltersPreserveNativeGmailTerms ()
+		{
+			var text = FolderQuery.AddFilters ("label:family", new FolderSearchOptions (Unread: true), SearchSyntax.Gmail);
+			var query = FolderQuery.Parse (text, MailSortField.Date, false, FolderFilter.All, SearchSyntax.Gmail, true);
+
+			Assert.That (((TextSearchQuery) query.Criteria (false, Gmail).Candidates).Text, Is.EqualTo ("(label:family) is:unread"));
+		}
+
+		[Test]
+		public void DialogOptionsCanNarrowNativeGmailTermsAcrossAMonthBoundary ()
+		{
+			var options = new FolderSearchOptions (To: "Amy", Include: "release notes", Exclude: "old draft", Size: "2", Unit: "MB",
+				Date: new DateTime (2024, 3, 1), Days: 1);
+			var text = FolderQuery.AddFilters ("label:family", options, SearchSyntax.Gmail);
+			var query = FolderQuery.Parse (text, MailSortField.Date, false, FolderFilter.All, SearchSyntax.Gmail, true);
+
+			Assert.That (text, Is.EqualTo ("(label:family) to:\"Amy\" \"release notes\" -\"old draft\" larger:2M after:2024/02/29 before:2024/03/03"));
+			Assert.That (query.Criteria (false, Gmail).Candidates.Term, Is.EqualTo (SearchTerm.GMailRaw));
+		}
+
+		[Test]
+		public void OutlookOptionsUseInclusiveReceivedDatesAndStrictSize ()
+		{
+			var options = new FolderSearchOptions (Exclude: "old draft", Size: "2", Unit: "KB", Smaller: true, Date: new DateTime (2024, 3, 1), Days: 1);
+			var text = FolderQuery.AddFilters ("", options, SearchSyntax.Outlook);
+
+			Assert.That (text, Is.EqualTo ("NOT \"old draft\" messagesize:<2KB received:2024-02-29..2024-03-02"));
+			Assert.That (MailSearchPlan.Parse (text, SearchSyntax.Outlook).IsStructured, Is.True);
+		}
+
+		[TestCase ("-1")]
+		[TestCase ("2 OR subject:invoice")]
+		[TestCase ("9223372036854775807")]
+		public void InvalidSizeCannotBecomeASearchTerm (string size)
+		{
+			Assert.That (() => FolderQuery.AddFilters ("", new FolderSearchOptions (Size: size), SearchSyntax.Gmail), Throws.TypeOf<FormatException> ());
+		}
+
+		[Test]
+		public void NativeGmailSearchStillAppliesTheFolderFilters ()
+		{
+			var folderQuery = FolderQuery.Parse ("has:attachment", MailSortField.Date, true, FolderFilter.Flagged, SearchSyntax.Gmail, true);
+			var portable = folderQuery.Criteria (true);
+			var native = folderQuery.Criteria (true, Gmail);
+
+			Assert.That (portable.NeedsAttachmentCheck, Is.True);
+			Assert.That (portable.Without, Is.Null);
+			var flags = (BinarySearchQuery) portable.With!;
+			Assert.That (flags.Left.Term, Is.EqualTo (SearchTerm.Flagged));
+			Assert.That (flags.Right.Term, Is.EqualTo (SearchTerm.NotDeleted));
+			Assert.That (native.NeedsAttachmentCheck, Is.False);
+			var raw = (BinarySearchQuery) native.Candidates;
+			Assert.That (((BinarySearchQuery) raw.Left).Right.Term, Is.EqualTo (SearchTerm.NotDeleted));
+			Assert.That (((TextSearchQuery) raw.Right).Text, Is.EqualTo ("has:attachment"));
+			Assert.That (raw.Right.Term, Is.EqualTo (SearchTerm.GMailRaw));
+		}
+
+		[Test]
+		public void GmailOnlyOperatorsRequireTheExtensionNotJustAnImapConnection ()
+		{
+			var folderQuery = FolderQuery.Parse ("label:family", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+
+			Assert.That (() => folderQuery.Criteria (false), Throws.InvalidOperationException.With.Message.Contains ("label"));
+			Assert.That (folderQuery.Criteria (false, Gmail).Candidates.Term, Is.EqualTo (SearchTerm.GMailRaw));
+			Assert.That (() => FolderQuery.Parse ("label:family", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, false),
+				Throws.InstanceOf<FormatException> ());
+		}
+
+		[Test]
+		public void OutlookInputIsTranslatedEvenOnGmail ()
+		{
+			var folderQuery = FolderQuery.Parse ("hasattachment:no AND read:no", MailSortField.Index, true, FolderFilter.All, SearchSyntax.Outlook, true);
+			var criteria = folderQuery.Criteria (false, Gmail);
+
+			Assert.That (criteria.With, Is.Null);
+			Assert.That (criteria.Without, Is.SameAs (SearchQuery.NotSeen));
+		}
+
+		[TestCase ("newer_than:2d", SearchTerm.Younger)]
+		[TestCase ("older_than:3d", SearchTerm.Older)]
+		public void RelativeSearchUsesNegotiatedCapabilities (string text, SearchTerm term)
+		{
+			var query = FolderQuery.Parse (text, MailSortField.Date, true, FolderFilter.All, SearchSyntax.Gmail, true);
+			var within = new ImapCapabilities ([ImapCapability.Within]);
+			var ordinary = new ImapCapabilities ([]);
+
+			Assert.That (query.Criteria (false, within).Candidates.Term, Is.EqualTo (term));
+			Assert.That (query.Criteria (false, within).NeedsRefinement, Is.False);
+			Assert.That (query.Criteria (false, ordinary).NeedsRefinement, Is.True);
+			Assert.That (query.Criteria (false, ordinary).AgeReference, Is.EqualTo (query.Plan!.ReferenceTime));
+			Assert.That (query.Criteria (false).AgeReference, Is.EqualTo (query.Plan.ReferenceTime));
+			Assert.That (query.Criteria (false, Gmail).Candidates.Term, Is.EqualTo (SearchTerm.GMailRaw));
+		}
+
+		[Test]
+		public void FuzzyMatchingIsNeverSilentlyReplacedWithExactMatching ()
+		{
+			var query = FolderQuery.Parse ("NOT fuzzy:invoice", MailSortField.Date, false, FolderFilter.All, SearchSyntax.Outlook, true);
+			var supported = new ImapCapabilities ([ImapCapability.FuzzySearch]);
+
+			Assert.That (((UnarySearchQuery) query.Criteria (false, supported).Candidates).Operand.Term, Is.EqualTo (SearchTerm.Fuzzy));
+			Assert.That (() => query.Criteria (false, Gmail), Throws.InvalidOperationException.With.Message.Contains ("SEARCH=FUZZY"));
+			Assert.That (() => query.Criteria (false), Throws.InvalidOperationException.With.Message.Contains ("SEARCH=FUZZY"));
+			Assert.That (() => FolderQuery.Parse ("fuzzy:invoice", MailSortField.Date, false, FolderFilter.All, SearchSyntax.Gmail, false),
+				Throws.InstanceOf<FormatException> ().With.Message.Contains ("SEARCH=FUZZY"));
+		}
+
+		[Test]
+		public void FuzzyIsNeverSentAsGmailRawEvenIfBothExtensionsAreEnabled ()
+		{
+			var query = FolderQuery.Parse ("fuzzy:invoice", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var both = new ImapCapabilities ([ImapCapability.GMailExt1, ImapCapability.FuzzySearch]);
+
+			Assert.That (query.Criteria (false, both).Candidates.Term, Is.EqualTo (SearchTerm.Fuzzy));
+		}
+	}
+}

@@ -163,6 +163,11 @@
             <Path Width="16" Height="16" Stretch="Uniform" Data="{StaticResource Search}"
                   Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
           </Button>
+          <Button DockPanel.Dock="Right" Click="OnSearchOptions" Width="32" Padding="0" Background="Transparent" BorderThickness="0"
+                  ToolTip="Search options" AutomationProperties.Name="Search options">
+            <Path Width="16" Height="16" StrokeThickness="1.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                  Data="M1,3 H15 M5,0.5 V5.5 M1,8 H15 M11,5.5 V10.5 M1,13 H15 M6,10.5 V15.5"/>
+          </Button>
           <Button DockPanel.Dock="Right" Click="OnClearSearch" Width="28" Padding="0" Background="Transparent" BorderThickness="0"
                   ToolTip="Clear search (Esc)" AutomationProperties.Name="Clear search">
             <Button.Style>
@@ -176,8 +181,8 @@
           <Grid>
             <TextBox x:Name="SearchBox" KeyDown="OnSearchKey" VerticalContentAlignment="Center" BorderThickness="0"
                      Background="Transparent" Padding="4,0" AutomationProperties.Name="Search this folder"
-                     ToolTip="Search subject, sender, or message body in this folder"/>
-            <TextBlock Text="Search" Margin="6,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                     AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
+            <TextBlock Text="Search this folder" Margin="6,0" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}">
               <TextBlock.Style>
                 <Style TargetType="TextBlock">

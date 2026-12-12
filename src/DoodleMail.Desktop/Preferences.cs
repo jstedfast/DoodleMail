@@ -312,6 +312,30 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets or saves the query syntax for folder searches across all accounts. Defaults to Gmail.
+		/// </summary>
+		internal SearchSyntax SearchSyntax {
+			get {
+				var name = Get<string> ("searchSyntax");
+
+				if (name == null)
+					return SearchSyntax.Gmail;
+
+				if (Enum.TryParse<SearchSyntax> (name, out var syntax) && Enum.IsDefined (syntax))
+					return syntax;
+
+				Trace.TraceWarning ("Unknown search syntax; using Gmail.");
+				return SearchSyntax.Gmail;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("searchSyntax", value.ToString ());
+			}
+		}
+
+		/// <summary>
 		/// Gets or saves the incoming receipt policy, requiring consent by default.
 		/// </summary>
 		internal ReadReceiptPolicy ReadReceipts {

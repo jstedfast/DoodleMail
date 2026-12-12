@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Globalization;
+using DoodleMail.Storage;
+using MailKit.Net.Imap;
+using MailKit.Search;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Captures optional criteria that narrow an existing folder search.
+	/// </summary>
+	/// <param name="From">Sender text.</param>
+	/// <param name="To">Recipient text for the To header.</param>
+	/// <param name="Subject">Subject phrase.</param>
+	/// <param name="Include">Phrase to require in the subject, sender or body.</param>
+	/// <param name="Exclude">Phrase to exclude.</param>
+	/// <param name="Unread">Whether to require unread mail.</param>
+	/// <param name="Attachments">Whether to require an attachment.</param>
+	/// <param name="Size">Unsigned whole-number size, or blank for no limit.</param>
+	/// <param name="Unit">Size unit (B, KB, MB or GB).</param>
+	/// <param name="Smaller">Whether the size is an upper rather than a lower bound.</param>
+	/// <param name="Date">Center received date, or null for unrestricted dates.</param>
+	/// <param name="Days">Number of calendar days on either side of the center to include.</param>
+	internal sealed record FolderSearchOptions (string From = "", string To = "", string Subject = "", string Include = "", string Exclude = "",
+		bool Unread = false, bool Attachments = false, string Size = "", string Unit = "MB", bool Smaller = false, DateTime? Date = null, int Days = 0);
+
+	/// <summary>
+	/// Captures a submitted search, its dialect, and the ordering and flag filter for the whole folder view.
+	/// </summary>
+	/// <param name="Text">Original search text, retained for native Gmail searches.</param>
+	/// <param name="Field">Primary sort key for matching memberships.</param>
+	/// <param name="Descending">Whether to put larger sort keys first.</param>
+	/// <param name="Filter">Membership flag filter applied in addition to the text.</param>
+	/// <param name="Syntax">Dialect selected when the text was submitted.</param>
+	internal sealed record FolderQuery (string Text, MailSortField Field, bool Descending, FolderFilter Filter, SearchSyntax Syntax)
+	{
+		/// <summary>
+		/// Gets the parsed criteria, or null for an expression only a live Gmail server can evaluate.
+		/// </summary>
+		/// <value>The portable plan, or <see langword="null"/> for a deferred Gmail expression.</value>
+		internal MailSearchPlan? Plan { get; private init; }
+
+		/// <summary>
+		/// Gets the operator diagnostic for a Gmail-only query.
+		/// </summary>
+		/// <value>The reason native evaluation is required, or <see langword="null"/> for a portable plan.</value>
+		internal string? Unsupported { get; private init; }
+
+		/// <summary>
+		/// Gets whether the text or the active membership filter can exclude rows.
+		/// </summary>
+		/// <value>True when the submitted text is nonempty or a flag filter is active.</value>
+		internal bool IsFiltered => Text.Length != 0 || Filter != FolderFilter.All;
+
+		static string Quote (string value)
+		{
+			return "\"" + value.Replace ("\\", "\\\\").Replace ("\"", "\\\"") + "\"";
+		}
+
+		/// <summary>
+		/// Narrows the current search text with the fields selected in the search options dialog.
+		/// </summary>
+		/// <remarks>
+		/// Keep ordinary input as a whole phrase; group structured input so that an existing OR
+		/// cannot bypass the new filters. Native-only Gmail terms remain in the submitted text.
+		/// </remarks>
+		/// <param name="text">Existing search box text, which may be empty.</param>
+		/// <param name="options">Text, state, size and date restrictions to add.</param>
+		/// <param name="syntax">Dialect selected for this search.</param>
+		/// <returns>Editable search text in the selected dialect.</returns>
+		/// <exception cref="FormatException">
+		/// The existing expression cannot be parsed or a size or date interval cannot be represented.
+		/// </exception>
+		internal static string AddFilters (string text, FolderSearchOptions options, SearchSyntax syntax)
+		{
+			var terms = new List<string> ();
+			bool gmail = syntax == SearchSyntax.Gmail;
+
+			if (!string.IsNullOrWhiteSpace (options.From))
+				terms.Add ("from:" + Quote (options.From.Trim ()));
+			if (!string.IsNullOrWhiteSpace (options.To))
+				terms.Add ("to:" + Quote (options.To.Trim ()));
+			if (!string.IsNullOrWhiteSpace (options.Subject))
+				terms.Add ("subject:" + Quote (options.Subject.Trim ()));
+			if (!string.IsNullOrWhiteSpace (options.Include))
+				terms.Add (Quote (options.Include.Trim ()));
+			if (!string.IsNullOrWhiteSpace (options.Exclude))
+				terms.Add ((gmail ? "-" : "NOT ") + Quote (options.Exclude.Trim ()));
+			if (options.Unread)
+				terms.Add (gmail ? "is:unread" : "read:no");
+			if (options.Attachments)
+				terms.Add (gmail ? "has:attachment" : "hasattachment:yes");
+
+			if (!string.IsNullOrWhiteSpace (options.Size)) {
+				if (!long.TryParse (options.Size.Trim (), NumberStyles.None, CultureInfo.InvariantCulture, out long size))
+					throw new FormatException ("Enter a whole number of bytes, KB, MB or GB.");
+
+				var prefix = gmail ? (options.Smaller ? "smaller:" : "larger:") : (options.Smaller ? "messagesize:<" : "messagesize:>");
+				// Gmail's native suffixes are K and M. Use bytes for GB so native-only
+				// criteria elsewhere in the query can still be submitted unchanged.
+				long unit = options.Unit switch { "B" => 1, "KB" => 1024, "MB" => 1048576, "GB" => 1073741824, _ => 0 };
+				if (unit == 0 || size > long.MaxValue / unit)
+					throw new FormatException ("The message size is outside the supported range.");
+				var quantity = gmail && options.Unit == "GB" ? size * unit : size;
+				var suffix = gmail ? (options.Unit is "KB" or "MB" ? options.Unit[..1] : "") : options.Unit;
+
+				terms.Add (prefix + quantity.ToString (CultureInfo.InvariantCulture) + suffix);
+			}
+
+			if (options.Date is { } date) {
+				var day = DateOnly.FromDateTime (date);
+				if (options.Days < 0 || options.Days > day.DayNumber || options.Days >= DateOnly.MaxValue.DayNumber - day.DayNumber)
+					throw new FormatException ("Choose a date interval within the supported calendar range.");
+				var start = day.AddDays (-options.Days);
+				var end = day.AddDays (options.Days);
+
+				if (gmail) {
+					terms.Add ("after:" + start.ToString ("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture));
+					terms.Add ("before:" + end.AddDays (1).ToString ("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture));
+				} else {
+					terms.Add (FormattableString.Invariant ($"received:{start:yyyy-MM-dd}..{end:yyyy-MM-dd}"));
+				}
+			}
+
+			if (terms.Count == 0)
+				return text;
+
+			text = text.Trim ();
+			if (text.Length != 0) {
+				bool structured;
+				try {
+					structured = MailSearchPlan.Parse (text, syntax).IsStructured;
+				} catch (UnsupportedSearchOperatorException) {
+					structured = true;
+				}
+
+				terms.Insert (0, structured ? "(" + text + ")" : Quote (text));
+			}
+
+			return string.Join (" ", terms);
+		}
+
+		/// <summary>
+		/// Parses a query before replacing the current view.
+		/// </summary>
+		/// <remarks>
+		/// Parsing does not contact the server. A remote folder can defer a recognized Gmail-only
+		/// expression until its capabilities are known; malformed input is never deferred.
+		/// </remarks>
+		/// <param name="text">Search box text in the selected dialect.</param>
+		/// <param name="field">Primary sort key.</param>
+		/// <param name="descending">Whether to sort in descending order.</param>
+		/// <param name="filter">Additional folder membership filter.</param>
+		/// <param name="syntax">Dialect in which to interpret the text, regardless of provider.</param>
+		/// <param name="remote">True for an IMAP folder, even when currently offline; false for the local archive.</param>
+		/// <returns>The view settings and either a parsed plan or a deferred Gmail diagnostic.</returns>
+		/// <exception cref="ArgumentNullException">
+		/// <paramref name="text"/> is null.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// <paramref name="syntax"/> is not a supported dialect.
+		/// </exception>
+		/// <exception cref="UnsupportedSearchOperatorException">
+		/// A local archive search uses a Gmail-only operator.
+		/// </exception>
+		/// <exception cref="FormatException">
+		/// The expression is invalid for this dialect, exceeds parser limits, or requests fuzzy matching in a local archive.
+		/// </exception>
+		internal static FolderQuery Parse (string text, MailSortField field, bool descending, FolderFilter filter, SearchSyntax syntax, bool remote)
+		{
+			try {
+				var plan = MailSearchPlan.Parse (text, syntax);
+				if (!remote && plan.RequiresFuzzy)
+					throw new FormatException ("Fuzzy search requires an online IMAP server advertising SEARCH=FUZZY.");
+
+				return new FolderQuery (text, field, descending, filter, syntax) { Plan = plan };
+			} catch (UnsupportedSearchOperatorException ex) when (remote && syntax == SearchSyntax.Gmail) {
+				return new FolderQuery (text, field, descending, filter, syntax) { Unsupported = ex.Message };
+			}
+		}
+
+		/// <summary>
+		/// Builds folder-scoped IMAP predicates for messages with and without MIME attachments.
+		/// </summary>
+		/// <remarks>
+		/// Only native-compatible Gmail text can use <c>X-GM-RAW</c>; Outlook text is never rewritten
+		/// as Gmail text. Portable relative ages use <c>WITHIN</c> when advertised and otherwise
+		/// require exact internal-date refinement. Fuzzy matching has no cache or exact-match fallback.
+		/// </remarks>
+		/// <param name="hideDeleted">Whether to exclude memberships carrying the IMAP deleted flag.</param>
+		/// <param name="capabilities">Capabilities advertised by the live connection, or null for cache-only evaluation.</param>
+		/// <returns>The attachment branches with flag filters applied and any clock needed for refinement.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// A required capability (<c>X-GM-EXT-1</c> or <c>SEARCH=FUZZY</c>) is unavailable.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The query contains an unknown membership filter.
+		/// </exception>
+		internal ImapSearchCriteria Criteria (bool hideDeleted, ImapCapabilities? capabilities = null)
+		{
+			var flags = Filter switch {
+				FolderFilter.All => SearchQuery.All,
+				FolderFilter.Unread => SearchQuery.NotSeen,
+				FolderFilter.Flagged => SearchQuery.Flagged,
+				_ => throw new ArgumentOutOfRangeException (nameof (Filter))
+			};
+
+			if (hideDeleted)
+				flags = flags == SearchQuery.All ? SearchQuery.NotDeleted : flags.And (SearchQuery.NotDeleted);
+
+			if (capabilities?.Contains (ImapCapability.GMailExt1) == true && Syntax == SearchSyntax.Gmail && (Plan == null || Plan.CanUseGmailRaw)) {
+				var raw = AddFlags (SearchQuery.GMailRawSearch (Text), flags);
+				return new ImapSearchCriteria (raw, raw);
+			}
+
+			if (Plan == null)
+				throw new InvalidOperationException (Unsupported + " This search requires an online Gmail folder.");
+			if (Plan.RequiresFuzzy && capabilities?.Contains (ImapCapability.FuzzySearch) != true)
+				throw new InvalidOperationException ("This search requires an online IMAP server advertising SEARCH=FUZZY.");
+
+			var yes = AddFlags (Plan.WithAttachments, flags);
+			var no = Plan.WithAttachments == Plan.WithoutAttachments ? yes : AddFlags (Plan.WithoutAttachments, flags);
+
+			return new ImapSearchCriteria (yes, no) {
+				AgeReference = Plan.RequiresWithin && capabilities?.Contains (ImapCapability.Within) != true ? Plan.ReferenceTime : null
+			};
+		}
+
+		static SearchQuery? AddFlags (SearchQuery? query, SearchQuery flags)
+		{
+			if (query == null || flags == SearchQuery.All)
+				return query;
+
+			return query == SearchQuery.All ? flags : flags.And (query);
+		}
+	}
+}

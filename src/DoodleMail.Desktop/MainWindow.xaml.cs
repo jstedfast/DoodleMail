@@ -51,6 +51,7 @@ namespace DoodleMail.Desktop {
 			InitializeComponent ();
 
 			WindowSizePreference.Attach (this, "mainWindowSize");
+			UpdateSearchHint (Preferences.User.SearchSyntax);
 
 			Messages.LoadColumnWidths ();
 			Messages.SetSortFolder (FolderSortPreference.Local (LocalMailbox.Inbox));
@@ -526,6 +527,11 @@ namespace DoodleMail.Desktop {
 			ShowSettings (this, false);
 		}
 
+		void UpdateSearchHint (SearchSyntax syntax)
+		{
+			SearchBox.ToolTip = $"Type a word or phrase, use {syntax}-style syntax, or open Search options.";
+		}
+
 		void ShowSettings (Window owner, bool signatures)
 		{
 			ActionTiming? opening = ActionTiming.Start ("MainWindow.Settings");
@@ -542,6 +548,7 @@ namespace DoodleMail.Desktop {
 				settings.ConversationGroupingChanged += ApplyConversationGrouping;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
+				settings.SearchSyntaxChanged += UpdateSearchHint;
 				settings.AutoReadChanged += () => {
 					autoReadMode = Preferences.User.AutomaticRead;
 					autoReadSeconds = Preferences.User.AutoReadSeconds;

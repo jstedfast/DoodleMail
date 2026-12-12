@@ -282,6 +282,41 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Collects folder UIDs matching a parsed search and the selected membership flags.
+		/// </summary>
+		/// <remarks>
+		/// Uses indexed metadata when possible. Received dates use the local calendar day of the archive's
+		/// internal date (import time if no internal date was supplied). Sent dates use the calendar day
+		/// written in the Date header; missing or invalid dates do not match sent-date tests.
+		/// Header, body and attachment tests can open the archived MIME file without marking it read.
+		/// Resolve the resulting membership snapshot with <see cref="ReadRows"/>.
+		/// </remarks>
+		/// <param name="plan">The predicates for messages with and without attachments.</param>
+		/// <param name="field">The primary sort key.</param>
+		/// <param name="descending">True to return larger keys first.</param>
+		/// <param name="filter">The required membership state.</param>
+		/// <param name="cancellationToken">A token that can cancel the operation.</param>
+		/// <returns>The matching folder-local UIDs in sort order.</returns>
+		/// <exception cref="ArgumentNullException">
+		/// The plan is null.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// The plan requires server-defined fuzzy matching, which is not available in the archive.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The sort field or filter is unsupported.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Cancellation was requested.
+		/// </exception>
+		public long[] Query (MailSearchPlan plan, MailSortField field, bool descending, FolderFilter filter, CancellationToken cancellationToken)
+		{
+			ArgumentNullException.ThrowIfNull (plan);
+
+			return store.GetResultUids (Id, plan, field, descending, filter, cancellationToken);
+		}
+
+		/// <summary>
 		/// Reads the entries for a batch of UIDs, omitting missing UIDs and collapsing duplicates.
 		/// </summary>
 		/// <remarks>

@@ -204,7 +204,22 @@ namespace DoodleMail.Desktop {
 			if (search is { Text.Length: > 0 }) {
 				reading?.Cancel ();
 				StartSortedList ("");
+			} else if (search is { Busy: false } state) {
+				Messages.SetSearchFeedback (null);
+				Status.Text = FolderListStatus (state);
 			}
+		}
+
+		void OnSearchOptions (object sender, RoutedEventArgs e)
+		{
+			var dialog = new SearchOptionsWindow (SearchBox.Text, Preferences.User.SearchSyntax) { Owner = this };
+
+			if (dialog.ShowDialog () != true)
+				return;
+
+			SearchBox.Text = dialog.Query;
+			SearchBox.Focus ();
+			OnSearch (sender, e);
 		}
 
 		void OnSearchIcon (object sender, RoutedEventArgs e)
@@ -227,9 +242,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			reading?.Cancel ();
-			searchRequest?.Cancel ();
-			StartSortedList (text);
+			StartSortedList (text, submittedSyntax: Preferences.User.SearchSyntax);
 		}
 
 		/// <summary>
@@ -255,7 +268,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, InboxRow[]? movePreview = null,
-			bool retainDraftRows = false, UniqueId? neighbor = null)
+			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null)
 		{
 			jumping?.Cancel ();
 
@@ -264,12 +277,25 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
+			var syntax = submittedSyntax ?? (search?.Text == text ? search.Query.Syntax : Preferences.User.SearchSyntax);
+			FolderQuery query;
+
+			try {
+				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, IsRemote);
+			} catch (FormatException ex) {
+				Status.Text = $"Search not applied. {ex.Message}";
+				Messages.SetSearchFeedback (Status.Text);
+				return;
+			}
+
 			loadingExtras?.Cancel ();
 			searchRequest?.Cancel ();
 
-			var query = new FolderQuery (text, Messages.SortField, Messages.Descending, Messages.Filter);
+			if (submittedSyntax.HasValue)
+				reading?.Cancel ();
 
-			retainDraftRows &= IsRemote && IsDraftFolder (location) && search?.Target == location && search.Query == query && Messages.ItemsSource != null;
+			retainDraftRows &= IsRemote && IsDraftFolder (location) && search?.Target == location && search.Text == text && search.Query.Syntax == syntax &&
+				search.Query.Filter == query.Filter && search.Query.Field == query.Field && search.Query.Descending == query.Descending && Messages.ItemsSource != null;
 
 			Messages.BeginFilterQuery (text);
 			Messages.SetSearchFeedback (query.IsFiltered ? "Searching this folder..." : null, query.IsFiltered);
@@ -325,7 +351,7 @@ namespace DoodleMail.Desktop {
 			var timing = first ? state.Timing : ActionTiming.Start ("list.next-page");
 			var request = searchRequest = new CancellationTokenSource ();
 			var remote = first ? state.Folder as ImapFolderSource : null;
-			bool useCache = remote != null && movePreview == null && !retainDraftRows;
+			bool useCache = remote != null && state.Query.Plan is { RequiresFuzzy: false } && movePreview == null && !retainDraftRows;
 			bool deferDraftCache = useCache && !state.Query.IsFiltered && IsDraftFolder (state.Target) &&
 				connection.For (state.Target.Account!.Id) != null;
 			bool progressive = useCache && state.Query.IsFiltered;
@@ -529,7 +555,7 @@ namespace DoodleMail.Desktop {
 			Messages.ItemsSource = new ObservableCollection<InboxRow> ();
 
 			try {
-				await remote.ScanCachedAsync (state.Query, (examined, keys, unknown) => {
+				await remote.ScanCachedAsync (state.Query, (examined, keys) => {
 					cancellationToken.ThrowIfCancellationRequested ();
 
 					pending.AddRange (keys);

@@ -5,60 +5,8 @@ using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
-using MailKit.Search;
 
 namespace DoodleMail.Desktop {
-	/// <summary>
-	/// Describes a filter and ordering for the message list.
-	/// </summary>
-	/// <remarks>
-	/// Sort field and direction apply to the complete result, not just the page currently displayed.
-	/// </remarks>
-	/// <param name="Text">Search text, or an empty string to match by flags alone.</param>
-	/// <param name="Field">The primary sort key.</param>
-	/// <param name="Descending">Whether to reverse the primary ordering.</param>
-	/// <param name="Filter">Membership flags to match in addition to the search text.</param>
-	internal sealed record FolderQuery (string Text, MailSortField Field, bool Descending, FolderFilter Filter)
-	{
-		/// <summary>
-		/// Gets whether the view can exclude rows by text or membership flag.
-		/// </summary>
-		/// <value>True for nonempty search text or a filter other than All.</value>
-		internal bool IsFiltered {
-			get {
-				return Text.Length != 0 || Filter != FolderFilter.All;
-			}
-		}
-
-		/// <summary>
-		/// Builds the same predicate for the offline cache and the server's UID search.
-		/// </summary>
-		/// <param name="hideDeleted">Whether to exclude messages flagged for deletion.</param>
-		/// <returns>The combined text, membership, and deletion criteria.</returns>
-		/// <exception cref="ArgumentOutOfRangeException">
-		/// The membership filter is unsupported.
-		/// </exception>
-		internal SearchQuery ToSearchQuery (bool hideDeleted)
-		{
-			var flags = Filter switch {
-				FolderFilter.All => SearchQuery.All,
-				FolderFilter.Unread => SearchQuery.NotSeen,
-				FolderFilter.Flagged => SearchQuery.Flagged,
-				_ => throw new ArgumentOutOfRangeException (nameof (Filter))
-			};
-
-			if (hideDeleted)
-				flags = flags == SearchQuery.All ? SearchQuery.NotDeleted : flags.And (SearchQuery.NotDeleted);
-
-			if (Text.Length == 0)
-				return flags;
-
-			var text = SearchQuery.SubjectContains (Text).Or (SearchQuery.FromContains (Text)).Or (SearchQuery.BodyContains (Text));
-
-			return flags == SearchQuery.All ? text : flags.And (text);
-		}
-	}
-
 	/// <summary>
 	/// Provides the size and page readers for a virtualized message list.
 	/// </summary>
@@ -217,7 +165,10 @@ namespace DoodleMail.Desktop {
 		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken)
 		{
 			return Task.Run (() => {
-				var ids = folder.Query (query.Text, query.Field, query.Descending, query.Filter, cancellationToken);
+				var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
+				var ids = plan.IsStructured
+					? folder.Query (plan, query.Field, query.Descending, query.Filter, cancellationToken)
+					: folder.Query (query.Text, query.Field, query.Descending, query.Filter, cancellationToken);
 
 				return new FolderResult (ids.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
@@ -364,12 +315,12 @@ namespace DoodleMail.Desktop {
 		/// Streams confirmed cached matches without borrowing the reader's IMAP connection.
 		/// </summary>
 		/// <param name="query">Text and membership flags to match against locally available data.</param>
-		/// <param name="progress">Callback on the scanning thread receiving the number examined, newly matched membership keys, and number still undecided.</param>
+		/// <param name="progress">Callback on the scanning thread receiving the number examined and newly confirmed membership keys.</param>
 		/// <param name="cancellationToken">Cancels the cache scan independently of the server query.</param>
 		/// <returns>A task that completes when the local scan finishes, including when no folder cache exists.</returns>
-		internal Task ScanCachedAsync (FolderQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken cancellationToken)
+		internal Task ScanCachedAsync (FolderQuery query, Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
 		{
-			return Task.Run (() => ImapInbox.ScanCachedMatches (account, name, query.ToSearchQuery (HideDeleted), progress, cancellationToken), cancellationToken);
+			return Task.Run (() => ImapInbox.ScanCachedMatches (account, name, query.Criteria (HideDeleted), progress, cancellationToken), cancellationToken);
 		}
 
 		/// <summary>
@@ -393,7 +344,7 @@ namespace DoodleMail.Desktop {
 				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
 					return ImapInbox.CachedMailboxOrder (account, name, query.Descending, cancellationToken);
 
-				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, cancellationToken);
+				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.Criteria (HideDeleted), query.Field, query.Descending, cancellationToken);
 
 				return new FolderResult (keys.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
@@ -436,7 +387,21 @@ namespace DoodleMail.Desktop {
 				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
 					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, cancellationToken, refreshFirstPage);
 
-				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query.ToSearchQuery (HideDeleted), query.Field, query.Descending, serviceRead, cancellationToken);
+				var criteria = query.Criteria (HideDeleted, client.Capabilities);
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, criteria.Candidates, query.Field, query.Descending, serviceRead, cancellationToken);
+
+				if (criteria.NeedsRefinement && uids.Length != 0) {
+					var folder = await client.GetFolderAsync (name, cancellationToken);
+
+					uids = await criteria.RefineAsync (folder, snapshot.UidValidity, uids, (offset, count) => {
+						using var cache = ImapInbox.OpenFlagJournal (account, cancellationToken);
+						return snapshot.GetCachedPage (cache.Account, offset, count, cancellationToken);
+					}, serviceRead, cancellationToken);
+
+					using var lease = ImapInbox.OpenFlagJournal (account, cancellationToken);
+
+					snapshot = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, uids);
+				}
 
 				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged);
 			}, cancellationToken);

@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using MailKit.Search;
+using NUnit.Framework;
+
+namespace DoodleMail.Storage.Tests {
+	[TestFixture]
+	public class MailSearchPlanTests
+	{
+		static string Describe (SearchQuery? query)
+		{
+			return query switch {
+				null => "None",
+				TextSearchQuery text => $"{text.Term}:{text.Text}",
+				DateSearchQuery date => $"{date.Term}:{date.Date:yyyy-MM-dd}",
+				NumericSearchQuery number => $"{number.Term}:{number.Value}",
+				BinarySearchQuery binary => $"{binary.Term}({Describe (binary.Left)},{Describe (binary.Right)})",
+				UnarySearchQuery unary => $"{unary.Term}({Describe (unary.Operand)})",
+				_ => query.Term.ToString ()
+			};
+		}
+
+		/// <summary>
+		/// Prose, reply prefixes and ordinary URL punctuation do not opt into an expression search.
+		/// </summary>
+		[TestCase ("  bread and  butter ")]
+		[TestCase ("Re: read https://example.test/a?b=c:d at 12:45")]
+		[TestCase ("Reminder: pizzas + drinks AROUND noon")]
+		[TestCase ("C++ work around 11:30")]
+		[TestCase ("see https://example.test/Quarter_(report) for details")]
+		[TestCase (@"C:\messages\inbox")]
+		public void PreservesPlainPhrases (string text)
+		{
+			var plan = MailSearchPlan.Parse (text, SearchSyntax.Gmail);
+
+			Assert.That (plan.IsStructured, Is.False);
+			Assert.That (plan.WithAttachments, Is.SameAs (plan.WithoutAttachments));
+			Assert.That (Describe (plan.WithAttachments), Is.EqualTo ($"Or(Or(SubjectContains:{text},FromContains:{text}),BodyContains:{text})"));
+		}
+
+		/// <summary>
+		/// An empty filter needs neither text matching nor attachment inspection.
+		/// </summary>
+		[Test]
+		public void EmptySearchMatchesAll ()
+		{
+			var plan = MailSearchPlan.Parse ("", SearchSyntax.Outlook);
+
+			Assert.That (plan.IsStructured, Is.False);
+			Assert.That (plan.WithAttachments, Is.SameAs (SearchQuery.All));
+			Assert.That (plan.WithoutAttachments, Is.SameAs (SearchQuery.All));
+		}
+
+		/// <summary>
+		/// Structured criteria preserve field values, precedence, aliases and dialect-specific grouping.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "subject:\"Sue said \\\"OK\\\"\" OR to:one AND (cc:two bcc:three)",
+			"Or(SubjectContains:Sue said \"OK\",And(ToContains:one,And(CcContains:two,BccContains:three)))")]
+		[TestCase (SearchSyntax.Gmail, "-{from:ann from:bob} IS:UNREAD", "And(Not(Or(FromContains:ann,FromContains:bob)),NotSeen)")]
+		[TestCase (SearchSyntax.Gmail, "is:starred is:read", "And(Flagged,Seen)")]
+		[TestCase (SearchSyntax.Gmail, "from:me@example.com", "FromContains:me@example.com")]
+		[TestCase (SearchSyntax.Gmail, "subject:(release notes OR \"known issues\")", "Or(And(SubjectContains:release,SubjectContains:notes),SubjectContains:known issues)")]
+		[TestCase (SearchSyntax.Gmail, "after:2024/2/29 before:03/01/2024", "And(DeliveredAfter:2024-02-29,DeliveredBefore:2024-03-01)")]
+		[TestCase (SearchSyntax.Gmail, "larger:5M smaller:8000000", "And(LargerThan:5242880,SmallerThan:8000000)")]
+		[TestCase (SearchSyntax.Gmail, "newer_than:1d older_than:24855D", "And(Younger:86400,Older:2147472000)")]
+		[TestCase (SearchSyntax.Outlook, "fuzzy:\"winter sale\"", "Fuzzy(Or(Or(SubjectContains:winter sale,FromContains:winter sale),BodyContains:winter sale))")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(from:alice OR subject:memo)", "Fuzzy(Or(FromContains:alice,SubjectContains:memo))")]
+		[TestCase (SearchSyntax.Outlook, "NOT body:\"folder\\\\file\" OR content:invoice", "Or(Not(BodyContains:folder\\file),BodyContains:invoice)")]
+		[TestCase (SearchSyntax.Outlook, "read:no OR isunread:false AND isflagged:yes", "Or(NotSeen,And(Seen,Flagged))")]
+		[TestCase (SearchSyntax.Outlook, "flagged:no", "NotFlagged")]
+		[TestCase (SearchSyntax.Outlook, "hasflag:true", "Flagged")]
+		[TestCase (SearchSyntax.Outlook, "sent:2/29/2024 received:2024-03-01", "And(SentOn:2024-02-29,DeliveredOn:2024-03-01)")]
+		[TestCase (SearchSyntax.Outlook, "sent:2024-02-28..2024-02-29", "And(SentSince:2024-02-28,SentBefore:2024-03-01)")]
+		[TestCase (SearchSyntax.Outlook, "received:12/30/2025..12/31/2025", "And(DeliveredAfter:2025-12-30,DeliveredBefore:2026-01-01)")]
+		[TestCase (SearchSyntax.Outlook, "sent:2024-02-29..9999-12-31", "SentSince:2024-02-29")]
+		[TestCase (SearchSyntax.Outlook, "messagesize:>5MB OR messagesize:<5KB", "Or(LargerThan:5242880,SmallerThan:5120)")]
+		[TestCase (SearchSyntax.Outlook, "messagesize:>5 MB OR messagesize:<5 kb", "Or(LargerThan:5242880,SmallerThan:5120)")]
+		[TestCase (SearchSyntax.Outlook, "messagesize:>5 subject:MB", "And(LargerThan:5,SubjectContains:MB)")]
+		[TestCase (SearchSyntax.Outlook, "(body:https://example.test/Quarter_(report)) AND flag:no", "And(BodyContains:https://example.test/Quarter_(report),NotFlagged)")]
+		public void TranslatesExpression (SearchSyntax syntax, string text, string expected)
+		{
+			var plan = MailSearchPlan.Parse (text, syntax);
+
+			Assert.That (plan.IsStructured, Is.True);
+			Assert.That (plan.WithAttachments, Is.SameAs (plan.WithoutAttachments));
+			Assert.That (Describe (plan.WithAttachments), Is.EqualTo (expected));
+		}
+
+		/// <summary>
+		/// Attachment presence is substituted throughout the expression before returning either predicate.
+		/// </summary>
+		[TestCase (SearchSyntax.Outlook, "hasattachment:no AND flagged:yes", "None", "Flagged")]
+		[TestCase (SearchSyntax.Outlook, "hasattachments:YES OR body:x", "All", "BodyContains:x")]
+		[TestCase (SearchSyntax.Gmail, "-(has:attachment OR subject:x)", "None", "Not(SubjectContains:x)")]
+		[TestCase (SearchSyntax.Gmail, "(has:attachment from:a) OR (-has:attachment from:b)", "FromContains:a", "FromContains:b")]
+		[TestCase (SearchSyntax.Gmail, "has:attachment -has:attachment", "None", "None")]
+		[TestCase (SearchSyntax.Gmail, "has:attachment OR -has:attachment", "All", "All")]
+		[TestCase (SearchSyntax.Gmail, "(has:attachment subject:x) OR (-has:attachment subject:x)", "SubjectContains:x", "SubjectContains:x")]
+		public void SpecializesBothBranches (SearchSyntax syntax, string text, string with, string without)
+		{
+			var plan = MailSearchPlan.Parse (text, syntax);
+
+			Assert.That (Describe (plan.WithAttachments), Is.EqualTo (with));
+			Assert.That (Describe (plan.WithoutAttachments), Is.EqualTo (without));
+			if (with == without)
+				Assert.That (plan.WithAttachments, Is.SameAs (plan.WithoutAttachments));
+		}
+
+		/// <summary>
+		/// Structurally valid server-only predicates are distinguished from malformed expressions.
+		/// </summary>
+		[TestCase ("label:family")]
+		[TestCase ("in:inbox has:attachment")]
+		[TestCase ("newer_than:2m")]
+		[TestCase ("older_than:1y")]
+		[TestCase ("older_than:24856d")]
+		[TestCase ("filename:\"family photo.jpg\"")]
+		[TestCase ("from:me")]
+		[TestCase ("cc:ME OR bcc:me")]
+		[TestCase ("to:me")]
+		[TestCase ("has:drive OR is:important")]
+		[TestCase ("+unicorn")]
+		[TestCase ("budget AROUND 5 forecast")]
+		[TestCase ("\"budget AROUND 5 forecast\"")]
+		[TestCase ("from:ann (+unicorn OR party AROUND 3 tonight)")]
+		public void ReportsUntranslatedGmailOperators (string text)
+		{
+			Assert.Throws<UnsupportedSearchOperatorException> (() => MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+		}
+
+		/// <summary>
+		/// The original text can go to Gmail only when it is structured, native Gmail syntax.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "subject:(release notes) -has:attachment", true)]
+		[TestCase (SearchSyntax.Gmail, "larger:5M", true)]
+		[TestCase (SearchSyntax.Gmail, "newer_than:2d", true)]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:penguin", false)]
+		[TestCase (SearchSyntax.Gmail, "release notes", false)]
+		[TestCase (SearchSyntax.Gmail, "NOT subject:x", false)]
+		[TestCase (SearchSyntax.Gmail, "subject: report", false)]
+		[TestCase (SearchSyntax.Gmail, "subject:\"Sue said \\\"OK\\\"\"", false)]
+		[TestCase (SearchSyntax.Gmail, "is:unstarred", false)]
+		[TestCase (SearchSyntax.Gmail, "after:2026-01-01", false)]
+		[TestCase (SearchSyntax.Gmail, "smaller:5MB", false)]
+		[TestCase (SearchSyntax.Outlook, "subject:x", false)]
+		public void PermitsOnlyNativeGmailSyntaxForRawSearch (SearchSyntax syntax, string text, bool raw)
+		{
+			Assert.That (MailSearchPlan.Parse (text, syntax).CanUseGmailRaw, Is.EqualTo (raw));
+		}
+
+		/// <summary>
+		/// Capability requirements reflect surviving branch predicates, not tokens in the original text.
+		/// </summary>
+		[TestCase ("-has:attachment -(subject:x OR fuzzy:budget)", true, false)]
+		[TestCase ("has:attachment (newer_than:2d OR fuzzy:invoice)", true, true)]
+		[TestCase ("has:attachment OR (-has:attachment older_than:1d)", false, true)]
+		[TestCase ("(has:attachment -has:attachment fuzzy:x older_than:1d) OR subject:archive", false, false)]
+		public void RequiresExtensionsOnlyForExecutablePredicates (string text, bool fuzzy, bool within)
+		{
+			var plan = MailSearchPlan.Parse (text, SearchSyntax.Gmail);
+
+			Assert.That (plan.RequiresFuzzy, Is.EqualTo (fuzzy));
+			Assert.That (plan.RequiresWithin, Is.EqualTo (within));
+		}
+
+		/// <summary>
+		/// Unknown fields, malformed numeric bounds and invalid calendar dates never go to Gmail.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "labal:friends", "labal")]
+		[TestCase (SearchSyntax.Gmail, "is:imprtant", "is")]
+		[TestCase (SearchSyntax.Gmail, "has:attachmnt", "has")]
+		[TestCase (SearchSyntax.Outlook, "filename:pdf", "filename")]
+		[TestCase (SearchSyntax.Gmail, "newer_than:yesterday", "newer_than")]
+		[TestCase (SearchSyntax.Gmail, "newer_than:0d", "newer_than")]
+		[TestCase (SearchSyntax.Gmail, "older_than:-1d", "older_than")]
+		[TestCase (SearchSyntax.Gmail, "after:2025/02/29", "after")]
+		[TestCase (SearchSyntax.Gmail, "larger:9000000000000G", "larger")]
+		[TestCase (SearchSyntax.Gmail, "smaller:2KK", "smaller")]
+		[TestCase (SearchSyntax.Outlook, "sent:2024-02-29..2024-02-01", "sent")]
+		[TestCase (SearchSyntax.Outlook, "received:2025-01-01..", "received")]
+		[TestCase (SearchSyntax.Outlook, "messagesize:5GB", "messagesize")]
+		[TestCase (SearchSyntax.Outlook, "messagesize:<-2KB", "messagesize")]
+		public void NamesInvalidOperator (SearchSyntax syntax, string text, string key)
+		{
+			var error = Assert.Throws<FormatException> (() => MailSearchPlan.Parse (text, syntax));
+
+			Assert.That (error!.Message, Does.Contain (key + ":"));
+		}
+
+		/// <summary>
+		/// Invalid syntax and dialect mismatches cannot fall back to a server or a literal phrase.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "body:example")]
+		[TestCase (SearchSyntax.Outlook, "has:attachment")]
+		[TestCase (SearchSyntax.Outlook, "isread:maybe")]
+		[TestCase (SearchSyntax.Gmail, "label: OR subject:test")]
+		[TestCase (SearchSyntax.Gmail, "label:test OR")]
+		[TestCase (SearchSyntax.Gmail, "(label:test")]
+		[TestCase (SearchSyntax.Gmail, "label:test OR is:flagged")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:x label:family")]
+		[TestCase (SearchSyntax.Gmail, "older_than:3m fuzzy:(from:bob)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(label:finance OR subject:report)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(subject:finance OR has:attachment)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(newer_than:1d)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(-from:me)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:")]
+		[TestCase (SearchSyntax.Gmail, "label:test subject: \"group photos\"")]
+		[TestCase (SearchSyntax.Gmail, "from:\"abc")]
+		[TestCase (SearchSyntax.Gmail, "to:\"\"")]
+		[TestCase (SearchSyntax.Gmail, "subject:\"x\"unexpected")]
+		[TestCase (SearchSyntax.Gmail, "from: AND to:x")]
+		[TestCase (SearchSyntax.Gmail, "subject:a OR OR from:b")]
+		[TestCase (SearchSyntax.Gmail, "budget AROUND 5")]
+		[TestCase (SearchSyntax.Gmail, "+unicorn OR")]
+		[TestCase (SearchSyntax.Outlook, "from:x)")]
+		public void RejectsMalformedOrMixedDialectExpressions (SearchSyntax syntax, string text)
+		{
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (text, syntax));
+		}
+
+		/// <summary>
+		/// Deep, long and excessively wide searches fail before returning an unbounded predicate.
+		/// </summary>
+		[Test]
+		public void BoundsParserAndPredicateDepth ()
+		{
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (new string ('(', 1000) + "x" + new string (')', 1000), SearchSyntax.Gmail));
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (new string ('-', 50) + "x", SearchSyntax.Gmail));
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (string.Concat (Enumerable.Repeat ("from:x ", 300)), SearchSyntax.Gmail));
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (new string ('a', 20000), SearchSyntax.Gmail));
+		}
+	}
+}

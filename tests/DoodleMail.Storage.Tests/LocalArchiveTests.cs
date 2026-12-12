@@ -168,6 +168,201 @@ namespace DoodleMail.Storage.Tests {
 			return store.Import (stream);
 		}
 
+		static long[] StructuredQuery (LocalFolder folder, string expression, SearchSyntax syntax, FolderFilter filter = FolderFilter.All)
+		{
+			var plan = MailSearchPlan.Parse (expression, syntax);
+
+			return folder.Query (plan, MailSortField.Subject, true, filter, default);
+		}
+
+		[Test]
+		public void StructuredSearchUsesSortedMembershipMetadataBeforeOpeningMimeFiles ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var a = Import (store, "Memo A");
+				var z = Import (store, "Memo Z");
+				var second = folder.CopyTo (a.Uid, folder);
+
+				store.Connect ("localhost");
+				folder.Open (FolderAccess.ReadWrite);
+				folder.AddFlags (new UniqueId ((uint) second), MessageFlags.Seen | MessageFlags.Flagged, true);
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+
+				Assert.That (StructuredQuery (folder, "subject:memo OR has:attachment", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { z.Uid, second, a.Uid }));
+				Assert.That (StructuredQuery (folder, "subject:memo -is:starred", SearchSyntax.Gmail, FolderFilter.Unread),
+					Is.EqualTo (new[] { z.Uid, a.Uid }));
+				Assert.That (StructuredQuery (folder, "read:yes AND subject:memo", SearchSyntax.Outlook, FolderFilter.Flagged),
+					Is.EqualTo (new[] { second }));
+				Assert.That (StructuredQuery (folder, "body:needle AND subject:missing", SearchSyntax.Outlook), Is.Empty);
+
+				var plan = MailSearchPlan.Parse ("has:attachment", SearchSyntax.Gmail);
+				Assert.Throws<OperationCanceledException> (() => folder.Query (plan, MailSortField.Size, false, FolderFilter.All, new CancellationToken (true)));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		static long ImportMime (LocalFolder folder, string disposition)
+		{
+			var raw = $"""
+				From: Amy <amy@example.test>
+				To: Sales <sales@example.test>
+				Cc: Lee <lee@example.test>
+				Bcc: Pat <pat@example.test>
+				Subject: multipart
+				MIME-Version: 1.0
+				Content-Type: multipart/mixed; boundary=outer
+
+				--outer
+				Content-Type: text/plain
+				Content-Transfer-Encoding: base64
+
+				aW52b2ljZQ==
+				--outer
+				Content-Type: text/plain; name=notes.txt
+				Content-Disposition: {disposition}; filename=notes.txt
+
+				private notes
+				--outer--
+				""";
+			using var file = new MemoryStream (Encoding.ASCII.GetBytes (raw));
+
+			return folder.Import (file).Uid;
+		}
+
+		[Test]
+		public void StructuredDatesDistinguishTheSendersCalendarDayFromArchiveReceipt ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-date-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				using var message = new MimeMessage { Subject = "Dated", Body = new TextPart ("plain") { Text = "text" } };
+				var received = new DateTimeOffset (new DateTime (2021, 4, 17, 0, 0, 0, DateTimeKind.Local));
+
+				store.Connect ("localhost");
+				message.Date = new DateTimeOffset (2020, 3, 1, 23, 50, 0, TimeSpan.FromHours (-10));
+				long first = folder.Append (message, MessageFlags.None, received)!.Value.Id;
+				message.Date = message.Date.AddDays (1);
+				long second = folder.Append (message, MessageFlags.None, received.AddDays (1))!.Value.Id;
+
+				Assert.That (StructuredQuery (folder, "sent:2020-03-01", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
+				Assert.That (StructuredQuery (folder, "sent:2020-02-29..2020-03-01", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
+				Assert.That (StructuredQuery (folder, "sent:2020-03-02..2020-03-03", SearchSyntax.Outlook), Is.EqualTo (new[] { second }));
+				Assert.That (StructuredQuery (folder, "sent:2021-04-17", SearchSyntax.Outlook), Is.Empty);
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (folder, "received:2021-04-17", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
+				Assert.That (StructuredQuery (folder, "after:2021/04/17 before:2021/04/18", SearchSyntax.Gmail), Is.EqualTo (new[] { first }));
+				Assert.That (StructuredQuery (folder, "after:2021/04/18", SearchSyntax.Gmail), Is.EqualTo (new[] { second }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Relative age uses the indexed receipt instant, includes the entire cutoff second and
+		/// measures every row against the reference captured before the messages were appended.
+		/// </summary>
+		[TestCase ("newer_than:1d", true)]
+		[TestCase ("older_than:1d", false)]
+		public void RelativeAgeIncludesTheCutoffSecond (string expression, bool younger)
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-age-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				using var message = new MimeMessage { Subject = "Archive", Body = new TextPart ("plain") { Text = "text" } };
+				var plan = MailSearchPlan.Parse (expression, SearchSyntax.Gmail);
+				var cutoff = DateTimeOffset.FromUnixTimeSeconds (plan.ReferenceTime.ToUnixTimeSeconds () - 86400).ToOffset (TimeSpan.FromHours (-7));
+
+				store.Connect ("localhost");
+				long before = folder.Append (message, MessageFlags.None, cutoff.AddTicks (-1))!.Value.Id;
+				long start = folder.Append (message, MessageFlags.None, cutoff)!.Value.Id;
+				long end = folder.Append (message, MessageFlags.None, cutoff.AddSeconds (1).AddTicks (-1))!.Value.Id;
+				long after = folder.Append (message, MessageFlags.None, cutoff.AddSeconds (1))!.Value.Id;
+				long future = folder.Append (message, MessageFlags.None, plan.ReferenceTime.AddDays (1))!.Value.Id;
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				var uids = folder.Query (plan, MailSortField.Subject, false, FolderFilter.All, default);
+
+				Assert.That (uids, Is.EquivalentTo (younger ? new[] { start, end, after, future } : new[] { before, start, end }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Fuzzy matching is rejected even when there are no messages on which to evaluate the predicate.
+		/// </summary>
+		[Test]
+		public void EmptyArchiveRejectsFuzzySearch ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-fuzzy-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+
+				var error = Assert.Throws<InvalidOperationException> (() => StructuredQuery (folder, "subject:x OR fuzzy:archive", SearchSyntax.Gmail));
+				Assert.That (error!.Message, Does.Contain ("fuzzy").IgnoreCase);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void StructuredSizesUseStrictBoundsOnArchivedOctetsWithoutOpeningTheFile ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-size-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				using var input = new MemoryStream ("Subject: café\r\n\r\nété\r\n"u8.ToArray ());
+				var uid = folder.Import (input).Uid;
+				var size = input.Length;
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (folder, $"larger:{size} OR smaller:{size}", SearchSyntax.Gmail), Is.Empty);
+				Assert.That (StructuredQuery (folder, $"larger:{size - 1} smaller:{size + 1}", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void StructuredSearchDistinguishesRecipientsDecodedBodyAndMimeDisposition ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-mime-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var attached = ImportMime (folder, "attachment");
+				var inline = ImportMime (folder, "inline");
+				var other = Import (store, "invoice");
+
+				Assert.That (StructuredQuery (folder, "from:AMY to:SALES cc:LEE bcc:PAT body:INVOICE", SearchSyntax.Outlook),
+					Is.EqualTo (new[] { inline, attached }));
+				Assert.That (StructuredQuery (folder, "to:pat OR bcc:sales OR cc:amy", SearchSyntax.Gmail), Is.Empty);
+				Assert.That (StructuredQuery (folder, "body:private", SearchSyntax.Outlook), Is.EqualTo (new[] { inline }));
+				Assert.That (StructuredQuery (folder, "has:attachment OR subject:invoice", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { attached, other.Uid }));
+				Assert.That (StructuredQuery (folder, "subject:multipart -has:attachment", SearchSyntax.Gmail), Is.EqualTo (new[] { inline }));
+				Assert.That (folder.UnreadCount, Is.EqualTo (3));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		[Test]
 		public void FolderFiltersUseMembershipFlagsBeforeSearchingBodies ()
 		{

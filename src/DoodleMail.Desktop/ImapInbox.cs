@@ -641,12 +641,12 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">The account owning the cache.</param>
 		/// <param name="name">Full folder name.</param>
 		/// <param name="query">MailKit search expression evaluated against indexed data.</param>
-		/// <param name="progress">Receives the examined count, newly matched keys and unknown count on the scanning thread.</param>
+		/// <param name="progress">Receives the examined count and newly confirmed membership keys on the scanning thread.</param>
 		/// <param name="cancellationToken">Cancellation token for the search.</param>
 		/// <exception cref="OperationCanceledException">
 		/// The search was canceled.
 		/// </exception>
-		public static void ScanCachedMatches (MailAccount account, string name, SearchQuery query, Action<int, IReadOnlyList<Guid>, int> progress, CancellationToken cancellationToken)
+		public static void ScanCachedMatches (MailAccount account, string name, ImapSearchCriteria query, Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
 		{
 			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
 				return;
@@ -655,8 +655,10 @@ namespace DoodleMail.Desktop {
 			var cache = cacheLease.Account;
 			var folder = Find (cache, name);
 
-			if (folder != null)
-				cache.SearchIndex (folder.Key, query, progress, cancellationToken);
+			if (folder == null)
+				return;
+
+			query.ScanCache (cache, folder.Key, progress, cancellationToken);
 		}
 
 		/// <summary>
