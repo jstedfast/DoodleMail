@@ -7,6 +7,23 @@
         Title="Add signature" Width="720" Height="600" CanResize="False"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="/Assets/Icons/DoodleMail.ico">
   <Window.Resources>
+    <ControlTheme x:Key="RibbonTab" TargetType="TabItem">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" BorderThickness="0,0,0,2" BorderBrush="{TemplateBinding BorderBrush}"
+                  Padding="8,2,8,3" Margin="0,0,2,4">
+            <ContentPresenter Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+                              RecognizesAccessKey="True"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:selected">
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+      </Style>
+    </ControlTheme>
     <StreamGeometry x:Key="UndoGlyph">M5,3 L2,6 L5,9 M2,6 H10 A4,4 0 0 1 10,14 H7</StreamGeometry>
     <StreamGeometry x:Key="RedoGlyph">M11,3 L14,6 L11,9 M14,6 H6 A4,4 0 0 0 6,14 H9</StreamGeometry>
     <StreamGeometry x:Key="CaretGlyph">M0,0 L4,4 L8,0</StreamGeometry>
@@ -14,6 +31,10 @@
     <StreamGeometry x:Key="PictureGlyph">M2,2.5 H16 V13.5 H2 Z M3,12 L7,7 L10,10 L13,5 L16,12</StreamGeometry>
   </Window.Resources>
   <Window.Styles>
+    <Style Selector="TextBox#SignatureName:focus /template/ TextBlock#PART_Watermark">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+      <Setter Property="Opacity" Value="1"/>
+    </Style>
     <Style Selector="Button.tool">
       <Setter Property="Theme" Value="{StaticResource EditorToolbarButton}"/>
       <Setter Property="Padding" Value="4,5"/>
@@ -38,15 +59,6 @@
       <Setter Property="StrokeThickness" Value="1.2"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
       <Setter Property="Stroke" Value="{Binding $parent[Button].Foreground}"/>
-    </Style>
-    <Style Selector="TabItem">
-      <Setter Property="FontSize" Value="14"/>
-      <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="Padding" Value="8,2,8,3"/>
-      <Setter Property="Margin" Value="0,0,2,4"/>
-    </Style>
-    <Style Selector="TabItem:selected">
-      <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style Selector="ContextMenu">
       <Setter Property="Placement" Value="BottomEdgeAlignedLeft"/>
@@ -75,7 +87,8 @@
     </StackPanel>
     <TextBlock DockPanel.Dock="Top" Text="{Binding $parent[Window].Title}"
                FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"/>
-    <TabControl DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,4">
+    <TabControl DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,4"
+                ItemContainerTheme="{StaticResource RibbonTab}">
       <TabItem Header="Format text">
         <Border x:Name="FormatToolbar" Classes="EditorToolbarSurface" TextElement.FontSize="14">
           <WrapPanel>

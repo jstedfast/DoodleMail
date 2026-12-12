@@ -516,7 +516,14 @@
               </Popup>
               <TextBox x:Name="BodyField" Padding="6,12" VerticalContentAlignment="Top" AcceptsReturn="True" TextWrapping="Wrap"
                        ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Plain text message body"/>
-              <local:HtmlEditor x:Name="HtmlField" IsVisible="False" AutomationProperties.Name="Rich text message body"/>
+              <local:HtmlEditor x:Name="HtmlField" IsVisible="False" AutomationProperties.Name="Rich text message body">
+                <local:HtmlEditor.Styles>
+                  <!-- The accent underline below already indicates focus for either body editor. -->
+                  <Style Selector=":is(Control)">
+                    <Setter Property="FocusAdorner" Value="{x:Null}"/>
+                  </Style>
+                </local:HtmlEditor.Styles>
+              </local:HtmlEditor>
               <Border Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" IsHitTestVisible="False">
                 <Border.IsVisible>
                   <MultiBinding Converter="{x:Static BoolConverters.Or}">

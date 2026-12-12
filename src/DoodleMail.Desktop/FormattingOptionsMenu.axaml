@@ -172,7 +172,7 @@
     </MenuItem>
     <MenuItem Header="Right-to-left" Tag="rtl" Click="OnParagraphDirection">
       <MenuItem.Icon>
-        <Path Classes="stroke" Data="{StaticResource ParagraphDirectionGlyph}" RenderTransformOrigin="0.5,0.5">
+        <Path Classes="stroke" Data="{StaticResource ParagraphDirectionGlyph}" RenderTransformOrigin="50%,50%">
           <Path.RenderTransform><ScaleTransform ScaleX="-1"/></Path.RenderTransform>
         </Path>
       </MenuItem.Icon>

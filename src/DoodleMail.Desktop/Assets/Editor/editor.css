@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 html, body { margin: 0; height: 100%; }
-body { overflow-y: auto; background: #fff; color: #000; }
+body { overflow-y: auto; }
 #editor { min-height: 100%; box-sizing: border-box; padding: 12px 6px; outline: none; overflow-wrap: break-word; }
+html:not(.host-focused) #editor, html:not(.host-focused) #editor * { caret-color: transparent !important; }
 #editor img { max-width: 100%; height: auto; }
 #editor table { max-width: 100%; }
 #print-header, #print-plain { display: none; }
 @media print {
+  html { color-scheme: light !important; }
   html, body { height: auto; overflow: visible; background: #fff !important; color: #000 !important; }
   #editor { min-height: 0; padding: 0; }
   #print-header { display: block; margin-bottom: 14px; }

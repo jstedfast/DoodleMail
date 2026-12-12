@@ -242,9 +242,8 @@ namespace DoodleMail.Desktop {
 			};
 
 			foreach (var field in new[] { ToField, CcField, BccField, SubjectField, BodyField })
-				field.TextChanged += (_, _) => editVersion++;
+				field.PropertyChanged += OnDraftFieldChanged;
 
-			BodyField.TextChanged += (_, _) => bodyEdited = true;
 			Closing += OnClosing;
 			autosave.Tick += OnAutosave;
 			Loaded += (_, _) => autosave.Start ();
@@ -260,6 +259,18 @@ namespace DoodleMail.Desktop {
 					FocusBody ();
 			};
 			AddHandler (KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+		}
+
+		void OnDraftFieldChanged (object? sender, AvaloniaPropertyChangedEventArgs e)
+		{
+			// TextChanged is queued and can report constructor assignments after tracking starts.
+			if (e.Property != TextBox.TextProperty)
+				return;
+
+			if (sender == BodyField)
+				bodyEdited = true;
+
+			editVersion++;
 		}
 
 		async void OnWindowKeyDown (object? sender, KeyEventArgs e)

@@ -11,6 +11,7 @@ using AngleSharp.Html.Parser;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
 using DoodleMail.Desktop.Web;
 using Ganss.Xss;
 
@@ -110,7 +111,7 @@ namespace DoodleMail.Desktop {
 	/// document are asynchronous and wait for the page. Events are raised on the UI thread.
 	/// </para>
 	/// </remarks>
-	internal sealed class HtmlEditor : Decorator
+	internal sealed class HtmlEditor : Border
 	{
 		const string Host = "doodlemail-editor.invalid";
 		const string Origin = "https://" + Host;
@@ -121,7 +122,7 @@ namespace DoodleMail.Desktop {
 		static readonly Regex opaqueColor = new Regex (@"rgba\((\s*\d+\s*,\s*\d+\s*,\s*\d+\s*),\s*1\s*\)", RegexOptions.CultureInvariant);
 		static readonly string[] formattingProperties = ["font-family", "font-size", "color", "background-color", "background"];
 
-		readonly HtmlView view = new HtmlView (enableScripts: true, enableContextMenu: true);
+		readonly HtmlView view = new HtmlView (enableScripts: true, enableContextMenu: true, transparentCanvas: true);
 		readonly ConcurrentDictionary<Guid, ComposerPicture> pictures = new ConcurrentDictionary<Guid, ComposerPicture> ();
 		readonly TaskCompletionSource ready = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 		readonly List<string> pending = new List<string> ();
@@ -132,9 +133,14 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		public HtmlEditor ()
 		{
+			this.Bind (BackgroundProperty, this.GetResourceObservable ("ApplicationBackgroundBrush"));
 			view.ResourceRequested = Serve;
 			view.NavigationStarting = navigation => navigation.Url == PageUrl;
 			view.MessageReceived += OnMessage;
+			PropertyChanged += (_, e) => {
+				if (e.Property == IsKeyboardFocusWithinProperty)
+					Run (IsKeyboardFocusWithin ? "editor.setHostFocus(true);" : "editor.setHostFocus(false);");
+			};
 			Child = view;
 			view.Navigate (PageUrl);
 			ActualThemeVariantChanged += (_, _) => ApplyDefaults ();
@@ -179,11 +185,6 @@ namespace DoodleMail.Desktop {
 		/// Gets the default font size, in points, for unformatted text.
 		/// </summary>
 		internal double DefaultPoints { get; private set; } = 12;
-
-		/// <summary>
-		/// Gets the default text color of the message paper as <c>#rrggbb</c>, for the Automatic font color.
-		/// </summary>
-		internal string InkColor => CssColor ("MessageInk", Colors.Black);
 
 		/// <summary>
 		/// Sets the default font of unformatted text, as the composing font preference does.
@@ -521,8 +522,9 @@ namespace DoodleMail.Desktop {
 			var settings = new {
 				family = MailFont.CssFamily (DefaultFamily),
 				size = DefaultPoints,
-				paper = CssColor ("MessagePaper", Colors.White),
-				ink = CssColor ("MessageInk", Colors.Black),
+				dark = ActualThemeVariant == ThemeVariant.Dark,
+				paper = CssColor ("ApplicationBackgroundBrush", Colors.White),
+				ink = CssColor ("TextFillColorPrimaryBrush", Colors.Black),
 				border = CssColor ("MessageTableBorder", Color.FromRgb (0xA0, 0xA0, 0xA0))
 			};
 

@@ -44,8 +44,6 @@
       <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#99EBFF"/>
     </ResourceDictionary>
   </ResourceDictionary.ThemeDictionaries>
-  <!-- Message bodies are composed and read on paper, which stays light like the WPF SystemColors did. -->
-  <SolidColorBrush x:Key="MessagePaper" Color="White"/>
-  <SolidColorBrush x:Key="MessageInk" Color="Black"/>
+  <!-- Table borders are saved with the message, so they do not depend on the editor theme. -->
   <SolidColorBrush x:Key="MessageTableBorder" Color="#A0A0A0"/>
 </ResourceDictionary>

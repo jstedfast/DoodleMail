@@ -126,7 +126,7 @@ namespace DoodleMail.Desktop {
 
 		void OnAutomaticFontColor (object? sender, RoutedEventArgs e)
 		{
-			Execute ("foreColor", Editor.InkColor);
+			Execute ("foreColor", "inherit");
 		}
 
 		async void OnCustomFontColor (object? sender, RoutedEventArgs e)

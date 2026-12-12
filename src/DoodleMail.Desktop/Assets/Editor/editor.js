@@ -541,12 +541,17 @@
 	}
 
 	window.editor = {
+		setHostFocus (focused) {
+			document.documentElement.classList.toggle ("host-focused", focused);
+		},
 		setDefaults (settings) {
 			root.style.fontFamily = settings.family;
 			root.style.fontSize = settings.size + "pt";
+			document.documentElement.style.colorScheme = settings.dark ? "dark" : "light";
 			document.body.style.background = settings.paper;
 			document.body.style.color = settings.ink;
 			this.tableBorder = settings.border;
+			scheduleState ();
 		},
 		setOptions (values) {
 			Object.assign (options, values);

@@ -145,7 +145,8 @@ namespace DoodleMail.Desktop.Web {
 		/// </summary>
 		/// <param name="enableScripts">Whether page scripts may run. Mail bodies keep scripts off.</param>
 		/// <param name="enableContextMenu">Whether Chromium's own context menu (cut, copy, paste, spelling) is shown.</param>
-		internal HtmlView (bool enableScripts = false, bool enableContextMenu = false)
+		/// <param name="transparentCanvas">Whether unpainted areas show the host surface instead of opaque white.</param>
+		internal HtmlView (bool enableScripts = false, bool enableContextMenu = false, bool transparentCanvas = false)
 		{
 			browser = new AvaloniaCefBrowser ();
 			browser.Settings.JavaScript = enableScripts ? CefState.Enabled : CefState.Disabled;
@@ -154,9 +155,8 @@ namespace DoodleMail.Desktop.Web {
 			browser.Settings.LocalStorage = CefState.Disabled;
 			browser.Settings.Databases = CefState.Disabled;
 			browser.Settings.WebGL = CefState.Disabled;
-			// Off-screen Chromium paints on a transparent canvas, which let the reader's dark surface show through mail
-			// that sets dark text without a background. WebView2 painted white; pages that want a dark canvas say so.
-			browser.Settings.BackgroundColor = new CefColor (255, 255, 255, 255);
+			// Keep received mail opaque: authors may specify dark text without a background.
+			browser.Settings.BackgroundColor = transparentCanvas ? new CefColor (0, 0, 0, 0) : new CefColor (255, 255, 255, 255);
 			browser.RequestHandler = new RequestFilter (this);
 			browser.LifeSpanHandler = new LifeSpan (this);
 			browser.ContextMenuHandler = new MenuFilter (enableContextMenu);
