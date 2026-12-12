@@ -735,7 +735,7 @@ namespace DoodleMail.Desktop {
 		void OnOpenPgpKeys (object sender, RoutedEventArgs e)
 		{
 			var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail");
-			var dialog = new OpenPgpKeysWindow (new OpenPgpKeyStore (directory)) { Owner = this };
+			var dialog = new OpenPgpKeysWindow (new OpenPgpKeyStore (directory), book) { Owner = this };
 			dialog.ShowDialog ();
 		}
 

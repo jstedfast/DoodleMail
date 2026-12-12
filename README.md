@@ -108,8 +108,40 @@ exported public certificates (binary or ASCII-armored), inspect or copy a full
 fingerprint, and export a public certificate. Verify a mailbox only after
 comparing the fingerprint with its owner over an independent channel. The
 manager exchanges files rather than modifying another application's live
-keyring. Secret-key import, key generation, signing, encryption and Autocrypt
-are not implemented yet.
+keyring. Message signing, encryption and Autocrypt are not enabled yet.
+
+The **File** menu contains creation, lookup and import commands. Select a row
+to export or back up that key from **File**, or use the **Key** menu to copy
+its fingerprint, select it for an account, or manage identity verification.
+
+**File → Find a public key…** defaults to `keys.openpgp.org` for exact email
+addresses and full fingerprints. Choose **Ubuntu keyserver** to search by name,
+or **Email domain (WKD)** to look up an address with its own domain. Search
+contacts only the selected source. Compare the full fingerprint independently
+before marking an identity as verified.
+
+For a personal key, **Key → Publish to keyserver…** previews the public
+certificate's fingerprint and identities before uploading it to `keys.openpgp.org`.
+Optionally select addresses to request email verification for discovery by
+address. Uploading alone does not confirm an address or change local trust.
+
+Choose **New personal key…** to create a signing primary key and an encryption
+subkey for a saved account. Confirm the sender name, mailbox and expiration
+and enter a strong passphrase. **Import…** recognizes public certificates or a
+compatible, passphrase-protected secret key exported from another program.
+Select the account whose mailbox is on the key and supply its existing
+passphrase. Both operations select the key for that account. A newly generated
+key starts verified for the mailbox it was created for in this profile. Importing
+a key (including a backup) does not change local verification. **Use for
+account…** changes the preference without deleting the old key or changing
+another account's preference.
+
+**Export…** writes only the public certificate for sharing. **Back up secret key…** is for recovery:
+it writes a portable private-key file encrypted with the key's existing
+passphrase. Keep the backup private and keep its passphrase safe separately;
+DoodleMail does not save it or provide a reset. To recover on a new Windows
+profile, add the mail account and use **Import…** with the backup.
+Copying `openpgp.db` alone is not a portable secret-key backup.
 
 DoodleMail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
 alongside `accounts.db` for persistence:
@@ -117,9 +149,9 @@ alongside `accounts.db` for persistence:
 | Record | Storage and behavior |
 |---|---|
 | Public certificate | Store the binary public keyring by full primary-key fingerprint. Merge updates, retaining user IDs, subkeys, certifications and revocations. |
-| Secret keyring (planned) | Keep passphrase-protected secret material separate from public certificates. Wrap it with Windows DPAPI for the current user before writing it to SQLite. Public export never includes it; portable secret-key backup requires an explicit passphrase-protected export. |
+| Secret keyring | Keep passphrase-protected secret material separate from public certificates. Wrap it with Windows DPAPI for the current user before writing it to SQLite. Public export never includes it; portable secret-key backup requires an explicit passphrase-protected export. |
 | Local verification | Store verified or distrusted decisions and their dates for a **mailbox address and fingerprint**. No decision means unverified. A new fingerprint does not inherit the previous decision. |
-| Account preference (planned) | Map an account ID to its preferred personal-key fingerprint. Removing the account must not delete shared keys. |
+| Account preference | Map an account ID to its preferred personal-key fingerprint. Changing the preferred key does not delete shared keys. |
 
 Importing a certificate does not verify its identity, and key exports do not
 carry DoodleMail's local decisions. Future web-of-trust support can add

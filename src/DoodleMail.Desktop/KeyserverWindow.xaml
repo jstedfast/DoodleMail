@@ -1,0 +1,40 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.KeyserverWindow" x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Find a public key" Width="780" Height="420" MinWidth="440" MinHeight="320"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FocusManager.FocusedElement="{Binding ElementName=Query}">
+  <Window.Resources><ResourceDictionary Source="AccentTextBoxResources.xaml"/></Window.Resources>
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Top">
+      <Label Target="{Binding ElementName=Provider}" Content="Search _in"/>
+      <ComboBox x:Name="Provider" SelectionChanged="OnSourceChanged" HorizontalAlignment="Left" MinWidth="200">
+        <ComboBoxItem x:Name="Directory">keys.openpgp.org</ComboBoxItem>
+        <ComboBoxItem x:Name="Ubuntu">Ubuntu keyserver</ComboBoxItem>
+        <ComboBoxItem x:Name="Domain">Email domain (WKD)</ComboBoxItem>
+      </ComboBox>
+      <Label x:Name="QueryLabel" Target="{Binding ElementName=Query}"/>
+      <DockPanel Margin="0,0,0,10">
+        <Button x:Name="Search" DockPanel.Dock="Right" Content="_Search" Margin="8,0,0,0" Padding="12,4" IsDefault="True" Click="OnSearch"/>
+        <TextBox x:Name="Query" MaxLength="512" VerticalContentAlignment="Center" TextChanged="OnQueryChanged"/>
+      </DockPanel>
+      <CheckBox x:Name="ShowUnnamed" Margin="0,0,0,8" Visibility="Collapsed" Content="Show keys without a listed identity"
+                Click="OnFilter"/>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom">
+      <TextBlock x:Name="Status" Margin="0,6" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+        <Button Content="_Cancel" IsCancel="True" Padding="12,4"/>
+        <Button x:Name="Import" Content="_Import selected key" IsEnabled="False" Margin="6,0,0,0" Padding="12,4" Click="OnImport"/>
+      </StackPanel>
+    </StackPanel>
+    <ListView x:Name="Results" SelectionMode="Single" SelectionChanged="OnSelection" AutomationProperties.Name="Matching public keys"
+              ItemContainerStyle="{DynamicResource KeyListRow}">
+      <ListView.Resources><ResourceDictionary Source="KeyListStyles.xaml"/></ListView.Resources>
+      <ListView.View><GridView>
+        <GridViewColumn Header="Listed identities" DisplayMemberBinding="{Binding DisplayIdentities}"/>
+        <GridViewColumn Header="Primary fingerprint" DisplayMemberBinding="{Binding Fingerprint}"/>
+      </GridView></ListView.View>
+    </ListView>
+  </DockPanel>
+</Window>
