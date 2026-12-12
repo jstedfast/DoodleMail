@@ -65,6 +65,14 @@ namespace DoodleMail.Desktop.Web {
 		}
 
 		/// <summary>
+		/// Gets the <c>TMPDIR</c> inherited at start-up when <see cref="Configure"/> replaced it, otherwise <see langword="null"/>.
+		/// </summary>
+		/// <remarks>
+		/// <see cref="DesktopLauncher"/> restores it for programs started on the user's behalf.
+		/// </remarks>
+		internal static string? OriginalTempFolder { get; private set; }
+
+		/// <summary>
 		/// Points <c>TMPDIR</c> at a short folder when the inherited one is too long for Chromium's Unix sockets.
 		/// </summary>
 		/// <remarks>
@@ -75,8 +83,10 @@ namespace DoodleMail.Desktop.Web {
 		/// </remarks>
 		static void ShortenTempFolder ()
 		{
-			if (OperatingSystem.IsWindows () || Environment.GetEnvironmentVariable ("TMPDIR") is not { Length: > 48 })
+			if (OperatingSystem.IsWindows () || Environment.GetEnvironmentVariable ("TMPDIR") is not { Length: > 48 } original)
 				return;
+
+			OriginalTempFolder = original;
 
 			var runtime = Environment.GetEnvironmentVariable ("XDG_RUNTIME_DIR");
 			var shorter = runtime is { Length: > 0 and <= 48 } && Directory.Exists (runtime) ? runtime : "/tmp";
