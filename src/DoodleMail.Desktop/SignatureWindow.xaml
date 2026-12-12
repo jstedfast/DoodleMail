@@ -89,7 +89,7 @@
         </Style>
       </TabControl.ItemContainerStyle>
       <TabItem Header="Format text">
-        <Border Style="{StaticResource EditorToolbarSurface}"
+        <Border x:Name="FormatToolbar" Style="{StaticResource EditorToolbarSurface}"
                 TextElement.FontFamily="Segoe UI" TextElement.FontSize="14">
           <WrapPanel>
             <WrapPanel.Resources>
@@ -173,8 +173,9 @@
         </Border>
       </TabItem>
       <TabItem x:Name="InsertTab" Header="Insert">
-        <Border Style="{StaticResource EditorToolbarSurface}" TextElement.FontFamily="Segoe UI" TextElement.FontSize="14">
-          <StackPanel Orientation="Horizontal">
+        <Border Style="{StaticResource EditorToolbarSurface}" TextElement.FontFamily="Segoe UI" TextElement.FontSize="14"
+                MinHeight="{Binding ActualHeight, ElementName=FormatToolbar}">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="InsertLinkButton" Style="{StaticResource EditorToolbarButton}" Click="OnInsertLink" Focusable="False"
                     Padding="4,5,2,5" ToolTip="Insert or edit link (Ctrl+K)" AutomationProperties.Name="Insert or edit link">
               <StackPanel Orientation="Horizontal">
