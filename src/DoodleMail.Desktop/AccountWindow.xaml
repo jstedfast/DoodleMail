@@ -4,7 +4,7 @@
         xmlns:local="clr-namespace:DoodleMail.Desktop"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="DoodleMail | Mail account" SizeToContent="Height" Width="520"
+        Title="Mail account" SizeToContent="Height" Width="520"
         MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
   <Window.Resources>
@@ -46,7 +46,22 @@
     </StackPanel>
     </StackPanel>
     </ScrollViewer>
-    <TextBlock Grid.Row="1" x:Name="Info" TextWrapping="Wrap" Margin="0,8"/>
+    <StackPanel Grid.Row="1" Margin="0,8">
+      <TextBlock x:Name="Info" TextWrapping="Wrap"/>
+      <StackPanel x:Name="MicrosoftImapHelp" Visibility="Collapsed">
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Personal Outlook.com account:</Bold> Open
+          <Hyperlink NavigateUri="https://go.microsoft.com/fwlink/?linkid=875424" RequestNavigate="OnOpenImapHelp">Forwarding and IMAP settings</Hyperlink>,
+          turn on "Let devices and apps use IMAP", select Save, then retry.</TextBlock>
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Work or school account:</Bold> Ask your administrator to check that IMAP is enabled for your mailbox using
+          <Hyperlink NavigateUri="https://learn.microsoft.com/exchange/recipients-in-exchange-online/manage-user-mailboxes/managing-email-apps-for-user-mailboxes" RequestNavigate="OnOpenImapHelp">Microsoft's Exchange instructions</Hyperlink>.</TextBlock>
+      </StackPanel>
+      <StackPanel x:Name="GmailImapHelp" Visibility="Collapsed">
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Personal Gmail account:</Bold> IMAP is always on. See
+          <Hyperlink NavigateUri="https://support.google.com/mail/answer/7126229" RequestNavigate="OnOpenImapHelp">Google's Gmail sign-in guide</Hyperlink>.</TextBlock>
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Work or school account:</Bold> Ask your Google Workspace administrator to check that IMAP is enabled for your mailbox and that DoodleMail is allowed. See
+          <Hyperlink NavigateUri="https://support.google.com/a/answer/105694" RequestNavigate="OnOpenImapHelp">Google's instructions for administrators</Hyperlink>.</TextBlock>
+      </StackPanel>
+    </StackPanel>
     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
       <Button Margin="4" Padding="10,4" x:Name="Back" Visibility="Collapsed" Content="_Back" Click="OnBack"/>
       <Button Margin="4" Padding="10,4" IsCancel="True" Content="_Cancel"/>

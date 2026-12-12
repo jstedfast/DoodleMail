@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -8,6 +9,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Navigation;
 using DoodleMail.Storage;
 using Google.Apis.Auth.OAuth2.Responses;
 using MailKit;
@@ -92,7 +94,7 @@ namespace DoodleMail.Desktop {
 				DownloadPop.Visibility = existing.Provider == MailHost.Pop3 ? Visibility.Visible : Visibility.Collapsed;
 				Info.Text = $"Reconnect to {existing.Label} and check the Inbox.";
 			} else {
-				Title = "DoodleMail | Add account";
+				Title = "Add account";
 				Connect.Visibility = Visibility.Collapsed;
 				Loaded += (_, _) => Email.Focus ();
 			}
@@ -122,6 +124,17 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		void OnOpenImapHelp (object sender, RequestNavigateEventArgs e)
+		{
+			e.Handled = true;
+
+			try {
+				using var process = Process.Start (new ProcessStartInfo (e.Uri.AbsoluteUri) { UseShellExecute = true });
+			} catch (Win32Exception ex) {
+				MessageBox.Show (this, "Cannot open the help page: " + ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
 		async Task ConnectAccountAsync (MailAccount account, string password)
 		{
 			try {
@@ -137,6 +150,12 @@ namespace DoodleMail.Desktop {
 				SetErrorText (ex.Message);
 			} catch (SqliteException ex) when (ex.SqliteExtendedErrorCode == 2067) {
 				SetErrorText ("This mailbox is already in your account list.");
+			} catch (AuthenticationException) when (account.Provider == MailHost.Microsoft365) {
+				Info.Text = "Microsoft's IMAP server rejected the sign-in. Check access for your mailbox:";
+				MicrosoftImapHelp.Visibility = Visibility.Visible;
+			} catch (AuthenticationException) when (account.Provider == MailHost.Gmail) {
+				Info.Text = "Gmail's IMAP server rejected the sign-in.";
+				GmailImapHelp.Visibility = Visibility.Visible;
 			} catch (Exception ex) when (ex is IOException or SocketException or HttpRequestException or MsalException or TokenResponseException or
 				AuthenticationException or SslHandshakeException or TimeoutException or TlsAuthenticationException or CommandException or ProtocolException or
 				CryptographicException or SqliteException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidDataException or FormatException or HttpListenerException or Win32Exception) {

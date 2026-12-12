@@ -170,6 +170,9 @@
                   </Grid.RowDefinitions>
                   <Border x:Name="Row" Grid.ColumnSpan="2" Background="Transparent" CornerRadius="3" Padding="{DynamicResource FolderRowPadding}">
                     <DockPanel>
+                      <!-- Keep the header clear of the overlay scrollbar without indenting child rows. -->
+                      <Border DockPanel.Dock="Right" Width="{DynamicResource {x:Static SystemParameters.VerticalScrollBarWidthKey}}"
+                              Visibility="{Binding ComputedVerticalScrollBarVisibility, RelativeSource={RelativeSource AncestorType=ScrollViewer}, FallbackValue=Collapsed}"/>
                       <ToggleButton x:Name="Expander" DockPanel.Dock="Left" Width="18" Focusable="False" ClickMode="Press"
                                     IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
                         <ToggleButton.Template>

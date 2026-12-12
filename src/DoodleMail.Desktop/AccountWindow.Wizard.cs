@@ -50,7 +50,7 @@ namespace DoodleMail.Desktop {
 
 		void OnWizardChanged (object sender, RoutedEventArgs e)
 		{
-			if (invalid?.Child == sender)
+			if (invalid?.Child == sender || MicrosoftImapHelp?.Visibility == Visibility.Visible || GmailImapHelp?.Visibility == Visibility.Visible)
 				ClearError ();
 
 			UpdateContinue ();
@@ -60,6 +60,8 @@ namespace DoodleMail.Desktop {
 		{
 			invalid?.ClearValue (Border.BorderBrushProperty);
 			invalid = null;
+			MicrosoftImapHelp.Visibility = Visibility.Collapsed;
+			GmailImapHelp.Visibility = Visibility.Collapsed;
 			Info.ClearValue (TextBlock.ForegroundProperty);
 			Info.Text = "";
 		}
