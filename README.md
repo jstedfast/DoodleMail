@@ -101,6 +101,32 @@ References: [Gmail search operators](https://support.google.com/mail/answer/7190
 [Outlook search reference](https://support.microsoft.com/en-us/outlook/getstarted/how-to-search-in-outlook),
 and [Outlook.com Advanced Query Search](https://support.microsoft.com/en-us/outlook/search-mail-and-people-in-outlook-com).
 
+## OpenPGP key management
+
+Open **Settings → Mail → Email security → Manage OpenPGP keys** to import
+exported public certificates (binary or ASCII-armored), inspect or copy a full
+fingerprint, and export a public certificate. Verify a mailbox only after
+comparing the fingerprint with its owner over an independent channel. The
+manager exchanges files rather than modifying another application's live
+keyring. Secret-key import, key generation, signing, encryption and Autocrypt
+are not implemented yet.
+
+DoodleMail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
+alongside `accounts.db` for persistence:
+
+| Record | Storage and behavior |
+|---|---|
+| Public certificate | Store the binary public keyring by full primary-key fingerprint. Merge updates, retaining user IDs, subkeys, certifications and revocations. |
+| Secret keyring (planned) | Keep passphrase-protected secret material separate from public certificates. Wrap it with Windows DPAPI for the current user before writing it to SQLite. Public export never includes it; portable secret-key backup requires an explicit passphrase-protected export. |
+| Local verification | Store verified or distrusted decisions and their dates for a **mailbox address and fingerprint**. No decision means unverified. A new fingerprint does not inherit the previous decision. |
+| Account preference (planned) | Map an account ID to its preferred personal-key fingerprint. Removing the account must not delete shared keys. |
+
+Importing a certificate does not verify its identity, and key exports do not
+carry DoodleMail's local decisions. Future web-of-trust support can add
+introducer ownertrust separately: verifying Alice's fingerprint does not
+authorize her to vouch for Bob. Likewise, future Autocrypt peer state records
+what key a sender advertised, not what key the user verified.
+
 ## Future idea: optional AI assistance
 
 These are design notes, not implemented features or release requirements.

@@ -883,6 +883,7 @@
               <TextBlock x:Name="DigitalIdConfirmation" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               <Label x:Name="OpenPgpHeading" Content="OpenPGP" Padding="0" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8" AutomationProperties.HeadingLevel="Level2"/>
               <TextBlock Text="OpenPGP signing and encryption are not yet available." TextWrapping="Wrap"/>
+              <Button Content="Manage OpenPGP keys..." HorizontalAlignment="Left" Padding="16,4" Margin="0,8,0,0" Click="OnOpenPgpKeys"/>
               </StackPanel>
               <StackPanel x:Name="DigitalIdPage" Visibility="Collapsed" IsVisibleChanged="OnDigitalIdVisibility">
                 <TextBlock Text="Import Digital ID" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="Level2"/>
