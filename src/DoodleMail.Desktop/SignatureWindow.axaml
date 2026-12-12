@@ -77,7 +77,7 @@
                FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"/>
     <TabControl DockPanel.Dock="Top" Background="Transparent" BorderThickness="0" Padding="0" Margin="0,0,0,4">
       <TabItem Header="Format text">
-        <Border Classes="EditorToolbarSurface" TextElement.FontSize="14">
+        <Border x:Name="FormatToolbar" Classes="EditorToolbarSurface" TextElement.FontSize="14">
           <WrapPanel>
             <StackPanel Orientation="Horizontal">
               <Button Classes="tool" Click="OnUndo" ToolTip.Tip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo" Padding="4,5,2,5">
@@ -150,8 +150,8 @@
         </Border>
       </TabItem>
       <TabItem x:Name="InsertTab" Header="Insert">
-        <Border Classes="EditorToolbarSurface" TextElement.FontSize="14">
-          <StackPanel Orientation="Horizontal">
+        <Border Classes="EditorToolbarSurface" TextElement.FontSize="14" MinHeight="{Binding #FormatToolbar.Bounds.Height}">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="InsertLinkButton" Classes="tool" Click="OnInsertLink"
                     Padding="4,5,2,5" ToolTip.Tip="Insert or edit link (Ctrl+K)" AutomationProperties.Name="Insert or edit link">
               <StackPanel Orientation="Horizontal">
