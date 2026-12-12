@@ -8,10 +8,13 @@
         MaxHeight="{Binding Source={x:Static SystemParameters.WorkArea}, Path=Height}"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
   <Window.Resources>
-    <Style TargetType="Label"><Setter Property="Padding" Value="0,5,0,3"/></Style>
-    <Style TargetType="TextBox"><Setter Property="Height" Value="24"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
-    <Style TargetType="local:PortBox" BasedOn="{StaticResource {x:Type TextBox}}"/>
-    <Style TargetType="PasswordBox"><Setter Property="Height" Value="24"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="AccentTextBoxResources.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
+      <Style TargetType="Label" BasedOn="{StaticResource {x:Type Label}}"><Setter Property="Padding" Value="0,5,0,3"/></Style>
+      <Style TargetType="local:PortBox" BasedOn="{StaticResource {x:Type TextBox}}"/>
+    </ResourceDictionary>
   </Window.Resources>
   <Grid Margin="16">
     <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -22,8 +25,6 @@
       <TextBlock Text="DoodleMail will look up the mail servers for your address." TextWrapping="Wrap"/>
       <Label Target="{Binding ElementName=Email}" Margin="0,12,0,0">_Email address</Label>
       <TextBox x:Name="Email" TextChanged="OnWizardChanged"/>
-      <Button x:Name="Alternate" Content="Browser sign-in (Microsoft 365 / Gmail) or POP3..." HorizontalAlignment="Left"
-              Margin="0,14" Click="OnAlternate"/>
     </StackPanel>
     <StackPanel x:Name="IdentityDetails" Visibility="Collapsed">
       <TextBlock x:Name="ServerTitle" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,6"/>
@@ -33,44 +34,11 @@
         <Label Target="{Binding ElementName=SenderName}">Display _name for outgoing mail</Label>
         <TextBox x:Name="SenderName"/>
       </StackPanel>
+      <Label Target="{Binding ElementName=Protocol}">Server _type</Label>
+      <ComboBox x:Name="Protocol" SelectedIndex="0"><ComboBoxItem>IMAP</ComboBoxItem><ComboBoxItem>POP3</ComboBoxItem></ComboBox>
     </StackPanel>
     <StackPanel x:Name="ServerPage" Visibility="Collapsed">
-      <Button x:Name="ProviderSignIn" Visibility="Collapsed" HorizontalAlignment="Left" Click="OnProviderSignIn"/>
       <local:ServerSettingsForm x:Name="Servers"/>
-    </StackPanel>
-    <StackPanel x:Name="Fields" Visibility="Collapsed">
-      <TextBlock Text="Where is your mail hosted?" FontSize="20" FontWeight="Bold" Margin="0,0,0,12"/>
-      <UniformGrid x:Name="Providers" Columns="3">
-        <RadioButton x:Name="Microsoft" IsChecked="True">
-          <StackPanel><UniformGrid Columns="2" Width="22" Height="22">
-            <Rectangle Fill="#F25022" Margin="1"/><Rectangle Fill="#7FBA00" Margin="1"/>
-            <Rectangle Fill="#00A4EF" Margin="1"/><Rectangle Fill="#FFB900" Margin="1"/>
-          </UniformGrid><TextBlock Text="Microsoft 365"/></StackPanel>
-        </RadioButton>
-        <RadioButton x:Name="Google"><StackPanel>
-          <Path Width="24" Height="22" Stretch="Uniform" Stroke="#C5221F" StrokeThickness="3"
-                Data="M 1,18 L 1,3 12,12 23,3 23,18"/>
-          <TextBlock Text="Google / Gmail"/></StackPanel></RadioButton>
-        <RadioButton x:Name="Other" Checked="OnProvider" Unchecked="OnProvider"><StackPanel>
-          <Path Width="24" Height="22" Stretch="Uniform" Stroke="SteelBlue" StrokeThickness="1.5"
-                Data="M 1,2 L 23,2 23,17 1,17 Z M 1,2 L 12,11 23,2"/>
-          <TextBlock Text="IMAP / POP3"/></StackPanel></RadioButton>
-      </UniformGrid>
-      <Label Target="{Binding ElementName=Login}">_Sign-in username</Label>
-      <TextBox x:Name="Login"/>
-      <StackPanel x:Name="Manual" Visibility="Collapsed">
-        <StackPanel Orientation="Horizontal" Margin="0,6">
-          <ComboBox x:Name="Protocol" SelectedIndex="0" SelectionChanged="OnProtocol" AutomationProperties.Name="Protocol"><ComboBoxItem>IMAP</ComboBoxItem><ComboBoxItem>POP3</ComboBoxItem></ComboBox>
-          <Button Content="Find server using _DNS" Click="OnDiscover" Margin="8,0"/>
-        </StackPanel>
-        <Label Target="{Binding ElementName=Password}">_Password or app password</Label><PasswordBox x:Name="Password"/>
-        <Grid Margin="0,6,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="96"/></Grid.ColumnDefinitions>
-          <StackPanel Margin="0,0,12,0"><Label Target="{Binding ElementName=Host}">_Hostname</Label><TextBox x:Name="Host"/></StackPanel>
-          <StackPanel Grid.Column="1"><Label Target="{Binding ElementName=Port}">_Port</Label><local:PortBox x:Name="Port" Text="993"/></StackPanel>
-        </Grid>
-        <CheckBox x:Name="StartTls" Margin="0,6,0,0" Content="Require STARTTLS instead of implicit TLS" Checked="OnTransport" Unchecked="OnTransport"/>
-      </StackPanel>
     </StackPanel>
     <StackPanel>
       <CheckBox x:Name="EditFolders" Visibility="Collapsed" Content="Review Sent, Drafts and Archive folders"/>

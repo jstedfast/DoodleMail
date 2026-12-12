@@ -116,6 +116,7 @@ namespace DoodleMail.Desktop {
 		{
 			readonly ActionTiming owner;
 			readonly string name;
+			readonly int? requested;
 			readonly long begin = Stopwatch.GetTimestamp ();
 
 			/// <summary>
@@ -126,10 +127,12 @@ namespace DoodleMail.Desktop {
 			/// </remarks>
 			/// <param name="owner">The action that will receive the elapsed time.</param>
 			/// <param name="name">A diagnostic code-path label without user or message data.</param>
-			public Phase (ActionTiming owner, string name)
+			/// <param name="requested">Number of input rows, when known.</param>
+			public Phase (ActionTiming owner, string name, int? requested)
 			{
 				this.owner = owner;
 				this.name = name;
+				this.requested = requested;
 			}
 
 			/// <summary>
@@ -140,7 +143,7 @@ namespace DoodleMail.Desktop {
 			/// </remarks>
 			public void Dispose ()
 			{
-				owner.Record (name, Stopwatch.GetElapsedTime (begin).TotalMilliseconds);
+				owner.Record (name, Stopwatch.GetElapsedTime (begin).TotalMilliseconds, requested: requested);
 			}
 		}
 
@@ -151,10 +154,11 @@ namespace DoodleMail.Desktop {
 		/// A using scope includes time spent awaiting work before disposal.
 		/// </remarks>
 		/// <param name="name">Diagnostic phase name without user data.</param>
+		/// <param name="requested">Number of input rows, when known.</param>
 		/// <returns>A phase to dispose, or null outside an active action.</returns>
-		internal static IDisposable? Measure (string name)
+		internal static IDisposable? Measure (string name, int? requested = null)
 		{
-			return current.Value is { } owner ? new Phase (owner, name) : null;
+			return current.Value is { } owner ? new Phase (owner, name, requested) : null;
 		}
 
 		/// <summary>

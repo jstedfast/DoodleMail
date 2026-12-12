@@ -16,8 +16,16 @@ using TlsAuthenticationException = System.Security.Authentication.Authentication
 namespace DoodleMail.Desktop {
 	public partial class AccountWindow
 	{
+		enum SetupPage { Address, Identity, Incoming, Outgoing }
+
+		ProviderProfile? discoveredProfile;
+		int preparedProtocol = -1;
+		Endpoint? discoveredImap;
+		string? preparedAddress;
+		MailAccount? verified;
 		bool wizardBusy;
 		Border? invalid;
+		SetupPage page;
 
 		static bool ValidAddress (string input)
 		{
@@ -32,8 +40,12 @@ namespace DoodleMail.Desktop {
 			if (Continue == null)
 				return;
 
-			Continue.IsEnabled = !wizardBusy && ValidAddress (Email.Text) && (ServerPage.Visibility != Visibility.Visible ||
-				Servers.ValidateFields (requireSmtp: true) == null);
+			Continue.IsEnabled = !wizardBusy && (page switch {
+				SetupPage.Address => ValidAddress (Email.Text),
+				SetupPage.Incoming => Servers.ValidateIncoming () == null,
+				SetupPage.Outgoing => verified != null && Servers.ValidateOutgoing (true) == null,
+				_ => true
+			});
 		}
 
 		void OnWizardChanged (object sender, RoutedEventArgs e)
@@ -58,19 +70,18 @@ namespace DoodleMail.Desktop {
 			Info.Text = text;
 		}
 
-		void OnAlternate (object sender, RoutedEventArgs e)
+		void ShowPage (SetupPage next)
 		{
-			using var action = ActionTiming.Begin ("AccountWindow.Alternate");
+			page = next;
+			AddressPage.Visibility = next == SetupPage.Address ? Visibility.Visible : Visibility.Collapsed;
+			IdentityDetails.Visibility = next == SetupPage.Identity ? Visibility.Visible : Visibility.Collapsed;
+			ServerPage.Visibility = next is SetupPage.Incoming or SetupPage.Outgoing ? Visibility.Visible : Visibility.Collapsed;
+			Servers.IncomingSection.Visibility = next == SetupPage.Incoming ? Visibility.Visible : Visibility.Collapsed;
+			Servers.OutgoingSection.Visibility = next == SetupPage.Outgoing ? Visibility.Visible : Visibility.Collapsed;
+			Back.Visibility = next == SetupPage.Address ? Visibility.Collapsed : Visibility.Visible;
+			Continue.Content = next == SetupPage.Outgoing ? "_Finish" : "C_ontinue";
 
-			ClearError ();
-
-			AddressPage.Visibility = Continue.Visibility = Visibility.Collapsed;
-			Fields.Visibility = Back.Visibility = Connect.Visibility = Visibility.Visible;
-			Login.Text = Email.Text.Trim ();
-
-			ShowIdentityDetails ();
-
-			Info.Text = "Choose a provider to connect.";
+			UpdateContinue ();
 		}
 
 		void OnBack (object sender, RoutedEventArgs e)
@@ -79,41 +90,77 @@ namespace DoodleMail.Desktop {
 
 			ClearError ();
 
-			IdentityDetails.Visibility = ServerPage.Visibility = Fields.Visibility = Back.Visibility = Connect.Visibility = Visibility.Collapsed;
-			AddressPage.Visibility = Continue.Visibility = Visibility.Visible;
-			Servers.IncomingPassword.Clear ();
-			Servers.SmtpPassword.Clear ();
-			Password.Clear ();
-			Info.Text = "";
+			verified = null;
 
-			UpdateContinue ();
+			ShowPage (page switch {
+				SetupPage.Outgoing => SetupPage.Incoming,
+				SetupPage.Incoming => SetupPage.Identity,
+				_ => SetupPage.Address
+			});
 
-			Email.Focus ();
+			FocusPage ();
 		}
 
-		void OnProviderSignIn (object sender, RoutedEventArgs e)
+		void FocusPage ()
 		{
-			using var action = ActionTiming.Begin ("AccountWindow.ProviderSignIn");
+			Control target = page switch {
+				SetupPage.Identity => AccountDescription,
+				SetupPage.Incoming => Servers.IncomingUser,
+				SetupPage.Outgoing => Servers.SmtpUser,
+				_ => Email
+			};
 
-			ServerPage.Visibility = Visibility.Collapsed;
-			OnAlternate (sender, e);
+			target.Focus ();
+		}
 
-			if (ProviderSignIn.Tag is MailHost.Gmail)
-				Google.IsChecked = true;
-			else
-				Microsoft.IsChecked = true;
+		async Task<bool> TryBrowserSignInAsync (string address, MailHost? provider)
+		{
+			if (provider is not { } host || !AccountSignIn.HasRegistration (host))
+				return false;
+
+			var account = new MailAccount (Guid.NewGuid (), host, address, host == MailHost.Gmail ? "imap.gmail.com" : "outlook.office365.com", 993) {
+				EmailAddress = address
+			};
+
+			Info.Text = host == MailHost.Gmail ? "Signing in with Google..." : "Signing in with Microsoft...";
+
+			await ConnectAccountAsync (account, "");
+
+			return true;
 		}
 
 		async Task DiscoverAsync ()
 		{
 			var address = Email.Text.Trim ();
+			var domain = MailboxAddress.Parse (address).Domain;
+
+			if (preparedAddress == address) {
+				ShowPage (SetupPage.Identity);
+				return;
+			}
+
+			Servers.IncomingPassword.Clear ();
+			Servers.SmtpPassword.Clear ();
+			AccountDescription.Clear ();
+			SenderName.Clear ();
+			preparedProtocol = -1;
+			preparedAddress = null;
+			Protocol.SelectedIndex = 0;
+
+			if (await TryBrowserSignInAsync (address, IspDatabase.OAuthProvider (domain)))
+				return;
 
 			Info.Text = "Looking up IMAP and SMTP services...";
 
-			var (profile, note) = await IspDatabase.Default.LookupAsync (address, stop.Token);
-			Endpoint? incoming = null, outgoing = null;
+			var (profile, _) = await IspDatabase.Default.LookupAsync (address, stop.Token);
+			stop.Token.ThrowIfCancellationRequested ();
+			if (await TryBrowserSignInAsync (address, IspDatabase.OAuthProvider (profile?.Imap)))
+				return;
 
-			if (profile == null) {
+			Endpoint? incoming = null, outgoing = null;
+			string note = "";
+
+			if (profile is not { Imap: not null, Smtp: not null }) {
 				var results = await Task.WhenAll (
 					MailDiscovery.SuggestEndpointAsync (address, false, stop.Token),
 					MailDiscovery.SuggestEndpointAsync (address, true, stop.Token)
@@ -121,70 +168,92 @@ namespace DoodleMail.Desktop {
 
 				incoming = results[0].Endpoint;
 				outgoing = results[1].Endpoint;
-				note += " " + string.Join (" ", results.Select (r => r.Note));
+				note = string.Join (" ", results.Select (r => r.Note));
 			}
 
 			stop.Token.ThrowIfCancellationRequested ();
 
-			switch (profile?.Imap.OAuth == true ? profile.Imap.Host.ToLowerInvariant () : null) {
-			case "imap.gmail.com":
-			case "imap.googlemail.com":
-				ProviderSignIn.Tag = MailHost.Gmail;
-				break;
-			case "outlook.office365.com":
-				ProviderSignIn.Tag = MailHost.Microsoft365;
-				break;
-			default:
-				ProviderSignIn.Tag = null;
-				break;
-			}
+			discoveredProfile = profile;
+			discoveredImap = incoming;
+			preparedAddress = address;
 
-			ProviderSignIn.Visibility = ProviderSignIn.Tag == null ? Visibility.Collapsed : Visibility.Visible;
-			ProviderSignIn.Content = ProviderSignIn.Tag is MailHost.Gmail ? "Use Google browser sign-in (recommended)" : "Use Microsoft browser sign-in (recommended)";
+			Servers.SmtpHost.Text = profile?.Smtp?.Host ?? outgoing?.Host ?? "";
+			Servers.SmtpPort.Text = (profile?.Smtp?.Port ?? outgoing?.Port ?? 587).ToString ();
 
-			Servers.IncomingUser.Text = profile?.Imap.Username ?? address;
-			Servers.IncomingHost.Text = profile?.Imap.Host ?? incoming?.Host ?? "";
-			Servers.IncomingPort.Text = (profile?.Imap.Port ?? incoming?.Port ?? 993).ToString ();
+			ServerSettingsForm.SetSecurityChoices (Servers.SmtpSecurity, profile?.Smtp?.Security, outgoing?.StartTls != false ? ConnectionSecurity.StartTls : ConnectionSecurity.SslTls);
 
-			ServerSettingsForm.SetSecurityChoices (Servers.IncomingSecurity, profile?.Imap.Security, incoming?.StartTls == true ? ConnectionSecurity.StartTls : ConnectionSecurity.SslTls);
+			Servers.SmtpUser.Text = profile?.Smtp?.Username ?? address;
 
-			Servers.SmtpHost.Text = profile?.Smtp.Host ?? outgoing?.Host ?? "";
-			Servers.SmtpPort.Text = (profile?.Smtp.Port ?? outgoing?.Port ?? 587).ToString ();
+			ServerTitle.Text = address;
+			Info.Text = note;
 
-			ServerSettingsForm.SetSecurityChoices (Servers.SmtpSecurity, profile?.Smtp.Security, outgoing?.StartTls != false ? ConnectionSecurity.StartTls : ConnectionSecurity.SslTls);
-
-			Servers.SmtpUser.Text = profile?.Smtp.Username ?? address;
-
-			ShowIdentityDetails ();
-
-			Info.Text = note + " Review the server names before signing in.";
-			AddressPage.Visibility = Visibility.Collapsed;
-			ServerPage.Visibility = Back.Visibility = Visibility.Visible;
+			ShowPage (SetupPage.Identity);
 		}
 
-		void ShowIdentityDetails ()
+		async Task ShowIncomingAsync ()
 		{
-			ServerTitle.Text = ValidAddress (Email.Text) ? Email.Text.Trim () : "Account details";
-			SenderIdentity.Visibility = Fields.Visibility != Visibility.Visible || Other.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-			IdentityDetails.Visibility = Visibility.Visible;
+			bool pop = Protocol.SelectedIndex == 1;
+
+			if (preparedProtocol != Protocol.SelectedIndex) {
+				var server = pop ? discoveredProfile?.Pop3 : discoveredProfile?.Imap;
+				var endpoint = pop ? null : discoveredImap;
+				string address = Email.Text.Trim ();
+
+				if (pop && server == null) {
+					try {
+						endpoint = await MailDiscovery.FindAsync (address, true, stop.Token);
+					} catch (Exception ex) when (ex is DnsClient.DnsResponseException or SocketException or InvalidOperationException) {
+						Info.Text = $"POP3 lookup failed: {ex.Message} Enter the settings from your provider.";
+					}
+				}
+
+				stop.Token.ThrowIfCancellationRequested ();
+				Servers.IncomingPassword.Clear ();
+				Servers.IncomingHeading.Text = pop ? "Incoming mail (POP3)" : "Incoming mail (IMAP)";
+				Servers.IncomingUser.Text = server?.Username ?? address;
+				Servers.IncomingHost.Text = server?.Host ?? endpoint?.Host ?? "";
+				Servers.IncomingPort.Text = (server?.Port ?? endpoint?.Port ?? (pop ? 995 : 993)).ToString ();
+
+				ServerSettingsForm.SetSecurityChoices (Servers.IncomingSecurity, server?.Security,
+					endpoint?.StartTls == true ? ConnectionSecurity.StartTls : ConnectionSecurity.SslTls);
+
+				preparedProtocol = Protocol.SelectedIndex;
+			}
+
+			ShowPage (SetupPage.Incoming);
 		}
 
 		async Task VerifyAsync ()
 		{
-			var account = new MailAccount (Guid.NewGuid (), MailHost.Other, Servers.IncomingUser.Text.Trim (), Servers.IncomingHost.Text.Trim (), int.Parse (Servers.IncomingPort.Text)) {
+			var account = new MailAccount (Guid.NewGuid (), Protocol.SelectedIndex == 1 ? MailHost.Pop3 : MailHost.Other,
+				Servers.IncomingUser.Text.Trim (), Servers.IncomingHost.Text.Trim (), int.Parse (Servers.IncomingPort.Text)) {
 				EmailAddress = Email.Text.Trim (),
 				Description = AccountDescription.Text.Trim (),
 				DisplayName = SenderName.Text.Trim (),
-				Security = (ConnectionSecurity) Servers.IncomingSecurity.SelectedIndex,
-				Smtp = Servers.ReadSmtp ()
+				Security = (ConnectionSecurity) Servers.IncomingSecurity.SelectedIndex
 			};
 
 			if (account.Security == ConnectionSecurity.None && MessageBox.Show (this,
-				"Without TLS, someone on the network may read your IMAP password and mail. Connect anyway?",
-				"Unencrypted IMAP connection", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+				"Without TLS, someone on the network may read your incoming password and mail. Connect anyway?",
+				"Unencrypted connection", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
-			Info.Text = "Verifying IMAP sign-in...";
+			Info.Text = "Verifying incoming mail sign-in...";
+
+			await AccountSignIn.VerifyIncomingAsync (account, Servers.IncomingPassword.Password, stop.Token);
+
+			stop.Token.ThrowIfCancellationRequested ();
+
+			verified = account;
+			Info.Text = "Incoming sign-in verified. Review the outgoing mail settings.";
+
+			ShowPage (SetupPage.Outgoing);
+		}
+
+		async Task FinishAsync ()
+		{
+			var account = verified! with { Smtp = Servers.ReadSmtp () };
+			Info.Text = "Finishing account setup...";
 
 			(Connected, MessageCount, InboxPage) = await AccountSignIn.ConnectAsync (book, account, Servers.IncomingPassword.Password, false,
 				ChooseFolders, null, stop.Token,
@@ -210,16 +279,16 @@ namespace DoodleMail.Desktop {
 					break;
 				case AuthenticationException:
 					invalid = Servers.PasswordBorder;
-					text = "IMAP sign-in was rejected. Check your password or use your provider's browser sign-in option.";
+					text = "Incoming sign-in was rejected. Check your password and the authentication methods supported by your provider.";
 					break;
 				case SocketException { SocketErrorCode: SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain or SocketError.NoRecovery }:
 				case IOException io when io.Message.StartsWith ("Failed to resolve host:", StringComparison.Ordinal):
 					invalid = Servers.HostBorder;
-					text = "The IMAP hostname could not be resolved. Check the incoming server name.";
+					text = "The incoming hostname could not be resolved. Check the incoming server name.";
 					break;
 				case SocketException or TimeoutException:
 					invalid = Servers.PortBorder;
-					text = "Could not connect to the IMAP port. Check the port and network connection.";
+					text = "Could not connect to the incoming port. Check the port and network connection.";
 					break;
 				}
 
@@ -240,7 +309,7 @@ namespace DoodleMail.Desktop {
 			if (!Continue.IsEnabled)
 				return;
 
-			bool discovering = AddressPage.Visibility == Visibility.Visible;
+			var previous = page;
 
 			ClearError ();
 
@@ -248,10 +317,20 @@ namespace DoodleMail.Desktop {
 			IdentityDetails.IsEnabled = AddressPage.IsEnabled = ServerPage.IsEnabled = Continue.IsEnabled = Back.IsEnabled = false;
 
 			try {
-				if (discovering)
+				switch (page) {
+				case SetupPage.Address:
 					await DiscoverAsync ();
-				else
+					break;
+				case SetupPage.Identity:
+					await ShowIncomingAsync ();
+					break;
+				case SetupPage.Incoming:
 					await VerifyAsync ();
+					break;
+				case SetupPage.Outgoing:
+					await FinishAsync ();
+					break;
+				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 			} catch (OperationCanceledException) {
 				Info.Text = "Sign-in canceled. No account was added.";
@@ -266,11 +345,11 @@ namespace DoodleMail.Desktop {
 				IdentityDetails.IsEnabled = AddressPage.IsEnabled = ServerPage.IsEnabled = Back.IsEnabled = true;
 				UpdateContinue ();
 
-				if (IsVisible && ServerPage.Visibility == Visibility.Visible) {
+				if (IsVisible) {
 					if (invalid?.Child is Control control)
 						control.Focus ();
-					else if (discovering)
-						AccountDescription.Focus ();
+					else if (previous != page)
+						FocusPage ();
 				}
 			}
 		}

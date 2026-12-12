@@ -151,6 +151,8 @@ namespace DoodleMail.Desktop {
 		/// <returns>The visible rows in conversation order with depth and disclosure state.</returns>
 		internal static List<ConversationRow> Build (object[] rows, HashSet<(Guid Id, long Uid)> collapsed)
 		{
+			using var timing = ActionTiming.Measure ("conversation.build", requested: rows.Length);
+
 			var summaries = rows.Select ((row, index) => {
 				var entry = (IFolderEntry) row;
 				var chain = new MessageIdList ();

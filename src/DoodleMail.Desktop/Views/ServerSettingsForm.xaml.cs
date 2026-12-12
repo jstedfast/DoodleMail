@@ -107,6 +107,14 @@ namespace DoodleMail.Desktop {
 		/// <returns>The first validation message, or null if the fields pass.</returns>
 		internal string? ValidateFields (bool requireSmtp)
 		{
+			return ValidateIncoming () ?? ValidateOutgoing (requireSmtp);
+		}
+
+		/// <summary>
+		/// Checks the fields required to authenticate to the incoming mail server.
+		/// </summary>
+		internal string? ValidateIncoming ()
+		{
 			if (!IncomingHost.IsReadOnly && Uri.CheckHostName (IncomingHost.Text.Trim ()) == UriHostNameType.Unknown)
 				return "Enter a valid incoming hostname.";
 
@@ -124,6 +132,14 @@ namespace DoodleMail.Desktop {
 			if (PasswordBorder.Visibility == Visibility.Visible && incoming.Length == 0)
 				return "Enter the incoming password.";
 
+			return null;
+		}
+
+		/// <summary>
+		/// Checks SMTP settings without requiring an outgoing password separate from the incoming one.
+		/// </summary>
+		internal string? ValidateOutgoing (bool requireSmtp)
+		{
 			using var outgoing = SmtpPassword.SecurePassword;
 
 			if (requireSmtp || !string.IsNullOrWhiteSpace (SmtpHost.Text) || !string.IsNullOrWhiteSpace (SmtpUser.Text) || outgoing.Length != 0) {

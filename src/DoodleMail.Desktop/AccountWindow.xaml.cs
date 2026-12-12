@@ -88,7 +88,6 @@ namespace DoodleMail.Desktop {
 			if (existing != null) {
 				Continue.Visibility = Visibility.Collapsed;
 				AddressPage.Visibility = Visibility.Collapsed;
-				Fields.Visibility = Visibility.Collapsed;
 				EditFolders.Visibility = existing.Provider == MailHost.Pop3 ? Visibility.Collapsed : Visibility.Visible;
 				DownloadPop.Visibility = existing.Provider == MailHost.Pop3 ? Visibility.Visible : Visibility.Collapsed;
 				Info.Text = $"Reconnect to {existing.Label} and check the Inbox.";
@@ -101,62 +100,6 @@ namespace DoodleMail.Desktop {
 			Closed += (_, _) => stop.Cancel ();
 		}
 
-		void OnProvider (object sender, RoutedEventArgs e)
-		{
-			using var action = ActionTiming.Begin ("AccountWindow.Provider");
-			if (Manual != null) {
-				Manual.Visibility = Other.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-				SenderIdentity.Visibility = Manual.Visibility;
-			}
-		}
-
-		void OnProtocol (object sender, SelectionChangedEventArgs e)
-		{
-			using var action = ActionTiming.Begin ("AccountWindow.Protocol");
-			SetDefaultPort ();
-		}
-
-		void OnTransport (object sender, RoutedEventArgs e)
-		{
-			using var action = ActionTiming.Begin ("AccountWindow.Transport");
-			SetDefaultPort ();
-		}
-
-		void SetDefaultPort ()
-		{
-			if (Port != null)
-				Port.Text = Protocol.SelectedIndex == 1 ? (StartTls.IsChecked == true ? "110" : "995") : (StartTls.IsChecked == true ? "143" : "993");
-		}
-
-		async void OnDiscover (object sender, RoutedEventArgs e)
-		{
-			using var action = ActionTiming.Begin ("AccountWindow.Discover");
-			ClearError ();
-			Back.IsEnabled = Fields.IsEnabled = Connect.IsEnabled = false;
-
-			try {
-				Info.Text = "Looking up mail services for your email domain...";
-				var endpoint = await MailDiscovery.FindAsync (Login.Text.Trim (), Protocol.SelectedIndex == 1, stop.Token);
-
-				if (endpoint == null) {
-					Info.Text = "No usable DNS mail service found. Enter the settings from your provider.";
-
-					return;
-				}
-
-				Host.Text = endpoint.Host;
-				StartTls.IsChecked = endpoint.StartTls;
-				Port.Text = endpoint.Port.ToString ();
-				Info.Text = $"DNS suggests {endpoint.Host}:{endpoint.Port}. Verify this is your provider before connecting.";
-			} catch (OperationCanceledException) {
-				Info.Text = "Lookup canceled.";
-			} catch (Exception ex) when (ex is DnsClient.DnsResponseException or SocketException or ArgumentException or InvalidOperationException) {
-				Info.Text = $"Lookup failed: {ex.Message} You can enter settings manually.";
-			} finally {
-				Back.IsEnabled = Fields.IsEnabled = Connect.IsEnabled = true;
-			}
-		}
-
 		MailAccount? ChooseFolders (MailAccount account, FolderChoices choices)
 		{
 			return FolderWindow.Review (this, account, choices);
@@ -166,29 +109,23 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("AccountWindow.Connect");
 			ClearError ();
-			var provider = Google.IsChecked == true ? MailHost.Gmail : Other.IsChecked != true ? MailHost.Microsoft365 :
-				Protocol.SelectedIndex == 1 ? MailHost.Pop3 : MailHost.Other;
-			var login = Login.Text.Trim ();
-			var host = Host.Text.Trim ();
-			var port = 993;
-
-			if (existing == null && (login.Length == 0 || (provider is MailHost.Other or MailHost.Pop3) &&
-				(Uri.CheckHostName (host) == UriHostNameType.Unknown || !int.TryParse (Port.Text, out port) || port < 1 || port > 65535 || Password.Password.Length == 0))) {
-				SetErrorText ("Enter a login and, for other IMAP providers, a valid host, TLS port, and password.");
-
+			if (existing == null)
 				return;
-			}
 
-			IdentityDetails.IsEnabled = Back.IsEnabled = Fields.IsEnabled = Connect.IsEnabled = false;
+			Connect.IsEnabled = false;
 			Info.Text = "Connecting securely...";
 
 			try {
-				var account = existing ?? new MailAccount (Guid.NewGuid (), provider, login, host, port) {
-					Description = AccountDescription.Text.Trim (),
-					DisplayName = provider is MailHost.Other or MailHost.Pop3 ? SenderName.Text.Trim () : "",
-					EmailAddress = ValidAddress (Email.Text) ? Email.Text.Trim () : null,
-					Security = Other.IsChecked == true && StartTls.IsChecked == true ? ConnectionSecurity.StartTls : ConnectionSecurity.SslTls };
-				(Connected, MessageCount, InboxPage) = await AccountSignIn.ConnectAsync (book, account, Password.Password, existing != null,
+				await ConnectAccountAsync (existing, "");
+			} finally {
+				Connect.IsEnabled = true;
+			}
+		}
+
+		async Task ConnectAccountAsync (MailAccount account, string password)
+		{
+			try {
+				(Connected, MessageCount, InboxPage) = await AccountSignIn.ConnectAsync (book, account, password, existing != null,
 					!account.FoldersConfigured || EditFolders.IsChecked == true ? ChooseFolders : null,
 					existing?.Provider == MailHost.Pop3 && DownloadPop.IsChecked == true ? archive : null, stop.Token, connection: ReaderConnection);
 
@@ -204,8 +141,6 @@ namespace DoodleMail.Desktop {
 				AuthenticationException or SslHandshakeException or TimeoutException or TlsAuthenticationException or CommandException or ProtocolException or
 				CryptographicException or SqliteException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidDataException or FormatException or HttpListenerException or Win32Exception) {
 				SetErrorText ($"Could not connect ({ex.GetType ().Name}). Check the account, app registration, IMAP access, and TLS settings.");
-			} finally {
-				IdentityDetails.IsEnabled = Back.IsEnabled = Fields.IsEnabled = Connect.IsEnabled = true;
 			}
 		}
 	}

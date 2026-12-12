@@ -26,14 +26,15 @@ namespace DoodleMail.Desktop {
 	/// <param name="OAuth">Whether the entry advertises OAuth2 authentication.</param>
 	internal sealed record ProviderServer (string Host, int Port, ConnectionSecurity Security, string Username, bool OAuth);
 	/// <summary>
-	/// Pairs incoming and outgoing settings for one provider.
+	/// Collects the supported mail services advertised by one provider.
 	/// </summary>
 	/// <remarks>
 	/// Incoming and submission settings are independent: the SMTP host, port and username need not match the IMAP values.
 	/// </remarks>
-	/// <param name="Imap">Incoming IMAP endpoint and login.</param>
-	/// <param name="Smtp">Outgoing SMTP endpoint and login.</param>
-	internal sealed record ProviderProfile (ProviderServer Imap, ProviderServer Smtp);
+	/// <param name="Imap">Incoming IMAP settings, if available.</param>
+	/// <param name="Pop3">Incoming POP3 settings, if available.</param>
+	/// <param name="Smtp">Outgoing SMTP settings, if available.</param>
+	internal sealed record ProviderProfile (ProviderServer? Imap, ProviderServer? Pop3, ProviderServer? Smtp);
 
 	/// <summary>
 	/// Discovers mail settings from locally cached or downloaded Thunderbird provider profiles.
@@ -116,6 +117,33 @@ namespace DoodleMail.Desktop {
 			return null;
 		}
 
+		/// <summary>
+		/// Identifies mailbox domains that can start browser sign-in without a provider lookup.
+		/// </summary>
+		internal static MailHost? OAuthProvider (string domain)
+		{
+			return domain.ToLowerInvariant () switch {
+				"gmail.com" => MailHost.Gmail,
+				"outlook.com" => MailHost.Microsoft365,
+				_ => null
+			};
+		}
+
+		/// <summary>
+		/// Identifies the sign-in provider only if the IMAP entry advertises OAuth2 on a supported host.
+		/// </summary>
+		internal static MailHost? OAuthProvider (ProviderServer? imap)
+		{
+			if (imap is not { OAuth: true })
+				return null;
+
+			return imap.Host.TrimEnd ('.').ToLowerInvariant () switch {
+				"imap.gmail.com" or "imap.googlemail.com" => MailHost.Gmail,
+				"outlook.office365.com" => MailHost.Microsoft365,
+				_ => null
+			};
+		}
+
 		static ProviderProfile? Parse (byte[] xml, string domain, MailboxAddress mailbox)
 		{
 			using var stream = new MemoryStream (xml);
@@ -130,10 +158,11 @@ namespace DoodleMail.Desktop {
 					continue;
 
 				var imap = Server (provider, "incomingServer", "imap", mailbox);
+				var pop3 = Server (provider, "incomingServer", "pop3", mailbox);
 				var smtp = Server (provider, "outgoingServer", "smtp", mailbox);
 
-				if (imap != null && smtp != null)
-					return new ProviderProfile (imap, smtp);
+				if (imap != null || pop3 != null)
+					return new ProviderProfile (imap, pop3, smtp);
 			}
 
 			return null;
@@ -147,7 +176,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="address">Email address whose domain selects the profile.</param>
 		/// <param name="cancellationToken">Cancellation token for looking up the provider.</param>
-		/// <returns>A usable IMAP/SMTP pair, or null, with a note describing its source or why none was obtained.</returns>
+		/// <returns>A profile with at least one usable incoming service, or null, and a note describing the lookup.</returns>
 		/// <exception cref="ParseException">
 		/// MimeKit could not parse the supplied address as a mailbox.
 		/// </exception>
@@ -195,7 +224,7 @@ namespace DoodleMail.Desktop {
 				var profile = xml.Length <= Limit ? Parse (xml, domain, mailbox) : null;
 
 				if (profile == null)
-					return (null, "No usable IMAP/SMTP settings in the Thunderbird provider profile.");
+					return (null, "No usable incoming settings in the Thunderbird provider profile.");
 
 				try {
 					Directory.CreateDirectory (directory);

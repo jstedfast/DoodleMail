@@ -13,6 +13,21 @@ for the full terms. Third-party dependencies retain their own licenses.
   not upgraded automatically. Back up existing data and verify the schema before
   converting it; a version number alone does not identify a compatible layout.
 
+## Future idea: Gmail-style folder search
+
+Start with `from:`, `to:`, and `subject:`, including quoted phrases. For
+example, `from:someone@example.com subject:"release notes"` should require
+both conditions. Keep plain-text searches working as they do today.
+
+For structured searches, pass the original expression to MailKit's
+`SearchQuery.GMailRawSearch` (`X-GM-RAW`) when the connected IMAP server
+advertises `X-GM-EXT-1`, including Gmail accounts added as ordinary IMAP.
+On other servers, translate supported operators to standard IMAP search
+criteria such as `FROM` and `SUBJECT`. Apply the same supported subset to
+local or cached searches. If an operator needs Gmail or a live connection,
+say so rather than silently dropping it and returning broader results.
+Keep searches scoped to the current folder and its active filters.
+
 ## Future idea: optional AI assistance
 
 These are design notes, not implemented features or release requirements.
@@ -318,24 +333,31 @@ assigns a new UID in the same or another local folder without changing other
 copies. Both operations accept explicit internal dates independent of the MIME
 `Date` header.
 
-Continue looks up only the email domain in
+**Continue** starts browser sign-in without a provider lookup for `outlook.com`
+using DoodleMail's built-in desktop registration, and for `gmail.com` when Google
+sign-in is configured. For Google, set `DOODLEMAIL_GOOGLE_CLIENT_SECRET` to the secret for the
+built-in Google desktop client. To use your own registration, also set
+`DOODLEMAIL_GOOGLE_CLIENT_ID` to its matching client ID.
+For other addresses or without that registration, the wizard looks up only the email domain in
 [Thunderbird's ISPDB](https://autoconfig.thunderbird.net/). DoodleMail caches
 successful provider profiles for 30 days and fills in the server settings and
-usernames locally. Supported Google and Microsoft OAuth2 profiles offer browser
-sign-in. If there is no usable profile, DoodleMail looks up IMAP and SMTP
+usernames locally. For aliases and custom domains, browser sign-in requires a
+profile that advertises OAuth2 on a recognized Microsoft or Google IMAP host.
+If there is no usable profile, DoodleMail looks up IMAP and SMTP
 submission SRV records and checks the services without sending credentials.
-Review the incoming and outgoing settings, fill in any missing hostnames, and
-continue to verify IMAP sign-in before saving. An SMTP password is optional;
-setup does not send mail. Select browser sign-in on the first page for OAuth.
+For manual setup, enter the account description and outgoing display name,
+then choose IMAP (the default) or POP3. Review the incoming settings and
+select **Continue** to verify sign-in. On the SMTP page, review the outgoing
+settings and select **Finish** to save. A separate SMTP password is optional;
+setup does not send mail.
 
-For OAuth, configure DoodleMail's application registration before launching it;
-mailbox users sign in through their default browser, not by pasting a token.
+For OAuth, mailbox users sign in through their default browser, not by pasting a token.
 
 | Provider | Registration |
 |---|---|
-| Microsoft 365 | Register a public mobile/desktop client with a system-browser redirect of `http://localhost` and delegated Exchange Online `IMAP.AccessAsUser.All` and `SMTP.Send`. SMTP AUTH must be enabled for the mailbox. Set `DOODLEMAIL_MICROSOFT_CLIENT_ID`; for a single-tenant app also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. |
+| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost` and delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
 | Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to test Gmail sign-in, IMAP, and SMTP. |
-| Other IMAP / POP3 | Choose a protocol and enter an email address. **Find server using DNS** looks up that domain's SRV records, preferring implicit TLS. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
+| Other IMAP / POP3 | The server type selects the incoming settings from Thunderbird's provider profile, with DNS discovery as a fallback. Only the domain is sent for discovery. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
 
 Optional photos use the same desktop client registrations but separate tokens
 from mail. For Microsoft Graph, configure delegated `Contacts.Read`; organization

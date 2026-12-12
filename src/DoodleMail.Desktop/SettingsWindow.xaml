@@ -366,10 +366,13 @@
             <ScrollViewer x:Name="EditScroll" VerticalScrollBarVisibility="Auto">
               <StackPanel Margin="2,6,12,4">
                 <StackPanel.Resources>
-                  <Style TargetType="Label"><Setter Property="Padding" Value="0,5,0,3"/></Style>
-                  <Style TargetType="TextBox"><Setter Property="Height" Value="24"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
-                  <Style TargetType="local:PortBox" BasedOn="{StaticResource {x:Type TextBox}}"/>
-                  <Style TargetType="PasswordBox"><Setter Property="Height" Value="24"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+                  <ResourceDictionary>
+                    <ResourceDictionary.MergedDictionaries>
+                      <ResourceDictionary Source="AccentTextBoxResources.xaml"/>
+                    </ResourceDictionary.MergedDictionaries>
+                    <Style TargetType="Label" BasedOn="{StaticResource {x:Type Label}}"><Setter Property="Padding" Value="0,5,0,3"/></Style>
+                    <Style TargetType="local:PortBox" BasedOn="{StaticResource {x:Type TextBox}}"/>
+                  </ResourceDictionary>
                 </StackPanel.Resources>
                 <Label Target="{Binding ElementName=AccountDescription}">Account description</Label><TextBox x:Name="AccountDescription"/>
                 <StackPanel x:Name="SenderIdentity">
@@ -890,7 +893,7 @@
                   <TextBox x:Name="DigitalIdPath" IsReadOnly="True" MinWidth="240"/>
                 </DockPanel>
                 <Label Target="{Binding ElementName=DigitalIdPassword}" Content="_Password" Padding="0" Margin="0,8,0,4"/>
-                <PasswordBox x:Name="DigitalIdPassword" Width="240" HorizontalAlignment="Left"/>
+                <local:PasswordReveal x:Name="DigitalIdPassword" Width="240" HorizontalAlignment="Left"/>
                 <WrapPanel Margin="0,16,0,0">
                   <Button x:Name="ImportDigitalId" Content="Import" Click="OnImportDigitalId" IsEnabled="False" Padding="16,4"/>
                   <Button Content="Discard" Click="OnDiscardDigitalId" Margin="8,0,0,0" Padding="16,4"/>

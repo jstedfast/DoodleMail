@@ -80,6 +80,8 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static partial class AccountSignIn
 	{
+		const string DefaultGoogleClientId = "169516573745-her7m8lfdnc9lf1qtqpld4bbg0lh02j6.apps.googleusercontent.com";
+		const string DefaultMicrosoftClientId = "bdf68de0-bedd-4122-8893-28157a0b9a60";
 		const string ExchangeScope = "https://outlook.office.com/IMAP.AccessAsUser.All";
 		const string SubmissionScope = "https://outlook.office.com/SMTP.Send";
 		const string GmailScope = "https://mail.google.com/";
@@ -118,8 +120,28 @@ namespace DoodleMail.Desktop {
 
 		static string? RegistrationSetting (string suffix)
 		{
-			return Environment.GetEnvironmentVariable ("DOODLEMAIL_" + suffix) is { Length: > 0 } value
-				? value : null;
+			var value = Environment.GetEnvironmentVariable ("DOODLEMAIL_" + suffix);
+
+			if (!string.IsNullOrWhiteSpace (value))
+				return value;
+
+			return suffix switch {
+				"MICROSOFT_CLIENT_ID" => DefaultMicrosoftClientId,
+				"GOOGLE_CLIENT_ID" => DefaultGoogleClientId,
+				_ => null
+			};
+		}
+
+		/// <summary>
+		/// Checks whether this process has the desktop registration needed to start the provider's browser sign-in.
+		/// </summary>
+		internal static bool HasRegistration (MailHost provider)
+		{
+			return provider switch {
+				MailHost.Microsoft365 => RegistrationSetting ("MICROSOFT_CLIENT_ID") != null,
+				MailHost.Gmail => RegistrationSetting ("GOOGLE_CLIENT_ID") != null && RegistrationSetting ("GOOGLE_CLIENT_SECRET") != null,
+				_ => false
+			};
 		}
 
 		static string Setting (string suffix)
@@ -391,6 +413,26 @@ namespace DoodleMail.Desktop {
 
 				if (next != null)
 					CryptographicOperations.ZeroMemory (next);
+			}
+		}
+
+		/// <summary>
+		/// Verifies a manual IMAP or POP3 login without saving credentials, synchronizing mail, or borrowing the reader connection.
+		/// </summary>
+		internal static async Task VerifyIncomingAsync (MailAccount account, string password, CancellationToken cancellationToken)
+		{
+			using MailService client = account.Provider switch {
+				MailHost.Pop3 => new Pop3Client (),
+				MailHost.Other => ImapDiagnostics.CreateClient (),
+				_ => throw new ArgumentException ("Expected a password-based account.", nameof (account))
+			};
+			var credential = Encoding.UTF8.GetBytes (password);
+
+			try {
+				await ConnectIncomingAsync (client, account, account.Host, account.Port, account.Login, credential, null, cancellationToken).ConfigureAwait (false);
+				await client.DisconnectAsync (true, cancellationToken).ConfigureAwait (false);
+			} finally {
+				CryptographicOperations.ZeroMemory (credential);
 			}
 		}
 

@@ -5,11 +5,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:DoodleMail.Desktop">
   <StackPanel>
+    <StackPanel x:Name="IncomingSection">
     <TextBlock x:Name="IncomingHeading" Text="Incoming mail (IMAP)" FontWeight="SemiBold" Margin="0,12,0,2"/>
     <Label Target="{Binding ElementName=IncomingUser}">Username</Label><TextBox x:Name="IncomingUser"/>
     <Label x:Name="PasswordLabel" Target="{Binding ElementName=IncomingPassword}">_Password</Label>
     <TextBlock x:Name="SecretHint" Visibility="Collapsed" TextWrapping="Wrap" Text="This account uses browser sign-in, not a saved password."/>
-    <Border x:Name="PasswordBorder" BorderThickness="1"><PasswordBox x:Name="IncomingPassword"/></Border>
+    <Border x:Name="PasswordBorder" BorderThickness="1"><local:PasswordReveal x:Name="IncomingPassword"/></Border>
     <Grid Margin="0,6,0,0">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="96"/></Grid.ColumnDefinitions>
       <StackPanel Margin="0,0,12,0"><Label Target="{Binding ElementName=IncomingHost}">_Hostname</Label>
@@ -19,9 +20,11 @@
     </Grid>
     <Label Target="{Binding ElementName=IncomingSecurity}">Secure connection type</Label>
     <Border x:Name="SecurityBorder" BorderThickness="1"><ComboBox x:Name="IncomingSecurity"/></Border>
+    </StackPanel>
+    <StackPanel x:Name="OutgoingSection">
     <TextBlock Text="Outgoing mail (SMTP)" FontWeight="SemiBold" Margin="0,12,0,2"/>
     <Label Target="{Binding ElementName=SmtpUser}">Username</Label><TextBox x:Name="SmtpUser"/>
-    <Label Target="{Binding ElementName=SmtpPassword}">Password (optional)</Label><PasswordBox x:Name="SmtpPassword"/>
+    <Label Target="{Binding ElementName=SmtpPassword}">Password (optional)</Label><local:PasswordReveal x:Name="SmtpPassword"/>
     <Grid Margin="0,6,0,0">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="96"/></Grid.ColumnDefinitions>
       <StackPanel Margin="0,0,12,0"><Label Target="{Binding ElementName=SmtpHost}">Hostname</Label><TextBox x:Name="SmtpHost"/></StackPanel>
@@ -29,5 +32,6 @@
     </Grid>
     <Label Target="{Binding ElementName=SmtpSecurity}">Secure connection type</Label>
     <ComboBox x:Name="SmtpSecurity"/>
+    </StackPanel>
   </StackPanel>
 </UserControl>
