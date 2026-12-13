@@ -38,7 +38,8 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (message.Cc.Mailboxes.Single ().Address, Is.EqualTo ("copy@example.test"));
 			Assert.That (message.Bcc.Mailboxes.Single ().Address, Is.EqualTo ("blind@example.test"));
 			Assert.That (message.Subject, Is.EqualTo ("C++ & caf\u00e9"));
-			Assert.That (message.TextBody, Is.EqualTo ("One\r\nTwo%20&three"));
+			// MimeKit stores text with the platform line ending, so compare without it.
+			Assert.That (message.TextBody.ReplaceLineEndings ("\n"), Is.EqualTo ("One\nTwo%20&three"));
 			Assert.That (message.From, Is.Empty);
 			Assert.That (message.Attachments, Is.Empty);
 		}

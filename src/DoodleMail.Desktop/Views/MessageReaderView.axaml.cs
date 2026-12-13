@@ -105,6 +105,13 @@ namespace DoodleMail.Desktop {
 					if (value is "link-enter" or "link-leave") {
 						if (linkCursor != null)
 							browser.Cursor = value == "link-enter" ? linkCursor : null;
+						if (value == "link-leave")
+							ShowLinkTip (null);
+					} else if (value?.StartsWith ("link-enter ", StringComparison.Ordinal) == true) {
+						// The Linux host-input script reports the destination, shown here in place of the page's title tooltip.
+						if (linkCursor != null)
+							browser.Cursor = linkCursor;
+						ShowLinkTip (ReaderLink.Destination (value["link-enter ".Length..]));
 					} else if (ReaderLink.Destination (value) is { } destination) {
 						LinkActivated?.Invoke (destination);
 					}
@@ -192,6 +199,17 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		void ShowLinkTip (string? destination)
+		{
+			if (browser == null)
+				return;
+
+			ToolTip.SetIsOpen (browser, false);
+			ToolTip.SetTip (browser, destination);
+			if (destination != null)
+				ToolTip.SetIsOpen (browser, true);
+		}
+
 		void SetDocumentVisible (bool visible)
 		{
 			documentVisible = visible;
@@ -199,6 +217,9 @@ namespace DoodleMail.Desktop {
 
 			if (!visible && browser != null && linkCursor != null)
 				browser.Cursor = null;
+
+			if (!visible)
+				ShowLinkTip (null);
 
 			BrowserHost.IsVisible = visible;
 			PrintAvailabilityChanged?.Invoke ();

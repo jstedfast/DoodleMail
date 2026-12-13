@@ -105,6 +105,21 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	internal static class DesktopLauncher
 	{
+		static string? waylandDisplay;
+		static bool sessionCaptured;
+
+		/// <summary>
+		/// Records the session environment that launched programs should see; call before Avalonia starts.
+		/// </summary>
+		internal static void CaptureSessionEnvironment ()
+		{
+			if (sessionCaptured)
+				return;
+
+			waylandDisplay = Environment.GetEnvironmentVariable ("WAYLAND_DISPLAY");
+			sessionCaptured = true;
+		}
+
 		/// <summary>
 		/// Opens a file path or an <c>http</c>, <c>https</c> or <c>mailto</c> URL; returns <see langword="false"/> on failure.
 		/// </summary>
@@ -112,7 +127,8 @@ namespace DoodleMail.Desktop {
 		/// Uses the shell on Windows, <c>open</c> on macOS and <c>xdg-open</c> on Linux. Never pass a URL from a message without checking its scheme first.
 		/// On Linux the launched program does not inherit <c>LD_LIBRARY_PATH</c>: it is only needed to load DoodleMail's own
 		/// native libraries (for example under <c>nix-shell</c>) and makes browsers built against other library versions fail
-		/// to start.
+		/// to start. It also gets back the session's <c>WAYLAND_DISPLAY</c>, which Avalonia's GTK helper replaces with a
+		/// placeholder when the web view starts GTK; Qt-based launchers such as KDE's then failed to reach the compositor.
 		/// </remarks>
 		internal static bool Open (string target)
 		{
@@ -124,8 +140,15 @@ namespace DoodleMail.Desktop {
 				if (!OperatingSystem.IsWindows ())
 					start.ArgumentList.Add (target);
 
-				if (OperatingSystem.IsLinux ())
+				if (OperatingSystem.IsLinux ()) {
 					start.Environment.Remove ("LD_LIBRARY_PATH");
+					if (sessionCaptured) {
+						if (waylandDisplay == null)
+							start.Environment.Remove ("WAYLAND_DISPLAY");
+						else
+							start.Environment["WAYLAND_DISPLAY"] = waylandDisplay;
+					}
+				}
 
 				using var process = Process.Start (start);
 				return true;

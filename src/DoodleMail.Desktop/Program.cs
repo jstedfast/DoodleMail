@@ -24,6 +24,8 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		public static AppBuilder BuildAvaloniaApp ()
 		{
+			DesktopLauncher.CaptureSessionEnvironment ();
+
 			return AppBuilder.Configure<App> ()
 				.UsePlatformDetect ()
 				.UseWaylandWithFallback ()

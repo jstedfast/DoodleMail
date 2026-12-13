@@ -68,7 +68,11 @@ namespace DoodleMail.Desktop {
 		internal const string OffscreenInteraction = """
 			const installHostInput = (inner, readerLink, post) => {
 				const frame = document.getElementById('message');
-				let pressed, startX, startY, hovering = false;
+				// WebKitGTK cannot place its tooltip popup beside an offscreen window (Gdk-CRITICAL in move_to_rect);
+				// the host shows the destination in its own tooltip instead.
+				for (const link of inner.querySelectorAll('a[data-reader-link]'))
+					link.removeAttribute('title');
+				let pressed, startX, startY, hovering = null;
 				window.doodleReaderInput = (kind, u, v) => {
 					if (kind === 'enter') {
 						const link = document.activeElement === frame && readerLink(inner.activeElement);
@@ -80,9 +84,9 @@ namespace DoodleMail.Desktop {
 					const link = document.elementFromPoint(x, y) === frame && readerLink(inner.elementFromPoint(
 						(x - rect.left) * frame.contentWindow.innerWidth / rect.width,
 						(y - rect.top) * frame.contentWindow.innerHeight / rect.height));
-					if (!!link !== hovering) {
-						hovering = !!link;
-						post(hovering ? 'link-enter' : 'link-leave');
+					if ((link || null) !== hovering) {
+						hovering = link || null;
+						post(hovering ? 'link-enter ' + hovering.dataset.readerLink : 'link-leave');
 					}
 					if (kind === 'press') {
 						pressed = link; startX = x; startY = y;
