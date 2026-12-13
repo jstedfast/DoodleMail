@@ -531,10 +531,10 @@ namespace DoodleMail.Desktop {
 
 		void ShowSettings (Window owner, bool signatures)
 		{
-			ShowSettings (owner, signatures, messageList: false);
+			ShowSettings (owner, owner is ComposerWindow ? settings => settings.ShowComposerMailSettings (signatures) : null);
 		}
 
-		async void ShowSettings (Window owner, bool signatures, bool messageList)
+		async void ShowSettings (Window owner, Action<SettingsWindow>? selectPage)
 		{
 			ActionTiming? opening = ActionTiming.Start ("MainWindow.Settings");
 
@@ -543,10 +543,7 @@ namespace DoodleMail.Desktop {
 				var settings = new SettingsWindow (book, BelowLayout.IsChecked, SetLayout, App.Current.SetGravatar, owner => ShowAccountAsync (null, owner),
 					SaveAccountSettingsAsync, DeleteAccountAsync);
 
-				if (owner is ComposerWindow)
-					settings.ShowComposerMailSettings (signatures);
-				else if (messageList)
-					settings.ShowMessageListSettings ();
+				selectPage?.Invoke (settings);
 
 				settings.TaskbarEnvelopeChanged += UpdateNotificationStyle;
 				settings.ConversationGroupingChanged += ApplyConversationGrouping;
@@ -685,9 +682,9 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async void OnAbout (object sender, RoutedEventArgs e)
+		void OnAbout (object sender, RoutedEventArgs e)
 		{
-			await MessageBox.ShowAsync (this, "DoodleMail\nDesktop email client\nLicensed under GPL-3.0-only.", "About DoodleMail", MessageBoxButton.OK, MessageBoxImage.Information);
+			ShowSettings (this, settings => settings.ShowAboutPage ());
 		}
 
 		void OnRefreshFolder (object sender, RoutedEventArgs e)

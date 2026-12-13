@@ -977,6 +977,15 @@ namespace DoodleMail.Desktop {
 			MessageListNav.IsChecked = true;
 		}
 
+		/// <summary>
+		/// Opens General settings at the About DoodleMail page.
+		/// </summary>
+		internal void ShowAboutPage ()
+		{
+			GeneralTab.IsSelected = true;
+			AboutNav.IsChecked = true;
+		}
+
 		void LoadSignatures ()
 		{
 			try {

@@ -9,7 +9,7 @@ namespace DoodleMail.Desktop {
 	{
 		void OnViewSettings (object sender, RoutedEventArgs e)
 		{
-			ShowSettings (this, false, messageList: true);
+			ShowSettings (this, settings => settings.ShowMessageListSettings ());
 		}
 
 		void OnViewMenu (object sender, RoutedEventArgs e)
