@@ -67,6 +67,7 @@ namespace DoodleMail.Desktop {
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
 			FolderTree.FolderAction += OnFolderAction;
 			FolderTree.FolderDropped += OnFolderDropped;
+			Messages.MessageDragRequested += OnMessageDragRequested;
 			FolderTree.FolderCountsRequested += GetFolderCountsAsync;
 			FolderTree.ExpansionChanged += SaveExpansion;
 			Messages.MessageSelected += OnSelect;
@@ -110,6 +111,7 @@ namespace DoodleMail.Desktop {
 				if (e.ViewportDelta.Y != 0)
 					UpdatePaneMinimumHeights ();
 			});
+
 			SetLayout (false);
 
 			statusTimer.Tick += PollVisibleFolders;

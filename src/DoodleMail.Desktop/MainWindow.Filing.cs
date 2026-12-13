@@ -208,17 +208,14 @@ namespace DoodleMail.Desktop {
 				FileSelection (folders.First (item => item.Target == destination), move: true, clicked: row);
 		}
 
-		async void FileSelection ((Location Target, string Key, string Name, string Path) choice, bool move, IFolderEntry? clicked = null)
+		sealed record FilingSelection (Location Source, FolderResult? View, FolderResult? Result, (int Start, int End)[] Ranges,
+			IFolderEntry[] Rows, bool WholeResult, InboxRow[] Preview);
+
+		FilingSelection CaptureFilingSelection (IFolderEntry? clicked)
 		{
-			var destination = choice.Target;
-
-			if (!(clicked == null ? CanTransferSelection : CanQuickMove) || !FolderTree.ContainsLocation (destination))
-				return;
-
-			var target = location;
-			var state = search;
 			var result = clicked == null ? Messages.SelectedResult : null;
-			var ranges = clicked == null ? Messages.SelectedRanges : [];
+			bool whole = result != null;
+			var ranges = clicked == null ? Messages.SelectedRanges.ToArray () : [];
 
 			if (ranges.Length != 0)
 				result = Messages.SelectableResult;
@@ -226,18 +223,66 @@ namespace DoodleMail.Desktop {
 				ranges = [(0, result.Count)];
 
 			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
+			InboxRow[] preview = clicked is InboxRow single ? [single] : IsRemote ? Messages.CaptureDeletePreview () : [];
+
+			return new FilingSelection (location, Messages.SelectableResult, result, ranges, rows, whole, preview);
+		}
+
+		async void OnMessageDragRequested (PointerEventArgs e)
+		{
+			if (!CanTransferSelection)
+				return;
+
+			var selection = CaptureFilingSelection (null);
+			int count = selection.Result == null ? selection.Rows.Length : selection.Ranges.Sum (range => range.End - range.Start);
+
+			if (count == 0)
+				return;
+
+			var source = location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location;
+			var folders = FolderTree.FilingDestinations ().ToDictionary (item => item.Target);
+			var drop = await FolderTree.DragMessagesAsync (e, count, (target, move) =>
+				CanTransferSelection && selection.Source == location && ReferenceEquals (selection.View, Messages.SelectableResult) &&
+				folders.ContainsKey (target) && (!move || (target != source && location.Kind != Destination.Outbox)));
+
+			if (drop is { } accepted && FolderTree.FilingDestinations ().Any (item => item.Target == accepted.Target && item.Key == folders[accepted.Target].Key))
+				FileSelection (folders[accepted.Target], accepted.Move, captured: selection);
+		}
+
+		async void FileSelection ((Location Target, string Key, string Name, string Path) choice, bool move, IFolderEntry? clicked = null, FilingSelection? captured = null)
+		{
+			var destination = choice.Target;
+
+			if (!(clicked == null ? CanTransferSelection : CanQuickMove) || !FolderTree.ContainsLocation (destination))
+				return;
+
+			var selection = captured ?? CaptureFilingSelection (clicked);
+			var (target, view, result, ranges, rows, whole, preview) = selection;
+
+			if (target != location || !ReferenceEquals (view, Messages.SelectableResult))
+				return;
+
+			var state = search;
 			var verb = move ? "Move" : "Copy";
 
-			if (clicked == null && Messages.SelectedResult != null && await MessageBox.ShowAsync (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
-				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+			if (whole && (await MessageBox.ShowAsync (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
+				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
+				target != location || !ReferenceEquals (view, Messages.SelectableResult) || !CanTransferSelection))
 				return;
 
 			bool remote = IsRemote;
 			bool separate = destination.Account?.Id != (remote ? target.Account!.Id : (Guid?) null);
 			var stop = deliveryStop.Token;
-			InboxRow[] preview = clicked is InboxRow single ? [single] : move && remote ? Messages.CaptureDeletePreview () : [];
-			var selected = move && Messages.SelectedResult == null && (clicked == null || Messages.SelectedCount == 1 &&
-				ReferenceEquals (clicked, Messages.SelectedItem)) ? Messages.SelectedItem : null;
+
+			if (!move)
+				preview = [];
+
+			var selected = move && !whole ? Messages.SelectedItem : null;
+
+			if (captured != null && (rows.Length != 1 || !ReferenceEquals (rows[0], selected)) ||
+				clicked != null && (Messages.SelectedCount != 1 || !ReferenceEquals (clicked, selected)))
+				selected = null;
+
 			var neighbor = selected != null ? Messages.CaptureMoveNeighbor (Preferences.User.AfterMovingMessage) : null;
 
 			if (clicked == null || selected != null)

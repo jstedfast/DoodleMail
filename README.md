@@ -417,6 +417,11 @@ or moving focus away cancels. Selecting Junk or Trash also shows an
 **Empty folder** toolbar button. Emptying requires confirmation and removes
 the folder's messages, not the folder or its subfolders.
 
+Drag a message or a selection from the list onto a folder to move it. Hold
+**Ctrl** to copy instead. The outlined folder and the label above the tree
+show where the messages will go. Dropping on a Favorite files them in its
+underlying mailbox.
+
 **New mail** opens the composer. In HTML mode, **Insert picture** places a local PNG
 or JPEG at the cursor. The draft keeps the picture even if the source file is moved
 or deleted. Recipients see it inline without fetching an external image.

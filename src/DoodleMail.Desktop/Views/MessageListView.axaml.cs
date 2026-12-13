@@ -203,6 +203,8 @@ namespace DoodleMail.Desktop {
 			SetLayout (false);
 
 			Messages.AddHandler (PointerPressedEvent, OnMessagePointerPressed, RoutingStrategies.Tunnel);
+			Messages.AddHandler (PointerMovedEvent, OnMessageDragMotion, RoutingStrategies.Tunnel);
+			Messages.AddHandler (PointerReleasedEvent, OnMessageDragRelease, RoutingStrategies.Tunnel);
 			Messages.AddHandler (PointerWheelChangedEvent, (_, _) => TakeViewportControl (), RoutingStrategies.Tunnel);
 			Messages.AddHandler (KeyDownEvent, OnMessageKeyDown, RoutingStrategies.Tunnel);
 			Messages.AddHandler (KeyUpEvent, (_, e) => {
@@ -882,6 +884,8 @@ namespace DoodleMail.Desktop {
 
 		void OnMessagePointerPressed (object? sender, PointerPressedEventArgs e)
 		{
+			dragCandidate = null;
+
 			var point = e.GetCurrentPoint (Messages);
 
 			if (point.Properties.IsRightButtonPressed) {
@@ -917,6 +921,19 @@ namespace DoodleMail.Desktop {
 					return;
 			}
 
+			if (e.ClickCount == 1 && e.Pointer.Type == PointerType.Mouse && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Control &&
+				container.Tag is IFolderEntry message && MessageDragRequested != null) {
+				dragCandidate = (container, message, e.GetPosition (Messages));
+				deferDragClick = e.KeyModifiers == KeyModifiers.Control || SelectedResult != null || (container.IsSelected && SelectedCount > 1);
+
+				if (deferDragClick) {
+					e.Handled = true;
+					container.Focus ();
+					e.Pointer.Capture (container);
+					return;
+				}
+			}
+
 			if (source is not VirtualMessageList list)
 				return;
 
@@ -926,6 +943,73 @@ namespace DoodleMail.Desktop {
 				e.Handled = true;
 				container.Focus ();
 			}
+		}
+
+		(ListBoxItem Container, IFolderEntry Message, Point Point)? dragCandidate;
+		bool deferDragClick;
+
+		/// <summary>
+		/// Requests an in-window filing drag once a loaded message row crosses the platform drag threshold.
+		/// </summary>
+		internal event Action<PointerEventArgs>? MessageDragRequested;
+
+		void SelectDragRow (ListBoxItem container)
+		{
+			int index = Messages.IndexFromContainer (container);
+
+			SelectAllMessages.IsChecked = false;
+			ranges = [];
+			anchor = index;
+			Messages.UnselectAll ();
+			Messages.SelectedIndex = index;
+		}
+
+		void OnMessageDragMotion (object? sender, PointerEventArgs e)
+		{
+			if (dragCandidate is not { } drag || !e.GetCurrentPoint (Messages).Properties.IsLeftButtonPressed)
+				return;
+
+			var delta = e.GetPosition (Messages) - drag.Point;
+			var size = TopLevel.GetTopLevel (this)!.PlatformSettings!.GetTapSize (PointerType.Mouse);
+
+			if (Math.Abs (delta.X) < size.Width && Math.Abs (delta.Y) < size.Height)
+				return;
+
+			dragCandidate = null;
+
+			if (deferDragClick)
+				e.Pointer.Capture (null);
+
+			if (!ReferenceEquals (drag.Container.Tag, drag.Message) || Messages.IndexFromContainer (drag.Container) < 0)
+				return;
+
+			if (!drag.Container.IsSelected && SelectedResult == null)
+				SelectDragRow (drag.Container);
+
+			e.Handled = true;
+			MessageDragRequested?.Invoke (e);
+		}
+
+		void OnMessageDragRelease (object? sender, PointerReleasedEventArgs e)
+		{
+			var candidate = dragCandidate;
+
+			dragCandidate = null;
+
+			if (candidate is not { } drag || !deferDragClick)
+				return;
+
+			e.Pointer.Capture (null);
+			e.Handled = true;
+
+			if (!ReferenceEquals (drag.Container.Tag, drag.Message) ||
+				ContainerFromElement (Messages.InputHitTest (e.GetPosition (Messages))) != drag.Container)
+				return;
+
+			if (e.KeyModifiers.HasFlag (KeyModifiers.Control))
+				ToggleRowSelection (drag.Container);
+			else
+				SelectDragRow (drag.Container);
 		}
 
 		bool SelectPosition (VirtualMessageList list, int index, KeyModifiers modifiers)

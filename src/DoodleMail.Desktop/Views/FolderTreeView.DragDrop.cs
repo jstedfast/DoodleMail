@@ -14,6 +14,10 @@ namespace DoodleMail.Desktop {
 		enum DropZone { Before, Inside, After }
 
 		static readonly DataFormat<string> folderDragFormat = DataFormat.CreateStringApplicationFormat ("doodlemail-folder-row");
+		static readonly DataFormat<string> messageDragFormat = DataFormat.CreateStringApplicationFormat ("doodlemail-message-selection");
+		Func<Location, bool, bool>? acceptsMessages;
+		(Location Target, bool Move)? messageDrop;
+		int messageCount;
 		TreeViewItem? pressedRow, draggedRow, cueRow;
 		IDisposable? expandDelay;
 		Point pressPosition;
@@ -24,6 +28,57 @@ namespace DoodleMail.Desktop {
 		/// neighbor specifies display order to apply only after the move succeeds.
 		/// </summary>
 		internal event Action<Location, Location?, Location?, bool>? FolderDropped;
+
+		/// <summary>
+		/// Tracks an internal message drag and returns the mailbox and operation accepted at drop time.
+		/// Message identities stay with the caller; no message data is exposed to the system dragboard.
+		/// </summary>
+		internal async Task<(Location Target, bool Move)?> DragMessagesAsync (PointerEventArgs e, int count, Func<Location, bool, bool> accepts)
+		{
+			using var data = new DataTransfer ();
+
+			data.Add (DataTransferItem.Create (messageDragFormat, "messages"));
+			acceptsMessages = accepts;
+			messageCount = count;
+			messageDrop = null;
+
+			try {
+				await DragDrop.DoDragDropAsync (e, data, DragDropEffects.Copy | DragDropEffects.Move);
+				return messageDrop;
+			} finally {
+				acceptsMessages = null;
+				messageDrop = null;
+				SetDropCue (null, default);
+			}
+		}
+
+		bool HandleMessageDrag (DragEventArgs e, bool drop)
+		{
+			if (acceptsMessages == null || !e.DataTransfer.Contains (messageDragFormat))
+				return false;
+
+			var header = RowHeader (Folders.InputHitTest (e.GetPosition (Folders)) as Visual, false);
+			var row = header?.TemplatedParent as TreeViewItem;
+			bool move = !e.KeyModifiers.HasFlag (KeyModifiers.Control);
+
+			e.Handled = true;
+			e.DragEffects = DragDropEffects.None;
+
+			if (row?.Tag is Location target && IsCurrentRow (row) && acceptsMessages (target, move)) {
+				e.DragEffects = move ? DragDropEffects.Move : DragDropEffects.Copy;
+
+				if (drop) {
+					messageDrop = (target, move);
+				} else {
+					SetDropCue (row, DropZone.Inside);
+					FolderHeading.Text = $"{(move ? "Move" : "Copy")} {messageCount:N0} {(messageCount == 1 ? "message" : "messages")} to {TextSearch.GetText (row)}";
+					return true;
+				}
+			}
+
+			SetDropCue (null, default);
+			return true;
+		}
 
 		void EnableFolderDragging ()
 		{
@@ -187,6 +242,9 @@ namespace DoodleMail.Desktop {
 
 		void OnFolderDragOver (object? sender, DragEventArgs e)
 		{
+			if (HandleMessageDrag (e, false))
+				return;
+
 			var target = DropTarget (e, out var zone);
 
 			SetDropCue (target, zone);
@@ -196,6 +254,9 @@ namespace DoodleMail.Desktop {
 
 		void OnFolderDrop (object? sender, DragEventArgs e)
 		{
+			if (HandleMessageDrag (e, true))
+				return;
+
 			var target = DropTarget (e, out var zone);
 
 			SetDropCue (null, default);
