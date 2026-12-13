@@ -68,9 +68,9 @@
             </Path.Fill>
           </Path>
           <Rectangle Canvas.Left="20" Canvas.Top="22" Width="72" Height="72" RadiusX="5" RadiusY="5"
-                     Fill="#FAFBFD" Stroke="#CDD3DC"/>
+                     Fill="#FAFBFD" Stroke="#CDD3DC" StrokeThickness="1"/>
           <Path Data="M4,52 L56,86 108,52 V101 Q108,108 101,108 H11 Q4,108 4,101 Z"
-                Fill="#DAE0E8" Stroke="#BFC8D4" StrokeJoin="Round"/>
+                Fill="#DAE0E8" Stroke="#BFC8D4" StrokeThickness="1" StrokeJoin="Round"/>
           <Path Data="M108,52 V101 Q108,108 101,108 H23 Z" Fill="#E8ECF1"/>
         </Canvas>
       </Viewbox>

@@ -63,6 +63,7 @@ namespace DoodleMail.Desktop {
 			Messages.SetSortFolder (FolderSortPreference.Local (LocalMailbox.Inbox));
 
 			FolderTree.FolderSelected += OnFolderSelected;
+			FolderTree.NewLocalFolderRequested += () => OnNewLocalFolder (this, new RoutedEventArgs ());
 			Activated += (_, _) => AcknowledgeTaskbarEnvelope (FolderTree.SelectedLocation);
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
 			FolderTree.FolderAction += OnFolderAction;

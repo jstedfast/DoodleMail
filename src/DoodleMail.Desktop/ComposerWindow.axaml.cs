@@ -106,11 +106,6 @@ namespace DoodleMail.Desktop {
 			Resources["ComposeSurface"] = surface ?? Brushes.Transparent;
 			Resources["ComposeToolbarStrip"] = dark ? new SolidColorBrush (Color.FromRgb (0x14, 0x14, 0x14)) : Brushes.Transparent;
 			UpdateEmojiTheme ();
-
-			if (dark)
-				BodyField.Background = surface;
-			else
-				BodyField.ClearValue (BackgroundProperty);
 		}
 
 		/// <summary>

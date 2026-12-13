@@ -463,7 +463,7 @@ Scroll to load more matches. If IMAP is unavailable, the cached results remain
 usable and are labeled partial. The **×** icon, or **Esc**
 in the search box, clears the text without changing the filter. Choose **All**
 to clear the flag filter. All local folder searches run entirely
-offline. Use **File → New local folder** to create a destination. Choose
+offline. Use **New local folder** from the **Local Folders** context menu to create a destination. Choose
 **Local Folders** as the parent for a top-level folder, or choose an existing
 folder to create a subfolder. With a local message selected, **File** can
 copy, move, or permanently delete that folder entry. Copies share the original

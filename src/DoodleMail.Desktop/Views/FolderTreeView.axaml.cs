@@ -64,6 +64,11 @@ namespace DoodleMail.Desktop {
 	public partial class FolderTreeView : UserControl
 	{
 		/// <summary>
+		/// Raised when the user requests a new folder from the Local Folders heading.
+		/// </summary>
+		internal event Action? NewLocalFolderRequested;
+
+		/// <summary>
 		/// Creates the folder tree before account and folder nodes are populated.
 		/// </summary>
 		/// <remarks>
@@ -458,6 +463,11 @@ namespace DoodleMail.Desktop {
 			RememberExpansion (favoritesRoot, "favorites", true);
 			Folders.Items.Add (favoritesRoot);
 			localRoot = FolderNode ("Local Folders");
+			if (NewLocalFolderRequested != null && localRoot.Header is Control header) {
+				var create = new MenuItem { Header = "New local folder..." };
+				create.Click += (_, _) => NewLocalFolderRequested?.Invoke ();
+				header.ContextMenu = new ContextMenu { Items = { create } };
+			}
 			RememberExpansion (localRoot, "local", true);
 			Folders.Items.Add (localRoot);
 

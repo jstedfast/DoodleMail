@@ -219,7 +219,7 @@ namespace DoodleMail.Desktop {
 			Resources["TwoPreviewLinesHeight"] = 2 * previewLineHeight;
 			Resources["CardPadding"] = new Thickness (6, 7 + spacing, 6, 7 + spacing);
 			Resources["TableRowPadding"] = new Thickness (2, 2 + spacing, 2, 2 + spacing);
-			Resources["FolderRowPadding"] = new Thickness (0, 4 + spacing, 1, 4 + spacing);
+			Resources["FolderRowPadding"] = new Thickness (0, 3 + spacing, 1, 3 + spacing);
 		}
 
 		/// <summary>

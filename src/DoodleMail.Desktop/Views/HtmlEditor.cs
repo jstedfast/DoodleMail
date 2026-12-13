@@ -140,6 +140,8 @@ namespace DoodleMail.Desktop {
 			PropertyChanged += (_, e) => {
 				if (e.Property == IsKeyboardFocusWithinProperty)
 					Run (IsKeyboardFocusWithin ? "editor.setHostFocus(true);" : "editor.setHostFocus(false);");
+				else if (e.Property == BackgroundProperty)
+					ApplyDefaults ();
 			};
 			Child = view;
 			view.Navigate (PageUrl);
@@ -523,7 +525,7 @@ namespace DoodleMail.Desktop {
 				family = MailFont.CssFamily (DefaultFamily),
 				size = DefaultPoints,
 				dark = ActualThemeVariant == ThemeVariant.Dark,
-				paper = CssColor ("ApplicationBackgroundBrush", Colors.White),
+				paper = Background is ISolidColorBrush brush ? CssColor (brush.Color) : CssColor ("ApplicationBackgroundBrush", Colors.White),
 				ink = CssColor ("TextFillColorPrimaryBrush", Colors.Black),
 				border = CssColor ("MessageTableBorder", Color.FromRgb (0xA0, 0xA0, 0xA0))
 			};
@@ -539,6 +541,11 @@ namespace DoodleMail.Desktop {
 				_ => fallback
 			} : fallback;
 
+			return CssColor (color);
+		}
+
+		static string CssColor (Color color)
+		{
 			return $"#{color.R:x2}{color.G:x2}{color.B:x2}";
 		}
 
