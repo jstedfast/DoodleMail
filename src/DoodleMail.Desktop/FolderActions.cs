@@ -16,6 +16,23 @@ namespace DoodleMail.Desktop
 	internal static class FolderActions
 	{
 		/// <summary>
+		/// Enumerates an archive snapshot with parents before their children, preserving sibling order.
+		/// A moved folder can have a lower archive ID than its new parent.
+		/// </summary>
+		internal static IEnumerable<LocalFolder> ParentsFirst (IReadOnlyList<LocalFolder> folders)
+		{
+			var children = folders.ToLookup (folder => folder.ParentId);
+			var pending = new Queue<LocalFolder> (children[null]);
+
+			while (pending.TryDequeue (out var folder)) {
+				yield return folder;
+
+				foreach (var child in children[folder.Id])
+					pending.Enqueue (child);
+			}
+		}
+
+		/// <summary>
 		/// Indicates whether Delete should leave flagged messages in place because the server lacks both MOVE and UIDPLUS.
 		/// </summary>
 		internal static bool MarksDeletedInPlace (ImapClient client)

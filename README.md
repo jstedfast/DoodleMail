@@ -406,8 +406,11 @@ scripts, remote resources, and link navigation are blocked.
 
 Open the **⋯** on a folder row to see its total and unread counts. The menu
 includes folder operations, **Mark all as read**, favorites, and **Move up**
-and **Move down**. Reordering changes the sidebar, not the mailbox hierarchy;
-**Move** changes the parent folder. Selecting Junk or Trash also shows an
+and **Move down**. You can also drag a folder: a line above or below a row
+places it beside that folder; an outline around the row moves it inside.
+Hover over an outlined folder to expand it. Reordering siblings only changes
+the sidebar; dropping under a different parent moves the actual mailbox,
+just like **Move**. Selecting Junk or Trash also shows an
 **Empty folder** toolbar button. Emptying requires confirmation and removes
 the folder's messages, not the folder or its subfolders.
 

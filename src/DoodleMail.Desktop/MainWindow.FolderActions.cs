@@ -87,6 +87,22 @@ namespace DoodleMail.Desktop {
 				name = dialog.FolderName;
 			}
 
+			QueueFolderAction (target, action, name, parent, label);
+		}
+
+		void OnFolderDropped (Location target, Location? parent, Location? neighbor, bool after)
+		{
+			if (archive == null || changingFolder || emptyingFolder != null) {
+				Status.Text = "Cannot move a folder while another folder operation is in progress.";
+				return;
+			}
+
+			QueueFolderAction (target, "move", "", parent, FolderTree.FolderLabel (target), neighbor, after);
+		}
+
+		void QueueFolderAction (Location target, string action, string name, Location? parent, string label, Location? neighbor = null, bool after = false)
+		{
+			bool remote = target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 };
 			changingFolder = true;
 
 			if (FolderTree.SelectedLocation == target) {
@@ -139,6 +155,8 @@ namespace DoodleMail.Desktop {
 							OnFolderSelected (wanted);
 					}
 
+					if (neighbor != null)
+						FolderTree.PlaceMovedFolder (next, neighbor, after);
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
 					await MessageBox.ShowAsync (this, $"{label}: {ex.Message}", "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);

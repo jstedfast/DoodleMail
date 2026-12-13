@@ -220,7 +220,7 @@ namespace DoodleMail.Desktop {
 		{
 			var paths = new Dictionary<long, string> ();
 
-			foreach (var folder in archive!.GetFolders ()) {
+			foreach (var folder in FolderActions.ParentsFirst (archive!.GetFolders ())) {
 				string name = folder.Id == LocalMailbox.Inbox ? "Inbox" : folder.Name;
 				string path = folder.ParentId is long parent ? $"{paths[parent]} › {name}" : name;
 

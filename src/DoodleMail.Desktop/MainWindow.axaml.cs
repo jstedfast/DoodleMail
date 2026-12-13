@@ -66,6 +66,7 @@ namespace DoodleMail.Desktop {
 			Activated += (_, _) => AcknowledgeTaskbarEnvelope (FolderTree.SelectedLocation);
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
 			FolderTree.FolderAction += OnFolderAction;
+			FolderTree.FolderDropped += OnFolderDropped;
 			FolderTree.FolderCountsRequested += GetFolderCountsAsync;
 			FolderTree.ExpansionChanged += SaveExpansion;
 			Messages.MessageSelected += OnSelect;

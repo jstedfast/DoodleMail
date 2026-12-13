@@ -150,6 +150,10 @@ namespace DoodleMail.Storage.Tests {
 				await Desktop.FolderActions.ApplyAsync (child, "move", "Nested", source, default);
 				Assert.That (child.FullName, Is.EqualTo ("Source/Nested/Renamed"));
 
+				var displayOrder = Desktop.FolderActions.ParentsFirst (store.GetFolders ()).Select (f => f.FullName).ToList ();
+				Assert.That (displayOrder, Does.Contain ("Source/Nested"));
+				Assert.That (displayOrder.IndexOf (child.FullName), Is.GreaterThan (displayOrder.IndexOf ("Source/Nested")));
+
 				await Desktop.FolderActions.ApplyAsync (child, "read", "", null, default);
 				Assert.That (await Desktop.FolderActions.CountsAsync (child, default), Is.EqualTo ("2 items (0 unread)"));
 				child.Open (FolderAccess.ReadOnly);

@@ -88,6 +88,7 @@ namespace DoodleMail.Desktop {
 			alphabeticalOrder = preferences.SortFoldersAlphabetically;
 
 			InitializeComponent ();
+			EnableFolderDragging ();
 
 			// Pointer presses also give rows keyboard focus. Reveal keyboard affordances only after keyboard input.
 			Folders.AddHandler (InputElement.PointerPressedEvent, (_, _) => Folders.Classes.Set ("keyboard", false), RoutingStrategies.Tunnel);
@@ -434,10 +435,10 @@ namespace DoodleMail.Desktop {
 		/// Rebuilds the local folder and account roots.
 		/// </summary>
 		/// <remarks>
-		/// Supply parents before children; IMAP branches are filled separately from server snapshots.
+		/// Parents are inserted before their children; IMAP branches are filled separately from server snapshots.
 		/// </remarks>
 		/// <param name="accounts">Accounts to display in order.</param>
-		/// <param name="localFolders">Stored local folders in parent-first order.</param>
+		/// <param name="localFolders">The complete snapshot of stored local folders.</param>
 		/// <param name="saved">Expansion settings keyed by node identity.</param>
 		/// <param name="unreadCounts">Local unread totals keyed by archive ID. Missing totals start at zero.</param>
 		internal void Populate (List<MailAccount> accounts, IReadOnlyList<LocalFolder> localFolders, Dictionary<string, bool> saved,
@@ -459,7 +460,7 @@ namespace DoodleMail.Desktop {
 			RememberExpansion (localRoot, "local", true);
 			Folders.Items.Add (localRoot);
 
-			foreach (var folder in localFolders)
+			foreach (var folder in FolderActions.ParentsFirst (localFolders))
 				AddLocalFolder (folder, unreadCounts?.GetValueOrDefault (folder.Id) ?? 0);
 
 			foreach (var account in accounts) {

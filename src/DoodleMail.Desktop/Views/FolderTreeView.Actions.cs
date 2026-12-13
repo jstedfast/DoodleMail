@@ -546,9 +546,9 @@ namespace DoodleMail.Desktop {
 
 			if (parent == favoritesRoot) {
 				var keys = new List<string> (favoriteKeys);
-				int i = keys.IndexOf (RowKey (row)), j = keys.IndexOf (neighbor);
 
-				(keys[i], keys[j]) = (keys[j], keys[i]);
+				keys.Remove (RowKey (row));
+				keys.Insert (keys.IndexOf (neighbor) + (step > 0 ? 1 : 0), RowKey (row));
 
 				if (!SavePreference (FavoritesSetting, keys))
 					return;
@@ -556,11 +556,11 @@ namespace DoodleMail.Desktop {
 				favoriteKeys = keys;
 			} else {
 				var order = new Dictionary<string, string[]> (siblingOrder);
-				var keys = parent.Items.Cast<TreeViewItem> ().Select (RowKey).ToArray ();
+				var keys = parent.Items.Cast<TreeViewItem> ().Select (RowKey).ToList ();
 
-				(keys[index], keys[next]) = (keys[next], keys[index]);
-
-				order[RowKey (parent)] = keys;
+				keys.RemoveAt (index);
+				keys.Insert (next, RowKey (row));
+				order[RowKey (parent)] = keys.ToArray ();
 
 				if (!SavePreference (OrderSetting, order))
 					return;

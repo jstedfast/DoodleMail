@@ -67,6 +67,8 @@
                                     ContentTemplate="{TemplateBinding HeaderTemplate}"/>
                 </DockPanel>
               </Border>
+              <Border Name="DropCue" Grid.ColumnSpan="2" IsHitTestVisible="False"
+                      BorderBrush="{DynamicResource Accent}"/>
               <ItemsPresenter Name="PART_ItemsPresenter" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
                               IsVisible="{TemplateBinding IsExpanded}" ItemsPanel="{TemplateBinding ItemsPanel}"/>
             </Grid>
@@ -82,6 +84,16 @@
         <Style Selector="^:selected /template/ Border#PART_Header">
           <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
           <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
+        </Style>
+        <Style Selector="^.drop-before /template/ Border#DropCue">
+          <Setter Property="BorderThickness" Value="0,2,0,0"/>
+        </Style>
+        <Style Selector="^.drop-after /template/ Border#DropCue">
+          <Setter Property="BorderThickness" Value="0,0,0,2"/>
+        </Style>
+        <Style Selector="^.drop-inside /template/ Border#DropCue">
+          <Setter Property="BorderThickness" Value="2"/>
+          <Setter Property="CornerRadius" Value="3"/>
         </Style>
       </ControlTheme>
 
@@ -141,7 +153,8 @@
       <RowDefinition Height="Auto" SharedSizeGroup="ListHeader"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
-    <TextBlock Text="Folders" FontWeight="SemiBold" Margin="4,2,4,6" VerticalAlignment="Center"/>
+    <TextBlock x:Name="FolderHeading" Text="Folders" FontWeight="SemiBold" Margin="4,2,4,6" VerticalAlignment="Center"
+               TextTrimming="CharacterEllipsis"/>
     <TreeView x:Name="Folders" Grid.Row="1" FontSize="{DynamicResource ListTextSize}" SelectionChanged="OnFolderSelected"
               AutomationProperties.Name="Mail folders" Background="Transparent" BorderThickness="0"
               ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
