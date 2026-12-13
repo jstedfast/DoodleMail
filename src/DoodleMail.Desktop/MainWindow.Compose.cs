@@ -80,7 +80,7 @@ namespace DoodleMail.Desktop {
 					using var initial = ReaderLink.CreateMessage (destination);
 
 					await ShowComposerAsync (book.List (), location.Account ?? lastAccount, initial);
-				} else if (!await Launcher.LaunchUriAsync (new Uri (destination))) {
+				} else if (!DesktopLauncher.Open (destination)) {
 					throw new InvalidOperationException ("The system could not open the default web browser.");
 				}
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FormatException or NotSupportedException or System.ComponentModel.Win32Exception) {

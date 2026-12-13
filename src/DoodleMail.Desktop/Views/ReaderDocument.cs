@@ -22,19 +22,35 @@ namespace DoodleMail.Desktop {
 			const inner = document.getElementById('message')?.contentDocument;
 			if (!inner?.body || inner.URL !== 'about:srcdoc') return false;
 			for (const link of inner.querySelectorAll('a[data-reader-link]')) {
-				link.setAttribute('href', '#');
+				link.setAttribute('role', 'link');
+				link.tabIndex = 0;
 				link.title = link.dataset.readerLink;
 			}
+			const readerLink = node => (node?.nodeType === 3 ? node.parentElement : node)?.closest?.('a[data-reader-link]');
+			const post = value => window.invokeCSharpAction(JSON.stringify({id: window.doodleMailDocument, value}));
+			// Offscreen WebKitGTK paints the document but Avalonia owns the desktop cursor.
+			for (const type of ['pointerover','pointerout']) {
+				inner.addEventListener(type, event => {
+					if (!readerLink(event.target) || readerLink(event.relatedTarget)) return;
+					post(type === 'pointerover' ? 'link-enter' : 'link-leave');
+				}, true);
+			}
+			inner.addEventListener('keydown', event => {
+				const link = readerLink(event.target);
+				if (!link || event.key !== 'Enter') return;
+				event.preventDefault();
+				if (event.isTrusted && !event.repeat) post(link.dataset.readerLink);
+			}, true);
 			for (const target of [document, inner]) {
 				const cancel = event => event.preventDefault();
 				for (const type of ['contextmenu','dragstart','dragenter','dragover','drop','submit'])
 					target.addEventListener(type, cancel, true);
 				const cancelLink = event => {
-					const link = event.target.closest?.('a,area');
+					const link = readerLink(event.target);
 					if (!link) return;
 					event.preventDefault();
 					if (event.isTrusted && event.type === 'click' && event.button === 0 && link.dataset.readerLink)
-						window.invokeCSharpAction(JSON.stringify({id: window.doodleMailDocument, value: link.dataset.readerLink}));
+						post(link.dataset.readerLink);
 				};
 				target.addEventListener('click', cancelLink, true);
 				target.addEventListener('auxclick', cancelLink, true);
@@ -109,7 +125,8 @@ namespace DoodleMail.Desktop {
 			string scheme = plainText ? $"<meta name=\"color-scheme\" content=\"{(dark ? "dark" : "light")}\">" : "";
 			string inner = "<!doctype html><html" + (dark ? " class=\"doodlemail-dark\"" : "") + "><head><meta charset=utf-8>" +
 				"<meta http-equiv=\"Content-Security-Policy\" content=\"" + Policy + "\">" + scheme +
-				"<style>:root{scrollbar-width:thin}</style>" + document.Head!.InnerHtml + "</head><body>" +
+				"<style>:root{scrollbar-width:thin}:where(a[data-reader-link]){color:LinkText;text-decoration:underline}" +
+				"a[data-reader-link],a[data-reader-link] *{cursor:pointer!important}</style>" + document.Head!.InnerHtml + "</head><body>" +
 				document.Body!.InnerHtml + "</body></html>";
 
 			// A fixed print measure lets the host calculate the complete wrapped height independently of the reader window.

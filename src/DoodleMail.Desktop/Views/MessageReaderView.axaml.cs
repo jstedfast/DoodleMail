@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -31,6 +32,7 @@ namespace DoodleMail.Desktop {
 	{
 		readonly HashSet<string> trusted = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
 		readonly HtmlView? browser;
+		readonly Cursor? linkCursor = OperatingSystem.IsLinux () ? new Cursor (StandardCursorType.Hand) : null;
 		readonly string? browserError;
 		IReadOnlyDictionary<string, Uri>? remote;
 		Dictionary<string, ReaderImage>? images;
@@ -93,8 +95,16 @@ namespace DoodleMail.Desktop {
 				browser.DocumentLoaded += OnDocumentLoaded;
 				browser.DocumentFailed += OnDocumentFailed;
 				browser.MessageReceived += (_, e) => {
-					if (IsDocumentVisible && loadedAddress == address && ReaderLink.Destination (e.TryGetString ()) is { } destination)
+					if (!IsDocumentVisible || loadedAddress != address)
+						return;
+
+					var value = e.TryGetString ();
+					if (value is "link-enter" or "link-leave") {
+						if (linkCursor != null)
+							browser.Cursor = value == "link-enter" ? linkCursor : null;
+					} else if (ReaderLink.Destination (value) is { } destination) {
 						LinkActivated?.Invoke (destination);
+					}
 				};
 				BrowserHost.Child = browser;
 			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
@@ -108,6 +118,8 @@ namespace DoodleMail.Desktop {
 		void SetDocumentVisible (bool visible)
 		{
 			documentVisible = visible;
+			if (!visible && browser != null && linkCursor != null)
+				browser.Cursor = null;
 			BrowserHost.IsVisible = visible;
 			PrintAvailabilityChanged?.Invoke ();
 		}
