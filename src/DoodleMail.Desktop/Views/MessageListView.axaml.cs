@@ -1894,13 +1894,40 @@ namespace DoodleMail.Desktop {
 				Rebuild (selected);
 		}
 
+		/// <summary>
+		/// Gets the root of the single selected conversation if it has replies, without loading any messages.
+		/// </summary>
+		internal ConversationRow? SelectedConversationRoot {
+			get {
+				if (!threaded || SelectedCount != 1 || Messages.SelectedItem is not ConversationRow row)
+					return null;
+
+				for (int index = Messages.SelectedIndex; row.Depth > 0 && index > 0;)
+					row = (ConversationRow) Messages.Items[--index]!;
+
+				return row.HasReplies ? row : null;
+			}
+		}
+
+		/// <summary>
+		/// Expands or collapses the selected conversation, selecting its root if the selected reply becomes hidden.
+		/// </summary>
+		internal void ToggleSelectedConversation ()
+		{
+			if (SelectedConversationRoot is { } row)
+				ToggleReplies (row);
+		}
+
 		void OnDisclosure (Button button)
 		{
 			using var action = ActionTiming.Begin ("MessageListView.Disclosure");
 
-			if (button.DataContext is not ConversationRow row)
-				return;
+			if (button.DataContext is ConversationRow row)
+				ToggleReplies (row);
+		}
 
+		void ToggleReplies (ConversationRow row)
+		{
 			var selected = SelectedItem;
 			var key = ConversationRow.Key (row.Message);
 

@@ -313,7 +313,7 @@ namespace DoodleMail.Desktop {
 
 			bool flagPreview = movePreview == null && IsRemote && query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
 			var flagged = flagPreview && search?.Target == location ? Messages.CaptureLoadedPage (PageSize).OfType<InboxRow> ()
-				.Where (row => row.Flagged && row.PendingMove != true && (!HideDeleted.IsChecked || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
+				.Where (row => row.Flagged && row.PendingMove != true && (!hideDeleted || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
 
 			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
 				FolderPreview = query.IsFiltered ? preview : null,
@@ -774,7 +774,7 @@ namespace DoodleMail.Desktop {
 			state.CachedKeys.Clear ();
 			state.CachedKeys.TrimExcess ();
 
-			if (!state.Query.IsFiltered && !HideDeleted.IsChecked)
+			if (!state.Query.IsFiltered && !hideDeleted)
 				SetFolderTotals (target, total: hits.Count);
 
 			Messages.SetSelectableResult (hits);

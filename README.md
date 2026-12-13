@@ -387,9 +387,10 @@ NixOS, `nix-shell` in the repository root provides all of these:
 On first launch enter an email
 address, or cancel to use the local archive. Use
 **File → Account info → Add account** for additional mailboxes.
-Open **File** with **Alt+F** to refresh, find in the current folder, or
-import local `.eml` files (queue in Outbox). Under **View**, place the reading
-pane to the right of the list or below it. **Settings** lists the configured
+Open **File** with **Alt+F** and choose **Open and export** to import local
+`.eml` files (queue in Outbox). Use **View → Sync** to refresh the current
+folder and **View → Reading pane** to place the reading pane to the right or below
+the list. **Settings** lists the configured
 accounts and provides the same reading-pane preference under **Mail**. Choose
 **Save as** to export the displayed message as an original `.eml`, or **Print**
 to print its headers and body. Select an IMAP folder to see messages in reverse mailbox
@@ -463,10 +464,10 @@ Scroll to load more matches. If IMAP is unavailable, the cached results remain
 usable and are labeled partial. The **×** icon, or **Esc**
 in the search box, clears the text without changing the filter. Choose **All**
 to clear the flag filter. All local folder searches run entirely
-offline. Use **New local folder** from the **Local Folders** context menu to create a destination. Choose
+offline. Right-click **Local Folders** and choose **New local folder** to create a destination. Choose
 **Local Folders** as the parent for a top-level folder, or choose an existing
-folder to create a subfolder. With a local message selected, **File** can
-copy, move, or permanently delete that folder entry. Copies share the original
+folder to create a subfolder. Right-click a local message to copy, move,
+or permanently delete that folder entry. Copies share the original
 `.eml` bytes but have independent read status. Deleting the last copy reclaims
 the file; files held open by another Windows application are retried when the
 store next opens. The **Archive**, **Junk**, and **Delete** toolbar actions move

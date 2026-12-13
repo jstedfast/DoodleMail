@@ -482,7 +482,7 @@ namespace DoodleMail.Desktop {
 
 				var filterFlag = state.Query.Filter == FolderFilter.Unread ? MessageFlags.Seen : MessageFlags.Flagged;
 
-				if ((HideDeleted.IsChecked && (flags.DeletionChanged || flags.RefreshList)) ||
+				if ((hideDeleted && (flags.DeletionChanged || flags.RefreshList)) ||
 					(state.Query.Filter != FolderFilter.All && (flags.RefreshList || (flags.ChangedFilterFlags & filterFlag) != 0))) {
 					cancellationToken.ThrowIfCancellationRequested ();
 					StartSortedList (state.Text, retainDraftRows: IsDraftFolder (target));

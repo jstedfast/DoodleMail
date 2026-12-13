@@ -968,6 +968,15 @@ namespace DoodleMail.Desktop {
 			}, DispatcherPriority.Loaded);
 		}
 
+		/// <summary>
+		/// Opens Mail settings at the message list preferences from the View toolbar.
+		/// </summary>
+		internal void ShowMessageListSettings ()
+		{
+			MailTab.IsSelected = true;
+			MessageListNav.IsChecked = true;
+		}
+
 		void LoadSignatures ()
 		{
 			try {

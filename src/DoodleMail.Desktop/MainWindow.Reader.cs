@@ -58,6 +58,7 @@ namespace DoodleMail.Desktop {
 			autoReadTimer.Stop ();
 
 			MessageMenu.Close ();
+			MoveToMenu.Close ();
 
 			ShowSubmission ();
 			UpdateFilingButtons ();

@@ -25,7 +25,7 @@ namespace DoodleMail.Desktop {
 		void OnContextFlag (object sender, RoutedEventArgs e)
 		{
 			if (HasMarkableSelection)
-				SetFollowUp (null, sender == ContextFlag);
+				SetFollowUp (null, sender == FlagToggleButton ? Messages.SelectedMarkActions ().Flag : sender == ContextFlag);
 		}
 
 		void UpdateMarkContextActions ()
@@ -87,6 +87,7 @@ namespace DoodleMail.Desktop {
 
 			if (clicked == null) {
 				manualMarks.Add (request);
+				UpdateFilingButtons ();
 				marking = request;
 				MarkPanel.IsVisible = true;
 				MarkProgress.Text = writeEarly ? "Saving follow-up flags locally..." : "Waiting to update follow-up flags...";
@@ -265,6 +266,7 @@ namespace DoodleMail.Desktop {
 				marking = null;
 
 			manualMarks.Remove (request);
+			UpdateFilingButtons ();
 			request.Dispose ();
 		}
 
@@ -316,7 +318,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			CancelAutoRead ();
-			MarkSelection (sender == ContextMarkRead, automatic: false);
+			MarkSelection (sender == ReadToggleButton ? Messages.SelectedMarkActions ().MarkRead : sender == ContextMarkRead, automatic: false);
 		}
 
 		void ToggleRowRead (IFolderEntry row)
@@ -351,6 +353,7 @@ namespace DoodleMail.Desktop {
 
 			if (!automatic && clicked == null) {
 				manualMarks.Add (request);
+				UpdateFilingButtons ();
 				marking = request;
 				MarkPanel.IsVisible = true;
 				MarkProgress.Text = $"Waiting to mark {total:N0} selected...";

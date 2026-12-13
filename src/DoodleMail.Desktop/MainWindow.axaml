@@ -7,6 +7,9 @@
         Title="Doodle Mail" Icon="/Assets/Icons/DoodleMail.ico" Height="680" Width="1150" MinWidth="700" MinHeight="400"
         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" Loaded="OnLoaded">
   <Window.Resources>
+    <StreamGeometry x:Key="DensityGlyph">M7.5,0 H8.5 V16 H7.5 Z M0,4 H6.5 V5 H0 Z M0,7.5 H6.5 V8.5 H0 Z M0,11 H6.5 V12 H0 Z M9.5,4 H15 Q16,4 16,5 V6 Q16,7 15,7 H9.5 V6 H15 V5 H9.5 Z M9.5,9 H15 Q16,9 16,10 V11 Q16,12 15,12 H9.5 V11 H15 V10 H9.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="FolderPaneGlyph">F0 M2,0 H14 Q16,0 16,2 V10 Q16,12 14,12 H2 Q0,12 0,10 V2 Q0,0 2,0 Z M6.5,1 H14 Q15,1 15,2 V10 Q15,11 14,11 H6.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="ReadingPaneGlyph">F0 M2,0 H14 Q16,0 16,2 V10 Q16,12 14,12 H2 Q0,12 0,10 V2 Q0,0 2,0 Z M2,1 H4.5 V11 H2 Q1,11 1,10 V2 Q1,1 2,1 Z</StreamGeometry>
     <!-- A menu row that shows only its header (the folder filter box), indented to the menu text column. -->
     <ControlTheme x:Key="FilingSearchRow" TargetType="MenuItem">
       <Setter Property="Template">
@@ -24,13 +27,15 @@
     <!-- Mail action toolbar buttons draw their Tag geometry as an icon before the access text. -->
     <Style Selector="Button.MailAction">
       <Setter Property="Padding" Value="8,2"/>
-      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="MinHeight" Value="32"/>
       <Setter Property="ContentTemplate">
         <DataTemplate>
           <StackPanel Orientation="Horizontal">
             <PathIcon Width="16" Height="16" Margin="0,0,6,0" Focusable="False"
                       Data="{Binding $parent[Button].Tag}" Foreground="{Binding $parent[Button].Foreground}"/>
             <AccessText Text="{Binding}" VerticalAlignment="Center"/>
+            <Path Theme="{StaticResource ToolbarMenuChevron}"
+                  IsVisible="{Binding $parent[Button].ContextMenu, Converter={x:Static ObjectConverters.IsNotNull}}"/>
           </StackPanel>
         </DataTemplate>
       </Setter>
@@ -55,32 +60,15 @@
     <DockPanel DockPanel.Dock="Top" Background="{DynamicResource MailNavigationBackground}">
     <Grid DockPanel.Dock="Top" Margin="8,2,8,2">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="*" MinWidth="160"/>
         <ColumnDefinition Width="3*" MaxWidth="640"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
     <Menu Background="Transparent" VerticalAlignment="Center">
       <MenuItem x:Name="FileMenu" Header="_File" Padding="{DynamicResource FileMenuHeaderPadding}" SubmenuOpened="OnFileOpened">
         <MenuItem Header="_Account info" Click="OnSettings">
           <MenuItem.Icon><PathIcon Data="{StaticResource Person}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem Header="New local _folder..." Click="OnNewLocalFolder">
-          <MenuItem.Icon><PathIcon Data="{StaticResource FolderAdd}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem x:Name="Import" Header="_Import .eml..." Click="OnImport">
-          <MenuItem.Icon><PathIcon Data="{StaticResource ArrowImport}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem x:Name="SendEml" Header="_Send .eml using" IsVisible="False" DisplayMemberBinding="{Binding Label}" Click="OnImport">
-          <MenuItem.Icon><PathIcon Data="{StaticResource ArrowImport}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem x:Name="CopyLocalMessage" Header="Copy to folder">
-          <MenuItem.Icon><PathIcon Data="{StaticResource Copy}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem x:Name="MoveLocalMessage" Header="Move to folder">
-          <MenuItem.Icon><PathIcon Data="{StaticResource FolderArrowRight}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem x:Name="DeleteLocalMessage" Header="Permanently delete local message..." Click="OnDeleteLocalMessage">
-          <MenuItem.Icon><PathIcon Data="{StaticResource Delete}"/></MenuItem.Icon>
         </MenuItem>
         <Separator/>
         <MenuItem x:Name="SaveMessage" Header="_Save as..." Click="OnSaveMessage">
@@ -89,23 +77,11 @@
         <MenuItem x:Name="PrintMessage" Header="_Print..." Click="OnPrintMessage">
           <MenuItem.Icon><PathIcon Data="{StaticResource Print}"/></MenuItem.Icon>
         </MenuItem>
-        <Separator/>
-        <MenuItem Header="_Refresh folder" Click="OnRefreshFolder">
-          <MenuItem.Icon><PathIcon Data="{StaticResource ArrowSync}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem Header="Fin_d in folder" Click="OnFindInFolder">
-          <MenuItem.Icon><PathIcon Data="{StaticResource Search}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem x:Name="Reconnect" Header="Reconnect..." Click="OnCheck" IsVisible="False">
-          <MenuItem.Icon><PathIcon Data="{StaticResource PlugConnected}"/></MenuItem.Icon>
-        </MenuItem>
-        <MenuItem Header="_View">
-          <MenuItem.Icon><PathIcon Data="{StaticResource Eye}"/></MenuItem.Icon>
-          <MenuItem x:Name="RightLayout" Header="Reading pane on the _right" ToggleType="CheckBox" Click="OnLayout"/>
-          <MenuItem x:Name="BelowLayout" Header="Reading pane _below the list" ToggleType="CheckBox" Click="OnLayout"/>
-          <Separator/>
-          <MenuItem x:Name="Threaded" Header="_Group messages by conversation" ToggleType="CheckBox" Click="OnThreaded"/>
-          <MenuItem x:Name="HideDeleted" Header="Hide IMAP messages marked for deletion" ToggleType="CheckBox" Click="OnHideDeleted"/>
+        <MenuItem Header="_Open and export">
+          <MenuItem.Icon><PathIcon Data="{StaticResource Folder}"/></MenuItem.Icon>
+          <MenuItem x:Name="Import" Header="_Import .eml..." Click="OnImport"/>
+          <MenuItem x:Name="SendEml" Header="_Send .eml using" IsVisible="False" DisplayMemberBinding="{Binding Label}" Click="OnImport"/>
+          <MenuItem Header="_Export message as .eml..." IsEnabled="{Binding #SaveMessage.IsEnabled}" Click="OnSaveMessage"/>
         </MenuItem>
         <Separator/>
         <MenuItem Header="Se_ttings" Click="OnSettings">
@@ -119,6 +95,36 @@
         </MenuItem>
       </MenuItem>
     </Menu>
+    <TabStrip SelectedIndex="0" MinHeight="0" VerticalAlignment="Center" AutomationProperties.Name="Mail toolbar tabs">
+      <TabStrip.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></TabStrip.ItemsPanel>
+      <TabStrip.Styles>
+        <Style Selector="TabStripItem">
+          <Setter Property="MinHeight" Value="0"/>
+          <Setter Property="FontSize" Value="14"/>
+          <Setter Property="FontWeight" Value="Normal"/>
+          <Setter Property="Template">
+            <ControlTemplate>
+              <Panel Background="Transparent">
+                <ContentPresenter Margin="8,4" VerticalAlignment="Center" Content="{TemplateBinding Content}" RecognizesAccessKey="True"/>
+                <Border Margin="8,0" Height="2" VerticalAlignment="Bottom" Background="{TemplateBinding BorderBrush}"/>
+              </Panel>
+            </ControlTemplate>
+          </Setter>
+          <Setter Property="BorderBrush" Value="Transparent"/>
+        </Style>
+        <Style Selector="TabStripItem:not(:selected):not(:disabled)">
+          <Setter Property="Foreground" Value="{Binding #FileMenu.Foreground}"/>
+          <Setter Property="Opacity" Value="1"/>
+        </Style>
+        <Style Selector="TabStripItem:selected">
+          <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+          <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+      </TabStrip.Styles>
+      <TabStripItem x:Name="HomeRibbon" Content="_Home"/>
+      <TabStripItem x:Name="ViewRibbon" Content="_View"/>
+    </TabStrip>
+    </StackPanel>
       <Border Grid.Column="1" Height="30" VerticalAlignment="Center" CornerRadius="5" BorderThickness="1"
               BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" Background="{DynamicResource ApplicationBackgroundBrush}">
         <DockPanel>
@@ -156,8 +162,9 @@
               BorderBrush="{DynamicResource Accent}" IsHitTestVisible="False"
               IsVisible="{Binding #SearchBox.IsKeyboardFocusWithin}"/>
     </Grid>
-    <Border Classes="EditorToolbarSurface" Padding="6,3" Margin="8,0,8,6">
-    <WrapPanel AutomationProperties.Name="Mail actions">
+    <Border Classes="EditorToolbarSurface" Padding="6,3" Margin="8,0,8,6" BoxShadow="0 1 3 0 #18000000">
+    <Grid>
+    <WrapPanel IsVisible="{Binding #HomeRibbon.IsSelected}" AutomationProperties.Name="Mail actions">
       <Button x:Name="NewMailButton" Classes="MailAction" Theme="{StaticResource AccentActionButton}" Tag="{StaticResource Compose}"
               Content="New mail" IsEnabled="False" Click="OnNewMail"/>
       <Button x:Name="EditDraftButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Compose}"
@@ -170,6 +177,12 @@
               ToolTip.Tip="Delete all messages in this folder without removing the folder"/>
       <Button x:Name="ArchiveButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Archive}"
               Content="Archive" IsEnabled="False" Click="OnArchiveSelection" ToolTip.Tip="Move selected messages to Archive"/>
+      <Button x:Name="MoveToButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource FolderArrowRight}"
+              Content="Move to" IsEnabled="False" Click="OnMoveToMenu" ToolTip.Tip="Move selected messages to a folder">
+        <Button.ContextMenu>
+          <ContextMenu x:Name="MoveToMenu" Placement="BottomEdgeAlignedLeft" Opened="OnMoveToOpened"/>
+        </Button.ContextMenu>
+      </Button>
       <Button x:Name="JunkButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Junk}"
               Content="Junk" IsEnabled="False" Click="OnFileSelected" ToolTip.Tip="Move to local Junk Mail"/>
       <Border Classes="ActionDivider"/>
@@ -178,7 +191,7 @@
       <Button x:Name="ReplyAllButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ReplyAll}"
               Content="Reply All" IsEnabled="False" Click="OnReply"/>
       <Button x:Name="ForwardButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}"
-              Content="Forward ▾" IsEnabled="False" Click="OnForwardMenu">
+              Content="Forward" IsEnabled="False" Click="OnForwardMenu">
         <Button.ContextMenu>
           <ContextMenu Placement="BottomEdgeAlignedLeft">
             <MenuItem Header="_Forward" Click="OnForward"/>
@@ -186,7 +199,58 @@
           </ContextMenu>
         </Button.ContextMenu>
       </Button>
+      <Border Classes="ActionDivider"/>
+      <Button x:Name="ReadToggleButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource MailRead}"
+              Content="Read / Unread" IsEnabled="False" Click="OnMarkSelection" ToolTip.Tip="Toggle the read state of selected messages"/>
+      <Button x:Name="FlagToggleButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Flag}"
+              Content="Flag / Unflag" IsEnabled="False" Click="OnContextFlag" ToolTip.Tip="Toggle the follow-up flag on selected messages"/>
+      <Border Classes="ActionDivider"/>
+      <Button x:Name="PrintButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Print}"
+              Content="Print" IsEnabled="False" Click="OnPrintMessage" ToolTip.Tip="Print the displayed message"/>
     </WrapPanel>
+    <WrapPanel IsVisible="{Binding #ViewRibbon.IsSelected}" AutomationProperties.Name="View actions">
+      <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="View settings" Tag="{StaticResource Settings}" Click="OnViewSettings"/>
+      <Border Classes="ActionDivider"/>
+      <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Messages" Tag="{StaticResource Mail}" Click="OnViewMenu">
+        <Button.ContextMenu>
+          <ContextMenu Placement="BottomEdgeAlignedLeft" Opened="OnMessagesMenuOpened">
+            <MenuItem Header="Conversations" FontWeight="SemiBold" IsEnabled="False"/>
+            <MenuItem x:Name="Threaded" Header="_Group messages by conversation" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnThreaded"/>
+            <MenuItem x:Name="Ungrouped" Header="_Do not group messages" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnThreaded"/>
+            <MenuItem x:Name="ClassicIndent" Header="Use classic _indented view" ToggleType="CheckBox" Click="OnClassicIndent"/>
+            <Separator/>
+            <MenuItem Header="Message preview" FontWeight="SemiBold" IsEnabled="False"/>
+            <MenuItem Header="Off" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.Off}" Click="OnMessagePreview"/>
+            <MenuItem Header="Inline" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.Inline}" Click="OnMessagePreview"/>
+            <MenuItem Header="1 Line" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.OneLine}" Click="OnMessagePreview"/>
+            <MenuItem Header="2 Lines" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.TwoLines}" Click="OnMessagePreview"/>
+          </ContextMenu>
+        </Button.ContextMenu>
+      </Button>
+      <Button x:Name="CollapseConversation" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Collapse conversation"
+              Tag="{StaticResource Chat}" Click="OnCollapseConversation" IsEnabled="False"/>
+      <Button x:Name="ZoomButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Zoom" Tag="{StaticResource ZoomIn}" Click="OnViewMenu">
+        <Button.ContextMenu><ContextMenu x:Name="ZoomMenu" Placement="BottomEdgeAlignedLeft" Opened="OnViewMenuOpened"/></Button.ContextMenu>
+      </Button>
+      <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Sync" Tag="{StaticResource ArrowSync}" Click="OnRefreshFolder" ToolTip.Tip="Refresh the current folder"/>
+      <Button x:Name="Reconnect" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Reconnect..." Tag="{StaticResource PlugConnected}" Click="OnCheck" IsVisible="False"/>
+      <Border Classes="ActionDivider"/>
+      <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Folder pane" Tag="{StaticResource FolderPaneGlyph}" Click="OnViewMenu">
+        <Button.ContextMenu><ContextMenu x:Name="FolderPaneMenu" Placement="BottomEdgeAlignedLeft" Opened="OnViewMenuOpened"/></Button.ContextMenu>
+      </Button>
+      <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Reading pane" Tag="{StaticResource ReadingPaneGlyph}" Click="OnViewMenu">
+        <Button.ContextMenu>
+          <ContextMenu Placement="BottomEdgeAlignedLeft">
+            <MenuItem x:Name="RightLayout" Header="Show on the _right" ToggleType="Radio" Click="OnLayout"/>
+            <MenuItem x:Name="BelowLayout" Header="Show on the _bottom" ToggleType="Radio" Click="OnLayout"/>
+          </ContextMenu>
+        </Button.ContextMenu>
+      </Button>
+      <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Density" Tag="{StaticResource DensityGlyph}" Click="OnViewMenu">
+        <Button.ContextMenu><ContextMenu x:Name="DensityMenu" Placement="BottomEdgeAlignedLeft" Opened="OnViewMenuOpened"/></Button.ContextMenu>
+      </Button>
+    </WrapPanel>
+    </Grid>
     </Border>
     </DockPanel>
     <DockPanel Margin="0,0,0,8">
@@ -224,11 +288,11 @@
       <TextBlock x:Name="Status" VerticalAlignment="Center" ToolTip.Tip="{Binding $self.Text}"/>
     </DockPanel>
     </Border>
-    <Grid Grid.IsSharedSizeScope="True">
+    <Grid x:Name="MailPanes" Grid.IsSharedSizeScope="True">
       <Grid.ColumnDefinitions><ColumnDefinition Width="250" MinWidth="250"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*" MinWidth="300"/><ColumnDefinition Width="8"/></Grid.ColumnDefinitions>
       <Border Grid.Column="3" Background="{DynamicResource MailNavigationBackground}"/>
       <local:FolderTreeView x:Name="FolderTree" Background="{DynamicResource MailNavigationBackground}" Padding="8,0,0,0"/>
-      <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" ResizeDirection="Columns" Background="{DynamicResource MailNavigationBackground}"/>
+      <GridSplitter x:Name="FolderSplitter" Grid.Column="1" HorizontalAlignment="Stretch" ResizeDirection="Columns" Background="{DynamicResource MailNavigationBackground}"/>
       <Canvas x:Name="ReadingAreaHost" Grid.Column="2" ClipToBounds="True" SizeChanged="OnReadingAreaSizeChanged">
       <Grid x:Name="ReadingArea" Width="{Binding #ReadingAreaHost.Bounds.Width}"
             Height="{Binding #ReadingAreaHost.Bounds.Height}">
@@ -254,6 +318,7 @@
               <MenuItem x:Name="ContextDelete" Header="Delete" Click="OnTrashSelection">
                 <MenuItem.Icon><PathIcon Data="{StaticResource Delete}"/></MenuItem.Icon>
               </MenuItem>
+              <MenuItem x:Name="DeleteLocalMessage" Header="Permanently delete local message..." Click="OnDeleteLocalMessage" IsVisible="False"/>
               <MenuItem x:Name="ContextArchive" Header="Archive" Click="OnArchiveSelection">
                 <MenuItem.Icon><PathIcon Data="{StaticResource Archive}"/></MenuItem.Icon>
               </MenuItem>

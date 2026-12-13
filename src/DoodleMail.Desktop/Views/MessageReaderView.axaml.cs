@@ -50,6 +50,7 @@ namespace DoodleMail.Desktop {
 		string? html;
 		bool plainText;
 		bool documentVisible;
+		int zoomPercent = 100;
 		string? address;
 		string? loadedAddress;
 		int remoteBytes;
@@ -78,6 +79,11 @@ namespace DoodleMail.Desktop {
 		/// Signals that the current message body is visible for the first time, not just its preview.
 		/// </summary>
 		internal event Action? DocumentShown;
+
+		/// <summary>
+		/// Notifies print controls when the reader hides, navigates, or finishes loading a document.
+		/// </summary>
+		internal event Action? PrintAvailabilityChanged;
 
 		/// <summary>
 		/// Gets whether the reader is displaying the document rather than loading it or showing a notice.
@@ -122,6 +128,7 @@ namespace DoodleMail.Desktop {
 			documentVisible = visible;
 			BrowserHost.Opacity = visible ? 1 : 0;
 			BrowserHost.IsHitTestVisible = visible;
+			PrintAvailabilityChanged?.Invoke ();
 		}
 
 		void Reset (string text)
@@ -251,12 +258,33 @@ namespace DoodleMail.Desktop {
 			return navigation.IsMainFrame && navigation.Url == page?.Address;
 		}
 
+		/// <summary>
+		/// Gets whether a browser is available for reader zoom.
+		/// </summary>
+		internal bool SupportsZoom => browser != null;
+
+		/// <summary>
+		/// Gets or sets the reader magnification as a percentage. It applies to each new document without changing its MIME content.
+		/// </summary>
+		internal int ZoomPercent {
+			get => zoomPercent;
+			set {
+				zoomPercent = value;
+				if (browser != null && CanPrint)
+					browser.ZoomLevel = Math.Log (value / 100d, 1.2);
+			}
+		}
+
 		void OnDocumentLoaded (object? sender, string url)
 		{
 			loadedAddress = url;
 
-			if (address != null && url == address)
+			if (address != null && url == address) {
+				browser!.ZoomLevel = Math.Log (zoomPercent / 100d, 1.2);
 				ShowDocument ();
+			} else {
+				PrintAvailabilityChanged?.Invoke ();
+			}
 		}
 
 		/// <summary>
@@ -296,11 +324,15 @@ namespace DoodleMail.Desktop {
 				body = body["<!doctype html>".Length..];
 
 			builder.Append ("<!doctype html><html");
+
 			if (dark)
 				builder.Append (" class=\"").Append (DarkClass).Append ('"');
+
 			builder.Append ("><head><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"").Append (Policy).Append ("\">");
+
 			if (plainText)
 				builder.Append ("<meta name=\"color-scheme\" content=\"").Append (dark ? "dark" : "light").Append ("\">");
+
 			builder.Append ("<style>:root{scrollbar-width:thin}</style>");
 			builder.Append (body);
 
@@ -318,6 +350,7 @@ namespace DoodleMail.Desktop {
 			var current = address = $"https://doodlemail-reader.invalid/{Guid.NewGuid ():N}/";
 
 			page = new ReaderPage (current, BuildDocument (html!), new Dictionary<string, ReaderImage> (images!));
+			PrintAvailabilityChanged?.Invoke ();
 			browser!.Navigate (current);
 		}
 

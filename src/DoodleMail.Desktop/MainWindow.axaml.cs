@@ -40,6 +40,7 @@ namespace DoodleMail.Desktop {
 		IFolderEntry? contextMessage;
 		bool singleContextMessage;
 		LocalStore? archive;
+		bool hideDeleted;
 
 		/// <summary>
 		/// Connects the three panes, restores list preferences, and starts polling visible folders.
@@ -63,7 +64,7 @@ namespace DoodleMail.Desktop {
 			Messages.SetSortFolder (FolderSortPreference.Local (LocalMailbox.Inbox));
 
 			FolderTree.FolderSelected += OnFolderSelected;
-			FolderTree.NewLocalFolderRequested += () => OnNewLocalFolder (this, new RoutedEventArgs ());
+			FolderTree.NewLocalFolderRequested += OnNewLocalFolder;
 			Activated += (_, _) => AcknowledgeTaskbarEnvelope (FolderTree.SelectedLocation);
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
 			FolderTree.FolderAction += OnFolderAction;
@@ -93,6 +94,7 @@ namespace DoodleMail.Desktop {
 			Messages.FavoriteRequested += OnFavoriteRequested;
 			Messages.DeleteRequested += () => OnTrashSelection (this, new RoutedEventArgs ());
 			Body.OriginalChanged += UpdateResponseButtons;
+			Body.PrintAvailabilityChanged += () => PrintButton.IsEnabled = Body.CanPrint;
 			Messages.MoreRequested += OnMessageScroll;
 			Messages.SortChanged += () => OnRefreshFolder (this, new RoutedEventArgs ());
 			Messages.FilterChanged += () => {
@@ -293,31 +295,16 @@ namespace DoodleMail.Desktop {
 		void UpdateDeletedVisibilityOption ()
 		{
 			var enabled = !IsRemote || connection.For (location.Account!.Id) is { } client && !FolderActions.MarksDeletedInPlace (client);
-			HideDeleted.IsEnabled = enabled;
-			HideDeleted.IsChecked = enabled && Preferences.User.Get<bool> ("hideDeleted");
-		}
-
-		void OnHideDeleted (object sender, RoutedEventArgs e)
-		{
-			// Derive the new state from the preference, whether or not the menu toggled its check mark itself.
-			bool hide = !Preferences.User.Get<bool> ("hideDeleted");
-
-			try {
-				HideDeleted.IsChecked = hide;
-				Preferences.User.Set ("hideDeleted", hide);
-
-				if (IsRemote)
-					OnRefreshFolder (sender, e);
-			} catch (Exception ex) when (IsMailError (ex)) {
-				HideDeleted.IsChecked = Preferences.User.Get<bool> ("hideDeleted");
-				Status.Text = $"Cannot change deleted message visibility: {ex.Message}";
-			}
+			hideDeleted = enabled && Preferences.User.Get<bool> ("hideDeleted");
 		}
 
 		void OnThreaded (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.Threaded");
-			bool threaded = !Preferences.User.GroupByConversation;
+			bool threaded = sender == Threaded;
+
+			if (threaded == Preferences.User.GroupByConversation)
+				return;
 
 			try {
 				Preferences.User.GroupByConversation = threaded;
@@ -365,7 +352,11 @@ namespace DoodleMail.Desktop {
 				NewMailButton.IsEnabled = true;
 
 				SetLayout (Preferences.User.Get<bool> ("readingPaneBelow"));
-				HideDeleted.IsChecked = Preferences.User.Get<bool> ("hideDeleted");
+				int zoom = Preferences.User.Get<int> ("readerZoomPercent");
+
+				Body.ZoomPercent = zoom is >= 75 and <= 200 ? zoom : 100;
+				ZoomButton.IsEnabled = Body.SupportsZoom;
+				hideDeleted = Preferences.User.Get<bool> ("hideDeleted");
 
 				if (Preferences.User.GroupByConversation) {
 					Threaded.IsChecked = true;
@@ -474,13 +465,6 @@ namespace DoodleMail.Desktop {
 
 			SaveMessage.IsEnabled = Body.CanSave;
 			PrintMessage.IsEnabled = Body.CanPrint;
-			DeleteLocalMessage.IsEnabled = archive != null && !IsRemote && Messages.SelectedItem is ArchiveRow;
-
-			try {
-				PopulateFilingActions (CopyLocalMessage, MoveLocalMessage);
-			} catch (Exception ex) when (IsConnectionError (ex)) {
-				Status.Text = $"Cannot list folders: {ex.Message}";
-			}
 		}
 
 		void OnMessageMenuOpening (object? sender, ContextRequestedEventArgs e)
@@ -497,6 +481,7 @@ namespace DoodleMail.Desktop {
 			UpdateResponseButtons ();
 
 			ContextDelete.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
+			DeleteLocalMessage.IsVisible = singleContextMessage && archive != null && !IsRemote && Messages.SelectedItem is ArchiveRow;
 			ContextArchive.IsEnabled = CanMoveSelection (SpecialFolder.Archive);
 			ContextJunk.IsEnabled = singleContextMessage && CanFileSelected (junkTarget);
 			ContextCopy.IsEnabled = ContextMove.IsEnabled = false;
@@ -544,7 +529,12 @@ namespace DoodleMail.Desktop {
 			ToolTip.SetTip (SearchBox, $"Type a word or phrase, use {syntax}-style syntax, or open Search options.");
 		}
 
-		async void ShowSettings (Window owner, bool signatures)
+		void ShowSettings (Window owner, bool signatures)
+		{
+			ShowSettings (owner, signatures, messageList: false);
+		}
+
+		async void ShowSettings (Window owner, bool signatures, bool messageList)
 		{
 			ActionTiming? opening = ActionTiming.Start ("MainWindow.Settings");
 
@@ -555,6 +545,8 @@ namespace DoodleMail.Desktop {
 
 				if (owner is ComposerWindow)
 					settings.ShowComposerMailSettings (signatures);
+				else if (messageList)
+					settings.ShowMessageListSettings ();
 
 				settings.TaskbarEnvelopeChanged += UpdateNotificationStyle;
 				settings.ConversationGroupingChanged += ApplyConversationGrouping;
@@ -572,6 +564,7 @@ namespace DoodleMail.Desktop {
 					opening?.Dispose ();
 					opening = null;
 				};
+
 				await settings.ShowDialog<bool?> (owner);
 				UpdateNotificationStyle ();
 				opening?.Mark ("closed-before-render");
@@ -709,14 +702,6 @@ namespace DoodleMail.Desktop {
 				SearchBox.Text = search.Text;
 				OnSearch (sender, e);
 			}
-		}
-
-		void OnFindInFolder (object sender, RoutedEventArgs e)
-		{
-			using var action = ActionTiming.Begin ("MainWindow.FindInFolder");
-
-			SearchBox.Focus ();
-			SearchBox.SelectAll ();
 		}
 
 		void OnCheck (object sender, RoutedEventArgs e)

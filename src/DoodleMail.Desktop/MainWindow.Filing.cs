@@ -62,7 +62,28 @@ namespace DoodleMail.Desktop {
 				BuildFilingMenu (move, true, source, all.Where (item => item.Target != source).ToArray (), recent);
 		}
 
-		void BuildFilingMenu (MenuItem menu, bool move, Location source, (Location Target, string Key, string Name, string Path)[] folders, string[] recent)
+		void OnMoveToMenu (object sender, RoutedEventArgs e)
+		{
+			MoveToMenu.Open (MoveToButton);
+		}
+
+		void OnMoveToOpened (object? sender, RoutedEventArgs e)
+		{
+			MoveToMenu.Items.Clear ();
+
+			if (!CanTransferSelection || location.Kind == Destination.Outbox) {
+				MoveToMenu.Close ();
+				return;
+			}
+
+			var source = location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location;
+			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
+			var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
+
+			BuildFilingMenu (MoveToMenu, true, source, folders, recent);
+		}
+
+		void BuildFilingMenu (ItemsControl menu, bool move, Location source, (Location Target, string Key, string Name, string Path)[] folders, string[] recent)
 		{
 			var filter = new TextBox { Watermark = "Search folders", Height = 30, InnerLeftContent = SearchGlyph () };
 			filter.Classes.Add ("FilingSearch");
@@ -86,11 +107,12 @@ namespace DoodleMail.Desktop {
 			}, RoutingStrategies.Tunnel);
 
 			browse.Click += async (_, _) => {
+				var selection = CaptureFilingSelection (null);
 				var tree = FolderTree.FilingTree (folders.Select (item => item.Target).ToHashSet ());
 				var dialog = new MoveFolderWindow (tree, move);
 
 				if (await dialog.ShowDialog<bool?> (this) == true && dialog.Choice.Parent is { } target)
-					FileSelection (folders.First (item => item.Target == target), move);
+					FileSelection (folders.First (item => item.Target == target), move, captured: selection);
 			};
 
 			ShowFilingMatches (menu, heading, "", move, source, folders, recent);
@@ -113,7 +135,7 @@ namespace DoodleMail.Desktop {
 			return glyph;
 		}
 
-		void ShowFilingMatches (MenuItem menu, MenuItem heading, string query, bool move, Location source,
+		void ShowFilingMatches (ItemsControl menu, MenuItem heading, string query, bool move, Location source,
 			(Location Target, string Key, string Name, string Path)[] folders, string[] recent)
 		{
 			// Leave the text box in place so rebuilding the result rows doesn't steal keyboard focus.

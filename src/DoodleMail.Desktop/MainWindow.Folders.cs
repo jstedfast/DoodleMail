@@ -230,29 +230,14 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async void OnNewLocalFolder (object sender, RoutedEventArgs e)
+		async void OnNewLocalFolder ()
 		{
 			using var action = ActionTiming.Begin ("MainWindow.NewLocalFolder");
 
 			try {
 				var dialog = new NewLocalFolderWindow ();
-				var selected = FolderTree.SelectedLocation;
-				long? parent;
 
-				switch (selected?.Kind) {
-				case Destination.Outbox:
-					parent = LocalMailbox.Outbox;
-					break;
-				case Destination.Inbox:
-				case Destination.Local:
-					parent = selected.LocalId;
-					break;
-				default:
-					parent = null;
-					break;
-				}
-
-				dialog.SetParents (LocalFolderPaths (), parent);
+				dialog.SetParents (LocalFolderPaths (), null);
 
 				if (await dialog.ShowDialog<bool?> (this) != true)
 					return;
@@ -274,10 +259,13 @@ namespace DoodleMail.Desktop {
 
 		void UpdateFilingButtons ()
 		{
+			UpdateConversationButton ();
 			Messages.Resources["CanQuickMove"] = CanQuickMove;
 			Messages.Resources["CanQuickDelete"] = CanMoveSelection (SpecialFolder.Trash, singleRow: true);
 			Messages.Resources["CanQuickArchive"] = CanMoveSelection (SpecialFolder.Archive, singleRow: true);
 			ArchiveButton.IsEnabled = CanMoveSelection (SpecialFolder.Archive);
+			MoveToButton.IsEnabled = CanTransferSelection && location.Kind != Destination.Outbox;
+			ReadToggleButton.IsEnabled = FlagToggleButton.IsEnabled = !movingSelection && !changingFolder && CanMarkSelection;
 			JunkButton.IsEnabled = CanFileSelected (junkTarget);
 			DeleteButton.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
 		}
