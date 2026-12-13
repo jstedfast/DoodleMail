@@ -53,6 +53,7 @@ namespace DoodleMail.Desktop.Web {
 				LogSeverity = CefLogSeverity.Disable,
 			};
 			var flags = new[] {
+				KeyValuePair.Create ("enable-features", "OverlayScrollbar"),
 				// Mail is rendered from memory; nothing should run in the background or phone home.
 				KeyValuePair.Create ("disable-background-networking", "1"),
 				KeyValuePair.Create ("disable-component-update", "1"),

@@ -227,7 +227,7 @@
     <Grid Grid.IsSharedSizeScope="True">
       <Grid.ColumnDefinitions><ColumnDefinition Width="250" MinWidth="250"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*" MinWidth="300"/><ColumnDefinition Width="8"/></Grid.ColumnDefinitions>
       <Border Grid.Column="3" Background="{DynamicResource MailNavigationBackground}"/>
-      <local:FolderTreeView x:Name="FolderTree" Background="{DynamicResource MailNavigationBackground}" Padding="8,0"/>
+      <local:FolderTreeView x:Name="FolderTree" Background="{DynamicResource MailNavigationBackground}" Padding="8,0,0,0"/>
       <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" ResizeDirection="Columns" Background="{DynamicResource MailNavigationBackground}"/>
       <Canvas x:Name="ReadingAreaHost" Grid.Column="2" ClipToBounds="True" SizeChanged="OnReadingAreaSizeChanged">
       <Grid x:Name="ReadingArea" Width="{Binding #ReadingAreaHost.Bounds.Width}"

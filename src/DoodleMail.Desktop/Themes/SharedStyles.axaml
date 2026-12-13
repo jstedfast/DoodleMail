@@ -1,10 +1,65 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <!--
-  Class-based styles shared by several windows. Apply them with Classes="Name".
+  Application-wide control styles and style classes shared by several windows.
   (WPF keyed styles for elements that have no control theme, such as Border, became style classes.)
 -->
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DoodleMail.Desktop">
+  <Style Selector="ScrollBar:vertical, ScrollBar:horizontal">
+    <Setter Property="Template">
+      <ControlTemplate>
+        <local:ScrollIndicatorTrack Orientation="{TemplateBinding Orientation}"
+               Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+               Value="{TemplateBinding Value, Mode=TwoWay}" ViewportSize="{TemplateBinding ViewportSize}"
+               DeferThumbDrag="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}">
+          <Track.Transitions>
+            <Transitions>
+              <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+            </Transitions>
+          </Track.Transitions>
+          <Track.DecreaseButton>
+            <RepeatButton Name="PART_PageUpButton" Theme="{StaticResource FluentScrollBarPageButton}"
+                          Focusable="False" AutomationProperties.Name="Previous page"/>
+          </Track.DecreaseButton>
+          <Track.IncreaseButton>
+            <RepeatButton Name="PART_PageDownButton" Theme="{StaticResource FluentScrollBarPageButton}"
+                          Focusable="False" AutomationProperties.Name="Next page"/>
+          </Track.IncreaseButton>
+          <Thumb AutomationProperties.Name="Position">
+            <Thumb.Template>
+              <ControlTemplate>
+                <!-- Keep the whole gutter draggable; only the narrow, rounded grip is painted. -->
+                <Panel Background="Transparent">
+                  <Border Name="Grip" CornerRadius="2.5" Background="{DynamicResource ScrollBarPanningThumbBackground}"/>
+                </Panel>
+              </ControlTemplate>
+            </Thumb.Template>
+          </Thumb>
+        </local:ScrollIndicatorTrack>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ local|ScrollIndicatorTrack">
+    <Setter Property="IsDirectionReversed" Value="True"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ Thumb">
+    <Setter Property="MinHeight" Value="24"/>
+  </Style>
+  <Style Selector="ScrollBar:horizontal /template/ Thumb">
+    <Setter Property="MinWidth" Value="24"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ Thumb /template/ Border#Grip">
+    <Setter Property="Width" Value="5"/>
+    <Setter Property="HorizontalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="ScrollBar:horizontal /template/ Thumb /template/ Border#Grip">
+    <Setter Property="Height" Value="5"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style Selector="ScrollBar[AllowAutoHide=True][IsExpanded=False]:not(:pointerover) /template/ local|ScrollIndicatorTrack:not(:scrolling)">
+    <Setter Property="Opacity" Value="0"/>
+  </Style>
   <!-- Rounded strip behind toolbars. -->
   <Style Selector="Border.EditorToolbarSurface">
     <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>

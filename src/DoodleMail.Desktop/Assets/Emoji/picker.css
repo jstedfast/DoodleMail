@@ -14,5 +14,5 @@ button:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
 #categories button { min-height: 31px; font-size: 17px; }
 #categories button[aria-pressed="true"] { border-bottom: 2px solid Highlight; }
 #results button { height: 41px; font-size: 25px; }
-main { overflow-y: auto; min-height: 0; flex: 1; }
+main { overflow-y: auto; scrollbar-width: thin; min-height: 0; flex: 1; }
 #more { margin: 6px 0; width: 100%; padding: 5px; border: 1px solid ButtonBorder; }

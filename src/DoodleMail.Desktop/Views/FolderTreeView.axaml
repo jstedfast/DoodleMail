@@ -53,13 +53,13 @@
         <Setter Property="BorderBrush" Value="Transparent"/>
         <Setter Property="Template">
           <ControlTemplate>
-            <Grid ColumnDefinitions="18,*" RowDefinitions="Auto,Auto">
+            <Grid ColumnDefinitions="18,*,Auto" RowDefinitions="Auto,Auto">
+              <!-- Reserve the overlay gutter outside the painted header, but only once per row. -->
+              <Border Name="ScrollGutter" Grid.Column="2" Width="{DynamicResource ScrollBarSize}"/>
               <Border Name="PART_Header" Grid.ColumnSpan="2" Background="{TemplateBinding Background}"
                       BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="3"
                       Padding="{DynamicResource FolderRowPadding}">
                 <DockPanel>
-                  <!-- Keep the header clear of the overlay scrollbar without indenting child rows. -->
-                  <Border Name="ScrollGutter" DockPanel.Dock="Right" Width="{DynamicResource ScrollBarSize}" IsVisible="False"/>
                   <ToggleButton Name="Expander" DockPanel.Dock="Left" Width="18" Focusable="False" ClickMode="Press"
                                 Theme="{StaticResource FolderTreeExpander}"
                                 IsChecked="{TemplateBinding IsExpanded, Mode=TwoWay}"/>
@@ -67,7 +67,7 @@
                                     ContentTemplate="{TemplateBinding HeaderTemplate}"/>
                 </DockPanel>
               </Border>
-              <ItemsPresenter Name="PART_ItemsPresenter" Grid.Row="1" Grid.Column="1"
+              <ItemsPresenter Name="PART_ItemsPresenter" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
                               IsVisible="{TemplateBinding IsExpanded}" ItemsPanel="{TemplateBinding ItemsPanel}"/>
             </Grid>
           </ControlTemplate>
@@ -132,8 +132,8 @@
     <Style Selector="DockPanel.FolderHeader:pointerover TextBlock.FolderCount, DockPanel.FolderHeader.menu TextBlock.FolderCount, TreeView.keyboard TreeViewItem:focus > DockPanel.FolderHeader TextBlock.FolderCount, DockPanel.FolderHeader:focus-within TextBlock.FolderCount">
       <Setter Property="Opacity" Value="0"/>
     </Style>
-    <Style Selector="TreeView.scrollable TreeViewItem /template/ Border#ScrollGutter">
-      <Setter Property="IsVisible" Value="True"/>
+    <Style Selector="TreeView:not(.scrollable) TreeViewItem /template/ Border#ScrollGutter">
+      <Setter Property="IsVisible" Value="False"/>
     </Style>
   </UserControl.Styles>
   <Grid>

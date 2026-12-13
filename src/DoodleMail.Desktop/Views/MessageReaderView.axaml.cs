@@ -301,6 +301,7 @@ namespace DoodleMail.Desktop {
 			builder.Append ("><head><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"").Append (Policy).Append ("\">");
 			if (plainText)
 				builder.Append ("<meta name=\"color-scheme\" content=\"").Append (dark ? "dark" : "light").Append ("\">");
+			builder.Append ("<style>:root{scrollbar-width:thin}</style>");
 			builder.Append (body);
 
 			return Encoding.UTF8.GetBytes (builder.ToString ());
