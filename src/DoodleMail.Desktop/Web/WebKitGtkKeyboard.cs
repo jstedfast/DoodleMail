@@ -3,6 +3,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -15,8 +16,9 @@ namespace DoodleMail.Desktop.Web {
 	/// <remarks>
 	/// Avalonia.Controls.WebView (through 12.1.2) translates each key with the keyboard state XOR Shift, Caps Lock, Ctrl
 	/// and Alt, so on a German layout ß typed "?", Shift+ß typed "ẞ" and AltGr+ß typed "¿". This sends the same GDK key
-	/// events it would, translated with the real Caps Lock and AltGr state and Avalonia's Shift, and marks the Avalonia
-	/// key event handled so the package does not send its own. Keys it cannot map are left to the package.
+	/// events it would, with the keyval of the character Avalonia resolved for the key (so AltGr, Caps Lock and the layout
+	/// apply under X11 and Wayland alike), and marks the Avalonia key event handled so the package does not send its own.
+	/// Keys without a character are translated with Avalonia's Shift; keys it cannot map are left to the package.
 	/// </remarks>
 	[SupportedOSPlatform ("linux")]
 	static class WebKitGtkKeyboard
@@ -68,11 +70,16 @@ namespace DoodleMail.Desktop.Web {
 			if (e.KeyModifiers.HasFlag (KeyModifiers.Meta))
 				modifiers |= MetaMask;
 
-			Post (new KeyRequest (webView, press, keycode, modifiers));
+			// The character Avalonia resolved for the key, with AltGr and Caps Lock applied. GTK's own keyboard state cannot
+			// supply those under Wayland: its separate connection only hears modifiers for surfaces it focuses.
+			var symbol = e.KeySymbol is { } text && Rune.TryGetRuneAt (text, 0, out var rune) && rune.Utf16SequenceLength == text.Length &&
+				!Rune.IsControl (rune) ? (uint) rune.Value : 0;
+
+			Post (new KeyRequest (webView, press, keycode, modifiers, symbol));
 			e.Handled = true;
 		}
 
-		sealed record KeyRequest (IntPtr WebView, bool Press, ushort Keycode, uint Modifiers);
+		sealed record KeyRequest (IntPtr WebView, bool Press, ushort Keycode, uint Modifiers, uint Symbol);
 
 		[UnmanagedFunctionPointer (CallingConvention.Cdecl)]
 		delegate int SourceFunc (IntPtr data);
@@ -109,12 +116,16 @@ namespace DoodleMail.Desktop.Web {
 			var display = gdk_display_get_default ();
 			var keymap = gdk_keymap_get_for_display (display);
 
-			// Caps Lock, Num Lock and AltGr (level 3/5 shifts) come from the keyboard; Shift, Ctrl, Alt and Super from the event.
+			// Caps Lock, Num Lock and AltGr come from GTK's keyboard state where it has one (X11); Shift, Ctrl, Alt and Super
+			// from the event.
 			var keyboardState = gdk_keymap_get_modifier_state (keymap) & ~(ShiftMask | ControlMask | Mod1Mask | MetaMask);
 			var translateState = keyboardState | (request.Modifiers & ShiftMask);
 
 			if (!gdk_keymap_translate_keyboard_state (keymap, request.Keycode, translateState, 0, out var keyval, out var group, out _, out _))
 				return;
+
+			if (request.Symbol != 0 && gdk_unicode_to_keyval (request.Symbol) is var symbolKeyval and not 0)
+				keyval = symbolKeyval;
 
 			var ev = gdk_event_new (request.Press ? GdkKeyPress : GdkKeyRelease);
 			try {
@@ -160,6 +171,7 @@ namespace DoodleMail.Desktop.Web {
 		[DllImport (Gdk)] static extern uint gdk_keymap_get_modifier_state (IntPtr keymap);
 		[DllImport (Gdk)] [return: MarshalAs (UnmanagedType.Bool)]
 		static extern bool gdk_keymap_translate_keyboard_state (IntPtr keymap, uint keycode, uint state, int group, out uint keyval, out int effectiveGroup, out int level, out uint consumed);
+		[DllImport (Gdk)] static extern uint gdk_unicode_to_keyval (uint codepoint);
 		[DllImport (Gdk)] static extern IntPtr gdk_event_new (int type);
 		[DllImport (Gdk)] static extern void gdk_event_set_device (IntPtr ev, IntPtr device);
 		[DllImport (Gdk)] static extern void gdk_event_put (IntPtr ev);

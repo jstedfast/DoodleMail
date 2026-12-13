@@ -26,8 +26,12 @@ namespace DoodleMail.Desktop {
 		{
 			return AppBuilder.Configure<App> ()
 				.UsePlatformDetect ()
+				.UseWaylandWithFallback ()
 				.With (new X11PlatformOptions {
 					WmClass = "doodlemail",
+				})
+				.With (new WaylandPlatformOptions {
+					AppId = "doodlemail",
 				})
 				.LogToTrace ();
 		}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Doodle Mail
+GenericName=Mail Client
+Comment=Read and write email
+Icon=doodlemail
+Exec=doodlemail
+Terminal=false
+Categories=Network;Email;
+StartupWMClass=doodlemail

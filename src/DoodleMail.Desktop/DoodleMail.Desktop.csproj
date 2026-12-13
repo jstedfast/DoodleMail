@@ -28,6 +28,7 @@
     <ProjectReference Include="$(MailKitSourceRoot)\submodules\MimeKit\MimeKit.Cryptography\MimeKit.Cryptography.csproj" />
     <PackageReference Include="Avalonia" Version="12.2.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Wayland" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageReference Include="Avalonia.Controls.WebView" Version="12.1.2" />
     <PackageReference Include="Google.Apis.Auth" Version="1.78.0" />

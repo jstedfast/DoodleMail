@@ -5,9 +5,9 @@
 
 let
   runtimeLibs = with pkgs; [
-    # Avalonia (X11 backend, Skia, HarfBuzz) and fonts
-    fontconfig freetype libGL libICE libSM xorg.libX11 xorg.libXcursor xorg.libXext xorg.libXi xorg.libXrandr
-    xorg.libXrender xorg.libXtst libxkbcommon
+    # Avalonia (Wayland and X11 backends, Skia, HarfBuzz) and fonts
+    fontconfig freetype libGL libICE libSM libx11 libxcursor libxext libxi libxrandr
+    libxrender libxtst libxkbcommon wayland
     # Native web view
     gtk3 webkitgtk_4_1 libsoup_3 glib
     # Credential storage and desktop notifications

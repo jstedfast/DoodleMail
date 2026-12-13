@@ -380,7 +380,13 @@ On Windows install the Microsoft Edge WebView2 Evergreen Runtime if it isn't alr
 The native adapter on macOS uses the system WKWebView; no separate browser download is needed.
 
 On Linux install GTK 3, WebKitGTK 4.1 and libsoup 3 (on Debian/Ubuntu:
-`libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0`). Saved credentials are kept
+`libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0`). The app runs natively on Wayland
+when a compositor is available (it needs `libwayland-client` and `libxkbcommon`,
+which Wayland desktops already have) and on X11 otherwise. Wayland compositors take
+a window's icon from the installed desktop entry matching its app id, so run
+`packaging/linux/install-desktop-entry.sh` once after building to install
+`doodlemail.desktop` and its icons for your user; it also adds Doodle Mail to the
+app launcher. Pass a command to launch something other than the Debug build. Saved credentials are kept
 in the desktop keyring through libsecret, and new-mail alerts use libnotify. On
 NixOS, `nix-shell` in the repository root provides all of these:
 `nix-shell --run "dotnet run --project src/DoodleMail.Desktop"`.
