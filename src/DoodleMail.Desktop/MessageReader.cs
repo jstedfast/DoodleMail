@@ -79,16 +79,6 @@ namespace DoodleMail.Desktop {
 	}
 
 	/// <summary>
-	/// An embedded image decoded for use by the reader.
-	/// </summary>
-	/// <remarks>
-	/// The payload contains decoded image bytes, not the base64 text of a MIME part. Embedded images can therefore be displayed without an external request.
-	/// </remarks>
-	/// <param name="MimeType">The accepted image media type.</param>
-	/// <param name="Bytes">The image data after MIME transfer decoding.</param>
-	internal sealed record ReaderImage (string MimeType, byte[] Bytes);
-
-	/// <summary>
 	/// Contains the rendered message and the resources referenced by its reader document.
 	/// </summary>
 	/// <remarks>

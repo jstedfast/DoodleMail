@@ -462,6 +462,21 @@ namespace DoodleMail.Desktop {
 			menu.Open (button);
 		}
 
+		static string ImageFailureReason (Exception error)
+		{
+			return error switch {
+				HttpRequestException { StatusCode: { } status } when (int) status is >= 300 and < 400 => $"redirect not followed (HTTP {(int) status})",
+				HttpRequestException { StatusCode: { } status } => $"HTTP {(int) status}",
+				HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "secure connection failed",
+				HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } => "host name lookup failed",
+				HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded } => "image exceeds the download limit",
+				OperationCanceledException => "request timed out",
+				InvalidDataException => "unsupported image format",
+				IOException => "response could not be read",
+				_ => "request blocked or connection failed"
+			};
+		}
+
 		async Task LoadImagesAsync (bool once)
 		{
 			if (remote == null || images == null || loadingImages != null)
@@ -473,6 +488,9 @@ namespace DoodleMail.Desktop {
 				return;
 
 			using var stop = new CancellationTokenSource ();
+			var trustedHosts = once ? null : new HashSet<string> (trusted, trusted.Comparer);
+			var reasons = new HashSet<string> (StringComparer.Ordinal);
+			const string messageLimit = "24 MiB per-message image limit reached";
 			int failed = 0, loaded = 0;
 
 			loadingImages = stop;
@@ -483,14 +501,16 @@ namespace DoodleMail.Desktop {
 				foreach (var (key, uri) in pending) {
 					try {
 						if (remoteBytes >= 24 * 1024 * 1024) {
+							reasons.Add (messageLimit);
 							failed = pending.Length - loaded;
 							break;
 						}
 
-						var image = await RemoteImageDownload.FetchAsync (uri, stop.Token);
+						var image = await RemoteImageDownload.FetchAsync (uri, trustedHosts, stop.Token);
 						stop.Token.ThrowIfCancellationRequested ();
 
 						if (image.Bytes.Length > 24 * 1024 * 1024 - remoteBytes) {
+							reasons.Add (messageLimit);
 							failed++;
 							continue;
 						}
@@ -500,6 +520,7 @@ namespace DoodleMail.Desktop {
 						loaded++;
 					} catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException or InvalidDataException) {
 						stop.Token.ThrowIfCancellationRequested ();
+						reasons.Add (ImageFailureReason (ex));
 						failed++;
 					}
 				}
@@ -508,7 +529,8 @@ namespace DoodleMail.Desktop {
 				if (loaded != 0 && address != null)
 					Navigate ();
 
-				ImageStatus.Text = failed == 0 ? "" : $"{failed} remote image(s) could not be loaded.";
+				ImageStatus.Text = failed == 0 ? "" :
+					$"{failed} remote {(failed == 1 ? "image" : "images")} could not be loaded: {string.Join ("; ", reasons.Order ())}.";
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 			} finally {
 				if (loadingImages == stop) {

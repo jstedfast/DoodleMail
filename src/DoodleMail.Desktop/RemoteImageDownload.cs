@@ -7,6 +7,13 @@ using System.Net.Sockets;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// An in-memory image approved for display in a reader document.
+	/// </summary>
+	/// <param name="MimeType">The accepted image media type.</param>
+	/// <param name="Bytes">The image bytes, not the base64 text of a MIME part.</param>
+	internal sealed record ReaderImage (string MimeType, byte[] Bytes);
+
+	/// <summary>
 	/// Fetches eligible external images for the message reader.
 	/// </summary>
 	/// <remarks>
@@ -14,15 +21,15 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class RemoteImageDownload
 	{
+		const int MaxRedirects = 5;
+		const int MaxImageBytes = 4 * 1024 * 1024;
+
 		static readonly HttpClient client = new HttpClient (new SocketsHttpHandler {
 			ConnectCallback = ConnectAsync,
 			AllowAutoRedirect = false,
 			UseCookies = false,
 			UseProxy = false,
-		}) {
-			Timeout = TimeSpan.FromSeconds (10),
-			MaxResponseContentBufferSize = 4 * 1024 * 1024
-		};
+		});
 
 		/// <summary>
 		/// Checks whether an image URL has an acceptable scheme, host, and port.
@@ -80,9 +87,11 @@ namespace DoodleMail.Desktop {
 		/// Downloads a reader image from an eligible remote URL.
 		/// </summary>
 		/// <remarks>
-		/// Redirects are not followed. The response must fit the buffer limit and declare a supported image media type; the bytes are not decoded here.
+		/// Redirects are checked before each request. HTTPS cannot downgrade to HTTP, even for an explicit download.
+		/// The response must fit the buffer limit and declare a supported image media type; the bytes are not decoded here.
 		/// </remarks>
 		/// <param name="uri">Address of the requested external image.</param>
+		/// <param name="trustedHosts">Allowed DNS hosts for automatic downloads, or null for a user-requested download.</param>
 		/// <param name="cancellationToken">Cancellation token for the HTTP request.</param>
 		/// <returns>The declared image type and response bytes.</returns>
 		/// <exception cref="HttpRequestException">
@@ -94,21 +103,54 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The request was canceled or timed out.
 		/// </exception>
-		internal static async Task<ReaderImage> FetchAsync (Uri uri, CancellationToken cancellationToken)
+		internal static Task<ReaderImage> FetchAsync (Uri uri, IReadOnlySet<string>? trustedHosts, CancellationToken cancellationToken)
 		{
-			if (!IsEligible (uri))
+			return FetchAsync (client, uri, trustedHosts, cancellationToken);
+		}
+
+		/// <summary>
+		/// Downloads an image through a bounded redirect chain using a caller-owned transport.
+		/// </summary>
+		/// <remarks>
+		/// The transport must disable automatic redirects, credentials, proxies and cookies and connect only to checked public addresses.
+		/// The entire chain shares one timeout. Redirect bodies are discarded without buffering.
+		/// </remarks>
+		/// <param name="http">The HTTP client, which remains owned by the caller.</param>
+		/// <param name="uri">Starting image URL.</param>
+		/// <param name="trustedHosts">Allowed DNS hosts for every request, or null for a user-requested download.</param>
+		/// <param name="cancellationToken">Cancels the entire download.</param>
+		/// <returns>The final image's declared media type and encoded bytes.</returns>
+		internal static async Task<ReaderImage> FetchAsync (HttpClient http, Uri uri, IReadOnlySet<string>? trustedHosts, CancellationToken cancellationToken)
+		{
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+
+			if (!IsEligible (uri) || (trustedHosts != null && !trustedHosts.Contains (uri.IdnHost)))
 				throw new HttpRequestException ("Unsupported remote image address.");
 
-			using var response = await client.GetAsync (uri, cancellationToken);
+			timeout.CancelAfter (TimeSpan.FromSeconds (10));
 
-			response.EnsureSuccessStatusCode ();
+			for (int redirects = 0; ; redirects++) {
+				using var response = await http.GetAsync (uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
 
-			string? type = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant ();
+				if ((int) response.StatusCode is 301 or 302 or 303 or 307 or 308) {
+					if (redirects >= MaxRedirects || response.Headers.Location is not { } location ||
+						!Uri.TryCreate (uri, location, out var next) || !IsEligible (next) ||
+						(uri.Scheme == "https" && next.Scheme != "https") || (trustedHosts != null && !trustedHosts.Contains (next.IdnHost)))
+						throw new HttpRequestException ("Image redirect not followed.", null, response.StatusCode);
 
-			if (type is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif"))
-				throw new InvalidDataException ("Unsupported remote image format.");
+					uri = next;
+					continue;
+				}
 
-			return new ReaderImage (type, await response.Content.ReadAsByteArrayAsync (cancellationToken));
+				response.EnsureSuccessStatusCode ();
+				string? type = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant ();
+
+				if (type is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif"))
+					throw new InvalidDataException ("Unsupported remote image format.");
+
+				await response.Content.LoadIntoBufferAsync (MaxImageBytes, timeout.Token).ConfigureAwait (false);
+				return new ReaderImage (type, await response.Content.ReadAsByteArrayAsync (timeout.Token).ConfigureAwait (false));
+			}
 		}
 	}
 }

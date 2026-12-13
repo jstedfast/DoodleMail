@@ -19,6 +19,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\FolderActions.cs" Link="FolderActions.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\OutboxDispatcher.cs" Link="OutboxDispatcher.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\MessageResponse.cs" Link="MessageResponse.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\RemoteImageDownload.cs" Link="RemoteImageDownload.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ReadReceiptRequest.cs" Link="ReadReceiptRequest.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ComposerMessage.cs" Link="ComposerMessage.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\OutgoingSecureMimeContext.cs" Link="OutgoingSecureMimeContext.cs" />
