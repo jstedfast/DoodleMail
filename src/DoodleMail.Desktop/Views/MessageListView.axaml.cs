@@ -931,7 +931,7 @@ namespace DoodleMail.Desktop {
 
 			if (e.ClickCount == 1 && e.Pointer.Type == PointerType.Mouse && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Control &&
 				container.Tag is IFolderEntry message && MessageDragRequested != null) {
-				dragCandidate = (container, message, e.GetPosition (Messages));
+				dragCandidate = (container, message, e.GetPosition (Messages), e);
 				deferDragClick = e.KeyModifiers == KeyModifiers.Control || SelectedResult != null || (container.IsSelected && SelectedCount > 1);
 
 				if (deferDragClick) {
@@ -953,13 +953,13 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		(ListBoxItem Container, IFolderEntry Message, Point Point)? dragCandidate;
+		(ListBoxItem Container, IFolderEntry Message, Point Point, PointerPressedEventArgs Press)? dragCandidate;
 		bool deferDragClick;
 
 		/// <summary>
 		/// Requests an in-window filing drag once a loaded message row crosses the platform drag threshold.
 		/// </summary>
-		internal event Action<PointerEventArgs>? MessageDragRequested;
+		internal event Action<PointerPressedEventArgs>? MessageDragRequested;
 
 		void SelectDragRow (ListBoxItem container)
 		{
@@ -978,7 +978,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var delta = e.GetPosition (Messages) - drag.Point;
-			var size = TopLevel.GetTopLevel (this)!.PlatformSettings!.GetTapSize (PointerType.Mouse);
+			var size = this.GetPlatformSettings ()!.GetTapSize (PointerType.Mouse);
 
 			if (Math.Abs (delta.X) < size.Width && Math.Abs (delta.Y) < size.Height)
 				return;
@@ -995,7 +995,8 @@ namespace DoodleMail.Desktop {
 				SelectDragRow (drag.Container);
 
 			e.Handled = true;
-			MessageDragRequested?.Invoke (e);
+			// Avalonia 12 starts a drag from the press that began the gesture.
+			MessageDragRequested?.Invoke (drag.Press);
 		}
 
 		void OnMessageDragRelease (object? sender, PointerReleasedEventArgs e)

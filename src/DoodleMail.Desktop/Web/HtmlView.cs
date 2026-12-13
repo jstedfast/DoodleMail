@@ -58,7 +58,7 @@ namespace DoodleMail.Desktop.Web {
 		{
 			protected override Type StyleKeyOverride => typeof (NativeWebView);
 
-			protected override void OnGotFocus (GotFocusEventArgs e)
+			protected override void OnGotFocus (FocusChangedEventArgs e)
 			{
 				try {
 					base.OnGotFocus (e);
@@ -99,6 +99,10 @@ namespace DoodleMail.Desktop.Web {
 		{
 			browser.Background = Brushes.Transparent;
 			browser.Focusable = true;
+			if (OperatingSystem.IsLinux ()) {
+				browser.AdapterPreference = [WebViewAdapterType.WebKitGtk];
+				WebKitGtkKeyboard.Attach (browser);
+			}
 			browser.EnvironmentRequested += ConfigureEnvironment;
 			browser.NavigationStarted += (_, e) => e.Cancel = e.Request != Blank && e.Request?.AbsoluteUri != "about:srcdoc"
 				&& (bootstrapUri == null || e.Request?.OriginalString != bootstrapUri);
@@ -151,10 +155,10 @@ namespace DoodleMail.Desktop.Web {
 				windows.UserDataFolder = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "NativeWebView");
 				windows.IsInPrivateModeEnabled = true;
 				break;
-			case LinuxWpeWebViewEnvironmentRequestedEventArgs linux:
-				linux.PreferWebKitGtkInstead = true;
-				break;
 			case GtkWebViewEnvironmentRequestedEventArgs gtk:
+				// A reparented GTK window never sees focus-in, so Avalonia kept focus on the previous control and WebKit drew
+				// no caret while X11 delivered keys to the page. Offscreen, Avalonia owns focus and input and draws the page.
+				gtk.ExperimentalOffscreen = true;
 				gtk.EphemeralDataManager = true;
 				gtk.DisableCache = true;
 				break;

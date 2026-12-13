@@ -479,7 +479,7 @@
               </Border>
               <Border Classes="text-field-rule">
                 <Grid MinHeight="43" ColumnDefinitions="*,Auto">
-                  <TextBox x:Name="SubjectField" Classes="field" Watermark="Add a subject" AutomationProperties.Name="Subject"/>
+                  <TextBox x:Name="SubjectField" Classes="field" PlaceholderText="Add a subject" AutomationProperties.Name="Subject"/>
                   <TextBlock x:Name="DraftSavedAt" Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="12"
                              Foreground="{DynamicResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
                 </Grid>

@@ -21,6 +21,7 @@ namespace DoodleMail.Desktop {
 		TreeViewItem? pressedRow, draggedRow, cueRow;
 		IDisposable? expandDelay;
 		Point pressPosition;
+		PointerPressedEventArgs? pressEvent;
 		DropZone cueZone;
 
 		/// <summary>
@@ -33,7 +34,7 @@ namespace DoodleMail.Desktop {
 		/// Tracks an internal message drag and returns the mailbox and operation accepted at drop time.
 		/// Message identities stay with the caller; no message data is exposed to the system dragboard.
 		/// </summary>
-		internal async Task<(Location Target, bool Move)?> DragMessagesAsync (PointerEventArgs e, int count, Func<Location, bool, bool> accepts)
+		internal async Task<(Location Target, bool Move)?> DragMessagesAsync (PointerPressedEventArgs e, int count, Func<Location, bool, bool> accepts)
 		{
 			using var data = new DataTransfer ();
 
@@ -115,6 +116,7 @@ namespace DoodleMail.Desktop {
 			if (RowHeader (e.Source as Visual, true)?.TemplatedParent is TreeViewItem { Tag: Location } row && IsCurrentRow (row)) {
 				pressedRow = row;
 				pressPosition = e.GetPosition (Folders);
+				pressEvent = e;
 				renameOnRelease = e.Pointer.Type == PointerType.Mouse && e.KeyModifiers == KeyModifiers.None &&
 					Folders.SelectedItem == row && OverFolderLabel (row, e);
 			}
@@ -126,7 +128,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var delta = e.GetPosition (Folders) - pressPosition;
-			var threshold = TopLevel.GetTopLevel (this)!.PlatformSettings!.GetTapSize (e.Pointer.Type);
+			var threshold = this.GetPlatformSettings ()!.GetTapSize (e.Pointer.Type);
 
 			if (Math.Abs (delta.X) < threshold.Width && Math.Abs (delta.Y) < threshold.Height)
 				return;
@@ -143,7 +145,8 @@ namespace DoodleMail.Desktop {
 			draggedRow = row;
 
 			try {
-				await DragDrop.DoDragDropAsync (e, data, DragDropEffects.Move);
+				// Avalonia 12 starts a drag from the press that began the gesture.
+				await DragDrop.DoDragDropAsync (pressEvent!, data, DragDropEffects.Move);
 			} finally {
 				draggedRow = null;
 				SetDropCue (null, default);

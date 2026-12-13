@@ -3,6 +3,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -39,7 +40,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			// Give a second press time to turn this into a normal double-click.
-			var delay = TopLevel.GetTopLevel (this)!.PlatformSettings!.GetDoubleTapTime (PointerType.Mouse);
+			var delay = this.GetPlatformSettings ()!.GetDoubleTapTime (PointerType.Mouse);
 			clickRenameDelay = DispatcherTimer.RunOnce (() => {
 				clickRenameDelay = null;
 				if (Folders.SelectedItem == row && row.IsKeyboardFocusWithin)

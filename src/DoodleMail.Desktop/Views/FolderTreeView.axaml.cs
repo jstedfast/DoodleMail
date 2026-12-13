@@ -176,7 +176,7 @@ namespace DoodleMail.Desktop {
 			SelectRow (nodes[target]);
 		}
 
-		void OnFoldersGotFocus (object? sender, GotFocusEventArgs e)
+		void OnFoldersGotFocus (object? sender, FocusChangedEventArgs e)
 		{
 			Folders.Classes.Set ("keyboard", e.NavigationMethod is NavigationMethod.Tab or NavigationMethod.Directional);
 		}

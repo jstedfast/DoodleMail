@@ -8,7 +8,7 @@
   <Grid Margin="22,16" RowDefinitions="Auto,Auto,Auto,*,Auto">
     <TextBlock Text="{Binding $parent[Window].Title}" FontSize="20" FontWeight="SemiBold"/>
     <TextBlock Grid.Row="1" Text="Choose a destination folder." Margin="0,8,0,12"/>
-    <TextBox x:Name="Filter" Grid.Row="2" Margin="0,0,0,10" Padding="7,5" Watermark="Type a folder name"
+    <TextBox x:Name="Filter" Grid.Row="2" Margin="0,0,0,10" Padding="7,5" PlaceholderText="Type a folder name"
         AutomationProperties.Name="Filter destination folders" TextChanged="OnFilterChanged"/>
     <TreeView Grid.Row="3" x:Name="Destinations" Padding="6" AutomationProperties.Name="Destination folders"
         SelectionChanged="OnSelectionChanged">

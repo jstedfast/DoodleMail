@@ -65,7 +65,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Directs focus from a label or validation error to the editor.
 		/// </summary>
-		protected override void OnGotFocus (GotFocusEventArgs e)
+		protected override void OnGotFocus (FocusChangedEventArgs e)
 		{
 			base.OnGotFocus (e);
 			if (e.Source == this)

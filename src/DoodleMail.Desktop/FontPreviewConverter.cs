@@ -27,7 +27,7 @@ namespace DoodleMail.Desktop {
 				return SystemTheme.MessageFontFamily;
 
 			foreach (var rune in name.EnumerateRunes ()) {
-				if (!Rune.IsWhiteSpace (rune) && (!glyphs.TryGetGlyph ((uint) rune.Value, out var glyph) || glyph == 0))
+				if (!Rune.IsWhiteSpace (rune) && (!glyphs.CharacterToGlyphMap.TryGetGlyph (rune.Value, out var glyph) || glyph == 0))
 					return SystemTheme.MessageFontFamily;
 			}
 			return family;

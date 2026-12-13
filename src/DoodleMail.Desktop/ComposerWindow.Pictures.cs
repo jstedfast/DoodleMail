@@ -87,7 +87,7 @@ namespace DoodleMail.Desktop {
 
 				using var png = new MemoryStream ();
 
-				bitmap.Save (png);
+				bitmap.Save (png, PngBitmapEncoderOptions.Default);
 
 				if (png.Length > ComposerPicture.MaxBytes)
 					throw new NotSupportedException ("The converted PNG exceeds 20 MiB. Resize the picture or attach the original file.");

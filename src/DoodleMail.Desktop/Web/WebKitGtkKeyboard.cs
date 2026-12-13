@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Platform;
+
+namespace DoodleMail.Desktop.Web {
+	/// <summary>
+	/// Delivers keyboard input to the offscreen WebKitGTK view with the correct shift level.
+	/// </summary>
+	/// <remarks>
+	/// Avalonia.Controls.WebView (through 12.1.2) translates each key with the keyboard state XOR Shift, Caps Lock, Ctrl
+	/// and Alt, so on a German layout ß typed "?", Shift+ß typed "ẞ" and AltGr+ß typed "¿". This sends the same GDK key
+	/// events it would, translated with the real Caps Lock and AltGr state and Avalonia's Shift, and marks the Avalonia
+	/// key event handled so the package does not send its own. Keys it cannot map are left to the package.
+	/// </remarks>
+	[SupportedOSPlatform ("linux")]
+	static class WebKitGtkKeyboard
+	{
+		const string Glib = "libglib-2.0.so.0", Gobject = "libgobject-2.0.so.0", Gtk = "libgtk-3.so.0", Gdk = "libgdk-3.so.0";
+		const int GdkKeyPress = 8, GdkKeyRelease = 9;
+		const uint ShiftMask = 1, ControlMask = 4, Mod1Mask = 8, MetaMask = 0x10000000;
+
+		// The package's PhysicalKey → X keycode table; null if a later version moves it.
+		static readonly Func<PhysicalKey, ushort>? scanCode = FindScanCodeTable ();
+
+		/// <summary>
+		/// Routes the view's key events through <see cref="Send"/> once its adapter is WebKitGTK.
+		/// </summary>
+		internal static void Attach (NativeWebView view)
+		{
+			if (scanCode == null)
+				return;
+
+			view.AddHandler (InputElement.KeyDownEvent, (_, e) => OnKey (view, e, true), RoutingStrategies.Tunnel);
+			view.AddHandler (InputElement.KeyUpEvent, (_, e) => OnKey (view, e, false), RoutingStrategies.Tunnel);
+		}
+
+		static Func<PhysicalKey, ushort>? FindScanCodeTable ()
+		{
+			var method = typeof (WebViewAdapterInfo).Assembly.GetType ("Avalonia.Controls.Gtk.KeyTransform")?
+				.GetMethod ("ScanCodeFromPhysicalKey", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, [typeof (PhysicalKey)]);
+
+			return method?.ReturnType == typeof (ushort) ? method.CreateDelegate<Func<PhysicalKey, ushort>> () : null;
+		}
+
+		static void OnKey (NativeWebView view, KeyEventArgs e, bool press)
+		{
+			if (e.Handled || view.AdapterInfo?.Type != WebViewAdapterType.WebKitGtk ||
+				view.TryGetPlatformHandle () is not IGtkWebViewPlatformHandle { WebKitWebView: var webView } || webView == IntPtr.Zero)
+				return;
+
+			var keycode = scanCode! (e.PhysicalKey);
+			if (keycode == 0)
+				return;
+
+			uint modifiers = 0;
+			if (e.KeyModifiers.HasFlag (KeyModifiers.Shift))
+				modifiers |= ShiftMask;
+			if (e.KeyModifiers.HasFlag (KeyModifiers.Control))
+				modifiers |= ControlMask;
+			if (e.KeyModifiers.HasFlag (KeyModifiers.Alt))
+				modifiers |= Mod1Mask;
+			if (e.KeyModifiers.HasFlag (KeyModifiers.Meta))
+				modifiers |= MetaMask;
+
+			Post (new KeyRequest (webView, press, keycode, modifiers));
+			e.Handled = true;
+		}
+
+		sealed record KeyRequest (IntPtr WebView, bool Press, ushort Keycode, uint Modifiers);
+
+		[UnmanagedFunctionPointer (CallingConvention.Cdecl)]
+		delegate int SourceFunc (IntPtr data);
+
+		// Kept alive for the process: GLib holds its function pointer.
+		static readonly SourceFunc onIdle = OnIdle;
+
+		// GTK may only be used on the GLib thread the package runs; idle callbacks run there in the order they were added.
+		static void Post (KeyRequest request)
+		{
+			var handle = GCHandle.Alloc (request);
+			g_idle_add (onIdle, GCHandle.ToIntPtr (handle));
+		}
+
+		static int OnIdle (IntPtr data)
+		{
+			var handle = GCHandle.FromIntPtr (data);
+			try {
+				Send ((KeyRequest) handle.Target!);
+			} catch (Exception ex) {
+				System.Diagnostics.Trace.TraceWarning ("Could not deliver a key to WebKitGTK: " + ex.Message);
+			} finally {
+				handle.Free ();
+			}
+			return 0; // G_SOURCE_REMOVE
+		}
+
+		static void Send (KeyRequest request)
+		{
+			var window = gtk_widget_get_window (request.WebView);
+			if (window == IntPtr.Zero)
+				return;
+
+			var display = gdk_display_get_default ();
+			var keymap = gdk_keymap_get_for_display (display);
+
+			// Caps Lock, Num Lock and AltGr (level 3/5 shifts) come from the keyboard; Shift, Ctrl, Alt and Super from the event.
+			var keyboardState = gdk_keymap_get_modifier_state (keymap) & ~(ShiftMask | ControlMask | Mod1Mask | MetaMask);
+			var translateState = keyboardState | (request.Modifiers & ShiftMask);
+
+			if (!gdk_keymap_translate_keyboard_state (keymap, request.Keycode, translateState, 0, out var keyval, out var group, out _, out _))
+				return;
+
+			var ev = gdk_event_new (request.Press ? GdkKeyPress : GdkKeyRelease);
+			try {
+				// gdk_event_free releases the window reference.
+				Marshal.WriteIntPtr (ev, Offset (nameof (GdkEventKey.window)), g_object_ref (window));
+				Marshal.WriteByte (ev, Offset (nameof (GdkEventKey.send_event)), 1);
+				Marshal.WriteInt32 (ev, Offset (nameof (GdkEventKey.state)), (int) (keyboardState | request.Modifiers));
+				Marshal.WriteInt32 (ev, Offset (nameof (GdkEventKey.keyval)), (int) keyval);
+				Marshal.WriteInt16 (ev, Offset (nameof (GdkEventKey.hardware_keycode)), (short) request.Keycode);
+				Marshal.WriteByte (ev, Offset (nameof (GdkEventKey.group)), (byte) group);
+				gdk_event_set_device (ev, gdk_seat_get_keyboard (gdk_display_get_default_seat (display)));
+				gdk_event_put (ev);
+			} finally {
+				gdk_event_free (ev);
+			}
+		}
+
+		static int Offset (string field) => (int) Marshal.OffsetOf<GdkEventKey> (field);
+
+		// GdkEventKey from GDK 3, up to the fields this writes; gdk_event_new zeroes the rest.
+		[StructLayout (LayoutKind.Sequential)]
+		struct GdkEventKey
+		{
+			public int type;
+			public IntPtr window;
+			public sbyte send_event;
+			public uint time;
+			public uint state;
+			public uint keyval;
+			public int length;
+			public IntPtr text;
+			public ushort hardware_keycode;
+			public byte group;
+		}
+
+		[DllImport (Glib)] static extern uint g_idle_add (SourceFunc function, IntPtr data);
+		[DllImport (Gobject)] static extern IntPtr g_object_ref (IntPtr instance);
+		[DllImport (Gtk)] static extern IntPtr gtk_widget_get_window (IntPtr widget);
+		[DllImport (Gdk)] static extern IntPtr gdk_display_get_default ();
+		[DllImport (Gdk)] static extern IntPtr gdk_display_get_default_seat (IntPtr display);
+		[DllImport (Gdk)] static extern IntPtr gdk_seat_get_keyboard (IntPtr seat);
+		[DllImport (Gdk)] static extern IntPtr gdk_keymap_get_for_display (IntPtr display);
+		[DllImport (Gdk)] static extern uint gdk_keymap_get_modifier_state (IntPtr keymap);
+		[DllImport (Gdk)] [return: MarshalAs (UnmanagedType.Bool)]
+		static extern bool gdk_keymap_translate_keyboard_state (IntPtr keymap, uint keycode, uint state, int group, out uint keyval, out int effectiveGroup, out int level, out uint consumed);
+		[DllImport (Gdk)] static extern IntPtr gdk_event_new (int type);
+		[DllImport (Gdk)] static extern void gdk_event_set_device (IntPtr ev, IntPtr device);
+		[DllImport (Gdk)] static extern void gdk_event_put (IntPtr ev);
+		[DllImport (Gdk)] static extern void gdk_event_free (IntPtr ev);
+	}
+}

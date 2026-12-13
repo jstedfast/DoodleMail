@@ -31,7 +31,7 @@
     <StreamGeometry x:Key="PictureGlyph">M2,2.5 H16 V13.5 H2 Z M3,12 L7,7 L10,10 L13,5 L16,12</StreamGeometry>
   </Window.Resources>
   <Window.Styles>
-    <Style Selector="TextBox#SignatureName:focus /template/ TextBlock#PART_Watermark">
+    <Style Selector="TextBox#SignatureName:focus /template/ TextBlock#PART_Placeholder">
       <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
       <Setter Property="Opacity" Value="1"/>
     </Style>
@@ -203,7 +203,7 @@
             Background="{DynamicResource ApplicationBackgroundBrush}">
       <DockPanel>
         <TextBox x:Name="SignatureName" DockPanel.Dock="Top" Padding="8,6" VerticalContentAlignment="Center" BorderThickness="0" Background="Transparent"
-                 Watermark="Add a signature name" AutomationProperties.Name="Signature name" AutomationProperties.AccessKey="Alt+N"/>
+                 PlaceholderText="Add a signature name" AutomationProperties.Name="Signature name" AutomationProperties.AccessKey="Alt+N"/>
         <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource SurfaceStrokeColorDefaultBrush}"/>
         <local:HtmlEditor x:Name="Body" AutomationProperties.Name="Signature text" AutomationProperties.AccessKey="Alt+T"/>
       </DockPanel>

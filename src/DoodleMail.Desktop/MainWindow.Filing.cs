@@ -85,7 +85,7 @@ namespace DoodleMail.Desktop {
 
 		void BuildFilingMenu (ItemsControl menu, bool move, Location source, (Location Target, string Key, string Name, string Path)[] folders, string[] recent)
 		{
-			var filter = new TextBox { Watermark = "Search folders", Height = 30, InnerLeftContent = SearchGlyph () };
+			var filter = new TextBox { PlaceholderText = "Search folders", Height = 30, InnerLeftContent = SearchGlyph () };
 			filter.Classes.Add ("FilingSearch");
 			AutomationProperties.SetName (filter, "Search folders");
 			var field = new MenuItem { Header = filter, Width = 260, StaysOpenOnClick = true, Theme = (ControlTheme?) Resources["FilingSearchRow"] };
@@ -250,7 +250,7 @@ namespace DoodleMail.Desktop {
 			return new FilingSelection (location, Messages.SelectableResult, result, ranges, rows, whole, preview);
 		}
 
-		async void OnMessageDragRequested (PointerEventArgs e)
+		async void OnMessageDragRequested (PointerPressedEventArgs e)
 		{
 			if (!CanTransferSelection)
 				return;

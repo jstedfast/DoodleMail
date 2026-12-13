@@ -2,7 +2,7 @@
 <Window x:Class="DoodleMail.Desktop.InsertTableWindow" x:ClassModifier="internal"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Insert table" Width="328" SizeToContent="Height" CanResize="False" SystemDecorations="None"
+        Title="Insert table" Width="328" SizeToContent="Height" CanResize="False" WindowDecorations="None"
         Background="{DynamicResource MailSurfaceBackground}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontSize="14">
   <Window.Styles>

@@ -146,7 +146,7 @@
             <Path Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.5" Data="M 1,1 L 11,11 M 11,1 L 1,11"/>
           </Button>
           <TextBox x:Name="SearchBox" VerticalContentAlignment="Center" BorderThickness="0" MinHeight="0"
-                   Background="Transparent" Padding="4,0" Watermark="Search this folder" AutomationProperties.Name="Search this folder"
+                   Background="Transparent" Padding="4,0" PlaceholderText="Search this folder" AutomationProperties.Name="Search this folder"
                    AutomationProperties.HelpText="{Binding $self.(ToolTip.Tip)}">
             <TextBox.Styles>
               <!-- Keep the field flat: the accent underline below draws the focus state. -->

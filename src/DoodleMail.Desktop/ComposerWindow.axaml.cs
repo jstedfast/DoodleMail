@@ -301,7 +301,8 @@ namespace DoodleMail.Desktop {
 				// The body does not accept tabs; move focus like the former rich-text box did.
 				e.Handled = true;
 				HtmlField.CompleteUrl ();
-				var next = KeyboardNavigationHandler.GetNext (HtmlField, e.KeyModifiers == KeyModifiers.Shift ? NavigationDirection.Previous : NavigationDirection.Next);
+				var next = FocusManager?.FindNextElement (e.KeyModifiers == KeyModifiers.Shift ? NavigationDirection.Previous : NavigationDirection.Next,
+					new FindNextElementOptions { FocusedElement = HtmlField });
 				next?.Focus (NavigationMethod.Tab);
 			} else if (e.Key == Key.Escape && !FileMenu.IsSubMenuOpen && !EmojiPopup.IsOpen && !AccountList.IsDropDownOpen &&
 				!FormatList.IsDropDownOpen && !FontList.IsDropDownOpen && !SizeList.IsDropDownOpen) {

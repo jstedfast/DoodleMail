@@ -74,9 +74,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			try {
-#pragma warning disable CS0618 // The string-format clipboard API reports platform formats such as text/html.
-				var formats = await clipboard.GetFormatsAsync ();
-#pragma warning restore CS0618
+				var formats = await FormatNamesAsync (clipboard);
 
 				text = formats.Any (format => format is "text/plain" or "UTF8_STRING" or "STRING" or "TEXT" or "Text" or "UnicodeText" or "public.utf8-plain-text");
 				formatted = EditorTarget != null && formats.Any (format => htmlFormats.Contains (format) || rtfFormats.Contains (format));
@@ -181,21 +179,29 @@ namespace DoodleMail.Desktop {
 
 		static async Task<string?> ReadHtmlAsync (IClipboard clipboard)
 		{
-#pragma warning disable CS0618 // The string-format clipboard API is the one that reaches platform formats such as text/html.
-			var formats = await clipboard.GetFormatsAsync ();
+			var formats = await FormatNamesAsync (clipboard);
 
 			foreach (var format in htmlFormats) {
-				if (formats.Contains (format) && Decode (await clipboard.GetDataAsync (format)) is { } html)
+				if (formats.Contains (format) && Decode (await clipboard.TryGetValueAsync (DataFormat.CreateBytesPlatformFormat (format))) is { } html)
 					return html;
 			}
 
 			foreach (var format in rtfFormats) {
-				if (formats.Contains (format) && Decode (await clipboard.GetDataAsync (format)) is { } rtf)
+				if (formats.Contains (format) && Decode (await clipboard.TryGetValueAsync (DataFormat.CreateBytesPlatformFormat (format))) is { } rtf)
 					return new RtfToHtml { OutputHtmlFragment = true }.Convert (rtf);
 			}
-#pragma warning restore CS0618
 
 			return null;
+		}
+
+		// Platform format names such as text/html, plus "Text" when the clipboard offers Avalonia's text format.
+		static async Task<List<string>> FormatNamesAsync (IClipboard clipboard)
+		{
+			var formats = await clipboard.GetDataFormatsAsync ();
+			var names = formats.Select (format => format.Identifier).ToList ();
+			if (formats.Contains (DataFormat.Text))
+				names.Add ("Text");
+			return names;
 		}
 
 		static string? Decode (object? data)
