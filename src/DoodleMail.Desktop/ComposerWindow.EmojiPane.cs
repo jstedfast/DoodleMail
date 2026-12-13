@@ -2,7 +2,6 @@
 
 using System.Globalization;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -11,16 +10,17 @@ using DoodleMail.Desktop.Web;
 namespace DoodleMail.Desktop {
 	internal partial class ComposerWindow
 	{
-		const string EmojiHost = "emoji.doodlemail.invalid";
-		const string EmojiPage = "https://" + EmojiHost + "/picker.html";
+		const string EmojiPage = "https://emoji.doodlemail.invalid/picker.html";
 		sealed record EmojiEntry (string Group, string Subgroup, string Glyph, string Name, string? Alias);
 		static EmojiEntry[]? emojiCatalog;
 		HtmlView? emojiBrowser;
+		bool emojiPageLoaded;
 
 		void UpdateEmojiTheme ()
 		{
 			// The page follows a light or dark color scheme chosen by the host rather than the system preference.
-			emojiBrowser?.PostMessageAsJson (JsonSerializer.Serialize (new { dark = !SystemTheme.HighContrast && IsDarkCompose }));
+			if (emojiPageLoaded)
+				emojiBrowser?.PostMessageAsJson (JsonSerializer.Serialize (new { dark = !SystemTheme.HighContrast && IsDarkCompose }));
 		}
 
 		static EmojiEntry[] LoadEmojiCatalog (string folder)
@@ -73,68 +73,56 @@ namespace DoodleMail.Desktop {
 
 			var folder = Path.Combine (AppContext.BaseDirectory, "Assets", "Emoji");
 
+			var browser = new HtmlView ();
+			string html;
+
 			try {
 				emojiCatalog ??= LoadEmojiCatalog (folder);
+				html = TrustedComposerPage.Emoji (folder, browser.ScriptNonce);
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) {
+				browser.Close ();
 				CloseEmojiPane ();
 				Status.Text = "Cannot open emoji picker: " + ex.Message;
 				return;
 			}
 
-			var browser = new HtmlView (enableScripts: true, enableContextMenu: false);
+			browser.DocumentLoaded += OnEmojiLoaded;
+			browser.DocumentFailed += (_, _) => {
+				if (browser != emojiBrowser)
+					return;
 
-			browser.ResourceRequested = request => ServeEmojiFile (folder, request);
-			browser.NavigationStarting = navigation => navigation.Url == EmojiPage;
+				DisposeEmojiBrowser ();
+				CloseEmojiPane ();
+				Status.Text = "Cannot open emoji picker: the native web view could not load.";
+			};
 			browser.MessageReceived += OnEmojiMessage;
 			emojiBrowser = browser;
 			EmojiBrowserHost.Children.Add (browser);
-			browser.Navigate (EmojiPage);
+			browser.LoadHtml (EmojiPage, html);
 		}
 
 		/// <summary>
-		/// Serves the picker page, its script, styles and fonts from the Emoji asset folder, and nothing else.
+		/// Delivers the catalog after the installed picker's message listener is ready.
 		/// </summary>
-		/// <remarks>
-		/// Runs on a Chromium thread; it only reads files that never change while the application runs.
-		/// </remarks>
-		static HtmlResource? ServeEmojiFile (string folder, HtmlResourceRequest request)
+		void OnEmojiLoaded (object? sender, string address)
 		{
-			if (!Uri.TryCreate (request.Url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != EmojiHost)
-				return null;
+			if (address != EmojiPage || sender != emojiBrowser || emojiBrowser is not { } browser)
+				return;
 
-			var name = uri.AbsolutePath.TrimStart ('/');
+			emojiPageLoaded = true;
+			UpdateEmojiTheme ();
+			browser.PostMessageAsJson (JsonSerializer.Serialize (emojiCatalog));
 
-			if (name == "bridge.js")
-				return new HtmlResource (Encoding.UTF8.GetBytes (HtmlView.BridgeScript), "text/javascript");
-
-			var type = Path.GetExtension (name) switch {
-				".html" => "text/html",
-				".js" => "text/javascript",
-				".css" => "text/css",
-				".woff2" => "font/woff2",
-				_ => null
-			};
-
-			if (type == null || name.Contains ('/') || name.Contains ('\\') || name.Contains (".."))
-				return null;
-
-			var path = Path.Combine (folder, name);
-
-			return File.Exists (path) ? new HtmlResource (File.ReadAllBytes (path), type) : null;
+			if (EmojiPane.IsVisible)
+				browser.FocusPage ();
 		}
 
 		void OnEmojiMessage (object? sender, HtmlMessageEventArgs e)
 		{
-			if (sender != emojiBrowser || emojiBrowser is not { } browser || emojiCatalog == null || e.TryGetString () is not { } value)
+			if (sender != emojiBrowser || emojiBrowser == null || emojiCatalog == null || e.TryGetString () is not { } value)
 				return;
 
-			if (value == "ready") {
-				UpdateEmojiTheme ();
-				browser.PostMessageAsJson (JsonSerializer.Serialize (emojiCatalog));
-
-				if (EmojiPane.IsVisible)
-					browser.FocusPage ();
-			} else if (EmojiPane.IsVisible && value == "close") {
+			if (EmojiPane.IsVisible && value == "close") {
 				CloseEmojiPane ();
 			} else if (EmojiPane.IsVisible && int.TryParse (value, NumberStyles.None, CultureInfo.InvariantCulture, out int index) && index < emojiCatalog.Length) {
 				InsertEmoji (emojiCatalog[index].Glyph);
@@ -147,6 +135,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			emojiBrowser = null;
+			emojiPageLoaded = false;
 			EmojiBrowserHost.Children.Remove (browser);
 			browser.Close ();
 		}

@@ -55,8 +55,8 @@
       <TextBlock x:Name="ImageStatus" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
     <Grid>
-      <!-- The HtmlView is created in code-behind and placed here; hidden documents keep their layout space. -->
-      <Decorator x:Name="BrowserHost" Opacity="0" IsHitTestVisible="False" AutomationProperties.Name="Message content"/>
+      <!-- Hide the native child itself; Avalonia opacity cannot hide a platform window. -->
+      <Decorator x:Name="BrowserHost" IsVisible="False" AutomationProperties.Name="Message content"/>
       <TextBlock Name="Notice" TextWrapping="Wrap"/>
     </Grid>
   </DockPanel>

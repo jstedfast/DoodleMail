@@ -2,7 +2,6 @@
 html, body { margin: 0; height: 100%; scrollbar-width: thin; }
 body { overflow-y: auto; }
 #editor { min-height: 100%; box-sizing: border-box; padding: 12px 6px; outline: none; overflow-wrap: break-word; }
-html:not(.host-focused) #editor, html:not(.host-focused) #editor * { caret-color: transparent !important; }
 #editor img { max-width: 100%; height: auto; }
 #editor table { max-width: 100%; }
 #print-header, #print-plain { display: none; }

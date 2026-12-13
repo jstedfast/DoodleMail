@@ -3,15 +3,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{{nonce}}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
   <title>Message body</title>
-  <link rel="stylesheet" href="editor.css">
-  <script src="bridge.js"></script>
-  <script defer src="editor.js"></script>
+  <style>/* styles */</style>
+  <script nonce="{{nonce}}">/* bridge */</script>
 </head>
 <body>
   <div id="print-header"></div>
   <div id="editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Message body"><div><br></div></div>
   <div id="print-plain"></div>
+  <script nonce="{{nonce}}">/* script */</script>
 </body>
 </html>

@@ -1,67 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
-using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Threading;
-using Xilium.CefGlue;
-using Xilium.CefGlue.Avalonia;
-using Xilium.CefGlue.Common.Handlers;
 
 namespace DoodleMail.Desktop.Web {
 	/// <summary>
-	/// Describes what kind of resource a page asked <see cref="HtmlView.ResourceRequested"/> for.
-	/// </summary>
-	internal enum HtmlResourceKind
-	{
-		/// <summary>A top-level or frame document.</summary>
-		Document,
-		/// <summary>An image, including CSS backgrounds and favicons.</summary>
-		Image,
-		/// <summary>A style sheet.</summary>
-		Stylesheet,
-		/// <summary>A script.</summary>
-		Script,
-		/// <summary>A web font.</summary>
-		Font,
-		/// <summary>Anything else: media, fetch, XHR, prefetch and so on.</summary>
-		Other,
-	}
-
-	/// <summary>
-	/// A resource request made by the page in an <see cref="HtmlView"/>.
-	/// </summary>
-	/// <param name="Url">The absolute URL requested.</param>
-	/// <param name="Kind">What the page will do with the response.</param>
-	internal sealed record HtmlResourceRequest (string Url, HtmlResourceKind Kind);
-
-	/// <summary>
-	/// The bytes served for an intercepted <see cref="HtmlResourceRequest"/>.
-	/// </summary>
-	/// <param name="Content">The response body. The array is read, never modified.</param>
-	/// <param name="MimeType">The response media type, such as <c>text/html</c> or <c>image/png</c>.</param>
-	/// <param name="Status">The HTTP status reported to the page.</param>
-	internal sealed record HtmlResource (byte[] Content, string MimeType, int Status = 200);
-
-	/// <summary>
-	/// A navigation the page or the user is about to make in an <see cref="HtmlView"/>.
-	/// </summary>
-	/// <param name="Url">The destination URL.</param>
-	/// <param name="IsMainFrame">Whether the top-level document would be replaced.</param>
-	/// <param name="UserGesture">Whether a click or key press started the navigation.</param>
-	internal sealed record HtmlNavigation (string Url, bool IsMainFrame, bool UserGesture);
-
-	/// <summary>
-	/// A message the page posted with <c>window.chrome.webview.postMessage</c>.
+	/// A string or serialized JSON value sent by an application-owned page.
 	/// </summary>
 	internal sealed class HtmlMessageEventArgs : EventArgs
 	{
 		/// <summary>
-		/// Creates the event data for one posted message.
+		/// Wraps the posted value without interpreting application-specific commands.
 		/// </summary>
 		internal HtmlMessageEventArgs (string payload, bool isJson)
 		{
@@ -70,481 +28,329 @@ namespace DoodleMail.Desktop.Web {
 		}
 
 		/// <summary>
-		/// Gets the posted string, or the JSON serialization of a posted object.
+		/// Gets the string or serialized JSON payload.
 		/// </summary>
 		internal string Payload { get; }
 
 		/// <summary>
-		/// Gets whether the page posted an object (serialized as JSON) rather than a string.
+		/// Gets whether the payload is a serialized value rather than a posted string.
 		/// </summary>
 		internal bool IsJson { get; }
 
 		/// <summary>
-		/// Returns the posted string, or <see langword="null"/> when the page posted an object.
+		/// Returns a string message, or null for a posted object.
 		/// </summary>
 		internal string? TryGetString () => IsJson ? null : Payload;
 	}
 
 	/// <summary>
-	/// Hosts a locked-down Chromium browser for mail bodies, the emoji picker and the HTML composer.
+	/// Hosts an in-memory application document in the platform's native web view.
 	/// </summary>
 	/// <remarks>
-	/// <para>
-	/// The browser renders off screen into this control, so it clips, layers and takes keyboard focus like any other
-	/// Avalonia element. Window-level tunnelling key handlers see keys before the page does.
-	/// </para>
-	/// <para>
-	/// Popups and downloads are always refused. When <see cref="ResourceRequested"/> is set, every request the page
-	/// makes is routed through it and a <see langword="null"/> answer blocks the request with HTTP 403, so nothing
-	/// reaches the network unless the owner serves it. <see cref="ResourceRequested"/> and <see cref="NavigationStarting"/>
-	/// run on Chromium threads, not the UI thread: they must only read state that the owner publishes atomically.
-	/// </para>
-	/// <para>
-	/// Pages that include <see cref="BridgeScript"/> get a <c>window.chrome.webview</c> object compatible with the
-	/// subset of the WebView2 messaging API DoodleMail uses: <c>postMessage</c> raises <see cref="MessageReceived"/>
-	/// on the UI thread, and <see cref="PostMessageAsJson"/> raises the page's <c>message</c> listeners.
-	/// </para>
+	/// Logical addresses identify loads, not network locations. No mail or editor assets are served over HTTP.
+	/// The small bootstrap document avoids WebView2's NavigateToString size limit. Only application scripts
+	/// carrying this view's nonce may execute; message bodies belong inside the reader's scriptless sandbox.
 	/// </remarks>
 	internal sealed class HtmlView : Decorator
 	{
 		/// <summary>
-		/// Script that pages include to talk to the host; see the type remarks.
+		/// Messaging API included by trusted editor and picker pages, never by message bodies.
 		/// </summary>
-		/// <remarks>
-		/// CefGlue binds the host object only after the page starts running, so the shim queues messages until it appears.
-		/// </remarks>
 		internal const string BridgeScript = """
-			(function () {
-				if (window.chrome && window.chrome.webview) return;
-				var queue = [], listeners = [];
-				function flush () {
-					if (typeof window.doodlemailHost !== 'object') { setTimeout (flush, 15); return; }
-					while (queue.length) { var m = queue.shift (); window.doodlemailHost.post (m[0], m[1]); }
-				}
-				window.chrome = window.chrome || {};
-				window.chrome.webview = {
-					postMessage: function (message) {
-						queue.push (typeof message === 'string' ? [message, false] : [JSON.stringify (message), true]);
-						flush ();
-					},
-					addEventListener: function (type, listener) { if (type === 'message') listeners.push (listener); },
-					removeEventListener: function (type, listener) {
-						var i = listeners.indexOf (listener);
-						if (type === 'message' && i >= 0) listeners.splice (i, 1);
-					},
-					__receive: function (data) {
-						listeners.slice ().forEach (function (l) { l ({ data: data }); });
-					}
+			window.doodleMail = (() => {
+				const listeners = new Set();
+				return {
+					postMessage(value) { window.invokeCSharpAction(JSON.stringify({id: window.doodleMailDocument, value})); },
+					addEventListener(type, fn) { if (type === 'message') listeners.add(fn); },
+					removeEventListener(type, fn) { if (type === 'message') listeners.delete(fn); },
+					__receive(data) { for (const fn of listeners) fn({data}); }
 				};
-			}) ();
+			})();
 			""";
 
-		readonly AvaloniaCefBrowser browser;
-		CefBrowser? native;
+		static readonly Uri Blank = new Uri ("about:blank");
+		readonly NativeWebView browser = new NativeWebView ();
+		readonly SemaphoreSlim commands = new SemaphoreSlim (1);
+		readonly DispatcherTimer loadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds (30) };
+		string? address, document, loadId, bootstrapUri;
+		bool ready, closed;
+		double zoom;
 
 		/// <summary>
-		/// Creates a browser with scripts disabled and no default context menu.
+		/// Creates the native host and restricts navigation before any document is loaded.
 		/// </summary>
-		/// <param name="enableScripts">Whether page scripts may run. Mail bodies keep scripts off.</param>
-		/// <param name="enableContextMenu">Whether Chromium's own context menu (cut, copy, paste, spelling) is shown.</param>
-		/// <param name="transparentCanvas">Whether unpainted areas show the host surface instead of opaque white.</param>
-		internal HtmlView (bool enableScripts = false, bool enableContextMenu = false, bool transparentCanvas = false)
+		internal HtmlView ()
 		{
-			browser = new AvaloniaCefBrowser ();
-			browser.Settings.JavaScript = enableScripts ? CefState.Enabled : CefState.Disabled;
-			browser.Settings.JavaScriptAccessClipboard = CefState.Disabled;
-			browser.Settings.JavaScriptCloseWindows = CefState.Disabled;
-			browser.Settings.LocalStorage = CefState.Disabled;
-			browser.Settings.Databases = CefState.Disabled;
-			browser.Settings.WebGL = CefState.Disabled;
-			// Keep received mail opaque: authors may specify dark text without a background.
-			browser.Settings.BackgroundColor = transparentCanvas ? new CefColor (0, 0, 0, 0) : new CefColor (255, 255, 255, 255);
-			browser.RequestHandler = new RequestFilter (this);
-			browser.LifeSpanHandler = new LifeSpan (this);
-			browser.ContextMenuHandler = new MenuFilter (enableContextMenu);
-			browser.DownloadHandler = new RefuseDownloads ();
-			browser.LoadEnd += OnLoadEnd;
+			browser.Background = Brushes.Transparent;
 			browser.Focusable = true;
-			browser.KeyDown += OnBrowserKeyDown;
-			browser.AddHandler (TextInputEvent, OnBrowserTextInput, RoutingStrategies.Tunnel);
-			if (enableScripts)
-				browser.RegisterJavascriptObject (new Bridge (this), "doodlemailHost");
-
+			browser.EnvironmentRequested += ConfigureEnvironment;
+			browser.NavigationStarted += (_, e) => e.Cancel = e.Request != Blank && e.Request?.AbsoluteUri != "about:srcdoc"
+				&& (bootstrapUri == null || e.Request?.OriginalString != bootstrapUri);
+			browser.NewWindowRequested += (_, e) => e.Handled = true;
+			browser.NavigationCompleted += OnNavigationCompleted;
+			browser.WebMessageReceived += OnWebMessage;
+			browser.PropertyChanged += (_, e) => {
+				if (e.Property == NativeWebView.AdapterInfoProperty && loadId != null && UnsupportedRuntime)
+					Fail (MissingRuntime);
+			};
+			browser.AdapterCreated += (_, _) => Runtime = browser.AdapterInfo;
+			loadTimer.Tick += (_, _) => Fail ("The native web view did not load the document. Check that the system web runtime is installed.");
 			Child = browser;
 		}
 
 		/// <summary>
-		/// Serves or blocks each request the page makes; see the type remarks for threading.
+		/// Gets the engine and version reported by the last initialized native adapter.
 		/// </summary>
-		internal Func<HtmlResourceRequest, HtmlResource?>? ResourceRequested { get; set; }
+		internal static WebViewAdapterInfo? Runtime { get; private set; }
+
+		bool UnsupportedRuntime => browser.AdapterInfo is { Type: not (WebViewAdapterType.WebView2 or WebViewAdapterType.WebKitGtk or WebViewAdapterType.WkWebView) };
+
+		static string MissingRuntime => OperatingSystem.IsWindows () ? "Install the Microsoft Edge WebView2 Evergreen Runtime to display HTML." :
+			OperatingSystem.IsLinux () ? "Install GTK 3 and WebKitGTK 4.1 to display HTML." : "A supported system web view is not available.";
 
 		/// <summary>
-		/// Decides whether a navigation may proceed; return <see langword="false"/> to cancel it.
+		/// Gets the content security policy nonce for packaged application scripts.
 		/// </summary>
-		/// <remarks>
-		/// Runs on a Chromium thread. Navigations started by <see cref="Navigate"/> are also offered to the filter.
-		/// </remarks>
-		internal Func<HtmlNavigation, bool>? NavigationStarting { get; set; }
+		internal string ScriptNonce { get; } = Convert.ToBase64String (RandomNumberGenerator.GetBytes (24));
 
 		/// <summary>
-		/// Raised on the UI thread when the top-level document has finished loading.
+		/// Raised when the current document and its child frame have loaded, with its logical address.
 		/// </summary>
-		/// <remarks>
-		/// The argument is the URL that finished loading; compare it with the URL passed to <see cref="Navigate"/>
-		/// to ignore a stale load that completes after a newer navigation started.
-		/// </remarks>
 		internal event EventHandler<string>? DocumentLoaded;
 
 		/// <summary>
-		/// Raised on the UI thread for each <c>window.chrome.webview.postMessage</c> call; see <see cref="BridgeScript"/>.
+		/// Raised when the native host cannot display the requested document.
+		/// </summary>
+		internal event EventHandler<string>? DocumentFailed;
+
+		/// <summary>
+		/// Raised for a message from the current application document.
 		/// </summary>
 		internal event EventHandler<HtmlMessageEventArgs>? MessageReceived;
 
-		/// <summary>
-		/// Gets the URL of the current or pending top-level document.
-		/// </summary>
-		internal string? Address => browser.Address;
+		static void ConfigureEnvironment (object? sender, WebViewEnvironmentRequestedEventArgs e)
+		{
+			switch (e) {
+			case WindowsWebView2EnvironmentRequestedEventArgs windows:
+				windows.UserDataFolder = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "NativeWebView");
+				windows.IsInPrivateModeEnabled = true;
+				break;
+			case LinuxWpeWebViewEnvironmentRequestedEventArgs linux:
+				linux.PreferWebKitGtkInstead = true;
+				break;
+			case GtkWebViewEnvironmentRequestedEventArgs gtk:
+				gtk.EphemeralDataManager = true;
+				gtk.DisableCache = true;
+				break;
+			case AppleWKWebViewEnvironmentRequestedEventArgs apple:
+				apple.NonPersistentDataStore = true;
+				break;
+			}
+		}
 
 		/// <summary>
-		/// Gets or sets the Chromium zoom level, where 0 is 100% and each step is a factor of 1.2.
+		/// Replaces the document. A later load invalidates pending script results and completion messages.
+		/// </summary>
+		internal void LoadHtml (string address, string html)
+		{
+			ObjectDisposedException.ThrowIf (closed, this);
+			this.address = address;
+			document = html;
+			loadId = Guid.NewGuid ().ToString ("N");
+			ready = false;
+			if (UnsupportedRuntime) {
+				Fail (MissingRuntime);
+				return;
+			}
+			loadTimer.Stop ();
+			loadTimer.Start ();
+			var bootstrap = $"""
+				<!doctype html><html data-load="{loadId}"><head>
+				<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{ScriptNonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src about: 'self'; base-uri 'none'; form-action 'none'">
+				<meta name="referrer" content="no-referrer"></head><body></body></html>
+				""";
+			// WebView2 reports NavigateToString as a data: navigation. Permit this exact shell, not arbitrary data URLs.
+			bootstrapUri = "data:text/html;charset=utf-8;base64," + Convert.ToBase64String (Encoding.UTF8.GetBytes (bootstrap));
+			browser.NavigateToString (bootstrap, Blank);
+		}
+
+		async void OnNavigationCompleted (object? sender, WebViewNavigationCompletedEventArgs e)
+		{
+			var id = loadId;
+			if (!e.IsSuccess || id == null || document == null)
+				return;
+
+			try {
+				var installed = await browser.InvokeScript ($$"""
+					(() => {
+						if (document.documentElement.dataset.load !== '{{id}}') return false;
+						document.open();
+						window.doodleMailDocument = '{{id}}';
+						document.write({{JsonSerializer.Serialize (document)}});
+						window.addEventListener('load', () => window.invokeCSharpAction(JSON.stringify({id:'{{id}}', loaded:true})), {once:true});
+						document.close();
+						return true;
+					})()
+					""");
+				if (id == loadId && installed == "true")
+					document = null;
+			} catch (Exception ex) when (IsBrowserError (ex)) {
+				if (id == loadId)
+					ReportFailure (ex);
+			}
+		}
+
+		void OnWebMessage (object? sender, WebMessageReceivedEventArgs e)
+		{
+			if (closed || loadId == null || string.IsNullOrEmpty (e.Body))
+				return;
+
+			// Only the packaged bridge and the host's document-load acknowledgement use this protocol.
+			if (!e.Body.StartsWith ('{'))
+				return;
+			JsonDocument envelope;
+			try {
+				envelope = JsonDocument.Parse (e.Body);
+			} catch (JsonException) {
+				Trace.TraceWarning ("NativeWebView ignored an invalid host message.");
+				return;
+			}
+			using var parsed = envelope;
+			var message = parsed.RootElement;
+			if (!message.TryGetProperty ("id", out var id) || id.ValueKind != JsonValueKind.String || !id.ValueEquals (loadId))
+				return;
+
+			if (message.TryGetProperty ("loaded", out var loaded) && loaded.ValueKind == JsonValueKind.True) {
+				if (ready)
+					return;
+				loadTimer.Stop ();
+				ready = true;
+				document = null;
+				ApplyZoom ();
+				DocumentLoaded?.Invoke (this, address!);
+			} else if (message.TryGetProperty ("value", out var value)) {
+				bool isString = value.ValueKind == JsonValueKind.String;
+				MessageReceived?.Invoke (this, new HtmlMessageEventArgs (isString ? value.GetString ()! : value.GetRawText (), !isString));
+			}
+		}
+
+		void ReportFailure (Exception ex)
+		{
+			Trace.TraceWarning ("NativeWebView document failed: {0}", ex.GetType ().Name);
+			Fail ("The native web view could not display this document.");
+		}
+
+		static bool IsBrowserError (Exception ex)
+		{
+			// The package's JavaScriptException and WKError wrapper aren't public exception types.
+			return ex.GetType ().Assembly == typeof (NativeWebView).Assembly ||
+				ex is InvalidOperationException or ExternalException or IOException or TimeoutException or JsonException or NotSupportedException;
+		}
+
+		void Fail (string reason)
+		{
+			loadTimer.Stop ();
+			document = loadId = null;
+			ready = false;
+			DocumentFailed?.Invoke (this, reason);
+		}
+
+		/// <summary>
+		/// Gets or sets reader magnification in steps of 1.2, with zero representing 100 percent.
 		/// </summary>
 		internal double ZoomLevel {
-			get => browser.ZoomLevel;
-			set => browser.ZoomLevel = value;
+			get => zoom;
+			set {
+				zoom = value;
+				if (ready)
+					ApplyZoom ();
+			}
 		}
 
-		/// <summary>
-		/// Starts loading a URL in the top-level frame.
-		/// </summary>
-		internal void Navigate (string url)
+		void ApplyZoom ()
 		{
-			browser.Address = url;
+			ExecuteScript ("document.documentElement.style.zoom = " + Math.Pow (1.2, zoom).ToString (CultureInfo.InvariantCulture));
 		}
 
 		/// <summary>
-		/// Runs a script in the top-level frame without waiting for it.
+		/// Runs a command in order with other editor commands; reports failures through DocumentFailed.
 		/// </summary>
-		internal void ExecuteScript (string script)
+		internal async void ExecuteScript (string script)
 		{
-			browser.ExecuteJavaScript (script);
+			var id = loadId;
+			try {
+				await EvaluateAsync<bool> (script + "\n; return true;");
+			} catch (OperationCanceledException) when (closed || id == null || loadId != id) {
+			} catch (Exception ex) when (IsBrowserError (ex)) {
+				if (!closed && loadId == id)
+					ReportFailure (ex);
+			}
 		}
 
 		/// <summary>
-		/// Runs a script body in the top-level frame and returns the value of its <c>return</c> statement.
+		/// Runs a function body in the current document and decodes its return value, preserving command order.
 		/// </summary>
-		/// <remarks>
-		/// The script is wrapped in a function, so it must use <c>return</c>. Strings, numbers, booleans, arrays and plain
-		/// objects convert to <typeparamref name="T"/>; a script error faults the task.
-		/// </remarks>
-		internal Task<T> EvaluateAsync<T> (string script, TimeSpan? timeout = null)
+		internal async Task<T> EvaluateAsync<T> (string script, TimeSpan? timeout = null)
 		{
-			return browser.EvaluateJavaScript<T> (script, timeout: timeout ?? TimeSpan.FromSeconds (10));
+			var id = loadId;
+			await commands.WaitAsync ();
+			try {
+				if (id == null || id != loadId || closed)
+					throw new OperationCanceledException ();
+				var result = await browser.InvokeScript ($$"""
+					(() => {
+						if (window.doodleMailDocument !== '{{id}}') return 'stale';
+						return 'result:' + JSON.stringify((function () { {{script}}
+						})());
+					})()
+					""").WaitAsync (timeout ?? TimeSpan.FromSeconds (10));
+				if (id != loadId || closed)
+					throw new OperationCanceledException ();
+				// WebView2 returns JSON-encoded strings; WebKit returns the string itself.
+				if (result?.StartsWith ('"') == true)
+					result = JsonSerializer.Deserialize<string> (result);
+				if (result == null || !result.StartsWith ("result:", StringComparison.Ordinal))
+					throw new InvalidOperationException ("The native web view did not return a script result.");
+				return JsonSerializer.Deserialize<T> (result.AsSpan (7))!;
+			} finally {
+				commands.Release ();
+			}
 		}
 
 		/// <summary>
-		/// Delivers a JSON value to the page's <c>window.chrome.webview</c> message listeners.
+		/// Sends a JSON value to the packaged page's message listeners.
 		/// </summary>
-		/// <param name="json">A complete JSON text; listeners receive it parsed, as <c>event.data</c>.</param>
 		internal void PostMessageAsJson (string json)
 		{
-			// Validate rather than splice arbitrary text into a script.
-			using (JsonDocument.Parse (json)) { }
-
-			browser.ExecuteJavaScript ("window.chrome && window.chrome.webview && window.chrome.webview.__receive(" + json + ");");
+			using var data = JsonDocument.Parse (json);
+			ExecuteScript ("window.doodleMail.__receive(" + data.RootElement.GetRawText () + ");");
 		}
 
 		/// <summary>
-		/// Gives keyboard focus to the page.
+		/// Moves keyboard focus to the native view.
 		/// </summary>
-		internal void FocusPage ()
-		{
-			browser.Focus ();
-		}
+		internal void FocusPage () => browser.Focus ();
 
 		/// <summary>
-		/// Prints the current document.
+		/// Opens the platform print dialog for the loaded document.
 		/// </summary>
-		/// <remarks>
-		/// On Windows Chromium shows the system print dialog. Elsewhere CEF has no print dialog of its own, so the document
-		/// is rendered to a temporary PDF and opened with the desktop's default viewer, from which the user prints.
-		/// </remarks>
-		/// <returns><see langword="false"/> if the browser is not ready or the PDF could not be produced.</returns>
-		internal async Task<bool> PrintAsync ()
+		internal Task<bool> PrintAsync ()
 		{
-			if (native == null)
-				return false;
-
-			if (OperatingSystem.IsWindows ()) {
-				native.GetHost ().Print ();
-				return true;
-			}
-
-			var path = Path.Combine (Path.GetTempPath (), "DoodleMail-print-" + Guid.NewGuid ().ToString ("N") + ".pdf");
-
-			if (!await SavePdfAsync (path))
-				return false;
-
-			DesktopLauncher.Open (path);
-			return true;
-		}
-
-		/// <summary>
-		/// Renders the current document to a PDF file.
-		/// </summary>
-		internal Task<bool> SavePdfAsync (string path)
-		{
-			if (native == null)
+			if (!ready || closed)
 				return Task.FromResult (false);
-
-			var done = new PdfDone ();
-
-			native.GetHost ().PrintToPdf (path, new CefPdfPrintSettings { PrintBackground = true }, done);
-			return done.Task;
-		}
-
-		// CefGlue sends Chromium the raw key-down for every key but the character event only from Avalonia's TextInput,
-		// which Avalonia never raises for Enter. Chromium's editor inserts paragraphs on the "\r" character event, so
-		// without it Enter does nothing in editable pages. Send it here, and drop any "\r" a platform does deliver as
-		// text so it is not inserted twice.
-		void OnBrowserKeyDown (object? sender, KeyEventArgs e)
-		{
-			if (e.Handled || e.Key != Key.Enter || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0)
-				return;
-
-			browser.SendKeyEvent (new CefKeyEvent {
-				EventType = CefKeyEventType.Char,
-				WindowsKeyCode = '\r',
-				Character = '\r',
-				UnmodifiedCharacter = '\r',
-				Modifiers = (e.KeyModifiers & KeyModifiers.Shift) != 0 ? CefEventFlags.ShiftDown : CefEventFlags.None,
-			});
-		}
-
-		static void OnBrowserTextInput (object? sender, TextInputEventArgs e)
-		{
-			if (e.Text is "\r" or "\n" or "\r\n")
-				e.Handled = true;
-		}
-
-		void OnLoadEnd (object sender, Xilium.CefGlue.Common.Events.LoadEndEventArgs e)
-		{
-			if (!e.Frame.IsMain)
-				return;
-
-			var url = e.Frame.Url;
-
-			Dispatcher.UIThread.Post (() => DocumentLoaded?.Invoke (this, url));
+			browser.ShowPrintUI ();
+			return Task.FromResult (true);
 		}
 
 		/// <summary>
-		/// Releases the Chromium browser when the control leaves the visual tree for good.
+		/// Detaches the native control, destroys its adapter and invalidates pending loads.
 		/// </summary>
-		/// <remarks>
-		/// Owners call this from their window's <c>Closed</c> handler. A disposed view cannot be reused.
-		/// </remarks>
 		internal void Close ()
 		{
-			browser.Dispose ();
-		}
-
-		static HtmlResourceKind Kind (CefResourceType type) => type switch {
-			CefResourceType.MainFrame or CefResourceType.SubFrame => HtmlResourceKind.Document,
-			CefResourceType.Image or CefResourceType.Favicon => HtmlResourceKind.Image,
-			CefResourceType.Stylesheet => HtmlResourceKind.Stylesheet,
-			CefResourceType.Script => HtmlResourceKind.Script,
-			CefResourceType.FontResource => HtmlResourceKind.Font,
-			_ => HtmlResourceKind.Other,
-		};
-
-		/// <summary>
-		/// Receives <c>postMessage</c> calls from the page through CefGlue's object binding.
-		/// </summary>
-		sealed class Bridge
-		{
-			readonly HtmlView owner;
-
-			internal Bridge (HtmlView owner)
-			{
-				this.owner = owner;
-			}
-
-			/// <summary>
-			/// Called by <see cref="BridgeScript"/> on a CefGlue thread; forwards to the UI thread.
-			/// </summary>
-			public void Post (string payload, bool isJson)
-			{
-				Dispatcher.UIThread.Post (() => owner.MessageReceived?.Invoke (owner, new HtmlMessageEventArgs (payload, isJson)));
-			}
-		}
-
-		/// <summary>
-		/// Routes navigations and resource requests to the owner's filters.
-		/// </summary>
-		sealed class RequestFilter : RequestHandler
-		{
-			readonly HtmlView owner;
-
-			internal RequestFilter (HtmlView owner)
-			{
-				this.owner = owner;
-			}
-
-			/// <summary>
-			/// Cancels the navigation when the owner's <see cref="NavigationStarting"/> filter refuses it.
-			/// </summary>
-			protected override bool OnBeforeBrowse (CefBrowser browser, CefFrame frame, CefRequest request, bool userGesture, bool isRedirect)
-			{
-				var filter = owner.NavigationStarting;
-
-				return filter != null && !filter (new HtmlNavigation (request.Url, frame.IsMain, userGesture));
-			}
-
-			/// <summary>
-			/// Supplies a handler that serves from <see cref="ResourceRequested"/>, or none for default network loading.
-			/// </summary>
-			protected override CefResourceRequestHandler? GetResourceRequestHandler (CefBrowser browser, CefFrame frame, CefRequest request,
-				bool isNavigation, bool isDownload, string requestInitiator, ref bool disableDefaultHandling)
-			{
-				var serve = owner.ResourceRequested;
-
-				if (serve == null)
-					return null;
-
-				disableDefaultHandling = true;
-				return new ServeRequest (serve);
-			}
-		}
-
-		/// <summary>
-		/// Serves one request from the owner's callback, blocking it when the callback returns nothing.
-		/// </summary>
-		sealed class ServeRequest : CefResourceRequestHandler
-		{
-			readonly Func<HtmlResourceRequest, HtmlResource?> serve;
-
-			internal ServeRequest (Func<HtmlResourceRequest, HtmlResource?> serve)
-			{
-				this.serve = serve;
-			}
-
-			/// <summary>
-			/// Returns no cookie filter: served pages never see cookies.
-			/// </summary>
-			protected override CefCookieAccessFilter? GetCookieAccessFilter (CefBrowser browser, CefFrame frame, CefRequest request) => null;
-
-			/// <summary>
-			/// Asks the owner for the bytes and wraps them, or a 403, in a resource handler.
-			/// </summary>
-			protected override CefResourceHandler GetResourceHandler (CefBrowser browser, CefFrame frame, CefRequest request)
-			{
-				HtmlResource? resource;
-
-				try {
-					resource = serve (new HtmlResourceRequest (request.Url, Kind (request.ResourceType)));
-				} catch (Exception ex) {
-					Trace.TraceWarning ("HTML resource handler failed ({0}).", ex.GetType ().Name);
-					resource = null;
-				}
-
-				resource ??= new HtmlResource ([], "text/plain", 403);
-
-				return new DefaultResourceHandler {
-					Response = new MemoryStream (resource.Content, false),
-					MimeType = resource.MimeType,
-					Status = resource.Status,
-					StatusText = resource.Status == 200 ? "OK" : "Blocked",
-				};
-			}
-		}
-
-		/// <summary>
-		/// Captures the native browser for printing and refuses every popup window.
-		/// </summary>
-		sealed class LifeSpan : LifeSpanHandler
-		{
-			readonly HtmlView owner;
-
-			internal LifeSpan (HtmlView owner)
-			{
-				this.owner = owner;
-			}
-
-			/// <summary>
-			/// Remembers the native browser once Chromium has created it.
-			/// </summary>
-			protected override void OnAfterCreated (CefBrowser browser)
-			{
-				owner.native = browser;
-			}
-
-			/// <summary>
-			/// Returns <see langword="true"/> to cancel every popup and <c>target=_blank</c> window.
-			/// </summary>
-			protected override bool OnBeforePopup (CefBrowser browser, CefFrame frame, string targetUrl, string targetFrameName,
-				CefWindowOpenDisposition targetDisposition, bool userGesture, CefPopupFeatures popupFeatures, CefWindowInfo windowInfo,
-				ref CefClient client, CefBrowserSettings settings, ref CefDictionaryValue extraInfo, ref bool noJavascriptAccess)
-			{
-				var filter = owner.NavigationStarting;
-
-				// Offer the click to the navigation filter so that owners can open links externally.
-				if (userGesture && filter != null)
-					filter (new HtmlNavigation (targetUrl, true, true));
-
-				return true;
-			}
-		}
-
-		/// <summary>
-		/// Clears Chromium's context menu unless the owner asked for it.
-		/// </summary>
-		sealed class MenuFilter : ContextMenuHandler
-		{
-			readonly bool enabled;
-
-			internal MenuFilter (bool enabled)
-			{
-				this.enabled = enabled;
-			}
-
-			/// <summary>
-			/// Removes every item, which suppresses the menu, when the menu is disabled.
-			/// </summary>
-			protected override void OnBeforeContextMenu (CefBrowser browser, CefFrame frame, CefContextMenuParams state, CefMenuModel model)
-			{
-				if (!enabled)
-					model.Clear ();
-			}
-		}
-
-		/// <summary>
-		/// Refuses every download; attachments are saved through DoodleMail's own commands.
-		/// </summary>
-		sealed class RefuseDownloads : DownloadHandler
-		{
-			/// <summary>
-			/// Does nothing, which leaves the download uncontinued and therefore cancelled.
-			/// </summary>
-			protected override void OnBeforeDownload (CefBrowser browser, CefDownloadItem downloadItem, string suggestedName, CefBeforeDownloadCallback callback)
-			{
-			}
-		}
-
-		/// <summary>
-		/// Completes a task when Chromium finishes writing a PDF.
-		/// </summary>
-		sealed class PdfDone : CefPdfPrintCallback
-		{
-			readonly TaskCompletionSource<bool> done = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
-
-			internal Task<bool> Task => done.Task;
-
-			/// <summary>
-			/// Reports whether the file was written.
-			/// </summary>
-			protected override void OnPdfPrintFinished (string path, bool ok)
-			{
-				done.TrySetResult (ok);
-			}
+			closed = true;
+			loadTimer.Stop ();
+			document = loadId = null;
+			Child = null;
 		}
 	}
 }

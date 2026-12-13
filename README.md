@@ -374,12 +374,13 @@ DoodleMail uses [Avalonia](https://avaloniaui.net/) and runs on Windows and Linu
 (x64). With the .NET 10 SDK (or newer), run
 `dotnet run --project src/DoodleMail.Desktop`, or open `DoodleMail.slnx` in
 Visual Studio or Rider, set `DoodleMail.Desktop` as the startup project, and
-start it. Message bodies, the composer and the emoji picker are rendered by an
-embedded Chromium (CEF, through [CefGlue](https://github.com/OutSystems/CefGlue));
-its binaries are restored from NuGet with the rest of the build.
+start it. Message bodies, the composer and the emoji picker use
+[Avalonia NativeWebView](https://docs.avaloniaui.net/docs/app-development/embedding-web-content).
+On Windows install the Microsoft Edge WebView2 Evergreen Runtime if it isn't already present.
+The native adapter on macOS uses the system WKWebView; no separate browser download is needed.
 
-On Linux, Chromium needs the usual desktop libraries (GTK 3, NSS, libdrm, libgbm,
-ALSA, CUPS); a desktop installation normally has them. Saved credentials are kept
+On Linux install GTK 3, WebKitGTK 4.1 and libsoup 3 (on Debian/Ubuntu:
+`libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0`). Saved credentials are kept
 in the desktop keyring through libsecret, and new-mail alerts use libnotify. On
 NixOS, `nix-shell` in the repository root provides all of these:
 `nix-shell --run "dotnet run --project src/DoodleMail.Desktop"`.
@@ -400,7 +401,7 @@ receipt-time order, which may differ for imported mail. On servers without SORT,
 DoodleMail can open a selected message between sort batches. DoodleMail reads
 summaries from the offline cache and fills gaps from IMAP. Selecting a message
 shows its headers and body. IMAP bodies are downloaded on demand and remain
-available offline. The reading pane uses the embedded Chromium to
+available offline. The reading pane uses the native web view to
 render sanitized HTML. Plain text, including `format=flowed`, is converted to
 HTML by MimeKit. Embedded raster images are displayed from the message itself;
 scripts, remote resources, and link navigation are blocked.
@@ -581,7 +582,7 @@ formatted editor. DoodleMail keeps a rich-text alternative in its drafts to rest
 editor formatting; this alternative is not sent. Drafts with body structures
 the editor cannot preserve (such as signed messages) remain available in the reader.
 
-The composer's **Insert emoji** button opens a searchable color picker in the embedded Chromium.
+The composer's **Insert emoji** button opens a searchable color picker in the native web view.
 It works offline using the bundled Unicode Emoji 18.0 `emoji-test.txt` catalog
 and Noto Color Emoji (Google Fonts v50); their licenses are in
 `src\DoodleMail.Desktop\Assets\Emoji`. Selecting an emoji inserts Unicode text,

@@ -119,7 +119,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("General → Time zone", "language and time local timezone", GeneralTab, WindowsTimeZone),
 				new SearchEntry ("General → Appearance", "choose mode theme light dark use system settings accent color swatches Windows", GeneralTab, AppearanceNav),
 				new SearchEntry ("General → Accessibility", "keyboard shortcuts view supported shortcuts hotkeys", GeneralTab, AccessibilityNav),
-				new SearchEntry ("General → About DoodleMail", "app version build MailKit MimeKit Chromium CefGlue copy all", GeneralTab, AppVersion),
+				new SearchEntry ("General → About DoodleMail", "app version build Avalonia MailKit MimeKit WebView2 WebKit native browser copy all", GeneralTab, AppVersion),
 				new SearchEntry ("General → Notifications", "mail new email notification style desktop none show envelope badge taskbar choose sound test Windows", GeneralTab, NotificationsNav),
 				new SearchEntry ("Mail → Reading Pane → Layout", "position right bottom below", MailTab, RightPane),
 				new SearchEntry ("Mail → Folder Pane → Show favorites", "layout favorite folders shortcuts hide", MailTab, ShowFavorites),
@@ -185,6 +185,7 @@ namespace DoodleMail.Desktop {
 			ComposeFamily.SelectionChanged += (_, _) => UpdateComposePreview ();
 
 			AppVersion.Text = DisplayVersion (typeof (App).Assembly);
+			AvaloniaVersion.Text = DisplayVersion (typeof (Avalonia.Application).Assembly);
 			MailKitVersion.Text = DisplayVersion (typeof (MailKit.IMailFolder).Assembly);
 			MimeKitVersion.Text = DisplayVersion (typeof (MimeKit.MimeMessage).Assembly);
 
@@ -295,19 +296,16 @@ namespace DoodleMail.Desktop {
 			if (AboutNav.IsChecked != true)
 				return;
 
-			try {
-				RuntimeVersion.Text = CefHost.ChromiumVersion;
-			} catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or TypeInitializationException or InvalidOperationException) {
-				RuntimeVersion.Text = "Unavailable";
-			}
+			RuntimeVersion.Text = HtmlView.Runtime is { } info ? $"{info.Type} {info.Version}".TrimEnd () : "Not initialized";
 		}
 
 		async void OnCopyVersionDetails (object? sender, RoutedEventArgs e)
 		{
 			var details = string.Join (Environment.NewLine,
-				$"{AppVersionLabel.Content} {AppVersion.Text}", $"{MailKitVersionLabel.Content} {MailKitVersion.Text}",
+				$"{AppVersionLabel.Content} {AppVersion.Text}", $"{AvaloniaVersionLabel.Content} {AvaloniaVersion.Text}",
+				$"{MailKitVersionLabel.Content} {MailKitVersion.Text}",
 				$"{MimeKitVersionLabel.Content} {MimeKitVersion.Text}", $"{RuntimeVersionLabel.Content} {RuntimeVersion.Text}",
-				$"CefGlue binding version: {CefHost.BindingVersion}");
+				$"NativeWebView binding version: {DisplayVersion (typeof (NativeWebView).Assembly)}");
 
 			if (Clipboard is { } clipboard) {
 				await clipboard.SetTextAsync (details);

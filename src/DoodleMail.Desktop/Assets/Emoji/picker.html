@@ -4,12 +4,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{{nonce}}'; style-src 'nonce-{{nonce}}'; font-src data:; base-uri 'none'; form-action 'none'">
   <title>Emoji picker</title>
-  <link rel="stylesheet" href="font.css">
-  <link rel="stylesheet" href="picker.css">
-  <script src="bridge.js"></script>
-  <script defer src="picker.js"></script>
+  <style nonce="{{nonce}}">/* styles */</style>
+  <script nonce="{{nonce}}">/* bridge */</script>
 </head>
 <body>
   <label for="search">Emoji</label>
@@ -20,5 +18,6 @@
     <div id="results"></div>
     <button id="more" hidden>Show more emoji</button>
   </main>
+  <script nonce="{{nonce}}">/* script */</script>
 </body>
 </html>

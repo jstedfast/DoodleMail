@@ -16,7 +16,7 @@ function showPage() {
         button.textContent = entry.Glyph;
         button.title = entry.Name;
         button.setAttribute("aria-label", entry.Name);
-        button.addEventListener("click", () => chrome.webview.postMessage(String(index)));
+        button.addEventListener("click", () => window.doodleMail.postMessage(String(index)));
         results.append(button);
     }
     more.hidden = results.childElementCount >= matches.length;
@@ -46,10 +46,10 @@ search.addEventListener("input", filter);
 document.addEventListener("keydown", event => {
     if (event.key === "Escape") {
         event.preventDefault();
-        chrome.webview.postMessage("close");
+        window.doodleMail.postMessage("close");
     }
 });
-chrome.webview.addEventListener("message", event => {
+window.doodleMail.addEventListener("message", event => {
     if (!Array.isArray(event.data)) {
         // The host chooses the color scheme to match the compose window.
         document.documentElement.style.colorScheme = event.data.dark ? "dark" : "light";
@@ -73,4 +73,3 @@ chrome.webview.addEventListener("message", event => {
     filter();
     search.focus();
 });
-chrome.webview.postMessage("ready");

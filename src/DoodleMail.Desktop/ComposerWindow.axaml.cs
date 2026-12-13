@@ -279,12 +279,13 @@ namespace DoodleMail.Desktop {
 			if (OnEmojiSuggestionKey (e))
 				return;
 
-			bool inBody = HtmlField.IsKeyboardFocusWithin;
+			bool inBody = HtmlField.IsKeyboardFocusWithin || e.Source == HtmlField;
+			bool primary = e.KeyModifiers == KeyModifiers.Control || (OperatingSystem.IsMacOS () && e.KeyModifiers == KeyModifiers.Meta);
 
-			if (e.Key == Key.S && e.KeyModifiers == KeyModifiers.Control) {
+			if (e.Key == Key.S && primary) {
 				e.Handled = true;
 				await SaveAsync (true);
-			} else if (e.Key == Key.K && e.KeyModifiers == KeyModifiers.Control && inBody) {
+			} else if (e.Key == Key.K && primary && inBody) {
 				e.Handled = true;
 				await EditLinkAsync ();
 			} else if (e.KeyModifiers == KeyModifiers.Alt && e.Key is Key.A or Key.L or Key.P) {

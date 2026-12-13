@@ -3,7 +3,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
@@ -11,7 +10,6 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
-using Avalonia.Threading;
 using DoodleMail.Desktop.Web;
 using Microsoft.Data.Sqlite;
 
@@ -21,23 +19,16 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	/// <remarks>
 	/// <para>
-	/// The embedded Chromium browser (<see cref="HtmlView"/>) requests the current document at a per-message address.
-	/// The view serves that document and permitted image resources from memory rather than navigating the browser to
-	/// the sender's site; every other request, including link clicks, is refused.
+	/// The native browser displays a sandboxed message document containing only in-memory images. External
+	/// pictures require approval before the app downloads them; the browser never contacts the sender's site.
 	/// </para>
 	/// <para>
-	/// Page scripts stay disabled, and the served document also carries a restrictive Content-Security-Policy as a
-	/// second line of defense. Reading the selection still works because <see cref="HtmlView.EvaluateAsync{T}"/> runs
-	/// host script through Chromium's V8 context, which neither the page setting nor the page policy restricts.
+	/// The frame's sandbox forbids scripts and popups. Its policy also blocks scripts and external resources.
+	/// Trusted host code can read the frame's selection without granting message markup access to the script bridge.
 	/// </para>
 	/// </remarks>
 	public partial class MessageReaderView : UserControl
 	{
-		/// <summary>
-		/// The page policy. CSP delivered in a meta element cannot express <c>frame-ancestors</c>; the reader is never framed.
-		/// </summary>
-		const string Policy = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-		const string DarkClass = "doodlemail-dark";
 		readonly HashSet<string> trusted = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
 		readonly HtmlView? browser;
 		readonly string? browserError;
@@ -46,7 +37,6 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? loadingImages;
 		Func<Task<Stream>>? attachmentSource;
 		ActionTiming? rendering;
-		volatile ReaderPage? page;
 		string? html;
 		bool plainText;
 		bool documentVisible;
@@ -54,18 +44,6 @@ namespace DoodleMail.Desktop {
 		string? address;
 		string? loadedAddress;
 		int remoteBytes;
-
-		/// <summary>
-		/// The document and images served at one reader address.
-		/// </summary>
-		/// <remarks>
-		/// Chromium asks for resources on its own threads, so the UI thread publishes each page as a whole, immutable
-		/// snapshot in <see cref="page"/> and never mutates a published one.
-		/// </remarks>
-		/// <param name="Address">The unique address the document is served at.</param>
-		/// <param name="Document">The UTF-8 document bytes.</param>
-		/// <param name="Images">Embedded and downloaded images, keyed by their path below <paramref name="Address"/>.</param>
-		sealed record ReaderPage (string Address, byte[] Document, IReadOnlyDictionary<string, ReaderImage> Images);
 
 		/// <summary>
 		/// Signals a change in the availability of the original message.
@@ -99,20 +77,16 @@ namespace DoodleMail.Desktop {
 		/// Creates the reading pane and its locked-down embedded browser.
 		/// </summary>
 		/// <remarks>
-		/// The browser is created immediately and placed (invisibly) in the visual tree, so Chromium warms up as soon as
-		/// the main window shows rather than when the first message opens. The reader also restores its list of trusted
-		/// image hosts. If Chromium cannot be loaded, messages show a notice instead of their body.
+		/// The hidden browser stays in the visual tree. The reader also restores its list of trusted image hosts.
 		/// </remarks>
 		public MessageReaderView ()
 		{
 			InitializeComponent ();
 
 			try {
-				browser = new HtmlView (enableScripts: false, enableContextMenu: false) {
-					ResourceRequested = Serve,
-					NavigationStarting = AllowNavigation,
-				};
+				browser = new HtmlView ();
 				browser.DocumentLoaded += OnDocumentLoaded;
+				browser.DocumentFailed += OnDocumentFailed;
 				BrowserHost.Child = browser;
 			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
 				Trace.TraceWarning ("DoodleMail reader browser failed to start: {0}", ex.Message);
@@ -124,10 +98,8 @@ namespace DoodleMail.Desktop {
 
 		void SetDocumentVisible (bool visible)
 		{
-			// Hidden rather than removed, so the browser keeps its size and the next document renders without a relayout.
 			documentVisible = visible;
-			BrowserHost.Opacity = visible ? 1 : 0;
-			BrowserHost.IsHitTestVisible = visible;
+			BrowserHost.IsVisible = visible;
 			PrintAvailabilityChanged?.Invoke ();
 		}
 
@@ -136,7 +108,7 @@ namespace DoodleMail.Desktop {
 			rendering?.Mark ("superseded");
 			rendering = null;
 			address = null;
-			page = null;
+			loadedAddress = null;
 			loadingImages?.Cancel ();
 			loadingImages = null;
 			remote = null;
@@ -224,41 +196,6 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Serves the current document and its images to Chromium, blocking everything else.
-		/// </summary>
-		/// <remarks>
-		/// Runs on a Chromium thread and therefore reads only the published <see cref="page"/> snapshot.
-		/// A <see langword="null"/> result makes <see cref="HtmlView"/> answer with HTTP 403.
-		/// </remarks>
-		HtmlResource? Serve (HtmlResourceRequest request)
-		{
-			var current = page;
-
-			if (current == null)
-				return null;
-
-			if (request.Kind == HtmlResourceKind.Image && request.Url.StartsWith (current.Address, StringComparison.Ordinal) &&
-				current.Images.TryGetValue (request.Url[current.Address.Length..], out var image))
-				return new HtmlResource (image.Bytes, image.MimeType);
-
-			if (request.Kind == HtmlResourceKind.Document && request.Url == current.Address)
-				return new HtmlResource (current.Document, "text/html");
-
-			return null;
-		}
-
-		/// <summary>
-		/// Permits only the navigation to the current reader address.
-		/// </summary>
-		/// <remarks>
-		/// Runs on a Chromium thread. Link clicks and popups are refused without opening anything, as in the WebView2 reader.
-		/// </remarks>
-		bool AllowNavigation (HtmlNavigation navigation)
-		{
-			return navigation.IsMainFrame && navigation.Url == page?.Address;
-		}
-
-		/// <summary>
 		/// Gets whether a browser is available for reader zoom.
 		/// </summary>
 		internal bool SupportsZoom => browser != null;
@@ -275,68 +212,60 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnDocumentLoaded (object? sender, string url)
+		async void OnDocumentLoaded (object? sender, string url)
 		{
-			loadedAddress = url;
+			if (url != address)
+				return;
 
-			if (address != null && url == address) {
-				browser!.ZoomLevel = Math.Log (zoomPercent / 100d, 1.2);
-				ShowDocument ();
-			} else {
-				PrintAvailabilityChanged?.Invoke ();
+			bool restricted;
+
+			try {
+				restricted = await browser!.EvaluateAsync<bool> (ReaderDocument.RestrictInteraction);
+			} catch (Exception ex) when (ex is not OutOfMemoryException) {
+				restricted = false;
 			}
+
+			if (url != address)
+				return;
+
+			if (!restricted) {
+				OnDocumentFailed (sender, "The native web view could not secure the message reader.");
+				return;
+			}
+
+			loadedAddress = url;
+			browser!.ZoomLevel = Math.Log (zoomPercent / 100d, 1.2);
+			ShowDocument ();
+		}
+
+		void OnDocumentFailed (object? sender, string error)
+		{
+			if (address == null)
+				return;
+
+			rendering?.Mark ("render-failed");
+			rendering = null;
+			Reset (error);
 		}
 
 		/// <summary>
 		/// Re-renders a displayed plain-text document when the reading pane's background changes.
 		/// </summary>
 		/// <remarks>
-		/// Plain-text mail follows the reader's light or dark background. Chromium offers no per-browser color scheme,
-		/// so the document is served again, under a new address, with the matching scheme.
+		/// Plain-text mail follows the reader's light or dark background, so the document is rebuilt with the matching scheme.
 		/// </remarks>
 		/// <param name="change">The Avalonia property change.</param>
 		protected override void OnPropertyChanged (AvaloniaPropertyChangedEventArgs change)
 		{
 			base.OnPropertyChanged (change);
 
-			if (change.Property == BackgroundProperty && plainText && address != null && browser != null && loadingImages == null)
+			if (change.Property == BackgroundProperty && plainText && address != null && browser != null)
 				Navigate ();
 		}
 
 		bool IsDark ()
 		{
 			return plainText && !SystemTheme.HighContrast && Background is ISolidColorBrush { Color.R: < 128 };
-		}
-
-		/// <summary>
-		/// Wraps the message HTML with the page policy and color scheme for one address.
-		/// </summary>
-		/// <remarks>
-		/// Plain text follows the reader background; authored HTML keeps Chromium's default scheme, which is what the
-		/// WebView2 reader's automatic scheme amounted to.
-		/// </remarks>
-		byte[] BuildDocument (string body)
-		{
-			var builder = new StringBuilder ();
-			bool dark = IsDark ();
-
-			if (body.StartsWith ("<!doctype html>", StringComparison.OrdinalIgnoreCase))
-				body = body["<!doctype html>".Length..];
-
-			builder.Append ("<!doctype html><html");
-
-			if (dark)
-				builder.Append (" class=\"").Append (DarkClass).Append ('"');
-
-			builder.Append ("><head><meta charset=utf-8><meta http-equiv=\"Content-Security-Policy\" content=\"").Append (Policy).Append ("\">");
-
-			if (plainText)
-				builder.Append ("<meta name=\"color-scheme\" content=\"").Append (dark ? "dark" : "light").Append ("\">");
-
-			builder.Append ("<style>:root{scrollbar-width:thin}</style>");
-			builder.Append (body);
-
-			return Encoding.UTF8.GetBytes (builder.ToString ());
 		}
 
 		/// <summary>
@@ -349,9 +278,9 @@ namespace DoodleMail.Desktop {
 		{
 			var current = address = $"https://doodlemail-reader.invalid/{Guid.NewGuid ():N}/";
 
-			page = new ReaderPage (current, BuildDocument (html!), new Dictionary<string, ReaderImage> (images!));
-			PrintAvailabilityChanged?.Invoke ();
-			browser!.Navigate (current);
+			loadedAddress = null;
+			SetDocumentVisible (false);
+			browser!.LoadHtml (current, ReaderDocument.Build (html!, images!, plainText, IsDark ()));
 		}
 
 		void ShowDocument ()
@@ -525,7 +454,7 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				// The page snapshot is immutable, so downloaded images are shown by serving the document again.
+				// Only the app fetches approved pictures; install a new frame containing their bytes.
 				if (loaded != 0 && address != null)
 					Navigate ();
 
@@ -570,7 +499,7 @@ namespace DoodleMail.Desktop {
 			string? text;
 
 			try {
-				text = await browser.EvaluateAsync<string> ("return window.getSelection().toString();");
+				text = await browser.EvaluateAsync<string> ("return document.getElementById('message').contentWindow.getSelection().toString();");
 			} catch (Exception ex) when (ex is not OutOfMemoryException) {
 				Trace.TraceWarning ("DoodleMail reader could not read the selection ({0}).", ex.GetType ().Name);
 				return null;
@@ -609,19 +538,29 @@ namespace DoodleMail.Desktop {
 		/// Prints the displayed message.
 		/// </summary>
 		/// <remarks>
-		/// Printing uses the rendered document rather than the original MIME stream. On Windows Chromium shows the system
-		/// print dialog; elsewhere the document is rendered to a temporary PDF and opened in the desktop's default viewer.
+		/// Printing uses the rendered document rather than the original MIME stream. The frame expands for print
+		/// media so the native print dialog includes more than the visible portion of a long message.
 		/// </remarks>
 		/// <returns>A task yielding <see langword="false"/> if the document could not be handed to the printer or viewer.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The current document is not ready to print.
 		/// </exception>
-		internal Task<bool> PrintAsync ()
+		internal async Task<bool> PrintAsync ()
 		{
 			if (!CanPrint)
 				throw new InvalidOperationException ("The message is not ready to print.");
 
-			return browser!.PrintAsync ();
+			var current = address;
+			bool ready;
+
+			try {
+				ready = await browser!.EvaluateAsync<bool> (ReaderDocument.PreparePrint);
+			} catch (Exception ex) when (ex is not OutOfMemoryException) {
+				Trace.TraceWarning ("DoodleMail reader could not prepare the print layout ({0}).", ex.GetType ().Name);
+				return false;
+			}
+
+			return ready && address == current && CanPrint && await browser.PrintAsync ();
 		}
 
 		/// <summary>

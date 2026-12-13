@@ -109,10 +109,10 @@ namespace DoodleMail.Desktop {
 		/// Opens a file path or an <c>http</c>, <c>https</c> or <c>mailto</c> URL; returns <see langword="false"/> on failure.
 		/// </summary>
 		/// <remarks>
-		/// Uses the shell on Windows and <c>xdg-open</c> elsewhere. Never pass a URL from a message without checking its scheme first.
+		/// Uses the shell on Windows, <c>open</c> on macOS and <c>xdg-open</c> on Linux. Never pass a URL from a message without checking its scheme first.
 		/// On Linux the launched program does not inherit <c>LD_LIBRARY_PATH</c>: it is only needed to load DoodleMail's own
 		/// native libraries (for example under <c>nix-shell</c>) and makes browsers built against other library versions fail
-		/// to start, which silently broke browser sign-in. <c>TMPDIR</c> is restored if <see cref="Web.CefHost"/> shortened it.
+		/// to start.
 		/// </remarks>
 		internal static bool Open (string target)
 		{
@@ -124,11 +124,8 @@ namespace DoodleMail.Desktop {
 				if (!OperatingSystem.IsWindows ())
 					start.ArgumentList.Add (target);
 
-				if (OperatingSystem.IsLinux ()) {
+				if (OperatingSystem.IsLinux ())
 					start.Environment.Remove ("LD_LIBRARY_PATH");
-					if (Web.CefHost.OriginalTempFolder is { } temp)
-						start.Environment["TMPDIR"] = temp;
-				}
 
 				using var process = Process.Start (start);
 				return true;

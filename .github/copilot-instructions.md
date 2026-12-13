@@ -2,7 +2,7 @@
 
 ## Build and test
 
-The desktop app uses Avalonia 11 and runs on Windows and Linux with the .NET 10 SDK (or newer). Message bodies, the HTML composer and the emoji picker run in an embedded Chromium (CefGlue); `Web/HtmlView.cs` is the only place that talks to it. On NixOS, run commands inside `nix-shell` from the repository root, which provides the native libraries Avalonia and Chromium load.
+The desktop app uses Avalonia 11 and runs on Windows and Linux with the .NET 10 SDK (or newer). Message bodies, the HTML composer and the emoji picker use Avalonia NativeWebView; `Web/HtmlView.cs` owns the native adapter. On NixOS, run commands inside `nix-shell` from the repository root, which provides the native libraries Avalonia and WebKitGTK load.
 
 ```bash
 git submodule update --init --recursive

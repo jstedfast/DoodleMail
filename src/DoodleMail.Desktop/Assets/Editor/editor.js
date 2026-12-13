@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The HTML message editor hosted by DoodleMail's HtmlEditor control. The host calls the functions on
-// window.editor and receives JSON messages ({ type: ... }) through window.chrome.webview.postMessage.
+// window.editor and receives JSON messages ({ type: ... }) through window.doodleMail.postMessage.
 "use strict";
 
 (function () {
@@ -8,16 +8,17 @@
 	const printHeader = document.getElementById("print-header");
 	const printPlain = document.getElementById("print-plain");
 	const BLOCKS = "div,p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,td,th";
-	const PICTURE_PREFIX = location.origin + "/picture/";
 	const options = { ordinals: true, dashes: true, fractions: true, bullets: true, numbering: true, lines: true, emoji: true };
 	let pendingSize = null;
 	let stateTimer = 0;
 	let changeTimer = 0;
 	let emojiOpen = false;
+	let suggestionsVisible = false;
 	let busy = false;
+	let composer = false;
 
 	function post (message) {
-		window.chrome.webview.postMessage (message);
+		window.doodleMail.postMessage (message);
 	}
 
 	function exec (command, value) {
@@ -464,6 +465,32 @@
 	});
 
 	root.addEventListener ("keydown", event => {
+		const key = event.key.toLowerCase ();
+		let shortcut;
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey)
+			shortcut = key === "k" ? "link" : composer && key === "s" ? "save" : null;
+		else if (composer && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey)
+			shortcut = { a: "attach", l: "insertLink", p: "picture" }[key];
+		else if (composer && !event.ctrlKey && !event.metaKey && !event.altKey) {
+			if (key === "tab")
+				shortcut = event.shiftKey ? "previous" : "next";
+			else if (!event.shiftKey) {
+				if (key === "escape")
+					shortcut = "escape";
+				else if (suggestionsVisible && (key === "arrowup" || key === "arrowdown"))
+					shortcut = key === "arrowup" ? "suggestPrevious" : "suggestNext";
+			}
+		}
+		if (typeof shortcut === "string") {
+			event.preventDefault ();
+			if (changeTimer) {
+				clearTimeout (changeTimer);
+				changeTimer = 0;
+				post ({ type: "changed" });
+			}
+			post ({ type: "shortcut", key: shortcut });
+			return;
+		}
 		if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
 			completeUrl ();
 			if (horizontalLine ()) {
@@ -473,7 +500,7 @@
 		} else if (event.key === " " || event.key === "Tab") {
 			completeUrl ();
 		}
-		if (/^(Arrow|Page|Home|End|Escape)/.test (event.key)) {
+		if (/^(Arrow|Page|Home|End|Escape|Enter)/.test (event.key)) {
 			pendingSize = null;
 			closeEmoji ();
 		}
@@ -506,8 +533,7 @@
 		clone.removeAttribute ("id");
 		clone.removeAttribute ("contenteditable");
 		for (const image of clone.querySelectorAll ("img")) {
-			const src = image.getAttribute ("src") || "";
-			image.replaceWith (document.createTextNode (src.startsWith (PICTURE_PREFIX) ? "[Picture]" : image.getAttribute ("alt") || ""));
+			image.replaceWith (document.createTextNode (image.hasAttribute ("data-doodle-cid") ? "[Picture]" : image.getAttribute ("alt") || ""));
 		}
 		if (excludeQuotes) {
 			for (const quote of clone.querySelectorAll ("blockquote"))
@@ -541,10 +567,8 @@
 	}
 
 	window.editor = {
-		setHostFocus (focused) {
-			document.documentElement.classList.toggle ("host-focused", focused);
-		},
 		setDefaults (settings) {
+			composer = settings.composer;
 			root.style.fontFamily = settings.family;
 			root.style.fontSize = settings.size + "pt";
 			document.documentElement.style.colorScheme = settings.dark ? "dark" : "light";
@@ -556,6 +580,9 @@
 		setOptions (values) {
 			Object.assign (options, values);
 		},
+		setSuggestionsVisible (visible) {
+			suggestionsVisible = visible;
+		},
 		setHtml (html) {
 			root.innerHTML = html && html.trim () ? html : "<div><br></div>";
 			pendingSize = null;
@@ -564,7 +591,23 @@
 			document.scrollingElement.scrollTop = 0;
 		},
 		getHtml () {
-			return root.innerHTML;
+			// Rewrite the snapshot in an inert document. Remote draft URLs must never start a request,
+			// and potentially large data URLs should never cross the bridge when saving the message.
+			const inert = document.createElement ("template").content.ownerDocument;
+			const copy = inert.importNode (root, true);
+			for (const image of copy.querySelectorAll ("img")) {
+				if (image.dataset.doodleCid)
+					image.setAttribute ("src", "cid:" + image.dataset.doodleCid);
+				else if (image.dataset.doodleRemote)
+					image.setAttribute ("src", image.dataset.doodleRemote);
+				else {
+					image.remove ();
+					continue;
+				}
+				image.removeAttribute ("data-doodle-cid");
+				image.removeAttribute ("data-doodle-remote");
+			}
+			return copy.innerHTML;
 		},
 		getText (excludeQuotes) {
 			return plainText (!!excludeQuotes);
@@ -606,9 +649,10 @@
 			root.prepend (...holder.childNodes);
 			placeCaretAtStart ();
 		},
-		insertImage (src, width) {
+		insertImage (src, cid, width) {
 			focusEditor ();
-			exec ("insertHTML", "<img src=\"" + escapeHtml (src) + "\" width=\"" + Math.round (width) + "\" alt=\"Picture\">");
+			exec ("insertHTML", "<img src=\"" + escapeHtml (src) + "\" data-doodle-cid=\"" + escapeHtml (cid) +
+				"\" width=\"" + Math.round (width) + "\" alt=\"Picture\">");
 		},
 		insertTable (rows, columns) {
 			focusEditor ();
@@ -692,5 +736,4 @@
 
 	exec ("defaultParagraphSeparator", "div");
 	exec ("styleWithCSS", true);
-	post ({ type: "ready" });
 }) ();

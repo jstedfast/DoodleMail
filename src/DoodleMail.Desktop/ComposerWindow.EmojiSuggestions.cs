@@ -44,6 +44,8 @@ namespace DoodleMail.Desktop {
 
 		void CloseEmojiSuggestions ()
 		{
+			if (emojiTarget == HtmlField)
+				HtmlField.SetSuggestionsVisible (false);
 			EmojiPopup.IsOpen = false;
 			emojiTarget = null;
 		}
@@ -136,6 +138,8 @@ namespace DoodleMail.Desktop {
 			EmojiPopup.PlacementAnchor = PopupAnchor.BottomLeft;
 			EmojiPopup.PlacementGravity = PopupGravity.BottomRight;
 			EmojiPopup.IsOpen = true;
+			if (target == HtmlField)
+				HtmlField.SetSuggestionsVisible (true);
 		}
 
 		void HighlightEmojiSuggestion ()
@@ -156,7 +160,7 @@ namespace DoodleMail.Desktop {
 		/// <returns>Whether the key was consumed.</returns>
 		bool OnEmojiSuggestionKey (KeyEventArgs e)
 		{
-			if (!EmojiPopup.IsOpen || emojiTarget == null || !emojiTarget.IsKeyboardFocusWithin || e.KeyModifiers != KeyModifiers.None)
+			if (!EmojiPopup.IsOpen || emojiTarget == null || (!emojiTarget.IsKeyboardFocusWithin && e.Source != emojiTarget) || e.KeyModifiers != KeyModifiers.None)
 				return false;
 
 			switch (e.Key) {

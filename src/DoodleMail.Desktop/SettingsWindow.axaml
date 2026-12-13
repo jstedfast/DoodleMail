@@ -562,9 +562,8 @@
               <TextBlock Text="About DoodleMail" FontSize="18" AutomationProperties.HeadingLevel="1"/>
               <TextBlock Text="Version" Margin="0,16,0,8" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
               <Border BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="8">
-                <Grid>
+                <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                   <Grid.Styles>
                     <Style Selector="TextBox">
                       <Setter Property="IsReadOnly" Value="True"/>
@@ -577,16 +576,18 @@
                   </Grid.Styles>
                   <Label x:Name="AppVersionLabel" Content="DoodleMail version:" Target="{Binding #AppVersion}" VerticalAlignment="Center"/>
                   <TextBox Grid.Column="1" x:Name="AppVersion" AutomationProperties.LabeledBy="{Binding #AppVersionLabel}"/>
-                  <Label Grid.Row="1" x:Name="MailKitVersionLabel" Content="MailKit version:" Target="{Binding #MailKitVersion}" VerticalAlignment="Center"/>
-                  <TextBox Grid.Row="1" Grid.Column="1" x:Name="MailKitVersion" AutomationProperties.LabeledBy="{Binding #MailKitVersionLabel}"/>
-                  <Label Grid.Row="2" x:Name="MimeKitVersionLabel" Content="MimeKit version:" Target="{Binding #MimeKitVersion}" VerticalAlignment="Center"/>
-                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="MimeKitVersion" AutomationProperties.LabeledBy="{Binding #MimeKitVersionLabel}"/>
-                  <Label Grid.Row="3" x:Name="RuntimeVersionLabel" Content="Chromium version:" Target="{Binding #RuntimeVersion}" VerticalAlignment="Center"/>
-                  <TextBox Grid.Row="3" Grid.Column="1" x:Name="RuntimeVersion" AutomationProperties.LabeledBy="{Binding #RuntimeVersionLabel}"/>
+                  <Label Grid.Row="1" x:Name="AvaloniaVersionLabel" Content="Avalonia version:" Target="{Binding #AvaloniaVersion}" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="1" Grid.Column="1" x:Name="AvaloniaVersion" AutomationProperties.LabeledBy="{Binding #AvaloniaVersionLabel}"/>
+                  <Label Grid.Row="2" x:Name="MailKitVersionLabel" Content="MailKit version:" Target="{Binding #MailKitVersion}" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="2" Grid.Column="1" x:Name="MailKitVersion" AutomationProperties.LabeledBy="{Binding #MailKitVersionLabel}"/>
+                  <Label Grid.Row="3" x:Name="MimeKitVersionLabel" Content="MimeKit version:" Target="{Binding #MimeKitVersion}" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="3" Grid.Column="1" x:Name="MimeKitVersion" AutomationProperties.LabeledBy="{Binding #MimeKitVersionLabel}"/>
+                  <Label Grid.Row="4" x:Name="RuntimeVersionLabel" Content="Web rendering engine:" Target="{Binding #RuntimeVersion}" VerticalAlignment="Center"/>
+                  <TextBox Grid.Row="4" Grid.Column="1" x:Name="RuntimeVersion" AutomationProperties.LabeledBy="{Binding #RuntimeVersionLabel}"/>
                 </Grid>
               </Border>
               <Button Content="Copy all" Click="OnCopyVersionDetails" HorizontalAlignment="Left" Margin="0,8,0,0"
-                      ToolTip.Tip="Copy version details, including the CefGlue binding version"/>
+                      ToolTip.Tip="Copy version details, including the NativeWebView binding version"/>
             </StackPanel>
           </ScrollViewer>
         </Grid>

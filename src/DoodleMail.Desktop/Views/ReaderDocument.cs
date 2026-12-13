@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Net;
+using AngleSharp.Html.Parser;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Builds the scriptless, sandboxed document displayed inside the native reader.
+	/// </summary>
+	internal static class ReaderDocument
+	{
+		const string Policy = "default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+
+		/// <summary>
+		/// Suppresses browser menus, drag-out, drop navigation and default link actions before exposing the reader.
+		/// </summary>
+		/// <remarks>
+		/// Events in the frame do not bubble through the outer document. Install listeners from the trusted host
+		/// on both documents without enabling scripts in the frame or disabling normal text selection and copy.
+		/// </remarks>
+		internal const string RestrictInteraction = """
+			const inner = document.getElementById('message')?.contentDocument;
+			if (!inner?.body || inner.URL !== 'about:srcdoc') return false;
+			for (const target of [document, inner]) {
+				const cancel = event => event.preventDefault();
+				for (const type of ['contextmenu','dragstart','dragenter','dragover','drop','submit'])
+					target.addEventListener(type, cancel, true);
+				const cancelLink = event => {
+					if (event.target.closest?.('a,area')) event.preventDefault();
+				};
+				target.addEventListener('click', cancelLink, true);
+				target.addEventListener('auxclick', cancelLink, true);
+			}
+			return true;
+			""";
+
+		/// <summary>
+		/// Measures the whole frame at its print width, including headers normally hidden on screen.
+		/// </summary>
+		internal const string PreparePrint = """
+			const frame = document.getElementById('message');
+			if (!frame?.contentDocument?.body) return false;
+			const measure = () => {
+				const root = frame.contentDocument.documentElement;
+				const headers = frame.contentDocument.getElementById('doodlemail-print-headers');
+				if (headers) headers.style.display = 'block';
+				frame.style.width = 'var(--print-width)';
+				frame.style.height = '1px';
+				frame.getBoundingClientRect();
+				frame.style.setProperty('--print-height', root.scrollHeight + 'px');
+				frame.style.removeProperty('width');
+				frame.style.removeProperty('height');
+				if (headers) headers.style.removeProperty('display');
+			};
+			window.onbeforeprint = measure;
+			measure();
+			return true;
+			""";
+
+		/// <summary>
+		/// Wraps prepared reader markup in an isolated frame, substituting only available in-memory raster images.
+		/// </summary>
+		/// <remarks>
+		/// The input is the output of the MIME reader, not raw authored HTML. The parser runs without a loader;
+		/// neither an image key nor a link is resolved against a filesystem or network location.
+		/// Same-origin access permits trusted host code to read the selection; the frame cannot run scripts.
+		/// </remarks>
+		internal static string Build (string html, IReadOnlyDictionary<string, ReaderImage> images, bool plainText, bool dark)
+		{
+			using var document = new HtmlParser ().ParseDocument (html);
+
+			foreach (var element in document.QuerySelectorAll ("img")) {
+				string? key = element.GetAttribute ("src");
+
+				element.RemoveAttribute ("srcset");
+				if (key != null && Guid.TryParseExact (key, "N", out _) && images.TryGetValue (key, out var image) &&
+					image.MimeType is "image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif") {
+					element.SetAttribute ("src", $"data:{image.MimeType};base64,{Convert.ToBase64String (image.Bytes)}");
+				} else {
+					element.RemoveAttribute ("src");
+				}
+			}
+
+			// Plain-text conversion can produce links too. The sandbox alone permits navigation of the frame itself.
+			foreach (var element in document.QuerySelectorAll ("[href], [download], [ping]")) {
+				element.RemoveAttribute ("href");
+				element.RemoveAttribute ("download");
+				element.RemoveAttribute ("ping");
+			}
+			foreach (var element in document.QuerySelectorAll ("meta[http-equiv], link, base"))
+				element.Remove ();
+
+			string scheme = plainText ? $"<meta name=\"color-scheme\" content=\"{(dark ? "dark" : "light")}\">" : "";
+			string inner = "<!doctype html><html" + (dark ? " class=\"doodlemail-dark\"" : "") + "><head><meta charset=utf-8>" +
+				"<meta http-equiv=\"Content-Security-Policy\" content=\"" + Policy + "\">" + scheme +
+				"<style>:root{scrollbar-width:thin}</style>" + document.Head!.InnerHtml + "</head><body>" +
+				document.Body!.InnerHtml + "</body></html>";
+
+			// A fixed print measure lets the host calculate the complete wrapped height independently of the reader window.
+			return "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; " +
+				"frame-src about: 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">" +
+				"<style>:root{--print-width:170mm}html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}" +
+				"@media print{html,body{height:auto}html{zoom:1!important}iframe{width:var(--print-width);height:var(--print-height)}}</style></head><body>" +
+				"<iframe id=\"message\" title=\"Message content\" sandbox=\"allow-same-origin\" referrerpolicy=\"no-referrer\" srcdoc=\"" +
+				WebUtility.HtmlEncode (inner) + "\"></iframe></body></html>";
+		}
+	}
+}

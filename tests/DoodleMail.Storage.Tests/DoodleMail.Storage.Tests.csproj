@@ -20,6 +20,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\OutboxDispatcher.cs" Link="OutboxDispatcher.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\MessageResponse.cs" Link="MessageResponse.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\RemoteImageDownload.cs" Link="RemoteImageDownload.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Views\ReaderDocument.cs" Link="ReaderDocument.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ReadReceiptRequest.cs" Link="ReadReceiptRequest.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ComposerMessage.cs" Link="ComposerMessage.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\OutgoingSecureMimeContext.cs" Link="OutgoingSecureMimeContext.cs" />
@@ -39,6 +40,7 @@
     <ProjectReference Include="$(MailKitSourceRoot)\MailKit.Net.Imap.Offline\MailKit.Net.Imap.Offline.csproj" />
     <ProjectReference Include="..\..\src\DoodleMail.Storage\DoodleMail.Storage.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.5.1" />
+    <PackageReference Include="AngleSharp" Version="1.10.0" />
     <PackageReference Include="NUnit" Version="4.5.1" />
     <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
   </ItemGroup>

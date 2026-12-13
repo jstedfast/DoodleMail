@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Collections.Concurrent;
 using System.Globalization;
-using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -10,6 +8,7 @@ using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Styling;
 using DoodleMail.Desktop.Web;
@@ -100,11 +99,9 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	/// <remarks>
 	/// <para>
-	/// The page and its script are served from <c>Assets/Editor</c> under a private host name; every other request
-	/// is answered with HTTP 403, and the page's content security policy only admits its own origin, so remote
-	/// images in quoted mail stay blocked. Inline pictures added through <see cref="InsertPicture"/>, <see cref="SetHtml"/>
-	/// or <see cref="InsertHtml"/> are kept in memory and served from <c>/picture/</c>; <see cref="CaptureAsync"/>
-	/// rewrites them to <c>cid:</c> references for <see cref="ComposerMessage"/>.
+	/// The native view hosts a self-contained document. Only nonce-authorized application scripts can run;
+	/// no remote images or other network resources can load. Inline pictures are displayed from memory using
+	/// data URLs. Each picture retains its separate MIME identity; only its <c>cid:</c> reference is serialized.
 	/// </para>
 	/// <para>
 	/// Methods that only change the document queue their script until the page has loaded. Methods that read the
@@ -113,17 +110,14 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal sealed class HtmlEditor : Border
 	{
-		const string Host = "doodlemail-editor.invalid";
-		const string Origin = "https://" + Host;
-		const string PageUrl = Origin + "/editor.html";
-		const string PicturePrefix = Origin + "/picture/";
+		const string PageUrl = "https://doodlemail-editor.invalid/editor.html";
 
 		static readonly HtmlSanitizer sanitizer = CreateSanitizer ();
 		static readonly Regex opaqueColor = new Regex (@"rgba\((\s*\d+\s*,\s*\d+\s*,\s*\d+\s*),\s*1\s*\)", RegexOptions.CultureInvariant);
 		static readonly string[] formattingProperties = ["font-family", "font-size", "color", "background-color", "background"];
 
-		readonly HtmlView view = new HtmlView (enableScripts: true, enableContextMenu: true, transparentCanvas: true);
-		readonly ConcurrentDictionary<Guid, ComposerPicture> pictures = new ConcurrentDictionary<Guid, ComposerPicture> ();
+		readonly HtmlView view = new HtmlView ();
+		readonly Dictionary<string, ComposerPicture> pictures = new Dictionary<string, ComposerPicture> (StringComparer.OrdinalIgnoreCase);
 		readonly TaskCompletionSource ready = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 		readonly List<string> pending = new List<string> ();
 		bool closed;
@@ -134,17 +128,18 @@ namespace DoodleMail.Desktop {
 		public HtmlEditor ()
 		{
 			this.Bind (BackgroundProperty, this.GetResourceObservable ("ApplicationBackgroundBrush"));
-			view.ResourceRequested = Serve;
-			view.NavigationStarting = navigation => navigation.Url == PageUrl;
+			view.DocumentLoaded += OnDocumentLoaded;
+			view.DocumentFailed += (_, reason) => {
+				pending.Clear ();
+				ready.TrySetException (new InvalidOperationException (reason));
+			};
 			view.MessageReceived += OnMessage;
 			PropertyChanged += (_, e) => {
-				if (e.Property == IsKeyboardFocusWithinProperty)
-					Run (IsKeyboardFocusWithin ? "editor.setHostFocus(true);" : "editor.setHostFocus(false);");
-				else if (e.Property == BackgroundProperty)
+				if (e.Property == BackgroundProperty)
 					ApplyDefaults ();
 			};
 			Child = view;
-			view.Navigate (PageUrl);
+			view.LoadHtml (PageUrl, TrustedComposerPage.Editor (view.ScriptNonce));
 			ActualThemeVariantChanged += (_, _) => ApplyDefaults ();
 		}
 
@@ -210,6 +205,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Routes Up and Down to the host only while it is showing selectable emoji completions.
+		/// </summary>
+		internal void SetSuggestionsVisible (bool visible)
+		{
+			Run (visible ? "editor.setSuggestionsVisible(true);" : "editor.setSuggestionsVisible(false);");
+		}
+
+		/// <summary>
 		/// Replaces the document with sanitized HTML and places the caret at the start.
 		/// </summary>
 		/// <param name="html">A fragment or complete document. Scripts, frames, forms and unsupported attributes are removed.</param>
@@ -261,9 +264,8 @@ namespace DoodleMail.Desktop {
 			foreach (var image in document.QuerySelectorAll ("img[src]")) {
 				var src = image.GetAttribute ("src")!;
 
-				if (!src.StartsWith (PicturePrefix, StringComparison.Ordinal) ||
-					!Guid.TryParseExact (src[PicturePrefix.Length..], "N", out var key) || !pictures.TryGetValue (key, out var picture)) {
-					if (src.StartsWith (Origin, StringComparison.Ordinal))
+				if (!src.StartsWith ("cid:", StringComparison.OrdinalIgnoreCase) || !pictures.TryGetValue (src[4..], out var picture)) {
+					if (!IsRemoteImage (src))
 						image.Remove ();
 					continue;
 				}
@@ -343,8 +345,8 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void InsertPicture (ComposerPicture picture, int pixelWidth)
 		{
-			pictures[picture.Key] = picture;
-			Run ("editor.insertImage(" + JsonSerializer.Serialize (PicturePrefix + picture.Key.ToString ("N")) + "," +
+			pictures[picture.ContentId] = picture;
+			Run ("editor.insertImage(" + JsonSerializer.Serialize (PictureUrl (picture)) + "," + JsonSerializer.Serialize (picture.ContentId) + "," +
 				Math.Min (pixelWidth, 800).ToString (CultureInfo.InvariantCulture) + ");");
 		}
 
@@ -441,11 +443,13 @@ namespace DoodleMail.Desktop {
 
 			closed = true;
 			ready.TrySetCanceled ();
+			pending.Clear ();
+			pictures.Clear ();
 			view.Close ();
 		}
 
 		/// <summary>
-		/// Sanitizes HTML for the editor and maps <c>cid:</c> picture references to the pictures it serves.
+		/// Sanitizes HTML for the editor and maps known <c>cid:</c> references to in-memory pictures.
 		/// </summary>
 		/// <param name="html">A fragment or document.</param>
 		/// <param name="supplied">Pictures to register for <c>cid:</c> references.</param>
@@ -459,7 +463,7 @@ namespace DoodleMail.Desktop {
 			var known = new Dictionary<string, ComposerPicture> (StringComparer.OrdinalIgnoreCase);
 
 			foreach (var picture in supplied ?? []) {
-				pictures[picture.Key] = picture;
+				pictures[picture.ContentId] = picture;
 				known[picture.ContentId] = picture;
 			}
 
@@ -469,8 +473,13 @@ namespace DoodleMail.Desktop {
 				var src = image.GetAttribute ("src") ?? "";
 
 				if (!merge && src.StartsWith ("cid:", StringComparison.OrdinalIgnoreCase) && known.TryGetValue (Uri.UnescapeDataString (src[4..]), out var picture)) {
-					image.SetAttribute ("src", PicturePrefix + picture.Key.ToString ("N"));
-				} else if (merge || !keepRemoteImages || !src.StartsWith ("http", StringComparison.OrdinalIgnoreCase)) {
+					image.SetAttribute ("src", PictureUrl (picture));
+					image.SetAttribute ("data-doodle-cid", picture.ContentId);
+				} else if (!merge && keepRemoteImages && IsRemoteImage (src)) {
+					// Preserve the draft reference without ever asking the browser to resolve it.
+					image.SetAttribute ("data-doodle-remote", src);
+					image.RemoveAttribute ("src");
+				} else {
 					// Like the former rich-text editor, show an unavailable picture as its alternative text.
 					image.Replace (document.CreateTextNode (image.GetAttribute ("alt") ?? ""));
 				}
@@ -505,6 +514,16 @@ namespace DoodleMail.Desktop {
 			return document.Body?.InnerHtml ?? "";
 		}
 
+		static string PictureUrl (ComposerPicture picture)
+		{
+			return "data:image/" + picture.Subtype + ";base64," + Convert.ToBase64String (picture.Bytes);
+		}
+
+		static bool IsRemoteImage (string src)
+		{
+			return Uri.TryCreate (src, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
+		}
+
 		static HtmlSanitizer CreateSanitizer ()
 		{
 			var result = new HtmlSanitizer ();
@@ -524,6 +543,7 @@ namespace DoodleMail.Desktop {
 			var settings = new {
 				family = MailFont.CssFamily (DefaultFamily),
 				size = DefaultPoints,
+				composer = TopLevel.GetTopLevel (this) is ComposerWindow,
 				dark = ActualThemeVariant == ThemeVariant.Dark,
 				paper = Background is ISolidColorBrush brush ? CssColor (brush.Color) : CssColor ("ApplicationBackgroundBrush", Colors.White),
 				ink = CssColor ("TextFillColorPrimaryBrush", Colors.Black),
@@ -556,15 +576,30 @@ namespace DoodleMail.Desktop {
 
 			if (ready.Task.IsCompletedSuccessfully)
 				view.ExecuteScript (script);
-			else
+			else if (!ready.Task.IsCompleted)
 				pending.Add (script);
 		}
 
 		async Task<T> EvaluateAsync<T> (string script)
 		{
-			await ready.Task;
+			await ready.Task.WaitAsync (TimeSpan.FromSeconds (30));
 
 			return await view.EvaluateAsync<T> (script);
+		}
+
+		void OnDocumentLoaded (object? sender, string address)
+		{
+			if (closed || address != PageUrl || ready.Task.IsCompleted)
+				return;
+
+			ApplyDefaults ();
+			var scripts = pending.ToArray ();
+			pending.Clear ();
+
+			foreach (var script in scripts)
+				view.ExecuteScript (script);
+
+			ready.TrySetResult ();
 		}
 
 		void OnMessage (object? sender, HtmlMessageEventArgs e)
@@ -576,17 +611,25 @@ namespace DoodleMail.Desktop {
 			var message = data.RootElement;
 
 			switch (message.GetProperty ("type").GetString ()) {
-			case "ready":
-				if (ready.Task.IsCompleted)
-					return;
-
-				ApplyDefaults ();
-				ready.TrySetResult ();
-
-				foreach (var script in pending)
-					view.ExecuteScript (script);
-
-				pending.Clear ();
+			case "shortcut":
+				// Key presses in a native child need not tunnel through its Avalonia window.
+				var (key, modifiers) = message.GetProperty ("key").GetString () switch {
+					"save" => (Key.S, KeyModifiers.Control),
+					"link" => (Key.K, KeyModifiers.Control),
+					"attach" => (Key.A, KeyModifiers.Alt),
+					"insertLink" => (Key.L, KeyModifiers.Alt),
+					"picture" => (Key.P, KeyModifiers.Alt),
+					"next" => (Key.Tab, KeyModifiers.None),
+					"previous" => (Key.Tab, KeyModifiers.Shift),
+					"escape" => (Key.Escape, KeyModifiers.None),
+					"suggestPrevious" => (Key.Up, KeyModifiers.None),
+					"suggestNext" => (Key.Down, KeyModifiers.None),
+					_ => (Key.None, KeyModifiers.None)
+				};
+				if (key != Key.None && IsEffectivelyEnabled) {
+					view.FocusPage ();
+					RaiseEvent (new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, KeyModifiers = modifiers });
+				}
 				break;
 			case "state":
 				State = new HtmlEditorState (message.GetProperty ("bold").GetBoolean (), message.GetProperty ("italic").GetBoolean (),
@@ -613,36 +656,6 @@ namespace DoodleMail.Desktop {
 				PasteRequested?.Invoke (this, new HtmlPasteEventArgs (message.GetProperty ("html").GetString () ?? "", message.GetProperty ("text").GetString () ?? ""));
 				break;
 			}
-		}
-
-		HtmlResource? Serve (HtmlResourceRequest request)
-		{
-			if (!Uri.TryCreate (request.Url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != Host)
-				return null;
-
-			var path = uri.AbsolutePath;
-
-			if (path.StartsWith ("/picture/", StringComparison.Ordinal)) {
-				return Guid.TryParseExact (path[9..], "N", out var key) && pictures.TryGetValue (key, out var picture)
-					? new HtmlResource (picture.Bytes, "image/" + picture.Subtype) : null;
-			}
-
-			if (path == "/bridge.js")
-				return new HtmlResource (Encoding.UTF8.GetBytes (HtmlView.BridgeScript), "text/javascript");
-
-			var type = path switch {
-				"/editor.html" => "text/html",
-				"/editor.js" => "text/javascript",
-				"/editor.css" => "text/css",
-				_ => null
-			};
-
-			if (type == null)
-				return null;
-
-			var file = Path.Combine (AppContext.BaseDirectory, "Assets", "Editor", path[1..]);
-
-			return File.Exists (file) ? new HtmlResource (File.ReadAllBytes (file), type) : null;
 		}
 	}
 }
