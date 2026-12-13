@@ -5,6 +5,8 @@ using System.IO;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Xilium.CefGlue;
 using Xilium.CefGlue.Avalonia;
@@ -163,6 +165,8 @@ namespace DoodleMail.Desktop.Web {
 			browser.DownloadHandler = new RefuseDownloads ();
 			browser.LoadEnd += OnLoadEnd;
 			browser.Focusable = true;
+			browser.KeyDown += OnBrowserKeyDown;
+			browser.AddHandler (TextInputEvent, OnBrowserTextInput, RoutingStrategies.Tunnel);
 			if (enableScripts)
 				browser.RegisterJavascriptObject (new Bridge (this), "doodlemailHost");
 
@@ -296,6 +300,30 @@ namespace DoodleMail.Desktop.Web {
 
 			native.GetHost ().PrintToPdf (path, new CefPdfPrintSettings { PrintBackground = true }, done);
 			return done.Task;
+		}
+
+		// CefGlue sends Chromium the raw key-down for every key but the character event only from Avalonia's TextInput,
+		// which Avalonia never raises for Enter. Chromium's editor inserts paragraphs on the "\r" character event, so
+		// without it Enter does nothing in editable pages. Send it here, and drop any "\r" a platform does deliver as
+		// text so it is not inserted twice.
+		void OnBrowserKeyDown (object? sender, KeyEventArgs e)
+		{
+			if (e.Handled || e.Key != Key.Enter || (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0)
+				return;
+
+			browser.SendKeyEvent (new CefKeyEvent {
+				EventType = CefKeyEventType.Char,
+				WindowsKeyCode = '\r',
+				Character = '\r',
+				UnmodifiedCharacter = '\r',
+				Modifiers = (e.KeyModifiers & KeyModifiers.Shift) != 0 ? CefEventFlags.ShiftDown : CefEventFlags.None,
+			});
+		}
+
+		static void OnBrowserTextInput (object? sender, TextInputEventArgs e)
+		{
+			if (e.Text is "\r" or "\n" or "\r\n")
+				e.Handled = true;
 		}
 
 		void OnLoadEnd (object sender, Xilium.CefGlue.Common.Events.LoadEndEventArgs e)
