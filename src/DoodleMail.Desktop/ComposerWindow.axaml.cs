@@ -120,7 +120,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="preferred">The identity to select if available.</param>
 		/// <param name="initial">Optional initial message. The caller retains ownership and keeps it available until the dialog closes.</param>
 		public ComposerWindow (LocalStore store, IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null)
-			: this (store, accounts, preferred, initial, null, null)
+			: this (store, accounts, preferred, initial, null, null, initial != null)
 		{
 		}
 
@@ -137,8 +137,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="initial">Borrowed message supplying the initial content, or null for a blank message.</param>
 		/// <param name="target">Original membership to mark Answered after acceptance, or null for a message that is not a tracked reply.</param>
 		/// <param name="revision">Membership of the draft being edited, or null for a new composition.</param>
+		/// <param name="response">Whether a new composition uses the reply or forward signature.</param>
 		internal ComposerWindow (LocalStore store, IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial,
-			ReplyTarget? target, DraftRevision? revision)
+			ReplyTarget? target, DraftRevision? revision, bool response)
 		{
 			InitializeComponent ();
 			Loaded += (_, _) => ApplyComposeSurfaces ();
@@ -216,7 +217,7 @@ namespace DoodleMail.Desktop {
 				Status.Text += " Editing the body may simplify imported HTML formatting.";
 
 			if (!editingDraft)
-				InsertDefaultSignature (initial != null);
+				InsertDefaultSignature (response);
 
 			attachments = new ObservableCollection<ComposerAttachment> (ComposerAttachment.FromMessage (initial));
 			AttachmentList.ItemsSource = attachments;

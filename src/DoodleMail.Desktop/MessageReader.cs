@@ -378,8 +378,9 @@ namespace DoodleMail.Desktop {
 			result.AllowedAttributes.Clear ();
 			result.AllowedAttributes.UnionWith ("align bgcolor border cellpadding cellspacing color colspan dir face height lang rowspan size start style valign width".Split (' '));
 			result.AllowedTags.Add ("img");
-			result.AllowedAttributes.UnionWith (["src", "alt"]);
+			result.AllowedAttributes.UnionWith (["src", "alt", "href"]);
 			result.AllowedSchemes.Add ("cid");
+			result.AllowedSchemes.Add ("mailto");
 
 			return result;
 		}

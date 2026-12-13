@@ -32,9 +32,9 @@ namespace DoodleMail.Desktop {
 		}
 
 		async Task ShowComposerAsync (IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null,
-			ReplyTarget? target = null, DraftRevision? revision = null)
+			ReplyTarget? target = null, DraftRevision? revision = null, bool response = false)
 		{
-			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision) {
+			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision, response) {
 				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true),
 				OpenMailSettings = ShowSettings
 			};
@@ -70,6 +70,21 @@ namespace DoodleMail.Desktop {
 				await ShowComposerAsync (book.List (), location.Account ?? lastAccount);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		async void OnReaderLink (string destination)
+		{
+			try {
+				if (destination.StartsWith ("mailto:", StringComparison.OrdinalIgnoreCase)) {
+					using var initial = ReaderLink.CreateMessage (destination);
+
+					await ShowComposerAsync (book.List (), location.Account ?? lastAccount, initial);
+				} else if (!await Launcher.LaunchUriAsync (new Uri (destination))) {
+					throw new InvalidOperationException ("The system could not open the default web browser.");
+				}
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FormatException or NotSupportedException or System.ComponentModel.Win32Exception) {
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot open link", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
@@ -217,7 +232,7 @@ namespace DoodleMail.Desktop {
 					preparing = preparingResponse = false;
 					UpdateResponseButtons ();
 
-					await ShowComposerAsync (accounts, preferred, initial, target);
+					await ShowComposerAsync (accounts, preferred, initial, target, response: true);
 				}
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or JsonException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot prepare message", MessageBoxButton.OK, MessageBoxImage.Error);

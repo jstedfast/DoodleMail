@@ -9,6 +9,48 @@ namespace DoodleMail.Storage.Tests {
 	public class ReaderDocumentTests
 	{
 		[Test]
+		public void OnlyApprovedLinksCanBeActivatedAndOnlyInTheReader ()
+		{
+			var parser = new HtmlParser ();
+			var html = """
+				<a href="https://example.test/a?b=1&amp;c=2">Web</a><a href="mailto:?subject=Hi">Mail</a>
+				<a href="file:///C:/test">File</a><a href="//example.test">Relative</a>
+				<a data-reader-link="https://example.test/">Forged</a><a href="javascript:void(0)">Script</a>
+				""";
+
+			foreach (var interactive in new[] { false, true }) {
+				using var shell = parser.ParseDocument (ReaderDocument.Build (html, new Dictionary<string, ReaderImage> (), false, false, interactive));
+				using var frame = parser.ParseDocument (shell.QuerySelector ("iframe")!.GetAttribute ("srcdoc")!);
+
+				Assert.That (frame.QuerySelector ("[href]"), Is.Null);
+				Assert.That (frame.QuerySelectorAll ("[data-reader-link]").Select (a => a.GetAttribute ("data-reader-link")),
+					Is.EqualTo (interactive ? new[] { "https://example.test/a?b=1&c=2", "mailto:?subject=Hi" } : Array.Empty<string> ()));
+			}
+		}
+
+		[Test]
+		public void MailtoPreparesOnlyEditableFieldsAndDecodesExactlyOnce ()
+		{
+			using var message = ReaderLink.CreateMessage ("mailto:one+tag@example.test,two@example.test?to=three@example.test&cc=copy@example.test" +
+				"&bcc=blind@example.test&subject=C%2B%2B%20%26%20caf%C3%A9&body=One%0D%0ATwo%2520%26three&from=other@example.test&attach=file:///private");
+
+			Assert.That (message.To.Mailboxes.Select (m => m.Address), Is.EqualTo (new[] { "one+tag@example.test", "two@example.test", "three@example.test" }));
+			Assert.That (message.Cc.Mailboxes.Single ().Address, Is.EqualTo ("copy@example.test"));
+			Assert.That (message.Bcc.Mailboxes.Single ().Address, Is.EqualTo ("blind@example.test"));
+			Assert.That (message.Subject, Is.EqualTo ("C++ & caf\u00e9"));
+			Assert.That (message.TextBody, Is.EqualTo ("One\r\nTwo%20&three"));
+			Assert.That (message.From, Is.Empty);
+			Assert.That (message.Attachments, Is.Empty);
+		}
+
+		[TestCase ("mailto:?subject=Hi%0D%0ABcc:other@example.test")]
+		[TestCase ("mailto:?cc=user@example.test%0Aother@example.test")]
+		public void MailtoRejectsMultilineHeaderFields (string link)
+		{
+			Assert.Throws<FormatException> (() => ReaderLink.CreateMessage (link));
+		}
+
+		[Test]
 		public void DraftPreviewEmbedsOnlyKnownContentIds ()
 		{
 			var parser = new HtmlParser ();

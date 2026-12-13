@@ -21,12 +21,20 @@ namespace DoodleMail.Desktop {
 		internal const string RestrictInteraction = """
 			const inner = document.getElementById('message')?.contentDocument;
 			if (!inner?.body || inner.URL !== 'about:srcdoc') return false;
+			for (const link of inner.querySelectorAll('a[data-reader-link]')) {
+				link.setAttribute('href', '#');
+				link.title = link.dataset.readerLink;
+			}
 			for (const target of [document, inner]) {
 				const cancel = event => event.preventDefault();
 				for (const type of ['contextmenu','dragstart','dragenter','dragover','drop','submit'])
 					target.addEventListener(type, cancel, true);
 				const cancelLink = event => {
-					if (event.target.closest?.('a,area')) event.preventDefault();
+					const link = event.target.closest?.('a,area');
+					if (!link) return;
+					event.preventDefault();
+					if (event.isTrusted && event.type === 'click' && event.button === 0 && link.dataset.readerLink)
+						window.invokeCSharpAction(JSON.stringify({id: window.doodleMailDocument, value: link.dataset.readerLink}));
 				};
 				target.addEventListener('click', cancelLink, true);
 				target.addEventListener('auxclick', cancelLink, true);
@@ -65,7 +73,7 @@ namespace DoodleMail.Desktop {
 		/// neither an image key nor a link is resolved against a filesystem or network location.
 		/// Same-origin access permits trusted host code to read the selection; the frame cannot run scripts.
 		/// </remarks>
-		internal static string Build (string html, IReadOnlyDictionary<string, ReaderImage> images, bool plainText, bool dark)
+		internal static string Build (string html, IReadOnlyDictionary<string, ReaderImage> images, bool plainText, bool dark, bool interactive = false)
 		{
 			using var document = new HtmlParser ().ParseDocument (html);
 
@@ -84,7 +92,12 @@ namespace DoodleMail.Desktop {
 			}
 
 			// Plain-text conversion can produce links too. The sandbox alone permits navigation of the frame itself.
-			foreach (var element in document.QuerySelectorAll ("[href], [download], [ping]")) {
+			foreach (var element in document.QuerySelectorAll ("[href], [download], [ping], [data-reader-link]")) {
+				element.RemoveAttribute ("data-reader-link");
+
+				if (interactive && element.LocalName == "a" && ReaderLink.Destination (element.GetAttribute ("href")) is { } destination)
+					element.SetAttribute ("data-reader-link", destination);
+
 				element.RemoveAttribute ("href");
 				element.RemoveAttribute ("download");
 				element.RemoveAttribute ("ping");

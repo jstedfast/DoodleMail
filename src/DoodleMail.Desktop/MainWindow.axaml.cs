@@ -91,6 +91,7 @@ namespace DoodleMail.Desktop {
 			autoReadTimer.Tick += OnAutoRead;
 			Body.DocumentShown += ScheduleAutoRead;
 			Body.DocumentShown += OnReceiptDocumentShown;
+			Body.LinkActivated += OnReaderLink;
 			Messages.FavoriteRequested += OnFavoriteRequested;
 			Messages.DeleteRequested += () => OnTrashSelection (this, new RoutedEventArgs ());
 			Body.OriginalChanged += UpdateResponseButtons;

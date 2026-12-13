@@ -59,6 +59,11 @@ namespace DoodleMail.Desktop {
 		internal event Action? DocumentShown;
 
 		/// <summary>
+		/// Requests that the host open a link activated in the currently visible message.
+		/// </summary>
+		internal event Action<string>? LinkActivated;
+
+		/// <summary>
 		/// Notifies print controls when the reader hides, navigates, or finishes loading a document.
 		/// </summary>
 		internal event Action? PrintAvailabilityChanged;
@@ -87,6 +92,10 @@ namespace DoodleMail.Desktop {
 				browser = new HtmlView ();
 				browser.DocumentLoaded += OnDocumentLoaded;
 				browser.DocumentFailed += OnDocumentFailed;
+				browser.MessageReceived += (_, e) => {
+					if (IsDocumentVisible && loadedAddress == address && ReaderLink.Destination (e.TryGetString ()) is { } destination)
+						LinkActivated?.Invoke (destination);
+				};
 				BrowserHost.Child = browser;
 			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
 				Trace.TraceWarning ("DoodleMail reader browser failed to start: {0}", ex.Message);
@@ -280,7 +289,7 @@ namespace DoodleMail.Desktop {
 
 			loadedAddress = null;
 			SetDocumentVisible (false);
-			browser!.LoadHtml (current, ReaderDocument.Build (html!, images!, plainText, IsDark ()));
+			browser!.LoadHtml (current, ReaderDocument.Build (html!, images!, plainText, IsDark (), interactive: true));
 		}
 
 		void ShowDocument ()

@@ -410,7 +410,9 @@ shows its headers and body. IMAP bodies are downloaded on demand and remain
 available offline. The reading pane uses the native web view to
 render sanitized HTML. Plain text, including `format=flowed`, is converted to
 HTML by MimeKit. Embedded raster images are displayed from the message itself;
-scripts, remote resources, and link navigation are blocked.
+scripts, remote resources, and navigation inside the reader are blocked.
+Clicking a web link opens the system browser. Clicking a `mailto:` link opens
+a DoodleMail composer where you can review the recipients, subject, and body before sending.
 
 Open the **⋯** on a folder row to see its total and unread counts. The menu
 includes folder operations, **Mark all as read**, favorites, and **Move up**
