@@ -99,10 +99,12 @@ namespace DoodleMail.Desktop.Web {
 		{
 			browser.Background = Brushes.Transparent;
 			browser.Focusable = true;
+
 			if (OperatingSystem.IsLinux ()) {
 				browser.AdapterPreference = [WebViewAdapterType.WebKitGtk];
 				WebKitGtkKeyboard.Attach (browser);
 			}
+
 			browser.EnvironmentRequested += ConfigureEnvironment;
 			browser.NavigationStarted += (_, e) => e.Cancel = e.Request != Blank && e.Request?.AbsoluteUri != "about:srcdoc"
 				&& (bootstrapUri == null || e.Request?.OriginalString != bootstrapUri);
@@ -114,7 +116,9 @@ namespace DoodleMail.Desktop.Web {
 					Fail (MissingRuntime);
 			};
 			browser.AdapterCreated += (_, _) => Runtime = browser.AdapterInfo;
+
 			loadTimer.Tick += (_, _) => Fail ("The native web view did not load the document. Check that the system web runtime is installed.");
+
 			Child = browser;
 		}
 
@@ -174,21 +178,27 @@ namespace DoodleMail.Desktop.Web {
 		internal void LoadHtml (string address, string html)
 		{
 			ObjectDisposedException.ThrowIf (closed, this);
+
 			this.address = address;
+
 			document = html;
 			loadId = Guid.NewGuid ().ToString ("N");
 			ready = false;
+
 			if (UnsupportedRuntime) {
 				Fail (MissingRuntime);
 				return;
 			}
+
 			loadTimer.Stop ();
 			loadTimer.Start ();
+
 			var bootstrap = $"""
 				<!doctype html><html data-load="{loadId}"><head>
 				<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-{ScriptNonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src about: 'self'; base-uri 'none'; form-action 'none'">
 				<meta name="referrer" content="no-referrer"></head><body></body></html>
 				""";
+
 			// WebView2 reports NavigateToString as a data: navigation. Permit this exact shell, not arbitrary data URLs.
 			bootstrapUri = "data:text/html;charset=utf-8;base64," + Convert.ToBase64String (Encoding.UTF8.GetBytes (bootstrap));
 			browser.NavigateToString (bootstrap, Blank);
@@ -197,6 +207,7 @@ namespace DoodleMail.Desktop.Web {
 		async void OnNavigationCompleted (object? sender, WebViewNavigationCompletedEventArgs e)
 		{
 			var id = loadId;
+
 			if (!e.IsSuccess || id == null || document == null)
 				return;
 
@@ -228,21 +239,26 @@ namespace DoodleMail.Desktop.Web {
 			// Only the packaged bridge and the host's document-load acknowledgement use this protocol.
 			if (!e.Body.StartsWith ('{'))
 				return;
+
 			JsonDocument envelope;
+
 			try {
 				envelope = JsonDocument.Parse (e.Body);
 			} catch (JsonException) {
 				Trace.TraceWarning ("NativeWebView ignored an invalid host message.");
 				return;
 			}
+
 			using var parsed = envelope;
 			var message = parsed.RootElement;
+
 			if (!message.TryGetProperty ("id", out var id) || id.ValueKind != JsonValueKind.String || !id.ValueEquals (loadId))
 				return;
 
 			if (message.TryGetProperty ("loaded", out var loaded) && loaded.ValueKind == JsonValueKind.True) {
 				if (ready)
 					return;
+
 				loadTimer.Stop ();
 				ready = true;
 				document = null;
@@ -297,7 +313,17 @@ namespace DoodleMail.Desktop.Web {
 		/// </summary>
 		internal async void ExecuteScript (string script)
 		{
+			await ExecuteScriptAsync (script);
+		}
+
+		/// <summary>
+		/// Runs a command with the same document lifetime and error handling as <see cref="ExecuteScript"/>,
+		/// allowing input producers to wait before submitting the next command.
+		/// </summary>
+		internal async Task ExecuteScriptAsync (string script)
+		{
 			var id = loadId;
+
 			try {
 				await EvaluateAsync<bool> (script + "\n; return true;");
 			} catch (OperationCanceledException) when (closed || id == null || loadId != id) {
@@ -313,10 +339,13 @@ namespace DoodleMail.Desktop.Web {
 		internal async Task<T> EvaluateAsync<T> (string script, TimeSpan? timeout = null)
 		{
 			var id = loadId;
+
 			await commands.WaitAsync ();
+
 			try {
 				if (id == null || id != loadId || closed)
 					throw new OperationCanceledException ();
+
 				var result = await browser.InvokeScript ($$"""
 					(() => {
 						if (window.doodleMailDocument !== '{{id}}') return 'stale';
@@ -324,13 +353,17 @@ namespace DoodleMail.Desktop.Web {
 						})());
 					})()
 					""").WaitAsync (timeout ?? TimeSpan.FromSeconds (10));
+
 				if (id != loadId || closed)
 					throw new OperationCanceledException ();
+
 				// WebView2 returns JSON-encoded strings; WebKit returns the string itself.
 				if (result?.StartsWith ('"') == true)
 					result = JsonSerializer.Deserialize<string> (result);
+
 				if (result == null || !result.StartsWith ("result:", StringComparison.Ordinal))
 					throw new InvalidOperationException ("The native web view did not return a script result.");
+
 				return JsonSerializer.Deserialize<T> (result.AsSpan (7))!;
 			} finally {
 				commands.Release ();
@@ -358,6 +391,7 @@ namespace DoodleMail.Desktop.Web {
 		{
 			if (!ready || closed)
 				return Task.FromResult (false);
+
 			browser.ShowPrintUI ();
 			return Task.FromResult (true);
 		}

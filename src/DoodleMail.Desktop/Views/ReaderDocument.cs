@@ -28,10 +28,13 @@ namespace DoodleMail.Desktop {
 			}
 			const readerLink = node => (node?.nodeType === 3 ? node.parentElement : node)?.closest?.('a[data-reader-link]');
 			const post = value => window.invokeCSharpAction(JSON.stringify({id: window.doodleMailDocument, value}));
+			const hostInput = typeof installHostInput === 'function';
+			if (hostInput)
+				installHostInput(inner, readerLink, post);
 			// Offscreen WebKitGTK paints the document but Avalonia owns the desktop cursor.
 			for (const type of ['pointerover','pointerout']) {
 				inner.addEventListener(type, event => {
-					if (!readerLink(event.target) || readerLink(event.relatedTarget)) return;
+					if (hostInput || !readerLink(event.target) || readerLink(event.relatedTarget)) return;
 					post(type === 'pointerover' ? 'link-enter' : 'link-leave');
 				}, true);
 			}
@@ -39,7 +42,7 @@ namespace DoodleMail.Desktop {
 				const link = readerLink(event.target);
 				if (!link || event.key !== 'Enter') return;
 				event.preventDefault();
-				if (event.isTrusted && !event.repeat) post(link.dataset.readerLink);
+				if (!hostInput && event.isTrusted && !event.repeat) post(link.dataset.readerLink);
 			}, true);
 			for (const target of [document, inner]) {
 				const cancel = event => event.preventDefault();
@@ -49,13 +52,50 @@ namespace DoodleMail.Desktop {
 					const link = readerLink(event.target);
 					if (!link) return;
 					event.preventDefault();
-					if (event.isTrusted && event.type === 'click' && event.button === 0 && link.dataset.readerLink)
+					if (!hostInput && event.isTrusted && event.type === 'click' && event.button === 0 && link.dataset.readerLink)
 						post(link.dataset.readerLink);
 				};
 				target.addEventListener('click', cancelLink, true);
 				target.addEventListener('auxclick', cancelLink, true);
 			}
 			return true;
+			""";
+
+		/// <summary>
+		/// Hit-tests trusted offscreen host input from outside the frame. WebKitGTK does not dispatch script
+		/// event listeners in a sandbox without allow-scripts, even when the parent registered them.
+		/// </summary>
+		internal const string OffscreenInteraction = """
+			const installHostInput = (inner, readerLink, post) => {
+				const frame = document.getElementById('message');
+				let pressed, startX, startY, hovering = false;
+				window.doodleReaderInput = (kind, u, v) => {
+					if (kind === 'enter') {
+						const link = document.activeElement === frame && readerLink(inner.activeElement);
+						if (link) post(link.dataset.readerLink);
+						return;
+					}
+					const x = u * window.innerWidth, y = v * window.innerHeight;
+					const rect = frame.getBoundingClientRect();
+					const link = document.elementFromPoint(x, y) === frame && readerLink(inner.elementFromPoint(
+						(x - rect.left) * frame.contentWindow.innerWidth / rect.width,
+						(y - rect.top) * frame.contentWindow.innerHeight / rect.height));
+					if (!!link !== hovering) {
+						hovering = !!link;
+						post(hovering ? 'link-enter' : 'link-leave');
+					}
+					if (kind === 'press') {
+						pressed = link; startX = x; startY = y;
+					} else if (kind === 'release') {
+						if (link && pressed === link && Math.hypot(x - startX, y - startY) < 5 && inner.getSelection()?.isCollapsed)
+							post(link.dataset.readerLink);
+						pressed = null;
+					} else if (!link || link !== pressed || Math.hypot(x - startX, y - startY) >= 5) {
+						pressed = null;
+					}
+				};
+			};
+
 			""";
 
 		/// <summary>

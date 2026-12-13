@@ -57,7 +57,7 @@
     <Grid>
       <!-- Hide the native child itself; Avalonia opacity cannot hide a platform window. -->
       <Decorator x:Name="BrowserHost" IsVisible="False" AutomationProperties.Name="Message content"/>
-      <TextBlock Name="Notice" TextWrapping="Wrap"/>
+      <TextBlock Name="Notice" TextWrapping="Wrap" IsHitTestVisible="False"/>
     </Grid>
   </DockPanel>
   <Border x:Name="EmptyState" CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">

@@ -33,6 +33,8 @@ namespace DoodleMail.Desktop {
 		readonly HashSet<string> trusted = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
 		readonly HtmlView? browser;
 		readonly Cursor? linkCursor = OperatingSystem.IsLinux () ? new Cursor (StandardCursorType.Hand) : null;
+		Point? pendingHover;
+		bool readingHover, enterDown;
 		readonly string? browserError;
 		IReadOnlyDictionary<string, Uri>? remote;
 		Dictionary<string, ReaderImage>? images;
@@ -99,6 +101,7 @@ namespace DoodleMail.Desktop {
 						return;
 
 					var value = e.TryGetString ();
+
 					if (value is "link-enter" or "link-leave") {
 						if (linkCursor != null)
 							browser.Cursor = value == "link-enter" ? linkCursor : null;
@@ -106,7 +109,11 @@ namespace DoodleMail.Desktop {
 						LinkActivated?.Invoke (destination);
 					}
 				};
+
 				BrowserHost.Child = browser;
+
+				if (OperatingSystem.IsLinux ())
+					AttachOffscreenInput (browser);
 			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
 				Trace.TraceWarning ("DoodleMail reader browser failed to start: {0}", ex.Message);
 				browserError = ex.Message;
@@ -115,11 +122,84 @@ namespace DoodleMail.Desktop {
 			trusted.UnionWith (Preferences.User.Get<string[]> ("trustedImageHosts") ?? []);
 		}
 
+		void AttachOffscreenInput (HtmlView view)
+		{
+			view.AddHandler (PointerMovedEvent, (_, e) => UpdateLinkHover (e.GetPosition (view)), RoutingStrategies.Tunnel);
+
+			view.PointerExited += (_, _) => UpdateLinkHover (new Point (-1, -1));
+
+			view.AddHandler (PointerPressedEvent, (_, e) => {
+				if (e.GetCurrentPoint (view).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonPressed)
+					PostLinkInput ("press", e.GetPosition (view));
+			}, RoutingStrategies.Tunnel);
+
+			view.AddHandler (PointerReleasedEvent, (_, e) => {
+				if (e.InitialPressMouseButton == MouseButton.Left)
+					PostLinkInput ("release", e.GetPosition (view));
+			}, RoutingStrategies.Tunnel);
+
+			view.AddHandler (KeyDownEvent, (_, e) => {
+				if (e.Key == Key.Enter && !enterDown) {
+					enterDown = true;
+					PostLinkInput ("enter", default);
+				}
+			}, RoutingStrategies.Tunnel);
+
+			view.AddHandler (KeyUpEvent, (_, e) => {
+				if (e.Key == Key.Enter)
+					enterDown = false;
+			}, RoutingStrategies.Tunnel);
+
+			view.LostFocus += (_, _) => enterDown = false;
+		}
+
+		string LinkInputScript (string kind, Point position)
+		{
+			var bounds = browser!.Bounds;
+			double u = bounds.Width > 0 ? position.X / bounds.Width : -1;
+			double v = bounds.Height > 0 ? position.Y / bounds.Height : -1;
+
+			return FormattableString.Invariant ($"window.doodleReaderInput?.('{kind}', {u:R}, {v:R});");
+		}
+
+		void PostLinkInput (string kind, Point position)
+		{
+			pendingHover = null;
+
+			if (IsDocumentVisible)
+				browser!.ExecuteScript (LinkInputScript (kind, position));
+		}
+
+		async void UpdateLinkHover (Point position)
+		{
+			if (!IsDocumentVisible)
+				return;
+
+			pendingHover = position;
+
+			if (readingHover)
+				return;
+
+			readingHover = true;
+
+			try {
+				while (pendingHover is { } point && IsDocumentVisible) {
+					pendingHover = null;
+					await browser!.ExecuteScriptAsync (LinkInputScript ("move", point));
+				}
+			} finally {
+				readingHover = false;
+			}
+		}
+
 		void SetDocumentVisible (bool visible)
 		{
 			documentVisible = visible;
+			pendingHover = null;
+
 			if (!visible && browser != null && linkCursor != null)
 				browser.Cursor = null;
+
 			BrowserHost.IsVisible = visible;
 			PrintAvailabilityChanged?.Invoke ();
 		}
@@ -241,7 +321,8 @@ namespace DoodleMail.Desktop {
 			bool restricted;
 
 			try {
-				restricted = await browser!.EvaluateAsync<bool> (ReaderDocument.RestrictInteraction);
+				string input = OperatingSystem.IsLinux () ? ReaderDocument.OffscreenInteraction : "";
+				restricted = await browser!.EvaluateAsync<bool> (input + ReaderDocument.RestrictInteraction);
 			} catch (Exception ex) when (ex is not OutOfMemoryException) {
 				restricted = false;
 			}
