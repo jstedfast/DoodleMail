@@ -550,6 +550,9 @@ namespace DoodleMail.Desktop {
 			if (!CanPrint)
 				throw new InvalidOperationException ("The message is not ready to print.");
 
+			if (OperatingSystem.IsWindows () && TopLevel.GetTopLevel (this) is Window owner)
+				return await ShowPrintPreviewAsync (owner, ReaderDocument.Build (html!, images!, plainText, IsDark ()));
+
 			var current = address;
 			bool ready;
 
@@ -561,6 +564,64 @@ namespace DoodleMail.Desktop {
 			}
 
 			return ready && address == current && CanPrint && await browser.PrintAsync ();
+		}
+
+		static async Task<bool> ShowPrintPreviewAsync (Window owner, string document)
+		{
+			// Chromium insets its print UI by 25 DIPs at the sides and bottom of the web view.
+			// Extend only this disposable host; leave the window chrome and paper size alone.
+			var preview = new HtmlView { Margin = new Thickness (-25, 0, -25, -25) };
+			var window = new Window {
+				Title = "Print message", Icon = owner.Icon, Content = new Border { ClipToBounds = true, Child = preview }, ShowInTaskbar = false,
+				Width = Math.Min (1000, owner.Bounds.Width), Height = Math.Min (780, owner.Bounds.Height),
+				WindowStartupLocation = WindowStartupLocation.CenterOwner
+			};
+			var loaded = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
+			var printFinished = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			bool closed = false;
+
+			preview.DocumentLoaded += (_, _) => loaded.TrySetResult (true);
+			preview.DocumentFailed += (_, reason) => loaded.TrySetException (new InvalidOperationException (reason));
+			preview.MessageReceived += (_, e) => {
+				if (e.TryGetString () == "afterprint")
+					printFinished.TrySetResult ();
+			};
+			window.Closed += (_, _) => {
+				closed = true;
+				loaded.TrySetResult (false);
+				preview.Close ();
+			};
+
+			var dismissed = window.ShowDialog (owner);
+
+			try {
+				preview.LoadHtml ("about:blank", document);
+
+				if (!await loaded.Task || closed)
+					return true; // Closing the window during loading is cancellation, not a print error.
+
+				await preview.EvaluateAsync<bool> ("""
+					window.addEventListener('afterprint', () => window.invokeCSharpAction(
+						JSON.stringify({id: window.doodleMailDocument, value: 'afterprint'})), {once: true});
+					return true;
+					""");
+
+				if (!await preview.EvaluateAsync<bool> (ReaderDocument.RestrictInteraction) ||
+					!await preview.EvaluateAsync<bool> (ReaderDocument.PreparePrint) || !await preview.PrintAsync ())
+					return false;
+
+				await Task.WhenAny (dismissed, printFinished.Task);
+				return true;
+			} catch (Exception ex) when (ex is not OutOfMemoryException) {
+				if (closed)
+					return true;
+
+				Trace.TraceWarning ("DoodleMail could not open the print preview ({0}).", ex.GetType ().Name);
+				return false;
+			} finally {
+				if (!closed)
+					window.Close ();
+			}
 		}
 
 		/// <summary>

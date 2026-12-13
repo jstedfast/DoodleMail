@@ -73,6 +73,7 @@ namespace DoodleMail.Desktop {
 				string? key = element.GetAttribute ("src");
 
 				element.RemoveAttribute ("srcset");
+
 				if (key != null && Guid.TryParseExact (key, "N", out _) && images.TryGetValue (key, out var image) &&
 					image.MimeType is "image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif") {
 					element.SetAttribute ("src", $"data:{image.MimeType};base64,{Convert.ToBase64String (image.Bytes)}");
@@ -87,6 +88,7 @@ namespace DoodleMail.Desktop {
 				element.RemoveAttribute ("download");
 				element.RemoveAttribute ("ping");
 			}
+
 			foreach (var element in document.QuerySelectorAll ("meta[http-equiv], link, base"))
 				element.Remove ();
 
@@ -100,6 +102,7 @@ namespace DoodleMail.Desktop {
 			return "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; " +
 				"frame-src about: 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">" +
 				"<style>:root{--print-width:170mm}html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}" +
+				"@page{margin:0;padding:12mm}" +
 				"@media print{html,body{height:auto}html{zoom:1!important}iframe{width:var(--print-width);height:var(--print-height)}}</style></head><body>" +
 				"<iframe id=\"message\" title=\"Message content\" sandbox=\"allow-same-origin\" referrerpolicy=\"no-referrer\" srcdoc=\"" +
 				WebUtility.HtmlEncode (inner) + "\"></iframe></body></html>";
