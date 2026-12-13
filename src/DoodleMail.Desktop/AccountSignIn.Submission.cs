@@ -35,6 +35,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Identifies Microsoft's standard SMTP submission endpoints for Outlook.com and Microsoft 365.
+		/// </summary>
+		internal static bool IsMicrosoftSubmissionHost (string? host)
+		{
+			return host?.ToLowerInvariant () is "smtp.office365.com" or "smtp-mail.outlook.com";
+		}
+
+		/// <summary>
 		/// Determines whether submission should use provider OAuth rather than a password.
 		/// </summary>
 		/// <remarks>
@@ -54,7 +62,7 @@ namespace DoodleMail.Desktop {
 
 			bool trusted = provider switch {
 				MailHost.Gmail => smtp.Host.ToLowerInvariant () is "smtp.gmail.com" or "smtp.googlemail.com",
-				MailHost.Microsoft365 => smtp.Host.ToLowerInvariant () is "smtp.office365.com" or "smtp-mail.outlook.com",
+				MailHost.Microsoft365 => IsMicrosoftSubmissionHost (smtp.Host),
 				_ => false
 			};
 

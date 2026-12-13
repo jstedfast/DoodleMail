@@ -432,7 +432,9 @@ start SMTP delivery. The arrow beside **Send** opens a menu with **Send** and
 and time picker. DoodleMail must be open to send; overdue messages are picked
 up the next time it opens. After SMTP accepts a message, IMAP accounts file it
 in the account's **Sent** folder. If the server saves sent mail itself (the
-default setting for Gmail), DoodleMail does not append a second copy. POP3
+default setting for new Gmail, Microsoft 365, and Outlook.com accounts), DoodleMail
+does not append a second copy. For an existing account, open **Review filing
+folders** and enable **My server automatically saves a copy in Sent**. POP3
 uses local **Sent** instead. **Save draft** stages IMAP drafts durably in
 local **Drafts**, then uploads them to the account's **Drafts** folder. If
 offline, the local copy remains until upload succeeds. POP3 and drafts without

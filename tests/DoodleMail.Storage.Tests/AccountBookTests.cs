@@ -13,11 +13,13 @@ namespace DoodleMail.Storage.Tests {
 			var root = Directory.CreateTempSubdirectory ("doodlemail-sent-");
 			try {
 				var gmail = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "google", "imap.gmail.com", 993);
+				var outlook = new MailAccount (Guid.NewGuid (), MailHost.Microsoft365, "user@live.de", "outlook.office365.com", 993);
 				var other = new MailAccount (Guid.NewGuid (), MailHost.Other, "generic", "mail.example", 993);
 				var book = new AccountBook (root.FullName);
 
 				book.Save (gmail with { Sent = "Archive/Sent" }, [1]);
 				book.Save (other, [2]);
+				book.Save (outlook, [3]);
 				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "accounts.db")};Pooling=False")) {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
@@ -28,6 +30,7 @@ namespace DoodleMail.Storage.Tests {
 				var accounts = book.List ();
 				var saved = accounts.Single (a => a.Id == gmail.Id);
 				Assert.That (gmail.ServerSavesSent && saved.ServerSavesSent, Is.True);
+				Assert.That (accounts.Single (a => a.Id == outlook.Id).ServerSavesSent, Is.True);
 				Assert.That (saved.Sent, Is.EqualTo ("Archive/Sent"));
 				Assert.That (other.ServerSavesSent || accounts.Single (a => a.Id == other.Id).ServerSavesSent, Is.False);
 				Assert.That (saved.Archive, Is.Null);

@@ -254,7 +254,12 @@ namespace DoodleMail.Desktop {
 
 		async Task FinishAsync ()
 		{
-			var account = verified! with { Smtp = Servers.ReadSmtp () };
+			var smtp = Servers.ReadSmtp ();
+			var account = verified! with {
+				Smtp = smtp,
+				ServerSavesSent = verified.Provider != MailHost.Pop3 && AccountSignIn.IsMicrosoftSubmissionHost (smtp?.Host)
+			};
+
 			Info.Text = "Finishing account setup...";
 
 			(Connected, MessageCount, InboxPage) = await AccountSignIn.ConnectAsync (book, account, Servers.IncomingPassword.Password, false,

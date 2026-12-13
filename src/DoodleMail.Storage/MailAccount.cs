@@ -89,8 +89,8 @@ namespace DoodleMail.Storage {
 		/// Enable this when the submission service creates its own Sent copy. It suppresses an additional client append, not SMTP delivery.
 		/// </remarks>
 		/// <value><see langword="true"/> to skip appending a second copy after SMTP acceptance.
-		/// The default is <see langword="true"/> for Gmail and <see langword="false"/> for other providers.</value>
-		public bool ServerSavesSent { get; init; } = Provider == MailHost.Gmail;
+		/// Gmail and Microsoft 365 accounts enable this by default.</value>
+		public bool ServerSavesSent { get; init; } = Provider is MailHost.Gmail or MailHost.Microsoft365;
 
 		/// <summary>
 		/// Gets the selected server folder name for drafts, or null if unassigned.
