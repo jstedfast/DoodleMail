@@ -43,10 +43,15 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
-      <WrapPanel x:Name="ImageActions" IsVisible="False" Margin="0,6,0,0">
-        <Button Content="Download images" Click="OnDownloadImages" Padding="8,3" ToolTip.Tip="Load images for this message only. Image hosts may learn that you opened it."/>
-        <Button Content="&#x25BE;" Click="OnImageMenu" Padding="6,3" AutomationProperties.Name="Image permissions by host"/>
-      </WrapPanel>
+      <Grid x:Name="ImageActions" IsVisible="False" Margin="0,6,0,0" HorizontalAlignment="Left" ColumnDefinitions="Auto,Auto">
+        <Button Content="Download images" Click="OnDownloadImages" Padding="8,3" VerticalAlignment="Stretch" CornerRadius="4,0,0,4"
+                ToolTip.Tip="Load images for this message only. Image hosts may learn that you opened it."/>
+        <Button Grid.Column="1" Click="OnImageMenu" Width="26" Padding="0" VerticalAlignment="Stretch" CornerRadius="0,4,4,0"
+                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Image permissions by host">
+          <Path Width="10" Height="6" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.2"
+                StrokeLineCap="Round" StrokeJoin="Round" Data="M2,5 L8,11 L14,5"/>
+        </Button>
+      </Grid>
       <TextBlock x:Name="ImageStatus" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
     <Grid>
