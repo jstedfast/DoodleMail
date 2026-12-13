@@ -492,7 +492,7 @@ namespace DoodleMail.Desktop {
 			var item = Messages.ItemFromContainer (container);
 			var message = (item is ConversationRow thread ? thread.Message : item) as IFolderEntry;
 
-			if (message != null && SelectedResult == null && !Messages.SelectedItems!.Contains (item)) {
+			if (message != null && SelectedResult == null && !container.IsSelected) {
 				ranges = [];
 				anchor = Messages.IndexFromContainer (container);
 				Messages.SelectedIndex = anchor;
@@ -746,7 +746,7 @@ namespace DoodleMail.Desktop {
 			if (filterSelection == null || (filterSelection.Count == 0 && filterUids?.Count == 0 && filterIntervals.Count == 0))
 				return;
 
-			int before = Messages.SelectedItems!.Count;
+			int before = Messages.Selection.Count;
 			bool previous = bindingFilter;
 
 			bindingFilter = true;
@@ -757,14 +757,14 @@ namespace DoodleMail.Desktop {
 
 					if (message is IFolderEntry && (filterSelection.Contains (ConversationRow.Key (message)) ||
 						(message is InboxRow row && MatchesFilterSelection (row.Uid.Validity, row.Uid.Id)) ||
-						(message is ArchiveRow local && MatchesFilterSelection (0, checked ((uint) local.Uid)))) && !Messages.SelectedItems.Contains (item))
-						Messages.SelectedItems.Add (item);
+						(message is ArchiveRow local && MatchesFilterSelection (0, checked ((uint) local.Uid)))))
+						SelectPresentRow (item);
 				}
 			} finally {
 				bindingFilter = previous;
 			}
 
-			if (Messages.SelectedItems.Count != before) {
+			if (Messages.Selection.Count != before) {
 				anchor = Messages.SelectedIndex;
 
 				if (!bindingFilter && !updatingReadRow)
@@ -842,7 +842,7 @@ namespace DoodleMail.Desktop {
 		/// <value>The number of selected result positions, including unloaded positions in a range selection.</value>
 		internal int SelectedCount {
 			get {
-				return ranges.Length == 0 ? Messages.SelectedItems!.Count : ranges.Sum (r => r.End - r.Start);
+				return ranges.Length == 0 ? Messages.Selection.Count : ranges.Sum (r => r.End - r.Start);
 			}
 		}
 
@@ -864,6 +864,14 @@ namespace DoodleMail.Desktop {
 			get {
 				return selectableResult;
 			}
+		}
+
+		void SelectPresentRow (object? item)
+		{
+			int index = Messages.Items.IndexOf (item);
+
+			if (index >= 0)
+				Messages.Selection.Select (index);
 		}
 
 		void ToggleRowSelection (ListBoxItem container)
@@ -1025,7 +1033,7 @@ namespace DoodleMail.Desktop {
 				var previous = ranges;
 
 				if (toggle && previous.Length == 0)
-					previous = Messages.SelectedItems!.Cast<object> ().Select (list.IndexOf).Where (i => i >= 0).Select (i => (i, i + 1)).ToArray ();
+					previous = Messages.Selection.SelectedIndexes.Select (i => (i, i + 1)).ToArray ();
 
 				ranges = toggle ? MergeRanges (previous.Append (interval)) : [interval];
 				anchor = from;
@@ -1055,14 +1063,14 @@ namespace DoodleMail.Desktop {
 
 				foreach (var pair in list.ResidentPositions) {
 					if (IncludesPosition (pair.Key))
-						Messages.SelectedItems!.Add (pair.Value);
+						Messages.Selection.Select (pair.Key);
 				}
 			} finally {
 				updatingReadRow = false;
 			}
 
 			// A provisional result has no resolver, but fully resident selections still have real identities.
-			if ((selectableResult == null || SelectedCount == 1) && SelectedCount == Messages.SelectedItems!.Count)
+			if ((selectableResult == null || SelectedCount == 1) && SelectedCount == Messages.Selection.Count)
 				ranges = [];
 
 			if (filterSelection != null)
@@ -1097,7 +1105,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal IFolderEntry[] CaptureSelectedMessages ()
 		{
-			return Messages.SelectedItems!.Cast<object> ().Select (item => item is ConversationRow thread ? thread.Message : item)
+			return Messages.Selection.SelectedItems.Select (item => item is ConversationRow thread ? thread.Message : item)
 				.OfType<IFolderEntry> ().ToArray ();
 		}
 
@@ -1207,7 +1215,7 @@ namespace DoodleMail.Desktop {
 						matches.Add ((i, i + 1));
 				}
 
-				if (count > Messages.SelectedItems!.Count)
+				if (count > Messages.Selection.Count)
 					ranges = matches.ToArray ();
 			}
 
@@ -1681,7 +1689,7 @@ namespace DoodleMail.Desktop {
 			int shift = descending ? added : 0;
 			int notice = atNewest ? 0 : unseenArrivals + added;
 			int oldAnchor = anchor, oldEnd = rangeEnd, oldArrow = pendingArrowIndex;
-			var explicitRows = Messages.SelectedItems!.Cast<object> ().ToArray ();
+			var explicitRows = Messages.Selection.SelectedIndexes.ToArray ();
 			var selected = SelectedResult != null ? new[] { (Start: 0, End: old.Count) } : ranges;
 			var seed = old.ResidentPositions.ToDictionary (p => p.Key + shift, p => p.Value);
 
@@ -1697,11 +1705,11 @@ namespace DoodleMail.Desktop {
 				ranges = selected.Select (r => (r.Start + shift, r.End + shift)).ToArray ();
 
 				if (ranges.Length == 0) {
-					foreach (var item in explicitRows)
-						Messages.SelectedItems!.Add (item);
+					foreach (var index in explicitRows)
+						Messages.Selection.Select (index + shift);
 				} else {
 					foreach (var pair in seed.Where (p => IncludesPosition (p.Key)))
-						Messages.SelectedItems!.Add (pair.Value);
+						Messages.Selection.Select (pair.Key);
 				}
 
 				anchor = oldAnchor < 0 ? -1 : oldAnchor + shift;
@@ -1776,7 +1784,7 @@ namespace DoodleMail.Desktop {
 
 			bool ready = count == 0 || initialRows is { Count: > 0 };
 			var list = new VirtualMessageList (Dispatcher.UIThread, count, loadRange, reportError,
-				() => ranges.Length > 0 ? [] : Messages.SelectedItems!.Cast<object> ().ToHashSet (ReferenceEqualityComparer.Instance), ready ? null : firstPage, initialRows, readCached);
+				() => ranges.Length > 0 ? [] : Messages.Selection.SelectedItems.OfType<object> ().ToHashSet (ReferenceEqualityComparer.Instance), ready ? null : firstPage, initialRows, readCached);
 
 			ItemsSource = list;
 
@@ -1849,9 +1857,9 @@ namespace DoodleMail.Desktop {
 					}
 
 					if (Messages.SelectionMode != SelectionMode.Single && selectedKeys.Count > 1) {
-						foreach (var row in visible) {
-							if (selectedKeys.Contains (ConversationRow.Key (row.Message)) && !Messages.SelectedItems!.Contains (row))
-								Messages.SelectedItems!.Add (row);
+						for (int i = 0; i < visible.Count; i++) {
+							if (selectedKeys.Contains (ConversationRow.Key (visible[i].Message)))
+								Messages.Selection.Select (i);
 						}
 					}
 
@@ -2041,8 +2049,8 @@ namespace DoodleMail.Desktop {
 			if (e.NewItems != null)
 				RestoreFilterSelection (e.NewItems);
 
-			if (IncludesPosition (e.NewStartingIndex) && e.NewItems?[0] is IFolderEntry message && !Messages.SelectedItems!.Contains (message))
-				Messages.SelectedItems!.Add (message);
+			if (IncludesPosition (e.NewStartingIndex) && e.NewItems?[0] is IFolderEntry)
+				Messages.Selection.Select (e.NewStartingIndex);
 
 			int index = pendingArrowIndex;
 
@@ -2077,12 +2085,16 @@ namespace DoodleMail.Desktop {
 				updatingReadRow = true;
 
 				try {
-					foreach (var item in e.AddedItems)
-						Messages.SelectedItems!.Remove (item);
+					foreach (var item in e.AddedItems) {
+						int index = list.IndexOf (item);
+
+						if (index >= 0)
+							Messages.Selection.Deselect (index);
+					}
 
 					foreach (var item in e.RemovedItems) {
-						if (item is IFolderEntry && list.Contains (item))
-							Messages.SelectedItems!.Add (item);
+						if (item is IFolderEntry)
+							SelectPresentRow (item);
 					}
 				} finally {
 					updatingReadRow = wasUpdating;
@@ -2091,7 +2103,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			if (Messages.SelectedItems!.Count == 1)
+			if (Messages.Selection.Count == 1)
 				anchor = Messages.SelectedIndex;
 
 			if (Messages.SelectedIndex >= 0)
@@ -2263,7 +2275,7 @@ namespace DoodleMail.Desktop {
 			if (index < 0)
 				return;
 
-			bool selected = !threaded && Messages.SelectedItems!.Contains (row);
+			bool selected = !threaded && Messages.Selection.IsSelected (index);
 			updatingReadRow = true;
 
 			try {
@@ -2272,12 +2284,8 @@ namespace DoodleMail.Desktop {
 				else
 					rows[index] = replacement;
 
-				if (selected && !Messages.SelectedItems!.Contains (replacement)) {
-					if (Messages.SelectionMode == SelectionMode.Single)
-						Messages.SelectedIndex = index;
-					else
-						Messages.SelectedItems!.Add (replacement);
-				}
+				if (selected)
+					Messages.Selection.Select (index);
 			} finally {
 				updatingReadRow = false;
 			}
@@ -2320,7 +2328,7 @@ namespace DoodleMail.Desktop {
 		internal void UpdateVisibleRows (ObservableCollection<InboxRow> rows, InboxRow[] page)
 		{
 			var selected = Messages.SelectedItem as InboxRow;
-			var selection = Messages.SelectedItems!.OfType<InboxRow> ().Select (row => row.Key).ToHashSet ();
+			var selection = Messages.Selection.SelectedItems.OfType<InboxRow> ().Select (row => row.Key).ToHashSet ();
 			double estimate = RowEstimate ();
 			int top = TopIndex ();
 			var anchor = top > 0 && top < rows.Count ? rows[top].Key : (Guid?) null;
@@ -2368,9 +2376,9 @@ namespace DoodleMail.Desktop {
 					Messages.SelectedItem = retained;
 
 				if (Messages.SelectionMode != SelectionMode.Single && selection.Count > 1) {
-					foreach (var row in rows) {
-						if (selection.Contains (row.Key) && !Messages.SelectedItems!.Contains (row))
-							Messages.SelectedItems!.Add (row);
+					for (int i = 0; i < rows.Count; i++) {
+						if (selection.Contains (rows[i].Key))
+							Messages.Selection.Select (i);
 					}
 				}
 
