@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -423,11 +424,22 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Prints the document below a header, or prints plain text instead of the document.
 		/// </summary>
+		/// <param name="owner">The composer that owns the detached Windows preview.</param>
 		/// <param name="headerHtml">Trusted HTML shown above the body only when printing.</param>
 		/// <param name="plainText">Text to print instead of the document, or null to print the document.</param>
 		/// <returns><see langword="false"/> if the page is not ready or printing failed; see <see cref="HtmlView.PrintAsync"/>.</returns>
-		internal async Task<bool> PrintAsync (string headerHtml, string? plainText)
+		internal async Task<bool> PrintAsync (Window owner, string headerHtml, string? plainText)
 		{
+			if (OperatingSystem.IsWindows ()) {
+				var body = plainText == null ? await EvaluateAsync<string> ("return editor.getHtml(true);") :
+					"<div style=\"white-space:pre-wrap\">" + WebUtility.HtmlEncode (plainText) + "</div>";
+				var images = pictures.Values.ToDictionary (p => "cid:" + p.ContentId, p => new ReaderImage ("image/" + p.Subtype, p.Bytes), StringComparer.OrdinalIgnoreCase);
+				var html = "<style>body{overflow-wrap:break-word}img,table{max-width:100%}img{height:auto}</style>" +
+					"<div style=\"margin-bottom:14px\">" + headerHtml + "</div>" + body;
+
+				return await MessageReaderView.ShowPrintPreviewAsync (owner, "Print draft", ReaderDocument.Build (html, images, false, false));
+			}
+
 			await EvaluateAsync<bool> ("editor.setPrint(" + JsonSerializer.Serialize (headerHtml) + "," + JsonSerializer.Serialize (plainText) + "); return true;");
 
 			return await view.PrintAsync ();

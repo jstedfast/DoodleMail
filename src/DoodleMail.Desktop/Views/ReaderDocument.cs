@@ -74,7 +74,8 @@ namespace DoodleMail.Desktop {
 
 				element.RemoveAttribute ("srcset");
 
-				if (key != null && Guid.TryParseExact (key, "N", out _) && images.TryGetValue (key, out var image) &&
+				if (key != null && (Guid.TryParseExact (key, "N", out _) || key.StartsWith ("cid:", StringComparison.OrdinalIgnoreCase)) &&
+					images.TryGetValue (key, out var image) &&
 					image.MimeType is "image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif") {
 					element.SetAttribute ("src", $"data:{image.MimeType};base64,{Convert.ToBase64String (image.Bytes)}");
 				} else {

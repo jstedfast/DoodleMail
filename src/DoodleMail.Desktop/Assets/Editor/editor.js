@@ -590,7 +590,7 @@
 			root.scrollTop = 0;
 			document.scrollingElement.scrollTop = 0;
 		},
-		getHtml () {
+		getHtml (forPrint = false) {
 			// Rewrite the snapshot in an inert document. Remote draft URLs must never start a request,
 			// and potentially large data URLs should never cross the bridge when saving the message.
 			const inert = document.createElement ("template").content.ownerDocument;
@@ -606,6 +606,14 @@
 				}
 				image.removeAttribute ("data-doodle-cid");
 				image.removeAttribute ("data-doodle-remote");
+			}
+			if (forPrint) {
+				const body = inert.createElement ("div");
+				body.style.fontFamily = root.style.fontFamily;
+				body.style.fontSize = root.style.fontSize;
+				while (copy.firstChild)
+					body.append (copy.firstChild);
+				return body.outerHTML;
 			}
 			return copy.innerHTML;
 		},

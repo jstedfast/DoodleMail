@@ -29,9 +29,8 @@ namespace DoodleMail.Desktop {
 			bool rich = FormatList.SelectedIndex == 0;
 			bool printed;
 
-			// Chromium prints the editor page: the formatted body, or the plain text in its place.
 			try {
-				printed = await HtmlField.PrintAsync (PrintHeaderHtml (), rich ? null : BodyField.Text ?? "");
+				printed = await HtmlField.PrintAsync (this, PrintHeaderHtml (), rich ? null : BodyField.Text ?? "");
 			} catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or InvalidOperationException) {
 				printed = false;
 			}

@@ -551,7 +551,7 @@ namespace DoodleMail.Desktop {
 				throw new InvalidOperationException ("The message is not ready to print.");
 
 			if (OperatingSystem.IsWindows () && TopLevel.GetTopLevel (this) is Window owner)
-				return await ShowPrintPreviewAsync (owner, ReaderDocument.Build (html!, images!, plainText, IsDark ()));
+				return await ShowPrintPreviewAsync (owner, "Print message", ReaderDocument.Build (html!, images!, plainText, IsDark ()));
 
 			var current = address;
 			bool ready;
@@ -566,13 +566,20 @@ namespace DoodleMail.Desktop {
 			return ready && address == current && CanPrint && await browser.PrintAsync ();
 		}
 
-		static async Task<bool> ShowPrintPreviewAsync (Window owner, string document)
+		/// <summary>
+		/// Opens a separate Windows print preview for a sandboxed message or draft snapshot.
+		/// </summary>
+		/// <param name="owner">The window to return to when the preview closes.</param>
+		/// <param name="title">The preview window title.</param>
+		/// <param name="document">An in-memory document prepared by <see cref="ReaderDocument.Build"/>.</param>
+		/// <returns>False if preview preparation or printing could not start; cancellation is not a failure.</returns>
+		internal static async Task<bool> ShowPrintPreviewAsync (Window owner, string title, string document)
 		{
 			// Chromium insets its print UI by 25 DIPs at the sides and bottom of the web view.
 			// Extend only this disposable host; leave the window chrome and paper size alone.
 			var preview = new HtmlView { Margin = new Thickness (-25, 0, -25, -25) };
 			var window = new Window {
-				Title = "Print message", Icon = owner.Icon, Content = new Border { ClipToBounds = true, Child = preview }, ShowInTaskbar = false,
+				Title = title, Icon = owner.Icon, Content = new Border { ClipToBounds = true, Child = preview }, ShowInTaskbar = false,
 				Width = Math.Min (1000, owner.Bounds.Width), Height = Math.Min (780, owner.Bounds.Height),
 				WindowStartupLocation = WindowStartupLocation.CenterOwner
 			};

@@ -9,6 +9,21 @@ namespace DoodleMail.Storage.Tests {
 	public class ReaderDocumentTests
 	{
 		[Test]
+		public void DraftPreviewEmbedsOnlyKnownContentIds ()
+		{
+			var parser = new HtmlParser ();
+			var images = new Dictionary<string, ReaderImage> { ["cid:photo@example.test"] = new ReaderImage ("image/png", [1, 2, 3]) };
+			const string body = "<b>Rich draft</b><img src='cid:photo@example.test'><img src='cid:missing'><img src='https://example.test/remote'>";
+
+			using var shell = parser.ParseDocument (ReaderDocument.Build (body, images, false, false));
+			using var draft = parser.ParseDocument (shell.QuerySelector ("iframe")!.GetAttribute ("srcdoc")!);
+
+			Assert.That (draft.QuerySelector ("b")!.TextContent, Is.EqualTo ("Rich draft"));
+			Assert.That (draft.QuerySelectorAll ("img").Select (img => img.GetAttribute ("src")),
+				Is.EqualTo (new string?[] { "data:image/png;base64,AQID", null, null }));
+		}
+
+		[Test]
 		public void OnlyApprovedImagesGetSourcesInsideTheSandbox ()
 		{
 			var parser = new HtmlParser ();

@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -53,6 +54,21 @@ namespace DoodleMail.Desktop.Web {
 	/// </remarks>
 	internal sealed class HtmlView : Decorator
 	{
+		sealed class WindowsWebView : NativeWebView
+		{
+			protected override Type StyleKeyOverride => typeof (NativeWebView);
+
+			protected override void OnGotFocus (GotFocusEventArgs e)
+			{
+				try {
+					base.OnGotFocus (e);
+				} catch (ArgumentException ex) when (ex.HResult == unchecked ((int) 0x80070057) && AdapterInfo?.Type == WebViewAdapterType.WebView2) {
+					// WebView2 rejects MoveFocus if Windows reactivates a modal owner before enabling its HWND.
+					Trace.TraceWarning ("WebView2 declined focus during window activation (E_INVALIDARG).");
+				}
+			}
+		}
+
 		/// <summary>
 		/// Messaging API included by trusted editor and picker pages, never by message bodies.
 		/// </summary>
@@ -69,7 +85,7 @@ namespace DoodleMail.Desktop.Web {
 			""";
 
 		static readonly Uri Blank = new Uri ("about:blank");
-		readonly NativeWebView browser = new NativeWebView ();
+		readonly NativeWebView browser = OperatingSystem.IsWindows () ? new WindowsWebView () : new NativeWebView ();
 		readonly SemaphoreSlim commands = new SemaphoreSlim (1);
 		readonly DispatcherTimer loadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds (30) };
 		string? address, document, loadId, bootstrapUri;
