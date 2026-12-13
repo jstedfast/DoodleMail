@@ -26,7 +26,7 @@ namespace DoodleMail.Storage {
 				address.Address != mailbox || address.Domain.Length == 0 || address.LocalPart.Length == 0)
 				throw new ArgumentException ("Specify one complete email address without a display name.", nameof (mailbox));
 
-			return address.LocalPart + "@" + address.Domain.ToLowerInvariant ();
+			return CanonicalizeMailbox (address);
 		}
 
 		static byte[] EncodePassphrase (char[] passphrase)
@@ -166,7 +166,7 @@ namespace DoodleMail.Storage {
 			return new PgpPublicKeyRing (Transferable (keys));
 		}
 
-		static bool IsCurrentCertification (PgpPublicKey primary, string id, DateTime now)
+		static bool IsCurrentCertification (PgpPublicKey primary, string id, DateTime now, bool signing = false)
 		{
 			PgpSignature? latest = null;
 
@@ -193,6 +193,9 @@ namespace DoodleMail.Storage {
 			var subpackets = latest.GetHashedSubPackets ();
 			long lifetime = subpackets?.GetSignatureExpirationTime () ?? 0;
 			long keyLifetime = subpackets?.GetKeyExpirationTime () ?? 0;
+
+			if (signing && subpackets?.HasSubpacket (SignatureSubpacketTag.KeyFlags) == true && (subpackets.GetKeyFlags () & PgpKeyFlags.CanSign) == 0)
+				return false;
 
 			return (lifetime == 0 || latest.CreationTime.AddSeconds (lifetime) > now) &&
 				(keyLifetime == 0 || primary.CreationTime.AddSeconds (keyLifetime) > now);
@@ -377,6 +380,72 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$account", accountId);
 
 			return cmd.ExecuteScalar () as string;
+		}
+
+		/// <summary>
+		/// Gets the passphrase-protected signing primary for the account and fingerprint confirmed by the sender.
+		/// </summary>
+		/// <remarks>
+		/// Checks the current merged public certificate and mailbox decision before unwrapping any secret
+		/// material. The returned key still requires its OpenPGP passphrase; it is not cached by the store.
+		/// </remarks>
+		/// <param name="accountId">Account selected in the composer.</param>
+		/// <param name="mailbox">Sender address whose self-certification must still be valid.</param>
+		/// <param name="fingerprint">Preferred primary fingerprint displayed in the unlock prompt.</param>
+		/// <param name="unprotect">Removes local storage protection, transferring the returned byte array to the store.</param>
+		/// <returns>The matching passphrase-protected primary with current public metadata.</returns>
+		public PgpSecretKey GetPersonalSigningKey (Guid accountId, string mailbox, string fingerprint, Func<byte[], byte[]> unprotect)
+		{
+			var canonical = ValidateAccountMailbox (accountId, mailbox);
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			ArgumentNullException.ThrowIfNull (unprotect);
+			cmd.CommandText = """
+				SELECT packets,protected_ring,decision FROM preferred_keys
+				JOIN certificates USING(fingerprint) JOIN personal_keys USING(fingerprint)
+				LEFT JOIN verification ON verification.fingerprint=certificates.fingerprint AND mailbox=$mailbox
+				WHERE account_id=$account AND certificates.fingerprint=$fp
+				""";
+			cmd.Parameters.AddWithValue ("$account", accountId);
+			cmd.Parameters.AddWithValue ("$fp", fingerprint);
+			cmd.Parameters.AddWithValue ("$mailbox", canonical);
+
+			using var reader = cmd.ExecuteReader ();
+
+			if (!reader.Read ())
+				throw new KeyNotFoundException ("The account's preferred OpenPGP key is missing or has changed.");
+
+			if (!reader.IsDBNull (2) && reader.GetInt32 (2) == (int) KeyVerification.Distrusted)
+				throw new InvalidDataException ("The signing key is distrusted for this address.");
+
+			var certificate = new PgpPublicKeyRing ((byte[]) reader[0]);
+			var primary = certificate.GetPublicKey ();
+
+			RequireUsableIdentity (certificate, canonical);
+
+			if (Convert.ToHexString (primary.GetFingerprint ()) != fingerprint ||
+				!primary.GetUserIds ().Any (id => GetMailbox (id) == canonical && IsCurrentCertification (primary, id, DateTime.UtcNow, signing: true)))
+				throw new InvalidDataException ("The preferred primary key is not authorized to sign for this address.");
+
+			var wrapped = (byte[]) reader[1];
+			byte[]? binary = null;
+
+			try {
+				binary = unprotect (wrapped);
+
+				var secret = ReadProtectedRing (binary).GetSecretKey ();
+
+				if (!secret.IsSigningKey || !secret.PublicKey.GetFingerprint ().AsSpan ().SequenceEqual (primary.GetFingerprint ()))
+					throw new InvalidDataException ("The preferred key does not have a matching signing primary.");
+
+				return PgpSecretKey.ReplacePublicKey (secret, primary);
+			} finally {
+				CryptographicOperations.ZeroMemory (wrapped);
+
+				if (binary != null)
+					CryptographicOperations.ZeroMemory (binary);
+			}
 		}
 
 		/// <summary>

@@ -20,6 +20,7 @@
                         IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>
         <TextBlock Name="Headers" TextWrapping="Wrap"/>
       </DockPanel>
+      <TextBlock x:Name="SignatureStatus" IsVisible="False" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,6,0,0"/>
       <ScrollViewer MaxHeight="112" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <ItemsControl Name="Attachments" AutomationProperties.Name="Attachments">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>

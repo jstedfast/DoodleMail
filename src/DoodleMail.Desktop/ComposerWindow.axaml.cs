@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using DoodleMail.Storage;
 using Microsoft.Data.Sqlite;
 using MimeKit;
+using MimeKit.Cryptography;
 using MimeKit.Text;
 using MimeKit.Utils;
 
@@ -48,6 +49,7 @@ namespace DoodleMail.Desktop {
 		long editVersion;
 		bool bodyEdited;
 		bool sign;
+		bool pgpSign;
 		bool encrypt;
 		bool completed;
 		bool closing;
@@ -155,21 +157,28 @@ namespace DoodleMail.Desktop {
 			compositionId = initial?.MessageId ?? MimeUtils.GenerateMessageId ();
 
 			bool editingDraft = revision != null;
+
 			encrypt = (editingDraft ? initial?.Headers[ComposerMessage.EncryptionDraftHeader] : null) switch {
 				"yes" => true,
 				"no" => false,
 				_ => Preferences.User.EncryptByDefault
 			};
+
 			sign = (editingDraft ? initial?.Headers[ComposerMessage.SigningDraftHeader] : null) switch {
 				"yes" => true,
-				"no" => false,
+				"no" or "openpgp" => false,
 				_ => Preferences.User.SignByDefault
 			};
+
+			pgpSign = editingDraft && initial?.Headers[ComposerMessage.SigningDraftHeader] == "openpgp";
+
 			UpdateSecurityLabel ();
 			SetImportance (editingDraft && initial != null ? initial.Importance : MessageImportance.Normal);
+
 			sensitivity = editingDraft ? initial?.Headers[HeaderId.Sensitivity] : null;
 			requestReadReceipt = editingDraft && initial != null && ComposerMessage.RequestsReadReceipt (initial);
 			requestDeliveryReceipt = editingDraft && initial?.Headers[AccountSignIn.DeliveryReceiptHeader] == "yes";
+
 			string emptyTitle = editingDraft ? "Edit draft" : Title ?? "";
 			draftHtml = editingDraft ? initial?.HtmlBody : null;
 
@@ -443,7 +452,10 @@ namespace DoodleMail.Desktop {
 		{
 			SignMessage.IsChecked = sign;
 			EncryptMessage.IsChecked = encrypt;
-			SecurityLabel.Text = (sign, encrypt) switch {
+			PgpSignMessage.IsChecked = pgpSign;
+			PgpSignMessage.IsEnabled = !encrypt;
+			EncryptMessage.IsEnabled = !pgpSign;
+			SecurityLabel.Text = pgpSign ? "Sign with OpenPGP" : (sign, encrypt) switch {
 				(true, true) => "Sign and encrypt",
 				(true, false) => "Sign on send",
 				(false, true) => "Encrypt on send",
@@ -453,10 +465,15 @@ namespace DoodleMail.Desktop {
 
 		void OnSecurityChoice (object? sender, RoutedEventArgs e)
 		{
-			if (sender == SignMessage)
+			if (sender == PgpSignMessage) {
+				pgpSign = !pgpSign;
+				sign = false;
+			} else if (sender == SignMessage) {
 				sign = !sign;
-			else
+				pgpSign = false;
+			} else {
 				encrypt = !encrypt;
+			}
 
 			Dispatcher.UIThread.Post (UpdateSecurityLabel);
 			editVersion++;
@@ -788,6 +805,7 @@ namespace DoodleMail.Desktop {
 				RequestDeliveryReceipt = requestDeliveryReceipt,
 				Encrypt = encrypt,
 				Sign = sign,
+				SignWithOpenPgp = pgpSign,
 				CompositionId = compositionId
 			};
 		}
@@ -837,14 +855,37 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin (draft ? "ComposerWindow.SaveDraft" : "ComposerWindow.Queue");
 			long version = editVersion;
+			char[]? passphrase = null;
 
 			Status.Text = draft ? "Saving draft…" : scheduled.HasValue ? "Scheduling message…" : "Preparing to send…";
 
 			try {
 				var message = await CaptureMessageAsync ();
 				var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Composition");
+				Func<MimeEntity, CancellationToken, MultipartSigned>? signer = null;
 
-				var row = await Task.Run (() => message.Save (store, draft, directory, cancellationToken, scheduled, replyTarget, revision));
+				if (!draft && message.SignWithOpenPgp) {
+					var account = message.Account ?? throw new FormatException ("Choose a sending account.");
+					var mailbox = account.EmailAddress ?? account.Login;
+					var keys = new OpenPgpKeyStore (Path.GetDirectoryName (directory)!);
+					var fingerprint = keys.GetPreferredFingerprint (account.Id) ?? throw new InvalidOperationException (
+						"Select a personal key for this account in Settings → Mail → Email security → Manage OpenPGP keys.");
+					var dialog = new UnlockSigningKeyWindow (mailbox, fingerprint);
+					var owner = OwnedWindows.OfType<ScheduleSendWindow> ().FirstOrDefault () as Window ?? this;
+
+					passphrase = await dialog.ShowDialog<char[]?> (owner);
+
+					if (passphrase == null)
+						return Status.Text = "Signing canceled. Your message has not been queued.";
+
+					signer = (body, token) => {
+						var key = keys.GetPersonalSigningKey (account.Id, mailbox, fingerprint, OpenPgpKeysWindow.UnprotectSecret);
+						return ComposerMessage.SignOpenPgp (body, key, passphrase, token);
+					};
+				}
+
+				var row = await Task.Run (() => message.Save (store, draft, directory, cancellationToken, scheduled, replyTarget, revision, signer));
+
 				if (draft) {
 					revision = message.Account is { Provider: not MailHost.Pop3 } account
 						? new DraftRevision (row.EmailId, row.Uid, account.Id, account.Drafts)
@@ -854,12 +895,15 @@ namespace DoodleMail.Desktop {
 					DraftSavedAt.Text = $"Draft saved at {DateTime.Now:t}";
 					Status.Text = version == editVersion ? "" : "Newer edits are not saved yet.";
 				}
+
 				return null;
 			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
 				return Status.Text = "Canceled. Your message is still open.";
-			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or
-				ArgumentException or InvalidOperationException or KeyNotFoundException or SqliteException or NotSupportedException or TimeoutException) {
+			} catch (Exception ex) when (OpenPgpKeysWindow.IsKeyError (ex) || ex is TimeoutException) {
 				return Status.Text = (draft ? "Cannot save draft: " : scheduled.HasValue ? "Cannot schedule message: " : "Cannot send message: ") + ex.Message;
+			} finally {
+				if (passphrase != null)
+					Array.Clear (passphrase);
 			}
 		}
 

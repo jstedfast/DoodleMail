@@ -101,14 +101,23 @@ References: [Gmail search operators](https://support.google.com/mail/answer/7190
 [Outlook search reference](https://support.microsoft.com/en-us/outlook/getstarted/how-to-search-in-outlook),
 and [Outlook.com Advanced Query Search](https://support.microsoft.com/en-us/outlook/search-mail-and-people-in-outlook-com).
 
-## OpenPGP key management
+## OpenPGP signing and key management
 
 Open **Settings → Mail → Email security → Manage OpenPGP keys** to import
 exported public certificates (binary or ASCII-armored), inspect or copy a full
 fingerprint, and export a public certificate. Verify a mailbox only after
 comparing the fingerprint with its owner over an independent channel. The
 manager exchanges files rather than modifying another application's live
-keyring. Message signing, encryption and Autocrypt are not enabled yet.
+keyring.
+
+To sign a message, select **Security → OpenPGP → Digitally sign on send** in
+the composer. Sending or scheduling prompts for the preferred personal key's
+passphrase and signs the complete MIME body, including attachments, before
+the message enters the Outbox. Canceling or entering the wrong passphrase
+leaves the message unqueued. Drafts remember the choice but are not signed
+or encrypted. This version supports personal keys with a signing-capable
+primary, including keys generated in DoodleMail; it does not yet sign with
+a signing subkey. OpenPGP encryption and Autocrypt are not enabled.
 
 The **File** menu contains creation, lookup and import commands. Select a row
 to export or back up that key from **File**, or use the **Key** menu to copy
@@ -142,6 +151,14 @@ passphrase. Keep the backup private and keep its passphrase safe separately;
 DoodleMail does not save it or provide a reset. To recover on a new desktop
 profile, add the mail account and use **Import…** with the backup.
 Copying `openpgp.db` alone is not a portable secret-key backup.
+
+When opening a PGP/MIME signed message, the reader checks the top-level signed
+body against local public certificates, without fetching keys or unlocking a
+personal key. A valid signature alone does not verify the sender: the reader
+checks the single From mailbox against the locally verified primary
+fingerprint. The outer message headers are not signed. Unknown signers,
+distrusted bindings, revoked or expired keys, and failed checks leave the
+message readable. A signed attachment does not authenticate the enclosing mail.
 
 DoodleMail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
 alongside `accounts.db` for persistence:
@@ -454,8 +471,8 @@ turn it into a link, or select text and press Ctrl+K to set its destination.
 HTML messages also include a plain-text alternative. Set the
 default format in **Settings**, or change it for just the current message.
 Attached files appear below the subject; each card has a menu to remove it.
-The **Security** menu lists OpenPGP and S/MIME signing and encryption, which
-are not yet available.
+The **Security** menu offers OpenPGP signing or S/MIME protection. Selecting
+OpenPGP signing does not encrypt the message.
 
 **Reply** and **Reply All** quote the selected text in the reader, or the
 original body when nothing is selected. **Forward** lets you include the

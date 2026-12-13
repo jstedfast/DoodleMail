@@ -243,12 +243,17 @@ namespace DoodleMail.Storage {
 			return fingerprints.ToArray ();
 		}
 
+		static string CanonicalizeMailbox (MailboxAddress address)
+		{
+			return address.LocalPart + "@" + address.Domain.ToLowerInvariant ();
+		}
+
 		static string? GetMailbox (string id)
 		{
 			if (!MailboxAddress.TryParse (id, out var address) || address.Domain.Length == 0)
 				return null;
 
-			return address.LocalPart + "@" + address.Domain.ToLowerInvariant ();
+			return CanonicalizeMailbox (address);
 		}
 
 		/// <summary>
@@ -296,6 +301,45 @@ namespace DoodleMail.Storage {
 			}
 
 			return identities;
+		}
+
+		/// <summary>
+		/// Reads public certificates and local decisions for a single From mailbox in one database snapshot.
+		/// </summary>
+		/// <remarks>
+		/// Does not access personal keys. Key IDs locate signature candidates only; local decisions are always
+		/// joined by the full primary fingerprint and canonical mailbox.
+		/// </remarks>
+		/// <param name="from">Single From mailbox, or null when no decision can apply.</param>
+		/// <param name="cancellationToken">Token checked before decoding each certificate.</param>
+		/// <returns>Public rings and their corresponding mailbox decisions.</returns>
+		public Dictionary<PgpPublicKeyRing, KeyVerification> ReadVerificationKeys (MailboxAddress? from, CancellationToken cancellationToken = default)
+		{
+			var mailbox = from == null ? null : CanonicalizeMailbox (from);
+			var keys = new Dictionary<PgpPublicKeyRing, KeyVerification> ();
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = """
+				SELECT c.packets, c.fingerprint, COALESCE(v.decision,0)
+				FROM certificates c LEFT JOIN verification v ON v.fingerprint=c.fingerprint AND v.mailbox=$mailbox
+				""";
+			cmd.Parameters.AddWithValue ("$mailbox", (object?) mailbox ?? DBNull.Value);
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				cancellationToken.ThrowIfCancellationRequested ();
+				var ring = new PgpPublicKeyRing ((byte[]) reader[0]);
+				var fingerprint = Convert.ToHexString (ring.GetPublicKey ().GetFingerprint ());
+
+				if (fingerprint != reader.GetString (1))
+					throw new InvalidDataException ("Stored OpenPGP certificate does not match its fingerprint.");
+
+				keys.Add (ring, (KeyVerification) reader.GetInt32 (2));
+			}
+
+			return keys;
 		}
 
 		/// <summary>

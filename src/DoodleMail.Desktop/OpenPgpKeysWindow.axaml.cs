@@ -50,7 +50,10 @@ namespace DoodleMail.Desktop {
 		internal static byte[] ProtectSecret (byte[] encrypted) =>
 			CredentialProtection.Protect (encrypted, ProtectionDomain);
 
-		static byte[] UnprotectSecret (byte[] wrapped) =>
+		/// <summary>
+		/// Removes the desktop protection without unlocking the OpenPGP private key.
+		/// </summary>
+		internal static byte[] UnprotectSecret (byte[] wrapped) =>
 			CredentialProtection.Unprotect (wrapped, ProtectionDomain);
 
 		void RefreshKeys (string? fingerprint = null, string? mailbox = null)
@@ -194,6 +197,7 @@ namespace DoodleMail.Desktop {
 				try {
 					var temp = Path.Combine (Path.GetDirectoryName (path)!, Path.GetRandomFileName ());
 					var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+
 					if (!OperatingSystem.IsWindows ())
 						options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 

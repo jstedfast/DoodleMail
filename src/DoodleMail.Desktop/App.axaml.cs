@@ -9,6 +9,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using MimeKit.Cryptography;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -41,6 +42,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		public override void Initialize ()
 		{
+			CryptographyModule.Initialize ();
 			AvaloniaXamlLoader.Load (this);
 		}
 

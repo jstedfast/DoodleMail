@@ -8,6 +8,9 @@ using System.Text;
 using System.Security.Cryptography;
 using DoodleMail.Desktop;
 using Microsoft.Data.Sqlite;
+using MimeKit;
+using MimeKit.Cryptography;
+using MimeKit.Text;
 using NUnit.Framework;
 using Org.BouncyCastle.Bcpg;
 using Org.BouncyCastle.Bcpg.OpenPgp;
@@ -282,6 +285,106 @@ namespace DoodleMail.Storage.Tests {
 			return output.ToArray ();
 		}
 
+		ComposerMessage PrepareSignedComposition (out PgpSecretKey signer, out string fingerprint)
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Pop3, "test@example.invalid", "example.invalid", 995);
+			var profile = new ProfileProtection ();
+			var ring = Certificate (Key (PublicKeyAlgorithmTag.RsaSign)).GenerateSecretKeyRing ();
+			fingerprint = store.ImportPersonalKey (account.Id, account.Login, ring.GetEncoded (), "fixture only".ToCharArray (), profile.Protect);
+			signer = store.GetPersonalSigningKey (account.Id, account.Login, fingerprint, profile.Unprotect);
+			var file = Path.Combine (directory.FullName, "small.txt");
+			File.WriteAllText (file, "Attached text.");
+
+			return new ComposerMessage (account, "recipient@example.invalid", "", "", "Signed message", "Plain alternative", TextFormat.Html,
+				[ComposerAttachment.FromFile (file)], null) { SignWithOpenPgp = true, Html = "<b>Rich alternative</b>" };
+		}
+
+		[Test]
+		public void DraftDoesNotUnlockAndFailedSigningCannotQueue ()
+		{
+			var message = PrepareSignedComposition (out var key, out var fingerprint);
+			using var local = new LocalStore (directory.FullName);
+			using var bytes = new MemoryStream ();
+			message.WriteTo (bytes, true, default);
+			bytes.Position = 0;
+			using var draft = MimeMessage.Load (bytes);
+
+			Assert.That (draft.Headers[ComposerMessage.SigningDraftHeader], Is.EqualTo ("openpgp"));
+			Assert.Throws<InvalidOperationException> (() => message.Save (local, false, directory.FullName, default));
+			Assert.Throws<InvalidOperationException> (() => message.Save (local, false, directory.FullName, default,
+				pgpSigner: (body, token) => ComposerMessage.SignOpenPgp (body, key, "wrong passphrase".ToCharArray (), token)));
+			Assert.That (local.ReadPage (mailbox: LocalMailbox.Outbox), Is.Empty);
+
+			Assert.Throws<InvalidDataException> (() => store.GetPersonalSigningKey (message.Account!.Id, "other@example.invalid",
+				fingerprint, _ => throw new AssertionException ("A key for another mailbox was unwrapped.")));
+			store.SetVerification (store.List ().Single (), KeyVerification.Distrusted);
+			Assert.Throws<InvalidDataException> (() => store.GetPersonalSigningKey (message.Account!.Id, message.Account.Login,
+				fingerprint, _ => throw new AssertionException ("A distrusted key was unwrapped.")));
+		}
+
+		[Test, Explicit ("Requires GnuPG on PATH.")]
+		public void GnuPgVerifiesTheQueuedBodyAndAttachment ()
+		{
+			var composer = PrepareSignedComposition (out var key, out var fingerprint);
+			using var local = new LocalStore (directory.FullName);
+			var queued = composer.Save (local, false, directory.FullName, default, DateTimeOffset.UtcNow.AddHours (1),
+				pgpSigner: (body, token) => ComposerMessage.SignOpenPgp (body, key, "fixture only".ToCharArray (), token));
+			using var stream = local.Outbox.OpenMessage (queued.Uid);
+			using var message = MimeMessage.Load (stream);
+			var signed = (MultipartSigned) message.Body!;
+			var format = FormatOptions.Default.Clone ();
+			format.NewLineFormat = NewLineFormat.Dos;
+
+			Assert.That (message.Headers.Contains (ComposerMessage.SigningDraftHeader), Is.False);
+			Assert.That (((Multipart) signed[0])[0], Is.TypeOf<MultipartAlternative> ());
+			Assert.That (((MimePart) ((Multipart) signed[0])[1]).FileName, Is.EqualTo ("small.txt"));
+			using (var entity = File.Create (Path.Combine (directory.FullName, "body.mime")))
+				signed[0].WriteTo (format, entity);
+			using (var signature = File.Create (Path.Combine (directory.FullName, "signature.asc")))
+				((MimePart) signed[1]).Content!.DecodeTo (signature);
+
+			File.WriteAllBytes (Path.Combine (directory.FullName, "public.asc"), store.Export (fingerprint, true));
+			RunGpg ("--no-autostart", "--import", "public.asc");
+			var status = RunGpg ("--no-autostart", "--status-fd", "1", "--verify", "signature.asc", "body.mime");
+			Assert.That (status, Does.Contain ("[GNUPG:] VALIDSIG " + fingerprint));
+		}
+
+		[Test, Explicit ("Requires GnuPG and gpgconf on PATH.")]
+		public void ReaderVerifiesAnIndependentGnuPgSignature ()
+		{
+			const string entity = "Content-Type: text/plain; charset=utf-8\r\n\r\nA signed body.";
+			File.WriteAllText (Path.Combine (directory.FullName, "body.mime"), entity);
+			try {
+				RunGpgWithInput ("fixture", "--pinentry-mode", "loopback", "--passphrase-fd", "0", "--quick-generate-key", Identity, "rsa2048", "sign", "1d");
+				RunGpgWithInput ("fixture", "--pinentry-mode", "loopback", "--passphrase-fd", "0", "--armor", "--output", "signature.asc", "--detach-sign", "body.mime");
+				RunGpg ("--output", "public.pgp", "--export", "test@example.invalid");
+				var fp = store.Import (File.ReadAllBytes (Path.Combine (directory.FullName, "public.pgp"))).Single ();
+				store.SetVerification (store.List ().Single (), KeyVerification.Verified);
+				var wire = $"From: {Identity}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/signed; boundary=example; " +
+					"protocol=\"application/pgp-signature\"; micalg=pgp-sha256\r\n\r\n--example\r\n" + entity +
+					"\r\n--example\r\nContent-Type: application/pgp-signature\r\n\r\n" +
+					File.ReadAllText (Path.Combine (directory.FullName, "signature.asc")) + "\r\n--example--\r\n";
+
+				CryptographyModule.Initialize ();
+				using var stream = new MemoryStream (Encoding.ASCII.GetBytes (wire));
+				using var received = MimeMessage.Load (stream);
+				var status = IncomingOpenPgpSignature.Check (received, store);
+				Assert.That (status, Does.Contain (fp));
+				Assert.That (status, Does.Contain ("verified").IgnoreCase);
+			} finally {
+				StopTestGpgAgent ();
+			}
+		}
+
+		void StopTestGpgAgent ()
+		{
+			var info = new ProcessStartInfo ("gpgconf") { WorkingDirectory = directory.FullName, UseShellExecute = false };
+			foreach (string arg in new[] { "--homedir", ".", "--kill", "gpg-agent" })
+				info.ArgumentList.Add (arg);
+			using var process = Process.Start (info)!;
+			process.WaitForExit ();
+		}
+
 		[Test]
 		public void FreshProfileRestoresPortableBackupAndDecryptsOriginalMessage ()
 		{
@@ -386,11 +489,7 @@ namespace DoodleMail.Storage.Tests {
 				var exported = File.ReadAllBytes (Path.Combine (directory.FullName, "returned.gpg"));
 				Assert.That (restored.ImportPersonalKey (Guid.NewGuid (), "test@example.invalid", exported, passphrase.ToCharArray (), profile.Protect), Is.EqualTo (fp));
 			} finally {
-				var info = new ProcessStartInfo ("gpgconf") { WorkingDirectory = directory.FullName, UseShellExecute = false };
-				foreach (string arg in new[] { "--homedir", ".", "--kill", "gpg-agent" })
-					info.ArgumentList.Add (arg);
-				using var process = Process.Start (info)!;
-				process.WaitForExit ();
+				StopTestGpgAgent ();
 			}
 		}
 	}

@@ -238,6 +238,8 @@ namespace DoodleMail.Desktop {
 			ImageActions.IsVisible = false;
 			ImageActions.IsEnabled = true;
 			ImageStatus.Text = "";
+			SignatureStatus.IsVisible = false;
+			SignatureStatus.Text = null;
 			html = null;
 			plainText = false;
 			images = null;
@@ -813,6 +815,11 @@ namespace DoodleMail.Desktop {
 		{
 			ShowHeaders (content.Headers);
 			Reset ("Loading message...");
+
+			if (content.SignatureStatus is { } signature) {
+				SignatureStatus.Text = "OpenPGP: " + signature;
+				SignatureStatus.IsVisible = true;
+			}
 
 			rendering = timing;
 			attachmentSource = openSource;

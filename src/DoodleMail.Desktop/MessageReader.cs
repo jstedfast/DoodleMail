@@ -2,6 +2,7 @@
 
 using System.IO;
 using System.Net;
+using DoodleMail.Storage;
 using Ganss.Xss;
 using MailKit;
 using MimeKit;
@@ -102,6 +103,11 @@ namespace DoodleMail.Desktop {
 		internal ReadReceiptRequest? Receipt { get; init; }
 
 		/// <summary>
+		/// Gets the offline verification status for a top-level PGP/MIME body, or null if not applicable.
+		/// </summary>
+		internal string? SignatureStatus { get; private init; }
+
+		/// <summary>
 		/// Parses a MIME message and prepares a standalone reader document and attachment list.
 		/// </summary>
 		/// <remarks>
@@ -142,6 +148,11 @@ namespace DoodleMail.Desktop {
 				message.Date == DateTimeOffset.MinValue ? null : message.Date);
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
 				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
+			var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail");
+			var signature = IncomingOpenPgpSignature.Check (message, new OpenPgpKeyStore (directory), cancellationToken);
+
+			if (signature != null)
+				printHeaders += "<div><b>OpenPGP:</b> " + WebUtility.HtmlEncode (signature) + "</div>";
 
 			return new MessageContent (headers,
 				"<!doctype html><meta charset=utf-8><style>body{font:1rem 'Segoe UI',sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}" +
@@ -149,6 +160,7 @@ namespace DoodleMail.Desktop {
 				screenColors + "@media screen{#doodlemail-print-headers{display:none}}</style><header id=\"doodlemail-print-headers\">" + printHeaders + "</header>" +
 				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, ReaderAttachment.List (message, cancellationToken)) {
 				Receipt = ReadReceiptRequest.FromMessage (message),
+				SignatureStatus = signature,
 				IsPlainText = plainText
 			};
 		}

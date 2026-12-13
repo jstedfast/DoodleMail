@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.UnlockSigningKeyWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:DoodleMail.Desktop" Title="Sign with OpenPGP"
+        Width="440" SizeToContent="Height" CanResize="False" WindowStartupLocation="CenterOwner">
+  <StackPanel Margin="18" Spacing="8">
+    <TextBlock x:Name="Identity" TextWrapping="Wrap"/>
+    <Label Target="{Binding #Passphrase}" Content="Key _passphrase"/>
+    <local:PasswordReveal x:Name="Passphrase"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+      <Button Content="_Cancel" IsCancel="True" Click="OnCancel"/>
+      <Button Content="_Sign" IsDefault="True" Click="OnSign"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

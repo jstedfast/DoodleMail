@@ -8,6 +8,7 @@ using DoodleMail.Storage;
 using MimeKit;
 using MimeKit.Cryptography;
 using MimeKit.Text;
+using Org.BouncyCastle.Bcpg.OpenPgp;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -258,6 +259,11 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal bool Sign { get; init; }
 
+		/// <summary>
+		/// Gets whether to sign using the sending account's personal OpenPGP key instead of S/MIME.
+		/// </summary>
+		internal bool SignWithOpenPgp { get; init; }
+
 		static readonly Regex attachmentMention = new Regex (@"\b(?:see|find)\s+(?:the\s+)?attach(?:ed|ments?)\b|\b(?:I|we)(?:['\u2019]ve|\s+have)?\s+attached\b|\battached\s+(?:is|are|please\s+find)\b",
 			RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
@@ -494,6 +500,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="draft">Whether to permit an incomplete draft.</param>
 		/// <param name="cancellationToken">Cancellation token for attachment processing and serialization.</param>
 		/// <param name="encryptionContext">Optional caller-owned certificate context; defaults to the current Windows user's certificates.</param>
+		/// <param name="pgpSigner">Signs the complete MIME body for an OpenPGP submission; never called for drafts.</param>
 		/// <exception cref="FormatException">
 		/// An address field is invalid for the selected operation.
 		/// </exception>
@@ -506,13 +513,14 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Attachment processing or serialization was canceled.
 		/// </exception>
-		internal void WriteTo (Stream stream, bool draft, CancellationToken cancellationToken, SecureMimeContext? encryptionContext = null)
+		internal void WriteTo (Stream stream, bool draft, CancellationToken cancellationToken, SecureMimeContext? encryptionContext = null,
+			Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null)
 		{
 			using var message = new MimeMessage { Importance = Importance };
 
 			if (draft) {
 				message.Headers[EncryptionDraftHeader] = Encrypt ? "yes" : "no";
-				message.Headers[SigningDraftHeader] = Sign ? "yes" : "no";
+				message.Headers[SigningDraftHeader] = SignWithOpenPgp ? "openpgp" : Sign ? "yes" : "no";
 			}
 
 			if (Sensitivity != null)
@@ -662,7 +670,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (Attachments.Count == 0) {
-				WritePreparedMessage (message, stream, draft, encryptionContext, cancellationToken);
+				WritePreparedMessage (message, stream, draft, encryptionContext, pgpSigner, cancellationToken);
 				return;
 			}
 
@@ -687,7 +695,7 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				WritePreparedMessage (message, stream, draft, encryptionContext, cancellationToken);
+				WritePreparedMessage (message, stream, draft, encryptionContext, pgpSigner, cancellationToken);
 			} finally {
 				// Forwarded entities belong to the caller, including on a failed save/retry.
 				foreach (var item in Attachments) {
@@ -698,8 +706,43 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void WritePreparedMessage (MimeMessage message, Stream stream, bool draft, SecureMimeContext? encryptionContext, CancellationToken cancellationToken)
+		/// <summary>
+		/// Signs the complete MIME entity with an explicitly selected personal key. The passphrase is borrowed
+		/// for this operation only; a failed unlock never produces unsigned output.
+		/// </summary>
+		internal static MultipartSigned SignOpenPgp (MimeEntity body, PgpSecretKey key, char[] passphrase, CancellationToken token)
 		{
+			var password = new string (passphrase);
+			using var context = new OfflineOpenPgpContext (password: _ => password);
+
+			try {
+				return MultipartSigned.Create (context, key, DigestAlgorithm.Sha256, body, token);
+			} catch (UnauthorizedAccessException ex) {
+				throw new InvalidOperationException ("The OpenPGP passphrase did not unlock the signing key.", ex);
+			}
+		}
+
+		void WritePreparedMessage (MimeMessage message, Stream stream, bool draft, SecureMimeContext? encryptionContext,
+			Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner, CancellationToken cancellationToken)
+		{
+			if (!draft && SignWithOpenPgp) {
+				if (pgpSigner == null || Sign || Encrypt)
+					throw new InvalidOperationException ("OpenPGP signing requires a personal signing key and cannot be combined with S/MIME.");
+
+				var body = message.Body!;
+				using var signed = pgpSigner (body, cancellationToken);
+
+				message.Body = signed;
+
+				try {
+					message.WriteTo (stream, cancellationToken);
+				} finally {
+					message.Body = body;
+				}
+
+				return;
+			}
+
 			if (draft || (!Encrypt && !Sign)) {
 				message.WriteTo (stream, cancellationToken);
 				return;
@@ -770,6 +813,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="scheduled">Earliest submission instant, or null to send immediately. Ignored for drafts.</param>
 		/// <param name="target">Original membership for a reply or reply-all, independent of the selected sending account.</param>
 		/// <param name="previous">Exact draft revision superseded only if the new message commits.</param>
+		/// <param name="pgpSigner">One-submission OpenPGP signer, required only when queuing OpenPGP-signed mail.</param>
 		/// <returns>The newly committed local Drafts or Outbox membership.</returns>
 		/// <exception cref="FormatException">
 		/// Required filing or address information is missing or invalid, or the scheduled time has passed.
@@ -778,7 +822,7 @@ namespace DoodleMail.Desktop {
 		/// Preparation was canceled before the durable handoff.
 		/// </exception>
 		internal ArchiveRow Save (LocalStore store, bool draft, string spoolDirectory, CancellationToken cancellationToken, DateTimeOffset? scheduled = null,
-			ReplyTarget? target = null, DraftRevision? previous = null)
+			ReplyTarget? target = null, DraftRevision? previous = null, Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null)
 		{
 			var folder = FilingFolder.For (Account, draft);
 
@@ -788,7 +832,7 @@ namespace DoodleMail.Desktop {
 			using var spool = new FileStream (Path.Combine (spoolDirectory, Path.GetRandomFileName ()),
 				FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.DeleteOnClose | FileOptions.SequentialScan);
 
-			WriteTo (spool, draft, cancellationToken);
+			WriteTo (spool, draft, cancellationToken, pgpSigner: pgpSigner);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 

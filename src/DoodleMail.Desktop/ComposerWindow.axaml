@@ -388,7 +388,7 @@
                   <Button.ContextMenu>
                     <ContextMenu>
                       <MenuItem Header="OpenPGP">
-                        <MenuItem Header="Sign (unavailable)" IsEnabled="False"/>
+                        <MenuItem x:Name="PgpSignMessage" Header="Digitally sign on send" ToggleType="CheckBox" Click="OnSecurityChoice"/>
                         <MenuItem Header="Encrypt (unavailable)" IsEnabled="False"/>
                       </MenuItem>
                       <MenuItem Header="S/MIME">
