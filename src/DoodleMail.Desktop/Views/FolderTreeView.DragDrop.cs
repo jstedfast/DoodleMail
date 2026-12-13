@@ -29,7 +29,7 @@ namespace DoodleMail.Desktop {
 		{
 			Folders.AddHandler (PointerPressedEvent, OnFolderPress, RoutingStrategies.Tunnel);
 			Folders.AddHandler (PointerMovedEvent, OnFolderMotion, RoutingStrategies.Tunnel);
-			Folders.AddHandler (PointerReleasedEvent, (_, _) => pressedRow = null, RoutingStrategies.Tunnel);
+			Folders.AddHandler (PointerReleasedEvent, OnFolderRelease, RoutingStrategies.Tunnel);
 			DragDrop.SetAllowDrop (Folders, true);
 			DragDrop.AddDragOverHandler (Folders, OnFolderDragOver);
 			DragDrop.AddDragLeaveHandler (Folders, (_, _) => SetDropCue (null, default));
@@ -39,7 +39,7 @@ namespace DoodleMail.Desktop {
 		static Border? RowHeader (Visual? visual, bool ignoreButtons)
 		{
 			for (; visual != null; visual = visual.GetVisualParent ()) {
-				if (ignoreButtons && visual is Button)
+				if (ignoreButtons && visual is Button or TextBox)
 					return null;
 
 				if (visual is Border { Name: "PART_Header", TemplatedParent: TreeViewItem } header)
@@ -51,6 +51,7 @@ namespace DoodleMail.Desktop {
 
 		void OnFolderPress (object? sender, PointerPressedEventArgs e)
 		{
+			CancelClickRename ();
 			pressedRow = null;
 
 			if (e.ClickCount != 1 || e.Pointer.Type == PointerType.Touch || !e.GetCurrentPoint (Folders).Properties.IsLeftButtonPressed)
@@ -59,6 +60,8 @@ namespace DoodleMail.Desktop {
 			if (RowHeader (e.Source as Visual, true)?.TemplatedParent is TreeViewItem { Tag: Location } row && IsCurrentRow (row)) {
 				pressedRow = row;
 				pressPosition = e.GetPosition (Folders);
+				renameOnRelease = e.Pointer.Type == PointerType.Mouse && e.KeyModifiers == KeyModifiers.None &&
+					Folders.SelectedItem == row && OverFolderLabel (row, e);
 			}
 		}
 
@@ -74,6 +77,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			pressedRow = null;
+			CancelClickRename ();
 
 			if (!IsCurrentRow (row))
 				return;

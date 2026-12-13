@@ -109,7 +109,7 @@ namespace DoodleMail.Desktop {
 			var choice = (MoveFolderChoice) parent.Tag!;
 			var dialog = new NewLocalFolderWindow ();
 
-			dialog.ConfigureAction ("create", TextSearch.GetText (parent) ?? "", "");
+			dialog.ConfigureSubfolder (TextSearch.GetText (parent) ?? "");
 
 			if (await dialog.ShowDialog<bool?> (this) != true)
 				return;

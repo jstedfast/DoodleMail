@@ -35,10 +35,14 @@ namespace DoodleMail.Desktop {
 			return await counts.Task;
 		}
 
-		async void OnFolderAction (Location target, string action)
+		async void OnFolderAction (Location target, string action, string newName)
 		{
-			if (archive == null || changingFolder || emptyingFolder != null || !FolderTree.ContainsLocation (target))
+			if (archive == null || changingFolder || emptyingFolder != null || !FolderTree.ContainsLocation (target)) {
+				if (action == "rename")
+					Status.Text = "Cannot rename this folder right now.";
+
 				return;
+			}
 
 			if (action == "empty") {
 				ConfirmEmptyFolder (target);
@@ -46,7 +50,10 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				await PromptFolderAction (target, action);
+				if (action == "rename")
+					QueueFolderAction (target, action, newName, null, FolderTree.FolderLabel (target));
+				else
+					await PromptFolderAction (target, action);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Folder action", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
@@ -75,11 +82,10 @@ namespace DoodleMail.Desktop {
 
 				if (parent != null && (parent.Account?.Id != target.Account?.Id || !FolderTree.ContainsLocation (parent)))
 					throw new InvalidOperationException ("The selected destination is no longer available in this folder's store.");
-			} else if (action != "read") {
+			} else if (action == "create") {
 				var dialog = new NewLocalFolderWindow ();
-				string leaf = FolderTree.FolderLabel (target);
 
-				dialog.ConfigureAction (action, label, leaf);
+				dialog.ConfigureSubfolder (label);
 
 				if (await dialog.ShowDialog<bool?> (this) != true)
 					return;
@@ -118,6 +124,7 @@ namespace DoodleMail.Desktop {
 
 					stop.ThrowIfCancellationRequested ();
 
+					var renamePosition = action == "rename" ? FolderTree.RenamePosition (target) : null;
 					Location next;
 
 					if (remote) {
@@ -141,6 +148,8 @@ namespace DoodleMail.Desktop {
 							UpdateBranches (target.Account!, action == "move" ? next.Folder : null);
 						else
 							Populate (book.List ());
+						if (renamePosition.HasValue)
+							FolderTree.RestoreRenamePosition (next, renamePosition.Value);
 					} else if (!remote) {
 						FolderTree.SetUnread (target, GetLocalFolder (target).UnreadCount);
 						UpdateLocalCounts ();

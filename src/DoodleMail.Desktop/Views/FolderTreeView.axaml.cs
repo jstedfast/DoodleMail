@@ -89,6 +89,7 @@ namespace DoodleMail.Desktop {
 
 			InitializeComponent ();
 			EnableFolderDragging ();
+			Folders.AddHandler (KeyDownEvent, OnRenameShortcut, RoutingStrategies.Tunnel);
 
 			// Pointer presses also give rows keyboard focus. Reveal keyboard affordances only after keyboard input.
 			Folders.AddHandler (InputElement.PointerPressedEvent, (_, _) => Folders.Classes.Set ("keyboard", false), RoutingStrategies.Tunnel);
@@ -381,7 +382,7 @@ namespace DoodleMail.Desktop {
 		{
 			var header = (DockPanel) node.Header!;
 
-			return (TextBlock) header.Children[header.Children.Count - 1];
+			return header.Children.OfType<TextBlock> ().Single ();
 		}
 
 		static int Unread (TreeViewItem node)

@@ -27,24 +27,18 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Configures the name prompt for a mailbox rename or subfolder creation.
+		/// Configures the name prompt for subfolder creation.
 		/// </summary>
 		/// <remarks>
 		/// The caller supplies the parent, so the parent selector is hidden.
 		/// </remarks>
-		/// <param name="action">Create or rename command identifier.</param>
-		/// <param name="label">Readable path and account of the affected mailbox.</param>
-		/// <param name="name">Existing leaf name for a rename.</param>
-		internal void ConfigureAction (string action, string label, string name)
+		/// <param name="label">Readable label of the parent mailbox.</param>
+		internal void ConfigureSubfolder (string label)
 		{
-			var verb = action == "rename" ? "Rename" : "Create subfolder";
-
-			Title = $"{verb}: {label}";
-			AcceptButton.Content = verb;
+			Title = $"Create subfolder: {label}";
+			AcceptButton.Content = "Create subfolder";
 
 			ParentFolder.IsVisible = ParentLabel.IsVisible = false;
-			NameBox.Text = action == "rename" ? name : "";
-			NameBox.SelectAll ();
 		}
 
 		/// <summary>

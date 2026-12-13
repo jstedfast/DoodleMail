@@ -13,6 +13,7 @@ using Avalonia.Layout;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 using Path = Avalonia.Controls.Shapes.Path;
@@ -48,10 +49,10 @@ namespace DoodleMail.Desktop {
 		/// Requests a mailbox operation on the row that opened the menu.
 		/// </summary>
 		/// <remarks>
-		/// The arguments identify the canonical destination and one of create, rename, move,
-		/// delete, empty, or read. Favorites and display order do not change the mailbox.
+		/// The arguments identify the canonical destination, command, and accepted leaf name for a rename.
+		/// Favorites and display order do not change the mailbox.
 		/// </remarks>
-		internal event Action<Location, string>? FolderAction;
+		internal event Action<Location, string, string>? FolderAction;
 
 		/// <summary>
 		/// Requests formatted total and unread counts when a mailbox menu opens.
@@ -323,7 +324,11 @@ namespace DoodleMail.Desktop {
 				case "favorite": ToggleFavorite (target); break;
 				case "up": Reorder (row, -1); break;
 				case "down": Reorder (row, 1); break;
-				default: FolderAction?.Invoke (target, command); break;
+				case "rename":
+					// Let the menu restore focus before the inline editor takes it.
+					Dispatcher.UIThread.Post (() => BeginRename (row));
+					break;
+				default: FolderAction?.Invoke (target, command, ""); break;
 				}
 			};
 

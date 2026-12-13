@@ -410,7 +410,10 @@ and **Move down**. You can also drag a folder: a line above or below a row
 places it beside that folder; an outline around the row moves it inside.
 Hover over an outlined folder to expand it. Reordering siblings only changes
 the sidebar; dropping under a different parent moves the actual mailbox,
-just like **Move**. Selecting Junk or Trash also shows an
+just like **Move**. To rename a folder in place, click its name once to select
+it, pause, then click its name again. **F2** and the **Rename** menu command
+also work. Renaming preserves manual order. **Enter** saves the name; **Escape**
+or moving focus away cancels. Selecting Junk or Trash also shows an
 **Empty folder** toolbar button. Emptying requires confirmation and removes
 the folder's messages, not the folder or its subfolders.
 
