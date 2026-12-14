@@ -144,6 +144,7 @@ namespace DoodleMail.Desktop {
 		Key? heldKey;
 		(int Start, int End)[] ranges = [];
 		int pendingArrowIndex = -1;
+		int selectionVersion;
 		bool hasExplicitSort;
 		bool updatingReadRow;
 		bool bindingFilter;
@@ -914,6 +915,17 @@ namespace DoodleMail.Desktop {
 
 			if (ContainerFromElement (e.Source) is not ListBoxItem container)
 				return;
+
+			if (container.Content is VirtualMessageList.Placeholder slot) {
+				// A placeholder can end a logical range, but is never a native selection or focus target.
+				e.Handled = true;
+
+				if (source == slot.Owner && e.KeyModifiers.HasFlag (KeyModifiers.Shift) &&
+					(anchor >= 0 || Messages.SelectedIndex >= 0))
+					SelectPosition (slot.Owner, slot.Index, e.KeyModifiers);
+
+				return;
+			}
 
 			// Buttons and checkboxes on the row act without selecting it.
 			for (var child = e.Source as Visual; child != null && child != container; child = child.GetVisualParent ()) {
@@ -2075,31 +2087,34 @@ namespace DoodleMail.Desktop {
 
 		void OnSelect (object? sender, SelectionChangedEventArgs e)
 		{
+			int version = ++selectionVersion;
 			pendingArrowIndex = -1;
 
 			if (updatingReadRow || bindingFilter || ranges.Length > 0)
 				return;
 
 			if (source is VirtualMessageList list && e.AddedItems.OfType<VirtualMessageList.Placeholder> ().Any ()) {
-				// Native selection can open resident rows only. Logical ranges select by position instead.
-				bool wasUpdating = updatingReadRow;
-				updatingReadRow = true;
+				// SelectionChanged can expose live collections. Undo this native selection only
+				// after Avalonia finishes notifying its listeners, unless a newer selection wins.
+				var added = e.AddedItems.Cast<object> ().Select (list.IndexOf).Where (i => i >= 0).ToArray ();
+				var removed = e.RemovedItems.OfType<IFolderEntry> ().ToArray ();
 
-				try {
-					foreach (var item in e.AddedItems) {
-						int index = list.IndexOf (item);
+				Dispatcher.UIThread.Post (() => {
+					if (version != selectionVersion || source != list || ranges.Length != 0)
+						return;
 
-						if (index >= 0)
+					updatingReadRow = true;
+
+					try {
+						foreach (int index in added)
 							Messages.Selection.Deselect (index);
-					}
 
-					foreach (var item in e.RemovedItems) {
-						if (item is IFolderEntry)
+						foreach (var item in removed)
 							SelectPresentRow (item);
+					} finally {
+						updatingReadRow = false;
 					}
-				} finally {
-					updatingReadRow = wasUpdating;
-				}
+				});
 
 				return;
 			}

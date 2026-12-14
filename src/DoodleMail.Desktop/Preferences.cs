@@ -919,6 +919,10 @@ namespace DoodleMail.Desktop {
 				return batch;
 
 			try {
+				// Unlike File.Exists, Attributes distinguishes a missing file from an access error.
+				if ((int) new FileInfo (path).Attributes == -1)
+					return new JsonObject ();
+
 				using var file = File.OpenRead (path);
 
 				return JsonNode.Parse (file, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false }) as JsonObject

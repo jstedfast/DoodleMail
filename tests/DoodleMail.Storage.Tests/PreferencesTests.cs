@@ -22,6 +22,28 @@ namespace DoodleMail.Storage.Tests {
 			File.Delete (path);
 		}
 
+		[Test]
+		public void FirstRunReadsDefaultsWithoutMissingFileExceptions ()
+		{
+			var preferences = new Preferences (path);
+			int missing = 0;
+			EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> observe = (_, args) => {
+				if (args.Exception is FileNotFoundException ex && ex.FileName == path)
+					Interlocked.Increment (ref missing);
+			};
+
+			AppDomain.CurrentDomain.FirstChanceException += observe;
+			try {
+				Assert.That (preferences.Appearance, Is.EqualTo (AppearanceMode.System));
+				Assert.That (preferences.Signatures, Is.Empty);
+			} finally {
+				AppDomain.CurrentDomain.FirstChanceException -= observe;
+			}
+
+			Assert.That (missing, Is.Zero);
+			Assert.That (File.Exists (path), Is.False);
+		}
+
 		[TestCase (TextFormat.Html, "html")]
 		[TestCase (TextFormat.Plain, "plain")]
 		public void DefaultComposeFormatRoundTripsAsString (TextFormat format, string serialized)
