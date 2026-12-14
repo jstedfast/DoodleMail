@@ -7,7 +7,6 @@ using System.Text.Json;
 using System.Text;
 using System.Security.Cryptography;
 using DoodleMail.Desktop;
-using Microsoft.Data.Sqlite;
 using MimeKit;
 using MimeKit.Cryptography;
 using MimeKit.Text;
@@ -435,27 +434,13 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
-		public void ProtectionFailureLeavesVersionOnePublicIdentityIntact ()
+		public void ProtectionFailureLeavesVerifiedPublicIdentityIntact ()
 		{
 			var generator = Certificate (Key (PublicKeyAlgorithmTag.RsaSign));
 			generator.AddSubKey (Key (PublicKeyAlgorithmTag.RsaEncrypt), HashAlgorithmTag.Sha256);
 			var publicRing = generator.GeneratePublicKeyRing ();
-			var fp = Convert.ToHexString (publicRing.GetPublicKey ().GetFingerprint ());
-			using (var db = new SqliteConnection ($"Data Source={Path.Combine (directory.FullName, "openpgp.db")};Pooling=False")) {
-				db.Open ();
-				using var cmd = db.CreateCommand ();
-				cmd.CommandText = """
-					CREATE TABLE certificates (fingerprint TEXT PRIMARY KEY NOT NULL, packets BLOB NOT NULL);
-					CREATE TABLE verification (fingerprint TEXT NOT NULL REFERENCES certificates, mailbox TEXT NOT NULL,
-						decision INTEGER NOT NULL CHECK(decision IN (1,2)), decided_utc INTEGER NOT NULL, PRIMARY KEY(fingerprint,mailbox));
-					INSERT INTO certificates VALUES ($fp,$key);
-					INSERT INTO verification VALUES ($fp,'test@example.invalid',1,unixepoch());
-					PRAGMA user_version=1;
-					""";
-				cmd.Parameters.AddWithValue ("$fp", fp);
-				cmd.Parameters.AddWithValue ("$key", publicRing.GetEncoded ());
-				cmd.ExecuteNonQuery ();
-			}
+			store.Import (publicRing.GetEncoded ());
+			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
 
 			var account = Guid.NewGuid ();
 			Assert.That (() => store.ImportPersonalKey (account, "test@example.invalid", generator.GenerateSecretKeyRing ().GetEncoded (),

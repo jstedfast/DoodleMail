@@ -104,6 +104,42 @@ namespace DoodleMail.Desktop {
 	internal sealed class OutgoingSecureMimeContext : WindowsSecureMimeContext
 	{
 		/// <summary>
+		/// Checks the same mailbox and chain policy as encryption, releasing the certificate after the check.
+		/// </summary>
+		public override bool CanEncrypt (MailboxAddress mailbox, CancellationToken cancellationToken = default)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var certificate = GetRecipientCertificate (mailbox);
+
+			return certificate != null;
+		}
+
+		/// <summary>
+		/// Encrypts a draft only to the owner's validated certificate, requiring its private key in the personal store.
+		/// </summary>
+		internal ApplicationPkcs7Mime EncryptDraft (MailboxAddress mailbox, MimeEntity body, CancellationToken token)
+		{
+			using var certificate = GetRecipientCertificate (mailbox) ?? throw new InvalidOperationException (
+				"No trusted S/MIME encryption certificate is available for this draft's sending account.");
+			using var store = new X509Store (StoreName.My, StoreLocation.CurrentUser);
+
+			store.Open (OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+
+			var matches = store.Certificates.Find (X509FindType.FindByThumbprint, certificate.Thumbprint, false);
+
+			try {
+				if (!matches.Any (item => item.HasPrivateKey))
+					throw new InvalidOperationException ("The private S/MIME key for this draft's sending account is not available.");
+
+				return ApplicationPkcs7Mime.Encrypt (this, new CmsRecipientCollection { new CmsRecipient (certificate) }, body, token);
+			} finally {
+				foreach (var item in matches)
+					item.Dispose ();
+			}
+		}
+
+		/// <summary>
 		/// Imports into the current user's personal store without requesting exportable private keys.
 		/// </summary>
 		public override void Import (Stream stream, string password, CancellationToken cancellationToken = default)

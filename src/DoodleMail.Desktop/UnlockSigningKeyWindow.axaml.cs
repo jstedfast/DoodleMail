@@ -22,9 +22,15 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Identifies the sender and full primary fingerprint the user is about to unlock.
 		/// </summary>
-		internal UnlockSigningKeyWindow (string mailbox, string fingerprint) : this ()
+		internal UnlockSigningKeyWindow (string mailbox, string fingerprint, bool decrypt = false) : this ()
 		{
-			Identity.Text = $"Sign this message as {mailbox} with key:\n{fingerprint}";
+			if (decrypt) {
+				Title = "Unlock OpenPGP message";
+				Confirm.Content = "_Unlock";
+				Identity.Text = $"Open this message with the personal key for {mailbox}:\n{fingerprint}";
+			} else {
+				Identity.Text = $"Sign this message as {mailbox} with key:\n{fingerprint}";
+			}
 		}
 
 		void OnSign (object? sender, RoutedEventArgs e)

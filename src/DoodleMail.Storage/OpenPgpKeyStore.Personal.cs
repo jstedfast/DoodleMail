@@ -449,6 +449,41 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Reads a passphrase-protected personal ring for decryption, including its historical subkeys.
+		/// </summary>
+		/// <remarks>
+		/// Expiration and revocation constrain new encryption, not recovery of previously encrypted drafts.
+		/// The callback returns an owned buffer that is cleared immediately after parsing.
+		/// </remarks>
+		public PgpSecretKeyRing ReadPersonalKeyRing (string fingerprint, Func<byte[], byte[]> unprotect)
+		{
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "SELECT protected_ring FROM personal_keys WHERE fingerprint=$fp";
+			cmd.Parameters.AddWithValue ("$fp", fingerprint);
+
+			var wrapped = cmd.ExecuteScalar () as byte[] ?? throw new KeyNotFoundException ("The personal decryption key was not found.");
+			byte[]? binary = null;
+
+			try {
+				binary = unprotect (wrapped);
+
+				var ring = ReadProtectedRing (binary);
+
+				if (Convert.ToHexString (ring.GetPublicKey ().GetFingerprint ()) != fingerprint)
+					throw new InvalidDataException ("The personal key does not match the selected fingerprint.");
+
+				return ring;
+			} finally {
+				CryptographicOperations.ZeroMemory (wrapped);
+
+				if (binary != null)
+					CryptographicOperations.ZeroMemory (binary);
+			}
+		}
+
+		/// <summary>
 		/// Exports a portable, ASCII-armored private key block without removing OpenPGP passphrase protection.
 		/// </summary>
 		/// <remarks>

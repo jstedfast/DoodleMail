@@ -124,7 +124,7 @@ namespace DoodleMail.Desktop {
 			} catch (OperationCanceledException) {
 				if (!request.IsCancellationRequested)
 					Status.Text = "The lookup timed out. Try again.";
-			} catch (Exception ex) when (ex is HttpRequestException || OpenPgpKeysWindow.IsKeyError (ex)) {
+			} catch (Exception ex) when (ex is HttpRequestException || OpenPgpProfile.IsKeyError (ex)) {
 				Status.Text = "Public key lookup failed: " + ex.Message;
 			} finally {
 				active = null;

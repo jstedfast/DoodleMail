@@ -217,6 +217,16 @@ namespace DoodleMail.Desktop {
 	}
 
 	/// <summary>
+	/// Specifies whether an outgoing message follows account policy, requires OpenPGP encryption or disables it.
+	/// </summary>
+	internal enum PgpEncryptionMode
+	{
+		Automatic,
+		Require,
+		Off
+	}
+
+	/// <summary>
 	/// Captures the editor fields used to serialize a draft or a queued message.
 	/// </summary>
 	/// <remarks>
@@ -245,9 +255,96 @@ namespace DoodleMail.Desktop {
 		internal const string EncryptionDraftHeader = "X-DoodleMail-Encrypt";
 
 		/// <summary>
-		/// Gets whether sending or scheduling must encrypt the body and attachments before queueing.
+		/// Gets whether sending or scheduling must S/MIME-encrypt the body and attachments before queueing.
 		/// </summary>
 		internal bool Encrypt { get; init; }
+
+		/// <summary>
+		/// Records the OpenPGP policy independently of the S/MIME choice, only on editable drafts.
+		/// </summary>
+		internal const string PgpEncryptionDraftHeader = "X-DoodleMail-OpenPGP-Encryption";
+
+		/// <summary>
+		/// Gets the user's OpenPGP encryption policy to preserve across draft saves.
+		/// </summary>
+		internal PgpEncryptionMode EncryptionMode { get; init; }
+
+		/// <summary>
+		/// Gets whether the resolved account and recipient policy calls for OpenPGP encryption on submission.
+		/// </summary>
+		internal bool EncryptWithOpenPgp { get; init; }
+
+		/// <summary>
+		/// Gets the original envelope protocol of a reopened draft: true for OpenPGP, false for S/MIME, or null for no envelope.
+		/// </summary>
+		internal bool? OriginalDraftUsesPgp { get; init; }
+
+		/// <summary>
+		/// Encrypts the complete draft body to its owner using OpenPGP when true, or S/MIME when false.
+		/// </summary>
+		internal Func<bool, MimeEntity, CancellationToken, MimeEntity>? ProtectDraftBody { get; init; }
+
+		/// <summary>
+		/// Replaces an encrypted body in the in-memory draft only after decryption and editability checks succeed.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the message and context. Restore the matching required-encryption mode
+		/// on the in-memory message; the stored folder revision is unchanged.
+		/// Signed content cannot be edited without invalidating the signature.
+		/// </remarks>
+		internal static void DecryptDraft (MimeMessage draft, CryptographyContext context, CancellationToken token)
+		{
+			var envelope = draft.Body;
+			MimeEntity body;
+
+			if (envelope is MultipartEncrypted pgp && context is OpenPgpContext pgpContext) {
+				body = pgp.Decrypt (pgpContext, out var signatures, token);
+
+				if (signatures != null) {
+					body.Dispose ();
+					throw new NotSupportedException ("Cannot edit a signed draft without invalidating its signature.");
+				}
+			} else if (envelope is ApplicationPkcs7Mime cms && context is SecureMimeContext smime) {
+				body = cms.Decrypt (smime, token);
+			} else {
+				throw new NotSupportedException ("Unsupported encrypted draft format.");
+			}
+
+			draft.Body = body;
+
+			try {
+				token.ThrowIfCancellationRequested ();
+
+				if (!CanEditDraft (draft))
+					throw new NotSupportedException ("The decrypted draft has a MIME body the editor cannot preserve.");
+			} catch {
+				draft.Body = envelope;
+				body.Dispose ();
+				throw;
+			}
+
+			envelope.Dispose ();
+
+			// Restore send protection from the actual envelope, not stale or absent draft preferences.
+			bool openPgp = context is OpenPgpContext;
+
+			draft.Headers[EncryptionDraftHeader] = openPgp ? "no" : "yes";
+			draft.Headers[PgpEncryptionDraftHeader] = openPgp ? "require" : "off";
+
+			if (draft.Headers[SigningDraftHeader] is "yes" or "openpgp")
+				draft.Headers[SigningDraftHeader] = openPgp ? "openpgp" : "yes";
+			else if (openPgp)
+				draft.Headers[SigningDraftHeader] = "no";
+		}
+
+		/// <summary>
+		/// Reads a draft's explicit encryption policy. Older drafts follow account policy; unknown modes require encryption.
+		/// </summary>
+		internal static PgpEncryptionMode ReadEncryptionMode (MimeMessage? draft) => draft?.Headers[PgpEncryptionDraftHeader] switch {
+			null or "automatic" => PgpEncryptionMode.Automatic,
+			"off" => PgpEncryptionMode.Off,
+			_ => PgpEncryptionMode.Require
+		};
 
 		/// <summary>
 		/// Records the digital signing choice on editable drafts only.
@@ -470,6 +567,26 @@ namespace DoodleMail.Desktop {
 				addresses.Mailboxes.All (mailbox => mailbox.Domain.Length > 0);
 		}
 
+		/// <summary>
+		/// Gets all distinct envelope recipients for the encryption preflight, including members of address groups.
+		/// </summary>
+		internal List<MailboxAddress> EncryptionRecipients ()
+		{
+			var recipients = new List<MailboxAddress> ();
+
+			foreach (var field in new[] { To, Cc, Bcc }) {
+				if (string.IsNullOrWhiteSpace (field))
+					continue;
+
+				if (!TryParseRecipients (field, out var parsed))
+					throw new FormatException ("Enter a complete email address for each recipient.");
+
+				recipients.AddRange (parsed.Mailboxes);
+			}
+
+			return recipients.DistinctBy (address => address.Address).ToList ();
+		}
+
 		static int SetRecipients (MimeMessage message, HeaderId header, InternetAddressList recipients, string value, bool draft)
 		{
 			if (string.IsNullOrWhiteSpace (value))
@@ -501,6 +618,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="cancellationToken">Cancellation token for attachment processing and serialization.</param>
 		/// <param name="encryptionContext">Optional caller-owned certificate context; defaults to the current Windows user's certificates.</param>
 		/// <param name="pgpSigner">Signs the complete MIME body for an OpenPGP submission; never called for drafts.</param>
+		/// <param name="pgpRecipientKeys">Exact approved encryption key for each parsed From, To and Cc mailbox address; ignored for drafts.</param>
 		/// <exception cref="FormatException">
 		/// An address field is invalid for the selected operation.
 		/// </exception>
@@ -514,12 +632,20 @@ namespace DoodleMail.Desktop {
 		/// Attachment processing or serialization was canceled.
 		/// </exception>
 		internal void WriteTo (Stream stream, bool draft, CancellationToken cancellationToken, SecureMimeContext? encryptionContext = null,
-			Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null)
+			Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null, IReadOnlyDictionary<string, PgpPublicKey>? pgpRecipientKeys = null)
 		{
 			using var message = new MimeMessage { Importance = Importance };
 
 			if (draft) {
 				message.Headers[EncryptionDraftHeader] = Encrypt ? "yes" : "no";
+
+				message.Headers[PgpEncryptionDraftHeader] = EncryptionMode switch {
+					PgpEncryptionMode.Automatic => "automatic",
+					PgpEncryptionMode.Off => "off",
+					PgpEncryptionMode.Require => "require",
+					_ => throw new InvalidOperationException ("Unknown OpenPGP encryption policy.")
+				};
+
 				message.Headers[SigningDraftHeader] = SignWithOpenPgp ? "openpgp" : Sign ? "yes" : "no";
 			}
 
@@ -670,7 +796,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (Attachments.Count == 0) {
-				WritePreparedMessage (message, stream, draft, encryptionContext, pgpSigner, cancellationToken);
+				WritePreparedMessage (message, stream, draft, encryptionContext, pgpSigner, pgpRecipientKeys, cancellationToken);
 				return;
 			}
 
@@ -695,14 +821,13 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				WritePreparedMessage (message, stream, draft, encryptionContext, pgpSigner, cancellationToken);
+				WritePreparedMessage (message, stream, draft, encryptionContext, pgpSigner, pgpRecipientKeys, cancellationToken);
 			} finally {
 				// Forwarded entities belong to the caller, including on a failed save/retry.
 				foreach (var item in Attachments) {
 					if (item.Original != null)
 						mixed.Remove (item.Original);
 				}
-
 			}
 		}
 
@@ -722,17 +847,80 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void WritePreparedMessage (MimeMessage message, Stream stream, bool draft, SecureMimeContext? encryptionContext,
-			Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner, CancellationToken cancellationToken)
+		static List<PgpPublicKey> GetRecipientKeys (MimeMessage message, IReadOnlyDictionary<string, PgpPublicKey>? pgpRecipientKeys)
 		{
-			if (!draft && SignWithOpenPgp) {
-				if (pgpSigner == null || Sign || Encrypt)
-					throw new InvalidOperationException ("OpenPGP signing requires a personal signing key and cannot be combined with S/MIME.");
+			if (message.Bcc.Count != 0)
+				throw new InvalidOperationException ("To protect blind recipients, send encrypted messages to Bcc recipients separately.");
 
+			// A caller's case-insensitive comparer must not authorize a different local part.
+			var provided = pgpRecipientKeys?.ToDictionary (entry => entry.Key, entry => entry.Value, StringComparer.Ordinal);
+			var result = new List<PgpPublicKey> ();
+			var fingerprints = new HashSet<string> (StringComparer.Ordinal);
+
+			foreach (var mailbox in message.From.Mailboxes.Concat (message.To.Mailboxes).Concat (message.Cc.Mailboxes)) {
+				if (provided == null || !provided.TryGetValue (mailbox.Address, out var key) || key == null || !key.IsEncryptionKey)
+					throw new InvalidOperationException ($"No approved OpenPGP encryption key for {mailbox.Address}.");
+
+				if (fingerprints.Add (Convert.ToHexString (key.GetFingerprint ())))
+					result.Add (key);
+			}
+
+			return result;
+		}
+
+		/// <summary>
+		/// Encrypts the whole MIME entity to the explicitly selected public keys without consulting an ambient keyring.
+		/// </summary>
+		internal static MultipartEncrypted EncryptOpenPgp (MimeEntity body, List<PgpPublicKey> keys, CancellationToken token)
+		{
+			using var context = new OfflineOpenPgpContext ();
+
+			return MultipartEncrypted.Encrypt (context, EncryptionAlgorithm.Aes128, keys, body, token);
+		}
+
+		void WritePreparedMessage (MimeMessage message, Stream stream, bool draft, SecureMimeContext? encryptionContext,
+			Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner, IReadOnlyDictionary<string, PgpPublicKey>? pgpRecipientKeys, CancellationToken cancellationToken)
+		{
+			if (draft) {
+				bool? pgp = EncryptionMode == PgpEncryptionMode.Require ? true : Encrypt ? false : OriginalDraftUsesPgp;
+				var clear = message.Body!;
+
+				if (pgp == null) {
+					message.WriteTo (stream, cancellationToken);
+					return;
+				}
+
+				using var protectedBody = ProtectDraftBody?.Invoke (pgp.Value, clear, cancellationToken) ?? throw new InvalidOperationException ("Cannot encrypt the draft.");
+
+				try {
+					message.Body = protectedBody;
+					message.WriteTo (stream, cancellationToken);
+				} finally {
+					message.Body = clear;
+				}
+
+				return;
+			}
+
+			bool pgpEncrypt = EncryptionMode switch {
+				PgpEncryptionMode.Require => true,
+				PgpEncryptionMode.Automatic => EncryptWithOpenPgp,
+				PgpEncryptionMode.Off when !EncryptWithOpenPgp => false,
+				_ => throw new InvalidOperationException ("Conflicting OpenPGP encryption settings.")
+			};
+
+			if (pgpEncrypt || SignWithOpenPgp) {
+				if (Sign || Encrypt)
+					throw new InvalidOperationException ("OpenPGP protection cannot be combined with S/MIME.");
+
+				var keys = pgpEncrypt ? GetRecipientKeys (message, pgpRecipientKeys) : null;
 				var body = message.Body!;
-				using var signed = pgpSigner (body, cancellationToken);
 
-				message.Body = signed;
+				using var signed = SignWithOpenPgp ? pgpSigner?.Invoke (body, cancellationToken)
+					?? throw new InvalidOperationException ("OpenPGP signing requires a personal signing key.") : null;
+				using var encrypted = keys != null ? EncryptOpenPgp (signed ?? body, keys, cancellationToken) : null;
+
+				message.Body = (MimeEntity?) encrypted ?? signed;
 
 				try {
 					message.WriteTo (stream, cancellationToken);
@@ -743,7 +931,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			if (draft || (!Encrypt && !Sign)) {
+			if (!Encrypt && !Sign) {
 				message.WriteTo (stream, cancellationToken);
 				return;
 			}
@@ -814,6 +1002,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="target">Original membership for a reply or reply-all, independent of the selected sending account.</param>
 		/// <param name="previous">Exact draft revision superseded only if the new message commits.</param>
 		/// <param name="pgpSigner">One-submission OpenPGP signer, required only when queuing OpenPGP-signed mail.</param>
+		/// <param name="pgpRecipientKeys">One-submission mapping of parsed From, To and Cc mailbox addresses to approved OpenPGP encryption keys.</param>
 		/// <returns>The newly committed local Drafts or Outbox membership.</returns>
 		/// <exception cref="FormatException">
 		/// Required filing or address information is missing or invalid, or the scheduled time has passed.
@@ -822,7 +1011,8 @@ namespace DoodleMail.Desktop {
 		/// Preparation was canceled before the durable handoff.
 		/// </exception>
 		internal ArchiveRow Save (LocalStore store, bool draft, string spoolDirectory, CancellationToken cancellationToken, DateTimeOffset? scheduled = null,
-			ReplyTarget? target = null, DraftRevision? previous = null, Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null)
+			ReplyTarget? target = null, DraftRevision? previous = null, Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null,
+			IReadOnlyDictionary<string, PgpPublicKey>? pgpRecipientKeys = null)
 		{
 			var folder = FilingFolder.For (Account, draft);
 
@@ -832,7 +1022,7 @@ namespace DoodleMail.Desktop {
 			using var spool = new FileStream (Path.Combine (spoolDirectory, Path.GetRandomFileName ()),
 				FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 81920, FileOptions.DeleteOnClose | FileOptions.SequentialScan);
 
-			WriteTo (spool, draft, cancellationToken, pgpSigner: pgpSigner);
+			WriteTo (spool, draft, cancellationToken, pgpSigner: pgpSigner, pgpRecipientKeys: pgpRecipientKeys);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 

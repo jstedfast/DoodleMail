@@ -1,0 +1,12 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.EncryptionProblemsWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Cannot encrypt message" Width="520" SizeToContent="Height" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid RowDefinitions="Auto,Auto,Auto" Margin="18" RowSpacing="12">
+    <TextBlock x:Name="Explanation" TextWrapping="Wrap"/>
+    <ScrollViewer Grid.Row="1" MaxHeight="280" HorizontalScrollBarVisibility="Disabled">
+      <SelectableTextBlock x:Name="Problems" TextWrapping="Wrap"/>
+    </ScrollViewer>
+    <Button Grid.Row="2" Content="_OK" HorizontalAlignment="Right" MinWidth="80" IsCancel="True" IsDefault="True" Click="OnDismiss"/>
+  </Grid>
+</Window>

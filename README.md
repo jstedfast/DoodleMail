@@ -101,35 +101,68 @@ References: [Gmail search operators](https://support.google.com/mail/answer/7190
 [Outlook search reference](https://support.microsoft.com/en-us/outlook/getstarted/how-to-search-in-outlook),
 and [Outlook.com Advanced Query Search](https://support.microsoft.com/en-us/outlook/search-mail-and-people-in-outlook-com).
 
-## OpenPGP signing and key management
+## OpenPGP signing, encryption and key management
 
-Open **Settings → Mail → Email security → Manage OpenPGP keys** to import
+Open **Settings → Mail → OpenPGP** to import
 exported public certificates (binary or ASCII-armored), inspect or copy a full
 fingerprint, and export a public certificate. Verify a mailbox only after
 comparing the fingerprint with its owner over an independent channel. The
 manager exchanges files rather than modifying another application's live
 keyring.
 
-To sign a message, select **Security → OpenPGP → Digitally sign on send** in
+To sign a message, select **Security → Sign with OpenPGP** in
 the composer. Sending or scheduling prompts for the preferred personal key's
 passphrase and signs the complete MIME body, including attachments, before
 the message enters the Outbox. Canceling or entering the wrong passphrase
 leaves the message unqueued. Drafts remember the choice but are not signed
 or encrypted. This version supports personal keys with a signing-capable
 primary, including keys generated in DoodleMail; it does not yet sign with
-a signing subkey. OpenPGP encryption and Autocrypt are not enabled.
+a signing subkey.
 
-The **File** menu contains creation, lookup and import commands. Select a row
-to export or back up that key from **File**, or use the **Key** menu to copy
-its fingerprint, select it for an account, or manage identity verification.
+A gray open lock on a recipient chip means a usable OpenPGP key is available.
+A blue closed lock means the **whole message** will be encrypted. A green check
+on either lock means you verified the selected fingerprint for that address;
+receiving a key in an Autocrypt header never adds a check.
+A warning triangle means a key you marked as distrusted has no usable
+replacement. It cannot be used for OpenPGP encryption. This blocks sending
+and scheduling when OpenPGP encryption is required, but not plaintext mail or drafts.
 
-**File → Find a public key…** defaults to `keys.openpgp.org` for exact email
+Automatic encryption is off by default. Enable it under **Settings → Mail →
+OpenPGP** to encrypt when every recipient advertises a usable
+key and a mutual Autocrypt preference. You also need a preferred personal
+encryption key so you can decrypt your Sent copy. For an individual message,
+choose **Security → Require OpenPGP encryption** to prevent plaintext
+submission even if a key is missing. Send to blind recipients separately.
+Subjects and addresses remain unencrypted. When encryption is required, draft saves,
+autosaves and exports encrypt the body and attachments for the sending account alone.
+Signing waits until submission. Automatic OpenPGP mode alone does not encrypt a new draft.
+
+In the reader, OpenPGP/MIME messages stay locked until you choose **Unlock message**.
+The reader matches the encrypted message to a local personal key and asks for its
+passphrase. Unlocking displays the body and attachments without replacing the original
+encrypted email. The shield indicates encryption; the seal reports signature status
+separately. A valid signature alone does not verify the sender's identity.
+
+**Edit Draft** can reopen S/MIME enveloped drafts using a local private certificate,
+or OpenPGP/MIME drafts using the account's preferred personal key and its passphrase.
+The composer decrypts the body in memory, including attachments, and selects
+the original encryption protocol as required for sending. Subsequent
+saves, autosaves and draft exports stay encrypted to the selected sending
+account alone, even if recipients are incomplete. Canceling unlock or failing
+to decrypt does not replace the original. This is separate from reader decryption.
+
+Use **Add key** above the list to create, find, or import a key. Select a row
+to copy its full fingerprint, or open **Selected key** to export it or change identity verification.
+Personal keys also have actions for backup, account selection and publication.
+Key changes take effect immediately, independently of saving or discarding preferences.
+
+**Add key → Find a public key** defaults to `keys.openpgp.org` for exact email
 addresses and full fingerprints. Choose **Ubuntu keyserver** to search by name,
 or **Email domain (WKD)** to look up an address with its own domain. Search
 contacts only the selected source. Compare the full fingerprint independently
 before marking an identity as verified.
 
-For a personal key, **Key → Publish to keyserver…** previews the public
+For a personal key, **Publish to keyserver** previews the public
 certificate's fingerprint and identities before uploading it to `keys.openpgp.org`.
 Optionally select addresses to request email verification for discovery by
 address. Uploading alone does not confirm an address or change local trust.
@@ -173,7 +206,7 @@ alongside `accounts.db` for persistence:
 Importing a certificate does not verify its identity, and key exports do not
 carry DoodleMail's local decisions. Future web-of-trust support can add
 introducer ownertrust separately: verifying Alice's fingerprint does not
-authorize her to vouch for Bob. Likewise, future Autocrypt peer state records
+authorize her to vouch for Bob. Likewise, account-specific Autocrypt peer state records
 what key a sender advertised, not what key the user verified.
 
 ## Future idea: optional AI assistance
@@ -471,7 +504,13 @@ turn it into a link, or select text and press Ctrl+K to set its destination.
 HTML messages also include a plain-text alternative. Set the
 default format in **Settings**, or change it for just the current message.
 Attached files appear below the subject; each card has a menu to remove it.
-The **Security** menu offers OpenPGP signing or S/MIME protection. Selecting
+The **Security** menu offers OpenPGP or S/MIME protection. With S/MIME encryption
+selected, recipient chips use certificate status, not OpenPGP key status. A
+gray lock indicates an available trusted certificate; blue means the whole
+message is ready to encrypt. A warning triangle identifies a recipient without
+a usable certificate. Send and Schedule check again: when required encryption
+cannot cover everyone, a dialog lists the affected addresses and nothing is queued.
+Selecting
 OpenPGP signing does not encrypt the message.
 
 **Reply** and **Reply All** quote the selected text in the reader, or the

@@ -6,6 +6,14 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DoodleMail.Desktop">
+  <Style Selector="MenuItem:checked:radio /template/ ContentControl#PART_ToggleIconPresenter, MenuItem:checked:toggle /template/ ContentControl#PART_ToggleIconPresenter">
+    <Setter Property="Content">
+      <Template>
+        <Path Width="16" Height="16" Data="M2,8 L6,12 L14,4"
+              Stroke="{Binding $parent[MenuItem].Foreground}" StrokeThickness="2"/>
+      </Template>
+    </Setter>
+  </Style>
   <Style Selector="ScrollBar:vertical, ScrollBar:horizontal">
     <Setter Property="Template">
       <ControlTemplate>

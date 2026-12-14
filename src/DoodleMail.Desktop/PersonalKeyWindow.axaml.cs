@@ -76,7 +76,7 @@ namespace DoodleMail.Desktop {
 				CurrentKey.Text = current == null ? "No preferred key for this account." : $"Current preferred key: {current}. Changing it keeps the old key.";
 				Apply.IsEnabled = true;
 				Feedback.Text = "";
-			} catch (Exception ex) when (OpenPgpKeysWindow.IsKeyError (ex)) {
+			} catch (Exception ex) when (OpenPgpProfile.IsKeyError (ex)) {
 				Feedback.Text = "Cannot read the account's preference: " + ex.Message;
 				Apply.IsEnabled = false;
 			}
@@ -119,17 +119,17 @@ namespace DoodleMail.Desktop {
 					DateTime? expires = Lifetime.SelectedIndex == 3 ? null : DateTime.UtcNow.AddYears (Lifetime.SelectedIndex + 1);
 
 					Feedback.Text = "Generating your personal key...";
-					Fingerprint = await Task.Run (() => store.GeneratePersonalKey (account.Id, name, address, passphrase, expires, OpenPgpKeysWindow.ProtectSecret));
+					Fingerprint = await Task.Run (() => store.GeneratePersonalKey (account.Id, name, address, passphrase, expires, OpenPgpProfile.ProtectSecret));
 				} else if (action == PersonalKeyAction.Import) {
 					Feedback.Text = "Checking the key and passphrase...";
-					Fingerprint = await Task.Run (() => store.ImportPersonalKey (account.Id, address, secretKey!, passphrase, OpenPgpKeysWindow.ProtectSecret));
+					Fingerprint = await Task.Run (() => store.ImportPersonalKey (account.Id, address, secretKey!, passphrase, OpenPgpProfile.ProtectSecret));
 				} else {
 					store.SetPreferredFingerprint (account.Id, address, Fingerprint!);
 				}
 
 				busy = false;
 				Close (true);
-			} catch (Exception ex) when (OpenPgpKeysWindow.IsKeyError (ex)) {
+			} catch (Exception ex) when (OpenPgpProfile.IsKeyError (ex)) {
 				Feedback.Text = ex.Message;
 			} finally {
 				Array.Clear (passphrase);

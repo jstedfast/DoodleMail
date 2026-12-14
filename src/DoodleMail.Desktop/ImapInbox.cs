@@ -848,12 +848,28 @@ namespace DoodleMail.Desktop {
 
 		static MessageContent ReadCached (MailAccount account, Guid key, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress)
 		{
-			using var stream = OpenCachedContent (account, key);
+			Stream content;
+			DateTimeOffset? received = null;
+
+			using (ActionTiming.Measure ("cache.body-open"))
+			using (var lease = Open (account)) {
+				var cache = lease.Account;
+				var message = cache.GetCachedMembership (key);
+
+				if (message is { Uid: > 0, InternalDate: not null } && (message.Fields & MessageSummaryItems.Flags) != 0 &&
+					(message.Flags & (MessageFlags.Draft | MessageFlags.Deleted)) == 0 &&
+					!message.Keywords.Contains ("$Junk", StringComparer.OrdinalIgnoreCase) && message.FolderKey == Find (cache, "INBOX")?.Key)
+					received = message.InternalDate;
+
+				content = cache.OpenContent (key);
+			}
+
+			using var stream = content;
 			timing.Mark ("body-open", returned: 1, messageBytes: stream.CanSeek ? stream.Length : null);
 
 			using var phase = ActionTiming.Measure ("mime.read-parse");
 
-			return MessageContent.Read (stream, cancellationToken, progress);
+			return MessageContent.Read (stream, cancellationToken, progress, received.HasValue ? (account.Id, received.Value) : null);
 		}
 
 		/// <summary>

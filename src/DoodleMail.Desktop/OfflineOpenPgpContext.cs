@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.IO;
+using DoodleMail.Storage;
 using MimeKit;
 using MimeKit.Cryptography;
 using Org.BouncyCastle.Bcpg.OpenPgp;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Verifies against explicitly supplied public certificates or signs with an explicitly supplied secret key.
+	/// Verifies signatures, signs MIME bodies or encrypts for recipients using only explicitly supplied keys.
 	/// </summary>
 	/// <remarks>
 	/// No GnuPG configuration, network discovery, persistent imports, or mailbox-based key selection.
@@ -16,13 +17,53 @@ namespace DoodleMail.Desktop {
 	{
 		readonly Dictionary<long, PgpPublicKeyRing?> byKeyId = new Dictionary<long, PgpPublicKeyRing?> ();
 		readonly Func<PgpSecretKey, string>? password;
+		readonly PgpSecretKeyRing? personal;
+
+		/// <summary>
+		/// Finds a local personal certificate addressed by an OpenPGP envelope, including its historical subkeys.
+		/// </summary>
+		internal static OpenPgpIdentity FindRecipient (MimeMessage message, OpenPgpKeyStore keys, CancellationToken token)
+		{
+			if (message.Body is not MultipartEncrypted { Count: 2 } envelope || envelope[1] is not MimePart { Content: { } ciphertext })
+				throw new FormatException ("Invalid PGP/MIME envelope.");
+
+			using var content = new MimeKit.IO.MemoryBlockStream ();
+
+			ciphertext.DecodeTo (content, token);
+			content.Position = 0;
+
+			using var decoded = PgpUtilities.GetDecoderStream (content);
+			var packets = new PgpObjectFactory (decoded);
+			var packet = packets.NextPgpObject ();
+
+			if (packet is PgpMarker)
+				packet = packets.NextPgpObject ();
+
+			if (packet is not PgpEncryptedDataList encrypted)
+				throw new FormatException ("Invalid OpenPGP encrypted data.");
+
+			var ids = encrypted.GetEncryptedDataObjects ().OfType<PgpPublicKeyEncryptedData> ().Select (p => p.KeyId).ToHashSet ();
+
+			foreach (var identity in keys.List ().Where (k => k.HasSecretKey).DistinctBy (k => k.Fingerprint)) {
+				token.ThrowIfCancellationRequested ();
+
+				var ring = new PgpPublicKeyRing (keys.Export (identity.Fingerprint, false));
+
+				if (ring.GetPublicKeys ().Any (key => ids.Contains (key.KeyId)))
+					return identity;
+			}
+
+			throw new InvalidOperationException ("No matching personal OpenPGP key was found. Import the recipient's private key in Settings → Mail → OpenPGP to unlock this message.");
+		}
 
 		/// <summary>
 		/// Creates a context for one operation. Verification never invokes the optional signing passphrase callback.
 		/// </summary>
-		internal OfflineOpenPgpContext (IEnumerable<PgpPublicKeyRing>? publicRings = null, Func<PgpSecretKey, string>? password = null)
+		internal OfflineOpenPgpContext (IEnumerable<PgpPublicKeyRing>? publicRings = null, Func<PgpSecretKey, string>? password = null,
+			PgpSecretKeyRing? personal = null)
 		{
 			this.password = password;
+			this.personal = personal;
 
 			foreach (var ring in publicRings ?? []) {
 				foreach (var key in ring.GetPublicKeys ()) {
@@ -53,9 +94,15 @@ namespace DoodleMail.Desktop {
 		protected override string GetPasswordForKey (PgpSecretKey key) => password?.Invoke (key) ?? throw new NotSupportedException ();
 
 		/// <summary>
-		/// Secret key lookup for decryption is not supported.
+		/// Looks up the addressed key or subkey only in the personal ring supplied for this decryption.
 		/// </summary>
-		protected override PgpSecretKey GetSecretKey (long keyId, CancellationToken cancellationToken) => throw new NotSupportedException ();
+		protected override PgpSecretKey GetSecretKey (long keyId, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			return personal?.GetSecretKey (keyId) is { IsPrivateKeyEmpty: false } key ? key :
+				throw new PrivateKeyNotFoundException (keyId, "No matching private OpenPGP key was available to decrypt this message.");
+		}
 
 		/// <summary>
 		/// Returns false because this context does not select signing keys by mailbox.

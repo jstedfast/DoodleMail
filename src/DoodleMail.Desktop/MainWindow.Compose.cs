@@ -5,6 +5,7 @@ using System.Text.Json;
 using Avalonia.Interactivity;
 using DoodleMail.Storage;
 using MimeKit;
+using MimeKit.Cryptography;
 
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
@@ -32,11 +33,13 @@ namespace DoodleMail.Desktop {
 		}
 
 		async Task ShowComposerAsync (IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null,
-			ReplyTarget? target = null, DraftRevision? revision = null, bool response = false)
+			ReplyTarget? target = null, DraftRevision? revision = null, bool response = false,
+			bool? originalDraftUsesPgp = null)
 		{
 			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision, response) {
 				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true),
-				OpenMailSettings = ShowSettings
+				OpenMailSettings = ShowSettings,
+				OriginalDraftUsesPgp = originalDraftUsesPgp
 			};
 
 			var closed = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,11 +137,6 @@ namespace DoodleMail.Desktop {
 					Messages.SelectedItem is not IFolderEntry current || ConversationRow.Key (current) != ConversationRow.Key (row))
 					return;
 
-				if (!ComposerMessage.CanEditDraft (draft))
-					throw new NotSupportedException ("This draft has a MIME body the editor cannot preserve. The original draft has not been changed.");
-
-				ComposerMessage.TakeFilingId (draft);
-
 				var revision = row switch {
 					ArchiveRow saved => new DraftRevision (saved.EmailId, saved.Uid),
 					InboxRow remote when remote.Uid.IsValid && remote.Uid.Validity != 0 && folder.Account != null =>
@@ -152,11 +150,39 @@ namespace DoodleMail.Desktop {
 					return;
 				}
 
+				bool? originalDraftUsesPgp = null;
+
+				if (draft.Body is MultipartEncrypted || draft.Body is ApplicationPkcs7Mime { SecureMimeType: SecureMimeType.EnvelopedData or SecureMimeType.Unknown }) {
+					if (preferred == null && draft.From.Count == 1 && draft.From[0] is MailboxAddress from) {
+						var matches = accounts.Where (a => string.Equals (a.EmailAddress ?? a.Login, from.Address, StringComparison.OrdinalIgnoreCase)).ToList ();
+
+						if (matches.Count == 1)
+							preferred = matches[0];
+					}
+
+					bool pgp = draft.Body is MultipartEncrypted;
+
+					if (!await DecryptDraftAsync (draft, preferred, pgp, deliveryStop.Token))
+						return;
+
+					if (!IsVisible || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != folder ||
+						Messages.SelectedItem is not IFolderEntry selected || ConversationRow.Key (selected) != ConversationRow.Key (row))
+						return;
+
+					originalDraftUsesPgp = pgp;
+				}
+
+				if (!ComposerMessage.CanEditDraft (draft))
+					throw new NotSupportedException ("This draft has a MIME body the editor cannot preserve. The original draft has not been changed.");
+
+				ComposerMessage.TakeFilingId (draft);
 				preparing = preparingResponse = false;
 				UpdateResponseButtons ();
 
-				await ShowComposerAsync (accounts, preferred, draft, archive!.GetDraftReplyTarget (revision), revision);
-			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
+				await ShowComposerAsync (accounts, preferred, draft, archive!.GetDraftReplyTarget (revision), revision, originalDraftUsesPgp: originalDraftUsesPgp);
+			} catch (OperationCanceledException) when (deliveryStop.IsCancellationRequested) {
+				return;
+			} catch (Exception ex) when (IsConnectionError (ex) || OpenPgpProfile.IsKeyError (ex) || ex is PrivateKeyNotFoundException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot edit draft", MessageBoxButton.OK, MessageBoxImage.Error);
 			} finally {
 				if (preparing) {
@@ -164,6 +190,65 @@ namespace DoodleMail.Desktop {
 					UpdateResponseButtons ();
 				}
 			}
+		}
+
+		async Task<bool> DecryptDraftAsync (MimeMessage draft, MailAccount? account, bool pgp, CancellationToken token)
+		{
+			if (!pgp) {
+				await Task.Run (() => {
+					using var context = MailSecurity.CreateContext ();
+					ComposerMessage.DecryptDraft (draft, context, token);
+				}, token);
+
+				return true;
+			}
+
+			var keys = IncomingAutocrypt.Keys;
+			var fingerprint = account == null ? null : keys.GetPreferredFingerprint (account.Id);
+
+			if (account == null || fingerprint == null)
+				throw new InvalidOperationException ("Select the personal key for this draft's account in Settings → Mail → OpenPGP.");
+
+			var dialog = new UnlockSigningKeyWindow (account.EmailAddress ?? account.Login, fingerprint, decrypt: true);
+			var passphrase = await dialog.ShowDialog<char[]?> (this);
+
+			if (passphrase == null)
+				return false;
+
+			try {
+				await Task.Run (() => {
+					var ring = keys.ReadPersonalKeyRing (fingerprint, OpenPgpProfile.UnprotectSecret);
+					using var context = new OfflineOpenPgpContext (password: _ => new string (passphrase), personal: ring);
+
+					ComposerMessage.DecryptDraft (draft, context, token);
+				}, token);
+
+				return true;
+			} finally {
+				Array.Clear (passphrase);
+			}
+		}
+
+		/// <summary>
+		/// Encrypts the draft body for the sending account alone, without signing or resolving recipient keys.
+		/// </summary>
+		internal static MimeEntity EncryptDraftBody (MailAccount? account, MimeEntity body, bool pgp, CancellationToken token)
+		{
+			if (account == null || !MailboxAddress.TryParse (account.EmailAddress ?? account.Login, out var mailbox))
+				throw new InvalidOperationException ("Choose a sending account before saving this encrypted draft.");
+
+			if (!pgp) {
+				using var context = new OutgoingSecureMimeContext ();
+				return context.EncryptDraft (mailbox, body, token);
+			}
+
+			var keys = IncomingAutocrypt.Keys;
+			var fingerprint = keys.GetPreferredFingerprint (account.Id);
+
+			if (fingerprint == null || keys.ResolvePersonalEncryptionKey (account.Id, mailbox, fingerprint, OpenPgpProfile.UnprotectSecret) is not { } key)
+				throw new InvalidOperationException ("A usable personal OpenPGP encryption key is required to save this encrypted draft.");
+
+			return ComposerMessage.EncryptOpenPgp (body, [key.Key], token);
 		}
 
 		async Task<Stream> OpenDraftSourceAsync (IFolderSource source, IFolderEntry row)
@@ -180,6 +265,7 @@ namespace DoodleMail.Desktop {
 		{
 			if (row is ArchiveRow local) {
 				var mailbox = GetLocalFolder (folder);
+
 				return new ReplyTarget (mailbox.Id, null, null, mailbox.UidValidity, checked ((uint) local.Uid));
 			}
 
@@ -205,6 +291,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			bool preparing = true;
+
 			preparingResponse = true;
 			UpdateResponseButtons ();
 

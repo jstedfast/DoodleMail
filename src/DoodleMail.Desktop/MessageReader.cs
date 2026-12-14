@@ -6,6 +6,7 @@ using DoodleMail.Storage;
 using Ganss.Xss;
 using MailKit;
 using MimeKit;
+using MimeKit.Cryptography;
 using MimeKit.Text;
 
 namespace DoodleMail.Desktop {
@@ -108,6 +109,11 @@ namespace DoodleMail.Desktop {
 		internal string? SignatureStatus { get; private init; }
 
 		/// <summary>
+		/// Gets whether the reader must request an explicit unlock before rendering the body.
+		/// </summary>
+		internal bool IsLocked { get; private init; }
+
+		/// <summary>
 		/// Parses a MIME message and prepares a standalone reader document and attachment list.
 		/// </summary>
 		/// <remarks>
@@ -117,6 +123,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="source">Readable stream containing the full MIME message.</param>
 		/// <param name="cancellationToken">Cancellation token for parsing, traversal, and resource decoding.</param>
 		/// <param name="progress">Optional receiver for parsing and preparation updates.</param>
+		/// <param name="delivery">Known receiving account and stable delivery time of an incoming message, otherwise null.</param>
 		/// <returns>The display headers, prepared HTML, image mappings, and attachment descriptors.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Message preparation was canceled.
@@ -124,7 +131,8 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="FormatException">
 		/// The stream could not be parsed as a MIME message.
 		/// </exception>
-		public static MessageContent Read (Stream source, CancellationToken cancellationToken, MessageReadProgress? progress = null)
+		public static MessageContent Read (Stream source, CancellationToken cancellationToken, MessageReadProgress? progress = null,
+			(Guid AccountId, DateTimeOffset Received)? delivery = null)
 		{
 			progress?.Update ("Parsing cached message");
 
@@ -136,6 +144,56 @@ namespace DoodleMail.Desktop {
 
 			progress?.Update ("Preparing message");
 
+			var content = Prepare (message, IncomingAutocrypt.Keys, cancellationToken);
+
+			if (delivery is { } incoming)
+				IncomingAutocrypt.Observe (incoming.AccountId, message, incoming.Received);
+
+			return content;
+		}
+
+		/// <summary>
+		/// Prepares the decrypted MIME tree in memory and snapshots it for attachment extraction only when needed.
+		/// </summary>
+		internal static (MessageContent Content, byte[]? AttachmentMessage) Unlock (MimeMessage message, OfflineOpenPgpContext context, OpenPgpKeyStore keys, CancellationToken token)
+		{
+			if (message.Body is not MultipartEncrypted { Count: 2 } encrypted)
+				throw new FormatException ("Invalid PGP/MIME envelope.");
+
+			using var clear = encrypted.Decrypt (context, out var signatures, token);
+
+			if (clear is MultipartEncrypted)
+				throw new NotSupportedException ("Nested encrypted messages are not supported.");
+
+			try {
+				message.Body = clear;
+
+				var content = Prepare (message, keys, token, signatures is { Count: > 0 } ? "Embedded OpenPGP signature not verified." : null);
+
+				if (content.Attachments.Count == 0)
+					return (content, null);
+
+				using var bytes = new MemoryStream ();
+
+				message.WriteTo (bytes, token);
+
+				return (content, bytes.ToArray ());
+			} finally {
+				message.Body = encrypted;
+			}
+		}
+
+		static MessageContent Prepare (MimeMessage message, OpenPgpKeyStore keys, CancellationToken cancellationToken, string? embeddedSignature = null)
+		{
+			var headers = new MessageHeaders (message.Subject ?? "(no subject)", message.From.ToString (), message.To.ToString (), message.Cc.ToString (),
+				message.Date == DateTimeOffset.MinValue ? null : message.Date);
+
+			if (message.Body is MultipartEncrypted encrypted && encrypted.ContentType.Parameters["protocol"]?.Trim () is { } protocol &&
+				(protocol.Equals ("application/pgp-encrypted", StringComparison.OrdinalIgnoreCase) || protocol.Equals ("application/x-pgp-encrypted", StringComparison.OrdinalIgnoreCase)))
+				return new MessageContent (headers, "", new Dictionary<string, ReaderImage> (), new Dictionary<string, Uri> (), []) {
+					IsLocked = true, Receipt = ReadReceiptRequest.FromMessage (message)
+				};
+
 			var preview = new HtmlPreview (cancellationToken, Preferences.User.Typography);
 			var html = preview.Render (message, out bool plainText);
 			// Chromium has no per-browser preferred color scheme, so the reader marks the root element of a dark document instead.
@@ -144,12 +202,12 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			var headers = new MessageHeaders (message.Subject ?? "(no subject)", message.From.ToString (), message.To.ToString (), message.Cc.ToString (),
-				message.Date == DateTimeOffset.MinValue ? null : message.Date);
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
 				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
-			var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail");
-			var signature = IncomingOpenPgpSignature.Check (message, new OpenPgpKeyStore (directory), cancellationToken);
+			var signature = IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
+
+			if (embeddedSignature != null)
+				signature = signature == null ? embeddedSignature : signature + "\n" + embeddedSignature;
 
 			if (signature != null)
 				printHeaders += "<div><b>OpenPGP:</b> " + WebUtility.HtmlEncode (signature) + "</div>";

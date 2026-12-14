@@ -9,7 +9,7 @@
     <local:PasswordReveal x:Name="Passphrase"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
       <Button Content="_Cancel" IsCancel="True" Click="OnCancel"/>
-      <Button Content="_Sign" IsDefault="True" Click="OnSign"/>
+      <Button x:Name="Confirm" Content="_Sign" IsDefault="True" Click="OnSign"/>
     </StackPanel>
   </StackPanel>
 </Window>

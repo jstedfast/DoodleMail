@@ -16,7 +16,6 @@
     <StreamGeometry x:Key="AttachGlyph">M11,5 L5.5,10.5 A1.5,1.5 0 0 0 7.5,12.5 L13,7 A3,3 0 0 0 9,3 L3.5,8.5 A4.2,4.2 0 0 0 9.5,14.5 L14,10</StreamGeometry>
     <StreamGeometry x:Key="SendGlyph">M1,2 L15,8 L1,14 L3,8 Z M3,8 H9</StreamGeometry>
     <StreamGeometry x:Key="ScheduleGlyph">M15,8 A7,7 0 1 1 1,8 A7,7 0 1 1 15,8 Z M8,4 V8 L11,10</StreamGeometry>
-    <StreamGeometry x:Key="ShieldGlyph">M8,1 L14,3 V8 Q14,13 8,15 Q2,13 2,8 V3 Z</StreamGeometry>
     <StreamGeometry x:Key="FileGlyph">M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13</StreamGeometry>
     <StreamGeometry x:Key="BrushGlyph">M3,14 Q3,10 6,10 L13,3 L14,4 L7,11 Q7,14 3,14 Z</StreamGeometry>
     <StreamGeometry x:Key="LineSpacingGlyph">M0,2 H8 M0,7 H8 M0,12 H8 M13,1 V13 M10,4 L13,1 L16,4 M10,10 L13,13 L16,10</StreamGeometry>
@@ -72,11 +71,17 @@
     <Style Selector="Path.caret">
       <Setter Property="Theme" Value="{StaticResource ToolbarMenuChevron}"/>
     </Style>
+    <Style Selector="Label.recipient, Border.recipient-chip">
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Border.recipient-chip">
+      <Setter Property="BoxShadow" Value="1 2 2 0 #30000000"/>
+    </Style>
     <Style Selector="Label.recipient">
       <Setter Property="Width" Value="56"/>
       <Setter Property="Margin" Value="0,0,10,0"/>
       <Setter Property="Padding" Value="0,2"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
       <Setter Property="HorizontalContentAlignment" Value="Center"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="BorderThickness" Value="1"/>
@@ -91,6 +96,7 @@
       <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
     </Style>
     <Style Selector="ScrollViewer.recipient-row">
+      <Setter Property="VerticalAlignment" Value="Center"/>
       <Setter Property="MaxHeight" Value="96"/>
       <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
       <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
@@ -113,7 +119,7 @@
     </Style>
     <Style Selector="TextBox.recipient">
       <Setter Property="MinWidth" Value="130"/>
-      <Setter Property="ToolTip.Tip" Value="Press Enter or type a semicolon to finish an address. Comma-separated addresses are also supported."/>
+      <Setter Property="ToolTip.Tip" Value="Press Enter or type a semicolon to finish an address. Comma-separated addresses are also supported. Press Backspace in an empty field to edit the last address."/>
     </Style>
     <Style Selector="Border.rule">
       <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
@@ -384,22 +390,58 @@
           <DockPanel>
             <Border DockPanel.Dock="Top" Classes="rule" Padding="12,8">
               <DockPanel>
-                <Button DockPanel.Dock="Right" Click="OnMenu" Focusable="False" AutomationProperties.Name="Message security">
+                <Button x:Name="SecurityButton" DockPanel.Dock="Right" Click="OnMenu" Focusable="False" AutomationProperties.Name="Message security">
+                  <ToolTip.Tip>
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="Message security:" FontWeight="SemiBold"/>
+                      <StackPanel x:Name="EncryptionTipRow" Orientation="Horizontal" Spacing="6">
+                        <Path Width="16" Height="16" VerticalAlignment="Center" Data="{StaticResource ShieldGlyph}"
+                              Stroke="{StaticResource EncryptionBlueBrush}" Fill="{StaticResource EncryptionBlueBrush}"/>
+                        <TextBlock x:Name="EncryptionTipText"/>
+                      </StackPanel>
+                      <StackPanel x:Name="SigningTipRow" Orientation="Horizontal" Spacing="6">
+                        <Image Width="16" Height="16" Source="{StaticResource SigningSealIcon}"/>
+                        <TextBlock x:Name="SigningTipText"/>
+                      </StackPanel>
+                      <TextBlock x:Name="NoSecurityTip" Text="No encryption or digital signature."/>
+                    </StackPanel>
+                  </ToolTip.Tip>
                   <Button.ContextMenu>
                     <ContextMenu>
-                      <MenuItem Header="OpenPGP">
-                        <MenuItem x:Name="PgpSignMessage" Header="Digitally sign on send" ToggleType="CheckBox" Click="OnSecurityChoice"/>
-                        <MenuItem Header="Encrypt (unavailable)" IsEnabled="False"/>
+                      <ContextMenu.Styles>
+                        <Style Selector="MenuItem:icon /template/ ContentControl#PART_ToggleIconPresenter">
+                          <Setter Property="Content" Value="{Binding $parent[MenuItem].Icon}"/>
+                          <Setter Property="IsVisible" Value="True"/>
+                        </Style>
+                        <Style Selector="MenuItem:icon /template/ ContentControl#PART_IconPresenter">
+                          <Setter Property="Content" Value="{x:Null}"/>
+                          <Setter Property="IsVisible" Value="False"/>
+                        </Style>
+                      </ContextMenu.Styles>
+                      <MenuItem Header="Encryption" IsEnabled="False" FontWeight="SemiBold">
+                        <MenuItem.Icon><Path Width="16" Height="16" Data="{StaticResource ShieldGlyph}" Fill="{StaticResource EncryptionBlueBrush}"/></MenuItem.Icon>
                       </MenuItem>
-                      <MenuItem Header="S/MIME">
-                        <MenuItem x:Name="SignMessage" Header="Digitally sign on send" ToggleType="CheckBox" Click="OnSecurityChoice"/>
-                        <MenuItem x:Name="EncryptMessage" Header="Encrypt on send (drafts are not encrypted)" ToggleType="CheckBox" Click="OnSecurityChoice"/>
+                      <MenuItem x:Name="EncryptionOff" Header="Don't encrypt" GroupName="Encryption" ToggleType="Radio" Click="OnSecurityChoice"/>
+                      <MenuItem x:Name="PgpAutomatic" Header="Automatic (OpenPGP / Autocrypt)" GroupName="Encryption" ToggleType="Radio" Click="OnSecurityChoice"/>
+                      <MenuItem x:Name="PgpRequire" Header="Require OpenPGP encryption" GroupName="Encryption" ToggleType="Radio" Click="OnSecurityChoice"/>
+                      <MenuItem x:Name="EncryptMessage" Header="Require S/MIME encryption" GroupName="Encryption" ToggleType="Radio" Click="OnSecurityChoice"/>
+                      <Separator/>
+                      <MenuItem Header="Digital signature" IsEnabled="False" FontWeight="SemiBold">
+                        <MenuItem.Icon><Image Width="16" Height="16" Source="{StaticResource SigningSealIcon}"/></MenuItem.Icon>
                       </MenuItem>
+                      <MenuItem x:Name="SigningOff" Header="Don't sign" GroupName="Signing" ToggleType="Radio" Click="OnSecurityChoice"/>
+                      <MenuItem x:Name="PgpSignMessage" Header="Sign with OpenPGP" GroupName="Signing" ToggleType="Radio" Click="OnSecurityChoice"/>
+                      <MenuItem x:Name="SignMessage" Header="Sign with S/MIME" GroupName="Signing" ToggleType="Radio" Click="OnSecurityChoice"/>
                     </ContextMenu>
                   </Button.ContextMenu>
                   <StackPanel Orientation="Horizontal">
-                    <Path Classes="glyph" Data="{StaticResource ShieldGlyph}" Margin="0,0,7,0"/>
-                    <TextBlock x:Name="SecurityLabel" Text="Security" VerticalAlignment="Center"/>
+                    <Canvas Width="21" Height="19" Margin="0,0,5,0" VerticalAlignment="Center">
+                      <Path Data="{StaticResource ShieldGlyph}" Stroke="{DynamicResource TextFillColorSecondaryBrush}" StrokeThickness="1.5"/>
+                      <Path x:Name="EncryptedShield" Data="{StaticResource ShieldGlyph}" Stroke="{StaticResource EncryptionBlueBrush}"
+                            StrokeThickness="1.5" Fill="{StaticResource EncryptionBlueBrush}" IsVisible="False"/>
+                      <Image x:Name="SigningSeal" Canvas.Left="9" Canvas.Top="7" Width="10" Height="12" Source="{StaticResource SigningSealIcon}" IsVisible="False"/>
+                    </Canvas>
+                    <TextBlock Text="Security" VerticalAlignment="Center"/>
                     <Path Classes="caret"/>
                   </StackPanel>
                 </Button>

@@ -16,6 +16,20 @@ namespace DoodleMail.Storage.Tests {
 		readonly MailAccount account = new MailAccount (Guid.NewGuid (), MailHost.Other, "alice@example.org", "example.org", 993) { DisplayName = "Alice", Description = "Personal mail" };
 		readonly ComposerMessage blank = new ComposerMessage (null, "", "", "", "", "", TextFormat.Plain, [], null);
 
+		[Test]
+		public void EncryptionPreflightIncludesGroupsAndBlindRecipientsWithoutDuplicateWarnings ()
+		{
+			var composer = blank with {
+				To = "Team: a@example.invalid, b@example.invalid;",
+				Cc = "A <a@example.invalid>",
+				Bcc = "hidden@example.invalid"
+			};
+
+			Assert.That (composer.EncryptionRecipients ().Select (m => m.Address),
+				Is.EqualTo (new[] { "a@example.invalid", "b@example.invalid", "hidden@example.invalid" }));
+			Assert.Throws<FormatException> (() => (composer with { Cc = "unfinished@" }).EncryptionRecipients ());
+		}
+
 		static MimeMessage RoundTrip (ComposerMessage composer, bool draft)
 		{
 			using var bytes = new MemoryStream ();
@@ -32,6 +46,34 @@ namespace DoodleMail.Storage.Tests {
 		public void AttachmentReminderChecksAuthoredLines (string text, bool expected)
 		{
 			Assert.That (ComposerMessage.MentionsAttachment (text), Is.EqualTo (expected));
+		}
+
+		[Test]
+		public void EnvelopedDraftKeepsItsHeadersAndRejectsAnUneditableDecryptedBody ()
+		{
+			using var rsa = RSA.Create (2048);
+			var request = new CertificateRequest ("CN=Alice,E=alice@example.org", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+			using var certificate = request.CreateSelfSigned (DateTimeOffset.UtcNow.AddDays (-1), DateTimeOffset.UtcNow.AddDays (1));
+			using var context = new TemporarySecureMimeContext ();
+			using var pfx = new MemoryStream (certificate.Export (X509ContentType.Pfx, "test"));
+			context.Import (pfx, "test");
+			var recipients = new CmsRecipientCollection { new CmsRecipient (certificate) };
+			using var draft = new MimeMessage { Subject = "Still editing" };
+			using var unsupported = new MimePart ("application", "octet-stream");
+			draft.Body = ApplicationPkcs7Mime.Encrypt (context, recipients, unsupported);
+			using var envelope = draft.Body;
+			Assert.Throws<NotSupportedException> (() => ComposerMessage.DecryptDraft (draft, context, default));
+			Assert.That (draft.Body, Is.SameAs (envelope));
+
+			using var html = new TextPart ("html") { Text = "<p>Continue here</p>" };
+			draft.Body = ApplicationPkcs7Mime.Encrypt (context, recipients, html);
+			draft.Headers[ComposerMessage.EncryptionDraftHeader] = "no";
+			draft.Headers[ComposerMessage.PgpEncryptionDraftHeader] = "require";
+			ComposerMessage.DecryptDraft (draft, context, default);
+			Assert.That (draft.Headers[ComposerMessage.EncryptionDraftHeader], Is.EqualTo ("yes"));
+			Assert.That (ComposerMessage.ReadEncryptionMode (draft), Is.EqualTo (PgpEncryptionMode.Off));
+			Assert.That (draft.HtmlBody?.TrimEnd (), Is.EqualTo (html.Text));
+			Assert.That (draft.Subject, Is.EqualTo ("Still editing"));
 		}
 
 		[TestCase (false, true)]
@@ -52,6 +94,9 @@ namespace DoodleMail.Storage.Tests {
 			using var attachment = new TextPart ("plain") { Text = "Private attachment" };
 			var composer = blank with { Account = account, To = account.Login, Text = "Private body", Sign = sign, Encrypt = encrypt,
 				Bcc = encrypt ? "" : "hidden@example.org",
+				ProtectDraftBody = (pgp, body, token) => !pgp && encrypt ?
+					ApplicationPkcs7Mime.Encrypt (context, new CmsRecipientCollection { new CmsRecipient (cert) }, body, token) :
+					throw new AssertionException ("Unexpected draft encryption request."),
 				Attachments = [new ComposerAttachment ("private.txt", null, attachment, 18)] };
 			using var draft = RoundTrip (composer, true);
 			using var bytes = new MemoryStream ();
@@ -60,6 +105,8 @@ namespace DoodleMail.Storage.Tests {
 			using var prepared = MimeMessage.Load (bytes);
 
 			Assert.That (draft.Headers[ComposerMessage.EncryptionDraftHeader], Is.EqualTo (encrypt ? "yes" : "no"));
+			if (encrypt)
+				Assert.That (draft.Body, Is.TypeOf<ApplicationPkcs7Mime> ());
 			Assert.That (draft.Headers[ComposerMessage.SigningDraftHeader], Is.EqualTo (sign ? "yes" : "no"));
 			Assert.That (prepared.Headers.Contains (ComposerMessage.EncryptionDraftHeader), Is.False);
 			Assert.That (prepared.Headers.Contains (ComposerMessage.SigningDraftHeader), Is.False);

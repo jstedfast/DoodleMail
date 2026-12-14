@@ -20,7 +20,15 @@
                         IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>
         <TextBlock Name="Headers" TextWrapping="Wrap"/>
       </DockPanel>
-      <TextBlock x:Name="SignatureStatus" IsVisible="False" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,6,0,0"/>
+      <StackPanel x:Name="EncryptionRow" IsVisible="False" Orientation="Horizontal" Spacing="6" Margin="0,6,0,0">
+        <Path Width="16" Height="16" VerticalAlignment="Center" Data="{StaticResource ShieldGlyph}" Fill="{StaticResource EncryptionBlueBrush}"/>
+        <TextBlock x:Name="EncryptionStatus" VerticalAlignment="Center"/>
+        <Button x:Name="UnlockButton" Content="Unlock message" Click="OnUnlockMessage"/>
+      </StackPanel>
+      <DockPanel x:Name="SignatureRow" IsVisible="False" Margin="0,6,0,0">
+        <Image DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,6,0" Source="{StaticResource SigningSealIcon}"/>
+        <TextBlock x:Name="SignatureStatus" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      </DockPanel>
       <ScrollViewer MaxHeight="112" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <ItemsControl Name="Attachments" AutomationProperties.Name="Attachments">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>

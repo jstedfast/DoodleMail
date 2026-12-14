@@ -20,6 +20,20 @@
         <ResourceInclude Source="avares://DoodleMail.Desktop/Assets/Fluent/ToolbarIcons.axaml"/>
       </ResourceDictionary.MergedDictionaries>
       <CornerRadius x:Key="ButtonCorners">4</CornerRadius>
+      <StreamGeometry x:Key="ShieldGlyph">M8,1 L14,3 V8 Q14,13 8,15 Q2,13 2,8 V3 Z</StreamGeometry>
+      <SolidColorBrush x:Key="EncryptionBlueBrush" Color="#3788D8"/>
+      <DrawingImage x:Key="SigningSealIcon">
+        <DrawingImage.Drawing>
+          <DrawingGroup>
+            <GeometryDrawing Brush="#93303A" Geometry="M2,6 L1,12 L4,10 L6,12 L7,6 Z"/>
+            <GeometryDrawing Brush="#C44049" Geometry="M5,0 L7,1 L9,1.5 L9.5,4 L10,6 L8,7.5 L7,9 L4.5,8.5 L2.5,9 L1.5,7 L0,5.5 L1,3.5 L1.5,1.5 L3.5,1 Z"/>
+            <GeometryDrawing>
+              <GeometryDrawing.Geometry><EllipseGeometry Rect="2.5,2,5,5"/></GeometryDrawing.Geometry>
+              <GeometryDrawing.Pen><Pen Brush="#FFD7CE" Thickness="1"/></GeometryDrawing.Pen>
+            </GeometryDrawing>
+          </DrawingGroup>
+        </DrawingImage.Drawing>
+      </DrawingImage>
       <StreamGeometry x:Key="FilterGlyph">M1,3.5 H15 M3.5,8 H12.5 M6,12.5 H10</StreamGeometry>
       <StreamGeometry x:Key="InsertTableGlyph">M1,2 H15 V14 H1 Z M1,6 H15 M1,10 H15 M6,2 V14 M10,2 V14</StreamGeometry>
       <!-- The WPF original drew this folder outline rotated by 180°; the rotation is applied to the coordinates. -->

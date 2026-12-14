@@ -13,6 +13,8 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using DoodleMail.Desktop.Web;
 using Microsoft.Data.Sqlite;
+using MimeKit;
+using MimeKit.Cryptography;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -40,6 +42,9 @@ namespace DoodleMail.Desktop {
 		Dictionary<string, ReaderImage>? images;
 		CancellationTokenSource? loadingImages;
 		Func<Task<Stream>>? attachmentSource;
+		Func<Task<Stream>>? originalSource;
+		CancellationTokenSource? unlocking;
+		MessageHeaders? lockedHeaders;
 		ActionTiming? rendering;
 		string? html;
 		bool plainText;
@@ -92,6 +97,8 @@ namespace DoodleMail.Desktop {
 		{
 			InitializeComponent ();
 
+			DetachedFromVisualTree += (_, _) => unlocking?.Cancel ();
+
 			try {
 				browser = new HtmlView ();
 				browser.DocumentLoaded += OnDocumentLoaded;
@@ -105,12 +112,14 @@ namespace DoodleMail.Desktop {
 					if (value is "link-enter" or "link-leave") {
 						if (linkCursor != null)
 							browser.Cursor = value == "link-enter" ? linkCursor : null;
+
 						if (value == "link-leave")
 							ShowLinkTip (null);
 					} else if (value?.StartsWith ("link-enter ", StringComparison.Ordinal) == true) {
 						// The Linux host-input script reports the destination, shown here in place of the page's title tooltip.
 						if (linkCursor != null)
 							browser.Cursor = linkCursor;
+
 						ShowLinkTip (ReaderLink.Destination (value["link-enter ".Length..]));
 					} else if (ReaderLink.Destination (value) is { } destination) {
 						LinkActivated?.Invoke (destination);
@@ -206,6 +215,7 @@ namespace DoodleMail.Desktop {
 
 			ToolTip.SetIsOpen (browser, false);
 			ToolTip.SetTip (browser, destination);
+
 			if (destination != null)
 				ToolTip.SetIsOpen (browser, true);
 		}
@@ -238,7 +248,11 @@ namespace DoodleMail.Desktop {
 			ImageActions.IsVisible = false;
 			ImageActions.IsEnabled = true;
 			ImageStatus.Text = "";
-			SignatureStatus.IsVisible = false;
+			unlocking?.Cancel ();
+			unlocking = null;
+			lockedHeaders = null;
+			UnlockButton.IsEnabled = true;
+			EncryptionRow.IsVisible = SignatureRow.IsVisible = false;
 			SignatureStatus.Text = null;
 			html = null;
 			plainText = false;
@@ -270,7 +284,7 @@ namespace DoodleMail.Desktop {
 		internal void ShowNotice (string text)
 		{
 			Attachments.ItemsSource = null;
-			attachmentSource = null;
+			originalSource = attachmentSource = null;
 			OriginalChanged?.Invoke ();
 			Subject.Text = "";
 			Headers.Inlines = null;
@@ -310,7 +324,7 @@ namespace DoodleMail.Desktop {
 		internal void ShowPreview (InboxRow summary)
 		{
 			Attachments.ItemsSource = null;
-			attachmentSource = null;
+			originalSource = attachmentSource = null;
 
 			ShowHeaders (summary.Headers);
 
@@ -412,6 +426,7 @@ namespace DoodleMail.Desktop {
 		{
 			Notice.Text = "";
 			SetDocumentVisible (true);
+
 			if (rendering != null) {
 				rendering.Mark ("visible");
 				rendering = null;
@@ -602,9 +617,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <value>An asynchronous stream factory, or null when no original is available.</value>
 		internal Func<Task<Stream>>? OriginalSource {
-			get {
-				return attachmentSource;
-			}
+			get { return originalSource; }
 		}
 
 		/// <summary>
@@ -641,9 +654,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <value>True if the reader holds an original-message source.</value>
 		internal bool CanSave {
-			get {
-				return attachmentSource != null;
-			}
+			get { return originalSource != null; }
 		}
 
 		/// <summary>
@@ -718,6 +729,7 @@ namespace DoodleMail.Desktop {
 				if (e.TryGetString () == "afterprint")
 					printFinished.TrySetResult ();
 			};
+
 			window.Closed += (_, _) => {
 				closed = true;
 				loaded.TrySetResult (false);
@@ -775,7 +787,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal async Task SaveMessageAsync (Window owner)
 		{
-			var source = attachmentSource ?? throw new InvalidOperationException ("The message is not ready to save.");
+			var source = originalSource ?? throw new InvalidOperationException ("The message is not ready to save.");
 			var file = await owner.StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
 				Title = "Save message as",
 				SuggestedFileName = ReaderAttachment.MessageFileName (Subject.Text ?? ""),
@@ -811,20 +823,92 @@ namespace DoodleMail.Desktop {
 		/// <param name="content">Prepared headers, HTML, images, and attachment metadata.</param>
 		/// <param name="openSource">Factory that opens the original message for saving or attachment access.</param>
 		/// <param name="timing">Timing context for navigation and rendering.</param>
-		internal async void ShowMessage (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing)
+		internal void ShowMessage (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing)
+		{
+			Display (content, openSource, timing, null, false);
+		}
+
+		async void OnUnlockMessage (object? sender, RoutedEventArgs e)
+		{
+			if (originalSource is not { } source || lockedHeaders is not { } headers || unlocking != null || TopLevel.GetTopLevel (this) is not Window owner)
+				return;
+
+			using var stop = new CancellationTokenSource ();
+			var token = stop.Token;
+			char[]? passphrase = null;
+
+			unlocking = stop;
+			UnlockButton.IsEnabled = false;
+
+			try {
+				using var stream = await source ();
+				using var message = await Task.Run (() => MimeMessage.Load (stream, MimeContentStorage.Source, token), token);
+				var keys = IncomingAutocrypt.Keys;
+				var key = await Task.Run (() => OfflineOpenPgpContext.FindRecipient (message, keys, token), token);
+
+				token.ThrowIfCancellationRequested ();
+
+				var prompt = new UnlockSigningKeyWindow (key.Mailbox ?? key.UserId, key.Fingerprint, decrypt: true);
+
+				passphrase = await prompt.ShowDialog<char[]?> (owner);
+
+				if (passphrase == null)
+					return;
+
+				var result = await Task.Run (() => {
+					var ring = keys.ReadPersonalKeyRing (key.Fingerprint, OpenPgpProfile.UnprotectSecret);
+					using var context = new OfflineOpenPgpContext (personal: ring, password: _ => new string (passphrase));
+
+					return MessageContent.Unlock (message, context, keys, token);
+				}, token);
+
+				token.ThrowIfCancellationRequested ();
+
+				Display (result.Content with { Headers = headers }, source, ActionTiming.Start ("message.unlock"), result.AttachmentMessage, true);
+			} catch (OperationCanceledException) when (token.IsCancellationRequested) {
+			} catch (Exception ex) when (OpenPgpProfile.IsKeyError (ex) || ex is PrivateKeyNotFoundException) {
+				if (!token.IsCancellationRequested)
+					Notice.Text = ex is UnauthorizedAccessException ? "Could not unlock the personal key. Check its passphrase." : "Cannot unlock message: " + ex.Message;
+			} finally {
+				if (passphrase != null)
+					Array.Clear (passphrase);
+
+				if (unlocking == stop) {
+					unlocking = null;
+					UnlockButton.IsEnabled = true;
+				}
+			}
+		}
+
+		async void Display (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, byte[]? attachmentMessage, bool unlocked)
 		{
 			ShowHeaders (content.Headers);
 			Reset ("Loading message...");
 
 			if (content.SignatureStatus is { } signature) {
 				SignatureStatus.Text = "OpenPGP: " + signature;
-				SignatureStatus.IsVisible = true;
+				SignatureRow.IsVisible = true;
 			}
 
 			rendering = timing;
-			attachmentSource = openSource;
+			originalSource = openSource;
+			attachmentSource = unlocked ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
 			OriginalChanged?.Invoke ();
 			Attachments.ItemsSource = content.Attachments;
+
+			if (content.IsLocked || unlocked) {
+				EncryptionRow.IsVisible = true;
+				UnlockButton.IsVisible = content.IsLocked;
+				EncryptionStatus.Text = unlocked ? "Encrypted to you with OpenPGP" : "Encrypted with OpenPGP";
+
+				if (content.IsLocked) {
+					lockedHeaders = content.Headers;
+					Notice.Text = "Unlock this message to read its body and attachments.";
+					timing.Mark ("locked");
+					rendering = null;
+					return;
+				}
+			}
 
 			if (browser == null) {
 				timing.Mark ("render-failed");
@@ -840,7 +924,9 @@ namespace DoodleMail.Desktop {
 
 			timing.Mark ("navigate");
 			Navigate ();
+
 			ImageActions.IsVisible = remote.Count != 0;
+
 			await LoadImagesAsync (false);
 		}
 	}

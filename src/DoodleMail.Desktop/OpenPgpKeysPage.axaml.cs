@@ -9,52 +9,33 @@ using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using DoodleMail.Storage;
-using Microsoft.Data.Sqlite;
 using Org.BouncyCastle.Bcpg;
 using Org.BouncyCastle.Bcpg.OpenPgp;
+using static DoodleMail.Desktop.OpenPgpProfile;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Manages shared public and personal keys and local mailbox verification decisions without opening a mail connection.
 	/// </summary>
-	internal partial class OpenPgpKeysWindow : Window
+	internal partial class OpenPgpKeysPage : UserControl
 	{
-		static readonly byte[] ProtectionDomain = "DoodleMail.OpenPGP.Secret.v1"u8.ToArray ();
 		readonly OpenPgpKeyStore store;
 		readonly AccountBook book;
+		readonly Window owner;
 
 		/// <summary>
 		/// Creates the key manager for the current DoodleMail profile.
 		/// </summary>
 		/// <param name="store">Store shared by the profile's accounts.</param>
 		/// <param name="book">Saved accounts that can select a preferred personal key.</param>
-		internal OpenPgpKeysWindow (OpenPgpKeyStore store, AccountBook book)
+		/// <param name="owner">Settings window that owns key prompts and file pickers.</param>
+		internal OpenPgpKeysPage (OpenPgpKeyStore store, AccountBook book, Window owner)
 		{
 			InitializeComponent ();
 			this.store = store;
 			this.book = book;
+			this.owner = owner;
 		}
-
-		/// <summary>
-		/// Identifies storage, key format and credential protection failures suitable for user feedback.
-		/// </summary>
-		internal static bool IsKeyError (Exception ex)
-		{
-			return ex is IOException or InvalidDataException or SqliteException or UnauthorizedAccessException or PgpException
-				or ArgumentException or NotSupportedException or FormatException or CryptographicException or KeyNotFoundException or InvalidOperationException;
-		}
-
-		/// <summary>
-		/// Wraps an already passphrase-encrypted keyring for database storage under the current desktop user.
-		/// </summary>
-		internal static byte[] ProtectSecret (byte[] encrypted) =>
-			CredentialProtection.Protect (encrypted, ProtectionDomain);
-
-		/// <summary>
-		/// Removes the desktop protection without unlocking the OpenPGP private key.
-		/// </summary>
-		internal static byte[] UnprotectSecret (byte[] wrapped) =>
-			CredentialProtection.Unprotect (wrapped, ProtectionDomain);
 
 		void RefreshKeys (string? fingerprint = null, string? mailbox = null)
 		{
@@ -78,13 +59,10 @@ namespace DoodleMail.Desktop {
 			var row = Keys.SelectedItem as OpenPgpIdentity;
 
 			Fingerprint.Text = row?.Fingerprint ?? "";
-			SelectedKeyMenu.IsEnabled = Export.IsEnabled = row != null;
-			KeyDetails.IsVisible = row != null;
+			SelectedKey.IsEnabled = KeyDetails.IsVisible = row != null;
 			Backup.IsEnabled = Prefer.IsEnabled = Publish.IsEnabled = row?.HasSecretKey == true;
 			Decisions.IsEnabled = row?.Mailbox != null;
 		}
-
-		void OnClose (object? sender, RoutedEventArgs e) => Close ();
 
 		async void OnGenerate (object? sender, RoutedEventArgs e) => await PersonalKeyAsync (PersonalKeyAction.Generate);
 
@@ -99,7 +77,7 @@ namespace DoodleMail.Desktop {
 				var ring = new PgpPublicKeyRing (store.Export (row.Fingerprint, false));
 				var dialog = new PublishKeyWindow (ring.GetPublicKey ());
 
-				if (await dialog.ShowDialog<bool?> (this) != true)
+				if (await dialog.ShowDialog<bool?> (owner) != true)
 					return;
 
 				IsEnabled = false;
@@ -116,7 +94,7 @@ namespace DoodleMail.Desktop {
 		{
 			var dialog = new KeyserverWindow ();
 
-			if (await dialog.ShowDialog<bool?> (this) != true || dialog.Certificate is not byte[] certificate)
+			if (await dialog.ShowDialog<bool?> (owner) != true || dialog.Certificate is not byte[] certificate)
 				return;
 
 			IsEnabled = false;
@@ -161,7 +139,7 @@ namespace DoodleMail.Desktop {
 
 				var dialog = new PersonalKeyWindow (store, accounts, action, file, secretKey, (Keys.SelectedItem as OpenPgpIdentity)?.Fingerprint);
 
-				if (await dialog.ShowDialog<bool?> (this) != true)
+				if (await dialog.ShowDialog<bool?> (owner) != true)
 					return;
 
 				RefreshKeys (dialog.Fingerprint);
@@ -182,7 +160,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			try {
-				using var file = await StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
+				using var file = await owner.StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
 					Title = "Back up passphrase-protected secret key", SuggestedFileName = row.Fingerprint + "-secret.asc",
 					DefaultExtension = "asc", ShowOverwritePrompt = true,
 					FileTypeChoices = [new FilePickerFileType ("Armored secret key backup") { Patterns = ["*.asc"] }]
@@ -228,7 +206,7 @@ namespace DoodleMail.Desktop {
 			byte[]? data = null;
 
 			try {
-				var files = await StorageProvider.OpenFilePickerAsync (new FilePickerOpenOptions {
+				var files = await owner.StorageProvider.OpenFilePickerAsync (new FilePickerOpenOptions {
 					Title = "Import OpenPGP keys", AllowMultiple = false,
 					FileTypeFilter = [new FilePickerFileType ("OpenPGP keys") { Patterns = ["*.asc", "*.pgp", "*.gpg"] }, FilePickerFileTypes.All]
 				});
@@ -250,6 +228,8 @@ namespace DoodleMail.Desktop {
 				}
 
 				if (IsSecretKeyFile (data)) {
+					if (!IsEffectivelyVisible || !owner.IsVisible)
+						return;
 					IsEnabled = true;
 					await PersonalKeyAsync (PersonalKeyAction.Import, path, data);
 					return;
@@ -278,7 +258,7 @@ namespace DoodleMail.Desktop {
 			try {
 				var armor = new FilePickerFileType ("Armored public key") { Patterns = ["*.asc"] };
 				var binary = new FilePickerFileType ("Binary public key") { Patterns = ["*.pgp"] };
-				var result = await StorageProvider.SaveFilePickerWithResultAsync (new FilePickerSaveOptions {
+				var result = await owner.StorageProvider.SaveFilePickerWithResultAsync (new FilePickerSaveOptions {
 					Title = "Export public certificate", SuggestedFileName = row.Fingerprint, DefaultExtension = "asc",
 					FileTypeChoices = [armor, binary], ShowOverwritePrompt = true
 				});
@@ -301,7 +281,7 @@ namespace DoodleMail.Desktop {
 		async void OnCopy (object? sender, RoutedEventArgs e)
 		{
 			try {
-				var clipboard = Clipboard ?? throw new NotSupportedException ("The clipboard is unavailable.");
+				var clipboard = owner.Clipboard ?? throw new NotSupportedException ("The clipboard is unavailable.");
 
 				await clipboard.SetTextAsync (Fingerprint.Text);
 				Status.Text = "Copied the full primary fingerprint.";
@@ -310,11 +290,20 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async void OnVerify (object? sender, RoutedEventArgs e) => await DecideAsync (KeyVerification.Verified);
+		async void OnVerify (object? sender, RoutedEventArgs e)
+		{
+			await DecideAsync (KeyVerification.Verified);
+		}
 
-		async void OnDistrust (object? sender, RoutedEventArgs e) => await DecideAsync (KeyVerification.Distrusted);
+		async void OnDistrust (object? sender, RoutedEventArgs e)
+		{
+			await DecideAsync (KeyVerification.Distrusted);
+		}
 
-		async void OnClear (object? sender, RoutedEventArgs e) => await DecideAsync (KeyVerification.Unverified);
+		async void OnClear (object? sender, RoutedEventArgs e)
+		{
+			await DecideAsync (KeyVerification.Unverified);
+		}
 
 		async Task DecideAsync (KeyVerification decision)
 		{
@@ -323,7 +312,7 @@ namespace DoodleMail.Desktop {
 
 			var dialog = new IdentityDecisionWindow (row, decision);
 
-			if (await dialog.ShowDialog<bool?> (this) != true)
+			if (await dialog.ShowDialog<bool?> (owner) != true)
 				return;
 
 			try {

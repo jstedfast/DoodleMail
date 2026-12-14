@@ -605,7 +605,8 @@
               <RadioButton x:Name="AttachmentsNav" Theme="{StaticResource SettingsSubpage}" Content="Attachments"/>
               <RadioButton x:Name="CustomizeActionsNav" Theme="{StaticResource SettingsSubpage}" Content="Customize actions"/>
               <RadioButton x:Name="MessageHandlingNav" Theme="{StaticResource SettingsSubpage}" Content="Message handling"/>
-              <RadioButton x:Name="SecureMailNav" Theme="{StaticResource SettingsSubpage}" Content="Email security"/>
+              <RadioButton x:Name="SecureMailNav" Theme="{StaticResource SettingsSubpage}" Content="S/MIME"/>
+              <RadioButton x:Name="OpenPgpKeysNav" Theme="{StaticResource SettingsSubpage}" Content="OpenPGP" IsCheckedChanged="OnKeyPageSelected"/>
               <RadioButton x:Name="OtherMailNav" Theme="{StaticResource SettingsSubpage}" Content="Other mail settings"/>
               </StackPanel>
             </ScrollViewer>
@@ -835,27 +836,36 @@
             </StackPanel>
           </ScrollViewer>
           <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
+                        IsVisible="{Binding #OpenPgpKeysNav.IsChecked}">
+            <StackPanel Spacing="8">
+              <Border Padding="0,0,0,16" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
+                <TextBlock Text="OpenPGP" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
+              </Border>
+              <CheckBox x:Name="AutoEncryptOpenPgp" Content="Automatically encrypt when Autocrypt recommends it" Click="OnAutoEncryptOpenPgp"/>
+              <TextBlock Text="Requires usable keys for you and all recipients. An advertised key is not a verified identity. Automatic mode alone does not encrypt new drafts." TextWrapping="Wrap"/>
+              <TextBlock x:Name="KeysHeading" Text="Keys" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0"
+                         Focusable="True" AutomationProperties.HeadingLevel="2"/>
+              <Decorator x:Name="KeyPageHost"/>
+            </StackPanel>
+          </ScrollViewer>
+          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
                         IsVisible="{Binding #SecureMailNav.IsChecked}">
             <StackPanel>
               <Border Padding="0,0,0,16" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
-                <TextBlock Text="Email security" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
+                <TextBlock Text="S/MIME" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
               </Border>
-              <StackPanel x:Name="SecurityOverview">
-              <TextBlock Text="S/MIME" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="2"/>
+              <StackPanel x:Name="SecurityOverview" Margin="0,16,0,0">
               <CheckBox x:Name="EncryptByDefault" Content="Encrypt new messages and their attachments by default" Margin="0,0,0,8" Click="OnEncryptByDefault"/>
               <TextBlock TextWrapping="Wrap" Text="Change this for an individual message under Security. Sending and scheduling require a trusted email encryption certificate for you and each recipient. Send to blind recipients separately."/>
-              <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="Subjects and address headers are not encrypted. Editable drafts, including synced drafts and draft exports, are not encrypted."/>
+              <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="Required encryption protects draft bodies and attachments for your sending account. Subjects and address headers remain visible. Reopened encrypted drafts stay encrypted when saved or exported."/>
               <CheckBox x:Name="SignByDefault" Content="Digitally sign new messages by default" Margin="0,16,0,8" Click="OnSignByDefault"/>
               <TextBlock TextWrapping="Wrap" Text="DoodleMail automatically selects a signing certificate from your personal certificate store. It must be trusted, match your From address, and have a private key. If signing fails, the message stays open and is not queued. When encryption is also selected, DoodleMail signs first, then encrypts."/>
-              <TextBlock Text="Digital IDs (Certificates)" FontWeight="SemiBold" Margin="0,16,0,8" AutomationProperties.HeadingLevel="3"/>
+              <TextBlock Text="Digital IDs (Certificates)" FontWeight="SemiBold" Margin="0,16,0,8" AutomationProperties.HeadingLevel="2"/>
               <WrapPanel>
                 <Button x:Name="OpenDigitalIdImport" Content="Import..." Padding="16,4" Click="OnOpenDigitalIdImport"/>
                 <Button x:Name="OpenDigitalIdExport" Content="Export..." Padding="16,4" Margin="8,0,0,0" Click="OnOpenDigitalIdExport"/>
               </WrapPanel>
               <TextBlock x:Name="DigitalIdConfirmation" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Label x:Name="OpenPgpHeading" Content="OpenPGP" Padding="0" FontSize="16" FontWeight="SemiBold" Margin="0,24,0,8" AutomationProperties.HeadingLevel="2"/>
-              <TextBlock Text="OpenPGP signing and encryption are not yet available." TextWrapping="Wrap"/>
-              <Button Content="Manage OpenPGP keys..." HorizontalAlignment="Left" Padding="16,4" Margin="0,8,0,0" Click="OnOpenPgpKeys"/>
               </StackPanel>
               <StackPanel x:Name="DigitalIdPage" IsVisible="False">
                 <TextBlock Text="Import Digital ID" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="2"/>

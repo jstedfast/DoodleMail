@@ -304,6 +304,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets or saves whether the composer may automatically encrypt when all recipients prefer encryption.
+		/// </summary>
+		internal bool AutoEncryptOpenPgp {
+			get => Get<bool> ("autoEncryptOpenPgp");
+			set => Set ("autoEncryptOpenPgp", value);
+		}
+
+		/// <summary>
 		/// Gets or saves whether newly composed messages require an S/MIME digital signature by default.
 		/// </summary>
 		internal bool SignByDefault {

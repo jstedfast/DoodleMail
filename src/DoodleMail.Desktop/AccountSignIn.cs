@@ -765,7 +765,18 @@ namespace DoodleMail.Desktop {
 					continue;
 
 				using var stream = await pop.GetStreamAsync (i, cancellationToken: cancellationToken).ConfigureAwait (false);
-				archive.ImportPop (account, ids[i], stream);
+				if (archive.ImportPop (account, ids[i], stream) is not { } entry)
+					continue;
+
+				using var source = archive.OpenMessage (entry.EmailId);
+				var headers = HeaderList.Load (source, cancellationToken);
+				var type = headers[HeaderId.ContentType];
+
+				if (type != null && (!ContentType.TryParse (type, out var parsed) || parsed.IsMimeType ("multipart", "report")))
+					continue;
+
+				using var message = new MimeMessage (headers);
+				IncomingAutocrypt.Observe (account, message, entry.Received);
 			}
 		}
 	}

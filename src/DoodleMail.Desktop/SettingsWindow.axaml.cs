@@ -132,11 +132,12 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Message handling → In the unread filter", "always keep items unread explicitly mark read", MailTab, KeepUnreadInFilter),
 				new SearchEntry ("Mail → Message handling → Read receipts", "ask always never send response", MailTab, AskReceipt),
 				new SearchEntry ("Mail → Message handling → Action confirmations", "move delete archive successful status", MailTab, ActionConfirmations),
-				new SearchEntry ("Mail → Email security → S/MIME", "encrypt new messages outgoing encryption certificate attachments", MailTab, EncryptByDefault),
-				new SearchEntry ("Mail → Email security → Digitally sign new messages", "s/mime signing digital signature private key certificate", MailTab, SignByDefault),
-				new SearchEntry ("Mail → Email security → Import Digital ID", "s/mime certificate private key pfx p12", MailTab, OpenDigitalIdImport),
-				new SearchEntry ("Mail → Email security → Export Digital ID", "s/mime certificate backup private key pfx", MailTab, OpenDigitalIdExport),
-				new SearchEntry ("Mail → Email security → OpenPGP", "pgp keys import export fingerprint verification trust signing encryption", MailTab, OpenPgpHeading),
+				new SearchEntry ("Mail → S/MIME → Encrypt new messages", "email security outgoing encryption certificate attachments", MailTab, EncryptByDefault),
+				new SearchEntry ("Mail → S/MIME → Digitally sign new messages", "email security signing digital signature private key certificate", MailTab, SignByDefault),
+				new SearchEntry ("Mail → S/MIME → Import Digital ID", "certificate private key pfx p12", MailTab, OpenDigitalIdImport),
+				new SearchEntry ("Mail → S/MIME → Export Digital ID", "certificate backup private key pfx", MailTab, OpenDigitalIdExport),
+				new SearchEntry ("Mail → OpenPGP → Automatic encryption", "email security autocrypt automatic encrypt pgp signing encryption", MailTab, AutoEncryptOpenPgp),
+				new SearchEntry ("Mail → OpenPGP → Keys", "key manager personal public private import export backup fingerprint verification trust publish keyserver", MailTab, KeysHeading),
 				new SearchEntry ("Mail → Message List → Text size and spacing", "density small medium large folder tree", MailTab, MediumDensity),
 				new SearchEntry ("Mail → Message List → Message organization", "threaded group messages by conversation do not group", MailTab, GroupConversations),
 				new SearchEntry ("Mail → Message List → Classic indented view", "indentation replies depth conversation", MailTab, ClassicIndent),
@@ -263,6 +264,7 @@ namespace DoodleMail.Desktop {
 			ActionConfirmations.IsChecked = Preferences.User.ShowActionConfirmations;
 			EncryptByDefault.IsChecked = Preferences.User.EncryptByDefault;
 			SignByDefault.IsChecked = Preferences.User.SignByDefault;
+			AutoEncryptOpenPgp.IsChecked = Preferences.User.AutoEncryptOpenPgp;
 			AutoReadDelay.SelectionChanged += OnAutoReadDelay;
 			ShowComposeFormat ();
 			LoadSignatures ();
@@ -288,7 +290,7 @@ namespace DoodleMail.Desktop {
 			return [
 				YourAccounts, SignaturesNav, LanguageNav, AppearanceNav, NotificationsNav, AccessibilityNav, AboutNav,
 				MessageListNav, ReadingPaneNav, FolderPaneNav, ComposeNav, AttachmentsNav, CustomizeActionsNav, MessageHandlingNav,
-				SecureMailNav, OtherMailNav
+				SecureMailNav, OpenPgpKeysNav, OtherMailNav
 			];
 		}
 
@@ -399,9 +401,11 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == ReadQuickAction || entry.Target == MoveQuickAction || entry.Target == FlagQuickAction ||
 					entry.Target == DeleteQuickAction || entry.Target == ArchiveQuickAction)
 					page = CustomizeActionsNav;
-				else if (entry.Target == EncryptByDefault || entry.Target == SignByDefault || entry.Target == OpenPgpHeading ||
+				else if (entry.Target == EncryptByDefault || entry.Target == SignByDefault ||
 					entry.Target == OpenDigitalIdImport || entry.Target == OpenDigitalIdExport)
 					page = SecureMailNav;
+				else if (entry.Target == KeysHeading || entry.Target == AutoEncryptOpenPgp)
+					page = OpenPgpKeysNav;
 				else if (entry.Target == ImmediateRead || entry.Target == KeepUnreadInFilter || entry.Target == AskReceipt || entry.Target == ActionConfirmations)
 					page = MessageHandlingNav;
 				else if (entry.Target == AlwaysShowBcc || entry.Target == AlwaysShowFrom || entry.Target == HtmlFormat ||
@@ -776,12 +780,10 @@ namespace DoodleMail.Desktop {
 			DigitalIdConfirmation.Text = await dialog.ShowDialog<bool?> (this) == true ? "Digital ID exported. The original remains in your personal certificate store." : "";
 		}
 
-		async void OnOpenPgpKeys (object? sender, RoutedEventArgs e)
+		void OnKeyPageSelected (object? sender, RoutedEventArgs e)
 		{
-			var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail");
-			var dialog = new OpenPgpKeysWindow (new OpenPgpKeyStore (directory), book);
-
-			await dialog.ShowDialog (this);
+			if (sender is RadioButton { IsChecked: true } && KeyPageHost.Child == null)
+				KeyPageHost.Child = new OpenPgpKeysPage (IncomingAutocrypt.Keys, book, this);
 		}
 
 		void OnOpenDigitalIdImport (object? sender, RoutedEventArgs e)
@@ -804,7 +806,7 @@ namespace DoodleMail.Desktop {
 
 		void CheckDigitalIdVisibility ()
 		{
-			// Leaving the Email security page (or the Mail category) abandons an import in progress instead of leaving it half filled in.
+			// Leaving the S/MIME page (or the Mail category) abandons an import in progress instead of leaving it half filled in.
 			if ((SecureMailNav.IsChecked != true || !MailTab.IsSelected) && DigitalIdPage.IsVisible && DigitalIdPage.IsEnabled)
 				CloseDigitalIdImport ();
 		}
@@ -855,6 +857,12 @@ namespace DoodleMail.Desktop {
 			} finally {
 				DigitalIdPage.IsEnabled = true;
 			}
+		}
+
+		void OnAutoEncryptOpenPgp (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AutoEncryptOpenPgp, AutoEncryptOpenPgp.IsChecked == true, (p, v) => p.AutoEncryptOpenPgp = v,
+				v => AutoEncryptOpenPgp.IsChecked = v);
 		}
 
 		void OnSignByDefault (object? sender, RoutedEventArgs e)

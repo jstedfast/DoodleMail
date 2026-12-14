@@ -52,6 +52,14 @@ namespace DoodleMail.Storage {
 		public string ShortFingerprint => Fingerprint.Length > 16 ? "\u2026" + Fingerprint[^16..] : Fingerprint;
 
 		/// <summary>
+		/// Gets the low 32 bits of the primary key ID as eight hexadecimal digits for display.
+		/// </summary>
+		/// <remarks>
+		/// Short key IDs can collide. Use the full fingerprint for verification.
+		/// </remarks>
+		public string? ShortKeyId { get; internal init; }
+
+		/// <summary>
 		/// Gets the creation time recorded on the primary key.
 		/// </summary>
 		/// <value>The UTC creation time, independent of when the certificate was imported.</value>
@@ -119,18 +127,17 @@ namespace DoodleMail.Storage {
 						CREATE TABLE verification (fingerprint TEXT NOT NULL REFERENCES certificates, mailbox TEXT NOT NULL,
 							decision INTEGER NOT NULL CHECK(decision IN (1,2)), decided_utc INTEGER NOT NULL,
 							PRIMARY KEY(fingerprint,mailbox));
-						""";
-					cmd.ExecuteNonQuery ();
-				}
-
-				if (version is 0 or 1) {
-					cmd.CommandText = """
 						CREATE TABLE personal_keys (fingerprint TEXT PRIMARY KEY NOT NULL REFERENCES certificates, protected_ring BLOB NOT NULL);
 						CREATE TABLE preferred_keys (account_id TEXT PRIMARY KEY NOT NULL, fingerprint TEXT NOT NULL REFERENCES personal_keys);
-						PRAGMA user_version=2;
+						CREATE TABLE autocrypt_peers (
+							account TEXT NOT NULL, address TEXT NOT NULL, last_seen INTEGER NOT NULL,
+							direct_date INTEGER, packets BLOB, mutual INTEGER NOT NULL,
+							PRIMARY KEY(account,address)
+						) WITHOUT ROWID;
+						PRAGMA user_version=1;
 						""";
 					cmd.ExecuteNonQuery ();
-				} else if (version != 2) {
+				} else if (version != 1) {
 					throw new NotSupportedException ($"Unsupported OpenPGP database version {version}.");
 				}
 
@@ -294,7 +301,8 @@ namespace DoodleMail.Storage {
 						var decision = mailbox == null ? KeyVerification.Unverified : decisions.GetValueOrDefault ((fp, mailbox));
 
 						identities.Add (new OpenPgpIdentity (fp, id, mailbox, decision, hasRevocation) {
-							ValidFrom = created, ValidUntil = expires, HasSecretKey = reader.GetBoolean (2)
+							ValidFrom = created, ValidUntil = expires, HasSecretKey = reader.GetBoolean (2),
+							ShortKeyId = unchecked ((uint) primary.KeyId).ToString ("X8")
 						});
 					}
 				}
