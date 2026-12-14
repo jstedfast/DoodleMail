@@ -444,7 +444,7 @@ namespace DoodleMail.Desktop {
 			var result = new HtmlSanitizer ();
 
 			result.AllowedTags.Clear ();
-			result.AllowedTags.UnionWith ("a abbr b blockquote br caption center code col colgroup dd del div dl dt em font h1 h2 h3 h4 h5 h6 hr i ins li ol p pre s section small span strong sub sup table tbody td tfoot th thead tr u ul".Split (' '));
+			result.AllowedTags.UnionWith ("a abbr address article aside b big blockquote br caption center cite code col colgroup dd del dfn div dl dt em figcaption figure font footer h1 h2 h3 h4 h5 h6 header hr i ins kbd li main mark nav ol p pre q s samp section small span strike strong sub sup table tbody td tfoot th thead time tr tt u ul var wbr".Split (' '));
 			result.AllowedAttributes.Clear ();
 			result.AllowedAttributes.UnionWith ("align bgcolor border cellpadding cellspacing color colspan dir face height lang rowspan size start style valign width".Split (' '));
 			result.AllowedTags.Add ("img");
