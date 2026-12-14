@@ -899,6 +899,30 @@
           </ScrollViewer>
         </Grid>
       </TabItem>
+      <TabItem x:Name="PeopleTab" Header="_People" Tag="{StaticResource Person}">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" MinWidth="136" MaxWidth="210"/>
+            <ColumnDefinition Width="3*"/>
+          </Grid.ColumnDefinitions>
+          <Border Padding="0,20,0,0" Classes="NavigationPane">
+            <StackPanel>
+              <RadioButton x:Name="AddressSuggestionsNav" Theme="{StaticResource SettingsSubpage}" Content="Address suggestions" IsChecked="True"/>
+            </StackPanel>
+          </Border>
+          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="8">
+              <TextBlock Text="Address suggestions" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
+              <TextBlock TextWrapping="Wrap" Text="Choose which accounts can suggest recipients from your contacts as you type. Checking an account asks its provider for permission and downloads suggestions to this device."/>
+              <TextBlock TextWrapping="Wrap" Text="Unchecking an account immediately clears its local suggestions. These choices take effect without Save and are not undone by Discard."/>
+              <StackPanel x:Name="SuggestionAccounts"/>
+              <TextBlock x:Name="NoSuggestionAccounts" TextWrapping="Wrap" Text="Add a Microsoft 365 or Gmail account to use address suggestions."/>
+              <TextBlock x:Name="SuggestionStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+              <Button x:Name="CancelSuggestionConsent" Content="_Cancel request" IsVisible="False" Click="OnCancelSuggestionConsent"/>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </TabItem>
     </TabControl>
     <TextBox x:Name="SettingsSearch" Height="32" Margin="12,16,12,0" Padding="7,0,6,0" VerticalAlignment="Top" VerticalContentAlignment="Center"
              BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"

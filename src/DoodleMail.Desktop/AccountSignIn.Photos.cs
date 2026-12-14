@@ -17,11 +17,11 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// Only an explicit settings action passes a null credential and opens a browser.
-		/// Background refresh uses the saved photo grant and never broadens its scopes.
+		/// Background refresh uses the caller's saved contacts grant and never broadens its scopes.
 		/// </remarks>
 		/// <param name="account">Microsoft or Google mailbox whose login must match the authorized identity.</param>
 		/// <param name="directory">Whether to request directory photo access in addition to contacts.</param>
-		/// <param name="credential">The protected photo grant for this mailbox, or null for interactive consent.</param>
+		/// <param name="credential">The protected grant for this feature and mailbox, or null for interactive consent.</param>
 		/// <param name="cancellationToken">Cancels authorization or token renewal.</param>
 		/// <returns>The access token, its expiration, and the protected credential to save for the next renewal.</returns>
 		/// <exception cref="NotSupportedException">
@@ -78,9 +78,10 @@ namespace DoodleMail.Desktop {
 
 						if (!identity.EmailVerified || !StringComparer.OrdinalIgnoreCase.Equals (identity.Email, account.Login))
 							throw new InvalidOperationException ("Choose the Google identity belonging to this mailbox.");
+
 						var granted = user.Token.Scope?.Split (' ') ?? [];
 						if (!granted.Contains (contacts) || directory && !granted.Contains (workspace))
-							throw new InvalidOperationException ("Google did not grant the requested photo permissions.");
+							throw new InvalidOperationException ("Google did not grant the requested contact permissions.");
 					} else {
 						user = new UserCredential (flow, account.Login, new TokenResponse { RefreshToken = Encoding.UTF8.GetString (cache) });
 						await user.RefreshTokenAsync (cancellationToken);
@@ -91,12 +92,13 @@ namespace DoodleMail.Desktop {
 					access = user.Token.AccessToken;
 					expires = DateTimeOffset.UtcNow.AddSeconds (user.Token.ExpiresInSeconds ?? 0);
 				} else {
-					throw new NotSupportedException ("Contact photos require a Microsoft or Google OAuth mailbox.");
+					throw new NotSupportedException ("Contacts access requires a Microsoft or Google OAuth mailbox.");
 				}
 
 				cancellationToken.ThrowIfCancellationRequested ();
+
 				return (access, expires, next != null ? CredentialProtection.Protect (next, entropy) :
-					credential ?? throw new InvalidOperationException ("The provider did not grant offline access to contact photos."));
+					credential ?? throw new InvalidOperationException ("The provider did not grant offline access to contacts."));
 			} finally {
 				if (cache != null)
 					CryptographicOperations.ZeroMemory (cache);

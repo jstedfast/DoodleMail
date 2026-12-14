@@ -10,7 +10,7 @@ namespace DoodleMail.Storage {
 	/// The database is opened on demand. The caller encrypts credential bytes before saving them
 	/// and decrypts them after reading them; profile names and folder settings are stored in plaintext.
 	/// </remarks>
-	public sealed class AccountBook
+	public sealed partial class AccountBook
 	{
 		readonly string directory;
 
@@ -39,7 +39,9 @@ namespace DoodleMail.Storage {
 				using var cmd = db.CreateCommand ();
 
 				cmd.CommandText = "PRAGMA user_version";
+
 				long version = (long) cmd.ExecuteScalar ()!;
+
 				if (version == 0) {
 					using var transaction = db.BeginTransaction ();
 					cmd.Transaction = transaction;
@@ -56,7 +58,7 @@ namespace DoodleMail.Storage {
 					cmd.Transaction = null;
 				}
 
-				if (version is not (1 or 2))
+				if (version is not (1 or 2 or 3))
 					throw new NotSupportedException ($"Unsupported DoodleMail account database version {version}. Preserve the database for recovery.");
 
 				// Pre-release v1 did not include the Archive mapping.
@@ -64,19 +66,22 @@ namespace DoodleMail.Storage {
 				if (cmd.ExecuteScalar () == null)
 					throw new InvalidDataException ("Unrecognized account database schema; preserve the database for recovery.");
 
-				if (version == 1) {
+				if (version < 3) {
 					using var transaction = db.BeginTransaction ();
 					cmd.Transaction = transaction;
 					cmd.CommandText = "PRAGMA user_version";
 
-					if ((long) cmd.ExecuteScalar ()! == 1) {
+					version = (long) cmd.ExecuteScalar ()!;
+					if (version == 1) {
 						cmd.CommandText = """
 							ALTER TABLE sender_names ADD COLUMN description TEXT NOT NULL DEFAULT '';
 							UPDATE sender_names SET description=name;
-							PRAGMA user_version=2;
 							""";
 						cmd.ExecuteNonQuery ();
 					}
+
+					if (version < 3)
+						CreateContactSchema (cmd);
 
 					transaction.Commit ();
 				}
@@ -92,6 +97,7 @@ namespace DoodleMail.Storage {
 		static void CreateAccountSchema (SqliteCommand cmd)
 		{
 			cmd.CommandText = "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1";
+
 			if (cmd.ExecuteScalar () != null)
 				throw new InvalidDataException ("Unrecognized account database; preserve the database for recovery.");
 
@@ -112,9 +118,9 @@ namespace DoodleMail.Storage {
 				CREATE TABLE folder_status (id TEXT NOT NULL, folder TEXT NOT NULL,
 					unread INTEGER NOT NULL, PRIMARY KEY (id,folder));
 				CREATE TABLE folder_expansion (node TEXT PRIMARY KEY NOT NULL, expanded INTEGER NOT NULL);
-				PRAGMA user_version=2;
 				""";
 			cmd.ExecuteNonQuery ();
+			CreateContactSchema (cmd);
 		}
 
 		/// <summary>
@@ -184,6 +190,8 @@ namespace DoodleMail.Storage {
 				DELETE FROM submission_settings WHERE id=$id;
 				DELETE FROM sender_names WHERE id=$id;
 				DELETE FROM photo_grants WHERE id=$id;
+				DELETE FROM contact_grants WHERE id=$id;
+				DELETE FROM contact_addresses WHERE id=$id;
 				DELETE FROM account_addresses WHERE id=$id;
 				DELETE FROM folder_status WHERE id=$id;
 				DELETE FROM inbox_status WHERE id=$id;

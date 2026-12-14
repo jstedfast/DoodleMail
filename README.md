@@ -286,6 +286,17 @@ Local folders and password-based accounts never send addresses to Graph or Googl
 To stop provider lookups and forget the saved photo credential, uncheck **Use
 contact photos** and apply. This does not revoke the provider's server-side grant.
 
+**Settings > People > Address suggestions** lets you opt in to recipient
+autocomplete separately for each Microsoft 365 or Gmail account. DoodleMail
+caches contact names and email addresses locally; typing in To, Cc, or Bcc
+searches only the selected From account's cache, even offline. Suggestions
+include Google's saved contacts or Microsoft's default Contacts folder, not
+organization directories. Use the arrow
+keys and Enter or Tab to choose a suggestion, or Escape to keep typing.
+The cache refreshes at startup, every six hours, or when you choose **Refresh**.
+Unchecking an account clears its suggestions and saved contacts credential,
+without deleting provider contacts or changing sender photos.
+
 Sort field and direction are saved per folder. IMAP folders default to Index
 descending; local folders and POP3 downloads default to Date descending. Choose
 **Sort → Use folder default** to clear just the current folder's override.

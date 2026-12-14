@@ -205,8 +205,14 @@ namespace DoodleMail.Desktop {
 
 			foreach (var field in new[] { ToField, CcField, BccField }) {
 				CommitRecipients (field, true);
+
 				field.TextChanged += (_, _) => UpdateSendActions ();
-				field.LostFocus += (_, _) => CommitRecipients (field);
+				field.PropertyChanged += OnRecipientInputChanged;
+				field.GotFocus += (_, _) => RefreshRecipientSuggestions (field);
+				field.LostFocus += (_, _) => {
+					CloseRecipientSuggestions ();
+					CommitRecipients (field);
+				};
 				field.AddHandler (KeyDownEvent, OnRecipientKey, RoutingStrategies.Tunnel);
 				field.AddHandler (TextInputEvent, OnRecipientText, RoutingStrategies.Tunnel);
 			}
@@ -244,6 +250,13 @@ namespace DoodleMail.Desktop {
 			Loaded += (_, _) => FileSettings.IsEnabled = OpenMailSettings != null;
 
 			AccountList.SelectionChanged += (_, _) => {
+				CloseRecipientSuggestions ();
+
+				foreach (var field in new[] { ToField, CcField, BccField }) {
+					if (field.IsFocused)
+						RefreshRecipientSuggestions (field);
+				}
+
 				editVersion++;
 				UpdateSendActions (recipientsEdited: false);
 				UpdateFolderSettings ();
@@ -261,6 +274,8 @@ namespace DoodleMail.Desktop {
 
 			Closing += OnClosing;
 			Deactivated += (_, _) => {
+				CloseRecipientSuggestions ();
+
 				foreach (var field in new[] { ToField, CcField, BccField })
 					CommitRecipients (field);
 			};
@@ -270,6 +285,8 @@ namespace DoodleMail.Desktop {
 			Loaded += (_, _) => autosave.Start ();
 
 			Closed += (_, _) => {
+				CloseRecipientSuggestions ();
+
 				lookupVersion++;
 				autosave.Stop ();
 				DisposeEmojiBrowser ();
@@ -306,7 +323,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			if (OnEmojiSuggestionKey (e))
+			if (OnRecipientSuggestionKey (e) || OnEmojiSuggestionKey (e))
 				return;
 
 			bool inBody = HtmlField.IsKeyboardFocusWithin || e.Source == HtmlField;

@@ -73,6 +73,7 @@ namespace DoodleMail.Desktop {
 		readonly AccountBook book;
 
 		CancellationTokenSource? photoConsent;
+		CancellationTokenSource? suggestionConsent;
 		MailSignature[] savedSignatures = [];
 		MailAccount? reviewedFolders;
 		bool showingTypography;
@@ -114,6 +115,7 @@ namespace DoodleMail.Desktop {
 
 			searchEntries = [
 				new SearchEntry ("Accounts → Your accounts", "email add manage mailbox", AccountsTab, AddAccountButton),
+				new SearchEntry ("People → Address suggestions", "autocomplete recipients contacts Microsoft 365 Outlook Gmail Google permission cache", PeopleTab, AddressSuggestionsNav),
 				new SearchEntry ("General → Display language", "language and time English", GeneralTab, DisplayLanguage),
 				new SearchEntry ("General → Date format", "language and time received message list date", GeneralTab, DateFormat),
 				new SearchEntry ("General → Time format", "language and time received message list 12-hour 24-hour clock AM PM", GeneralTab, TimeFormat),
@@ -196,6 +198,7 @@ namespace DoodleMail.Desktop {
 			this.book = book;
 			Closed += (_, _) => ClearPasswords ();
 			Closed += (_, _) => photoConsent?.Cancel ();
+			Closed += (_, _) => suggestionConsent?.Cancel ();
 			this.setLayout = setLayout;
 			savedBelow = below;
 			this.setGravatar = setGravatar;
@@ -290,7 +293,7 @@ namespace DoodleMail.Desktop {
 			return [
 				YourAccounts, SignaturesNav, LanguageNav, AppearanceNav, NotificationsNav, AccessibilityNav, AboutNav,
 				MessageListNav, ReadingPaneNav, FolderPaneNav, ComposeNav, AttachmentsNav, CustomizeActionsNav, MessageHandlingNav,
-				SecureMailNav, OpenPgpKeysNav, OtherMailNav
+				SecureMailNav, OpenPgpKeysNav, OtherMailNav, AddressSuggestionsNav
 			];
 		}
 
@@ -380,6 +383,8 @@ namespace DoodleMail.Desktop {
 
 			if (entry.Page == AccountsTab) {
 				page = entry.Target != AddAccountButton ? SignaturesNav : YourAccounts;
+			} else if (entry.Page == PeopleTab) {
+				page = AddressSuggestionsNav;
 			} else if (entry.Page == GeneralTab) {
 				if (entry.Target == AppearanceNav)
 					page = AppearanceNav;
@@ -1101,8 +1106,92 @@ namespace DoodleMail.Desktop {
 
 		void SetAccounts (IReadOnlyList<MailAccount> accounts)
 		{
-			AccountsList.ItemsSource = accounts.Select (Row).ToArray ();
+			var rows = accounts.Select (Row).ToArray ();
+
+			AccountsList.ItemsSource = rows;
 			EmptyNotice.IsVisible = accounts.Count == 0;
+			SuggestionAccounts.Children.Clear ();
+			SuggestionStatus.Text = "";
+
+			foreach (var row in rows) {
+				if (row.Account.Provider is not (MailHost.Microsoft365 or MailHost.Gmail))
+					continue;
+
+				var choice = new CheckBox { Content = $"{row.Title} · {row.Service}" };
+				var refresh = new Button { Content = "Refresh", Margin = new Thickness (8, 0, 0, 0) };
+				var actions = new WrapPanel ();
+
+				Avalonia.Automation.AutomationProperties.SetName (refresh, $"Refresh suggestions for {row.Title}");
+				ShowSuggestionChoice (choice, refresh, row.Account);
+				choice.Click += async (_, _) => await ChangeSuggestionsAsync (choice, refresh, row.Account, false);
+				refresh.Click += async (_, _) => await ChangeSuggestionsAsync (choice, refresh, row.Account, true);
+				actions.Children.Add (choice);
+				actions.Children.Add (refresh);
+				SuggestionAccounts.Children.Add (actions);
+			}
+
+			NoSuggestionAccounts.IsVisible = SuggestionAccounts.Children.Count == 0;
+		}
+
+		void ShowSuggestionChoice (CheckBox choice, Button refresh, MailAccount account)
+		{
+			try {
+				choice.IsChecked = AddressSuggestions.IsEnabled (account.Id);
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+				choice.IsChecked = null;
+				choice.IsEnabled = false;
+				SuggestionStatus.Text = "Cannot read address suggestion settings: " + ex.Message;
+			}
+
+			refresh.IsVisible = choice.IsChecked == true;
+		}
+
+		void OnCancelSuggestionConsent (object? sender, RoutedEventArgs e)
+		{
+			suggestionConsent?.Cancel ();
+			CancelSuggestionConsent.IsEnabled = false;
+		}
+
+		async Task ChangeSuggestionsAsync (CheckBox choice, Button refresh, MailAccount account, bool refreshOnly)
+		{
+			if (suggestionConsent != null)
+				return;
+
+			using var consent = new CancellationTokenSource ();
+
+			try {
+				if (choice.IsChecked == true) {
+					suggestionConsent = consent;
+					SuggestionAccounts.IsEnabled = false;
+					AccountsTab.IsEnabled = false;
+					CancelSuggestionConsent.IsEnabled = true;
+					CancelSuggestionConsent.IsVisible = true;
+
+					if (refreshOnly) {
+						SuggestionStatus.Text = $"Refreshing suggestions for {account.Login}…";
+						await AddressSuggestions.RefreshAsync (account, consent.Token);
+						SuggestionStatus.Text = $"Address suggestions refreshed for {account.Login}.";
+					} else {
+						SuggestionStatus.Text = $"Requesting permission and loading suggestions for {account.Login}…";
+						await AddressSuggestions.EnableAsync (account, consent.Token);
+						SuggestionStatus.Text = $"Address suggestions are on for {account.Login}.";
+					}
+				} else {
+					AddressSuggestions.Disable (account.Id);
+					SuggestionStatus.Text = $"Local suggestions cleared for {account.Login}.";
+				}
+			} catch (OperationCanceledException) when (consent.IsCancellationRequested) {
+				SuggestionStatus.Text = "Address suggestion request canceled.";
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+				SuggestionStatus.Text = "Cannot update address suggestions: " + ex.Message +
+					(refreshOnly ? " If permission has expired, uncheck this account and check it again to reconnect." : "");
+			} finally {
+				suggestionConsent = null;
+				CancelSuggestionConsent.IsVisible = false;
+				AccountsTab.IsEnabled = true;
+				SuggestionAccounts.IsEnabled = true;
+				ShowSuggestionChoice (choice, refresh, account);
+			}
 		}
 
 		async void OnAddAccount (object? sender, RoutedEventArgs e)

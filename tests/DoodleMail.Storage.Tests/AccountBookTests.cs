@@ -8,6 +8,48 @@ namespace DoodleMail.Storage.Tests {
 	public class AccountBookTests
 	{
 		[Test]
+		public void ContactRefreshIsAtomicScopedAndCannotUndoOptOut ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-contacts-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var a = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "one", "imap.example", 993);
+				var b = a with { Id = Guid.NewGuid (), Login = "two" };
+				var address = new ContactAddress ("Élodie", "one@example.org");
+				var snapshot = new ContactSyncBatch (true, [new ContactChange ("1", [address]), new ContactChange ("2", [address])], "first");
+				var delta = new ContactSyncBatch (false, [new ContactChange ("1", []), new ContactChange ("2", [new ContactAddress ("Different", "new@example.org")])], "second");
+
+				foreach (var account in new[] { a, b }) {
+					book.Save (account, [9]);
+					Assert.That (book.ApplyContactSync (account.Id, null, [1], snapshot, default), Is.True);
+				}
+
+				var grant = book.ReadContactGrant (a.Id);
+				Assert.That (new AccountBook (root.FullName).SearchContacts (a.Id, "élo"), Is.EqualTo (new[] { address }));
+				Assert.That (book.SearchContacts (a.Id, "%"), Is.Empty);
+				Assert.Throws<OperationCanceledException> (() => book.ApplyContactSync (a.Id, grant, [2], delta, new CancellationToken (true)));
+				Assert.That (book.ReadContactGrant (a.Id)!.Value.Cursor, Is.EqualTo ("first"));
+				Assert.That (book.SearchContacts (a.Id, "one"), Is.EqualTo (new[] { address }));
+				Assert.That (book.ApplyContactSync (a.Id, grant, [2], delta, default), Is.True);
+				Assert.That (book.SearchContacts (a.Id, "one"), Is.Empty);
+				Assert.That (book.SearchContacts (a.Id, "new").Single ().Name, Is.EqualTo ("Different"));
+
+				grant = book.ReadContactGrant (a.Id);
+				book.ClearContacts (a.Id);
+				Assert.That (book.ApplyContactSync (a.Id, grant, [3], snapshot, default), Is.False);
+				Assert.That (book.ReadContactGrant (a.Id), Is.Null);
+				Assert.That (book.SearchContacts (a.Id, "example"), Is.Empty);
+				Assert.That (book.SearchContacts (b.Id, "one"), Is.EqualTo (new[] { address }));
+				book.Delete (b.Id);
+				Assert.That (book.SearchContacts (b.Id, "example"), Is.Empty);
+				Assert.That (book.ApplyContactSync (b.Id, null, [1], snapshot, default), Is.False);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void StoresSentCopyDefaultsAndExplicitOverrides ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-sent-");
@@ -24,7 +66,7 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (2));
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (3));
 				}
 
 				var accounts = book.List ();
@@ -59,7 +101,7 @@ namespace DoodleMail.Storage.Tests {
 				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "accounts.db")};Pooling=False")) {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
-					cmd.CommandText = "ALTER TABLE sender_names DROP COLUMN description; PRAGMA user_version=1;";
+					cmd.CommandText = "DROP TABLE contact_grants; DROP TABLE contact_addresses; ALTER TABLE sender_names DROP COLUMN description; PRAGMA user_version=1;";
 					cmd.ExecuteNonQuery ();
 				}
 

@@ -35,6 +35,7 @@ namespace DoodleMail.Desktop {
 		readonly AccountBook book = new AccountBook (Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail"));
 		readonly ReaderConnection connection = new ReaderConnection ();
 		Location location = new Location (Destination.Inbox);
+		Task contactRefresh = Task.CompletedTask;
 		MailAccount? lastAccount;
 		CancellationTokenSource? reading;
 		IFolderEntry? contextMessage;
@@ -161,6 +162,7 @@ namespace DoodleMail.Desktop {
 				// Cancellation requests a stop; delivery and folder work may still be using the store or client.
 				try {
 					await Task.WhenAll (TimeWorkerStopAsync (delivery, timing, "outbox-stopped"),
+						TimeWorkerStopAsync (contactRefresh, timing, "contact-refresh-stopped"),
 						TimeWorkerStopAsync (folderWork, timing, "folder-work-stopped"),
 						TimeWorkerStopAsync (viewport?.ViewportWork ?? Task.CompletedTask, timing, "viewport-stopped"));
 				} finally {
@@ -371,6 +373,7 @@ namespace DoodleMail.Desktop {
 
 				Populate (profiles);
 				StartDelivery (archive, directory);
+				contactRefresh = Task.Run (() => AddressSuggestions.RunAsync (deliveryStop.Token));
 
 				if (FolderTree.LocalExpanded)
 					FolderTree.Select (new Location (Destination.Inbox));

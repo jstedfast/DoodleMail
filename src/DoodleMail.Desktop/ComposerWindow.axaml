@@ -557,6 +557,14 @@
               </ScrollViewer>
             </Border>
             <Grid Margin="18,4,18,10">
+              <Popup x:Name="RecipientPopup" Placement="Bottom" Focusable="False">
+                <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
+                        BorderThickness="1" Padding="2" MaxWidth="420">
+                  <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="RecipientMatches" AutomationProperties.Name="Recipient suggestions"/>
+                  </ScrollViewer>
+                </Border>
+              </Popup>
               <Popup x:Name="EmojiPopup" PlacementTarget="{Binding #HtmlField}" Placement="AnchorAndGravity"
                      PlacementAnchor="TopLeft" PlacementGravity="BottomRight" Focusable="False">
                 <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" Padding="2">
