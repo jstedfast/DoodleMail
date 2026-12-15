@@ -137,7 +137,12 @@ namespace DoodleMail.Desktop {
 			progress?.Update ("Parsing cached message");
 
 			using var measured = progress != null && source.CanSeek ? new MessageReadProgress.ParseStream (source, source.Length, progress) : null;
-			using var message = MimeMessage.Load (measured ?? source, MimeContentStorage.Source, cancellationToken);
+			MimeMessage parsed;
+
+			using (ActionTiming.Measure ("mime.parse"))
+				parsed = MimeMessage.Load (measured ?? source, MimeContentStorage.Source, cancellationToken);
+
+			using var message = parsed;
 
 			if (measured != null)
 				measured.Parsing = false;
@@ -146,8 +151,10 @@ namespace DoodleMail.Desktop {
 
 			var content = Prepare (message, IncomingAutocrypt.Keys, cancellationToken);
 
-			if (delivery is { } incoming)
+			if (delivery is { } incoming) {
+				using var phase = ActionTiming.Measure ("reader.autocrypt");
 				IncomingAutocrypt.Observe (incoming.AccountId, message, incoming.Received);
+			}
 
 			return content;
 		}
@@ -195,7 +202,12 @@ namespace DoodleMail.Desktop {
 				};
 
 			var preview = new HtmlPreview (cancellationToken, Preferences.User.Typography);
-			var html = preview.Render (message, out bool plainText);
+			bool plainText;
+			string? html;
+
+			using (ActionTiming.Measure ("reader.render-body"))
+				html = preview.Render (message, out plainText);
+
 			// Chromium has no per-browser preferred color scheme, so the reader marks the root element of a dark document instead.
 			var screenColors = plainText ? "@media screen and (forced-colors:none){" +
 				":root.doodlemail-dark{color-scheme:dark;background:#292929;color:#fff}.doodlemail-dark a:any-link{color:#db97ff}}" : "";
@@ -204,7 +216,10 @@ namespace DoodleMail.Desktop {
 
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
 				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
-			var signature = IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
+			string? signature;
+
+			using (ActionTiming.Measure ("reader.signature"))
+				signature = IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
 
 			if (embeddedSignature != null)
 				signature = signature == null ? embeddedSignature : signature + "\n" + embeddedSignature;
@@ -212,11 +227,16 @@ namespace DoodleMail.Desktop {
 			if (signature != null)
 				printHeaders += "<div><b>OpenPGP:</b> " + WebUtility.HtmlEncode (signature) + "</div>";
 
+			List<ReaderAttachment> attachments;
+
+			using (ActionTiming.Measure ("reader.attachments"))
+				attachments = ReaderAttachment.List (message, cancellationToken);
+
 			return new MessageContent (headers,
 				"<!doctype html><meta charset=utf-8><style>body{font:1rem 'Segoe UI',sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}" +
 				"blockquote{margin:.25em 0;padding-inline-start:.65em;border-inline-start:3px solid #637b96}" +
 				screenColors + "@media screen{#doodlemail-print-headers{display:none}}</style><header id=\"doodlemail-print-headers\">" + printHeaders + "</header>" +
-				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, ReaderAttachment.List (message, cancellationToken)) {
+				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, attachments) {
 				Receipt = ReadReceiptRequest.FromMessage (message),
 				SignatureStatus = signature,
 				IsPlainText = plainText
@@ -457,7 +477,12 @@ namespace DoodleMail.Desktop {
 
 		string SanitizeHtml (string html, Scope? related, string css)
 		{
-			using var dom = sanitizer.SanitizeDom (html);
+			AngleSharp.Html.Dom.IHtmlDocument sanitized;
+
+			using (ActionTiming.Measure ("reader.sanitize-html"))
+				sanitized = sanitizer.SanitizeDom (html);
+
+			using var dom = sanitized;
 			var names = new Dictionary<MimePart, string> ();
 			var remoteNames = new Dictionary<Uri, string> ();
 
@@ -465,7 +490,9 @@ namespace DoodleMail.Desktop {
 			if (css.Length != 0) {
 				foreach (var element in dom.QuerySelectorAll ("[style]")) {
 					stop.ThrowIfCancellationRequested ();
+
 					var style = element.GetAttribute ("style")!;
+
 					if (style.Contains ('!'))
 						element.SetAttribute ("style", style + ";" + css);
 				}
