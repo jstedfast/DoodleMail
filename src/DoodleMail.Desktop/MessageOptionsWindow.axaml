@@ -6,7 +6,7 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" FontSize="14">
   <StackPanel Margin="20">
     <Label Content="_Sensitivity" Target="{Binding #SensitivityList}" Padding="0,0,0,4"/>
-    <ComboBox x:Name="SensitivityList" SelectedValueBinding="{Binding Tag}" HorizontalAlignment="Stretch" AutomationProperties.Name="Sensitivity">
+    <ComboBox x:Name="SensitivityList" SelectedValueBinding="{Binding Tag, DataType=ComboBoxItem}" HorizontalAlignment="Stretch" AutomationProperties.Name="Sensitivity">
       <ComboBoxItem Content="Normal" Tag="normal"/>
       <ComboBoxItem Content="Personal" Tag="personal"/>
       <ComboBoxItem Content="Private" Tag="private"/>

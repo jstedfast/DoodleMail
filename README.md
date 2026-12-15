@@ -494,7 +494,7 @@ the pinned MailKit and MimeKit revisions. To test a different MailKit checkout,
 set the `MailKitSourceRoot` MSBuild property.
 
 DoodleMail uses [Avalonia](https://avaloniaui.net/) and runs on Windows and Linux
-(x64). With the .NET 10 SDK (or newer), run
+(x64). With the .NET 11 SDK (or newer), run
 `dotnet run --project src/DoodleMail.Desktop`, or open `DoodleMail.slnx` in
 Visual Studio or Rider, set `DoodleMail.Desktop` as the startup project, and
 start it. Message bodies, the composer and the emoji picker use

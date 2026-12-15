@@ -299,9 +299,8 @@ namespace DoodleMail.Desktop {
 				StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round
 			};
 
-			icon.Bind (Shape.StrokeProperty, new Binding (nameof (MenuItem.Foreground)) {
-				RelativeSource = new RelativeSource (RelativeSourceMode.FindAncestor) { AncestorType = typeof (MenuItem) }
-			});
+			icon.Bind (Shape.StrokeProperty, CompiledBinding.Create ((MenuItem item) => item.Foreground,
+				source: new RelativeSource (RelativeSourceMode.FindAncestor) { AncestorType = typeof (MenuItem) }));
 
 			return icon;
 		}

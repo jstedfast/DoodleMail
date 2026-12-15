@@ -16,7 +16,7 @@
     <ListBox x:Name="Certificates" IsVisible="False" MaxHeight="180" Margin="0,8,0,0" SelectionMode="Single"
              SelectionChanged="OnCertificateSelected" AutomationProperties.Name="Personal email certificates">
       <ListBox.ItemTemplate>
-        <DataTemplate>
+        <DataTemplate x:DataType="local:ExportDigitalIdWindow+DigitalIdChoice">
           <StackPanel Margin="0,2">
             <TextBlock Text="{Binding Subject}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             <TextBlock Text="{Binding Issuer}" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>

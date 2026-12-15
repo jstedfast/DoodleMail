@@ -22,7 +22,7 @@ namespace DoodleMail.Desktop {
 	/// <param name="Received">Local-time representation of IMAP INTERNALDATE, if available.</param>
 	/// <param name="Unread">Whether cached flags are known and do not contain Seen.</param>
 	/// <param name="Preview">Initially available preview text, or null.</param>
-	internal sealed record InboxRow (Guid Key, UniqueId Uid, MessageHeaders Headers, DateTimeOffset? Received, bool Unread, string? Preview) : IFolderEntry, INotifyPropertyChanged
+	internal sealed record InboxRow (Guid Key, UniqueId Uid, MessageHeaders Headers, DateTimeOffset? Received, bool Unread, string? Preview) : IFolderEntry, IMessageListItem, INotifyPropertyChanged
 	{
 		/// <summary>
 		/// Gets the projected unread state, including local flag edits not yet confirmed by the server.

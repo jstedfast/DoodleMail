@@ -3,6 +3,7 @@
 <Window x:Class="DoodleMail.Desktop.MainWindow"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
         Title="Doodle Mail" Icon="/Assets/Icons/DoodleMail.ico" Height="680" Width="1150" MinWidth="700" MinHeight="400"
         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" Loaded="OnLoaded">
@@ -114,7 +115,7 @@
           <MenuItem x:Name="Import" Header="_Import .eml..." Click="OnImport">
             <MenuItem.Icon><PathIcon Data="{StaticResource ImportGlyph}"/></MenuItem.Icon>
           </MenuItem>
-          <MenuItem x:Name="SendEml" Header="_Send .eml using" IsVisible="False" DisplayMemberBinding="{Binding Label}" Click="OnImport"/>
+          <MenuItem x:Name="SendEml" Header="_Send .eml using" IsVisible="False" DisplayMemberBinding="{Binding Label, DataType=storage:MailAccount}" Click="OnImport"/>
           <MenuItem Header="_Export message as .eml..." IsEnabled="{Binding #SaveMessage.IsEnabled}" Click="OnSaveMessage">
             <MenuItem.Icon><PathIcon Data="{StaticResource ExportGlyph}"/></MenuItem.Icon>
           </MenuItem>

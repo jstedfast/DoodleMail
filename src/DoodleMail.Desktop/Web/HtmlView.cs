@@ -217,7 +217,7 @@ namespace DoodleMail.Desktop.Web {
 						if (document.documentElement.dataset.load !== '{{id}}') return false;
 						document.open();
 						window.doodleMailDocument = '{{id}}';
-						document.write({{JsonSerializer.Serialize (document)}});
+						document.write({{ScriptJson.Quote (document)}});
 						window.addEventListener('load', () => window.invokeCSharpAction(JSON.stringify({id:'{{id}}', loaded:true})), {once:true});
 						document.close();
 						return true;
@@ -359,12 +359,12 @@ namespace DoodleMail.Desktop.Web {
 
 				// WebView2 returns JSON-encoded strings; WebKit returns the string itself.
 				if (result?.StartsWith ('"') == true)
-					result = JsonSerializer.Deserialize<string> (result);
+					result = JsonSerializer.Deserialize (result, ScriptJson.Default.String);
 
 				if (result == null || !result.StartsWith ("result:", StringComparison.Ordinal))
 					throw new InvalidOperationException ("The native web view did not return a script result.");
 
-				return JsonSerializer.Deserialize<T> (result.AsSpan (7))!;
+				return JsonSerializer.Deserialize (result.AsSpan (7), ScriptJson.TypeInfo<T> ())!;
 			} finally {
 				commands.Release ();
 			}

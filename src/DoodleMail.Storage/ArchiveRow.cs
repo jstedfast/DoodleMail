@@ -22,8 +22,10 @@ namespace DoodleMail.Storage {
 	/// With source-backed content, keep the stream open while reading message bodies and attachments.
 	/// </example>
 	/// <seealso cref="LocalStore.OpenMessage(Guid)"/>
-	public sealed record ArchiveRow (long Uid, Guid EmailId, string Subject, string Sender) : IFolderEntry
+	public sealed record ArchiveRow (long Uid, Guid EmailId, string Subject, string Sender) : IFolderEntry, IMessageListItem
 	{
+		DateTimeOffset? IMessageListItem.Received => Received;
+
 		/// <summary>
 		/// Gets the internal receipt date in local time, independent of the MIME Date header.
 		/// </summary>

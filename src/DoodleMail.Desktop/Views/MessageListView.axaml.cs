@@ -159,16 +159,6 @@ namespace DoodleMail.Desktop {
 		
 
 		/// <summary>
-		/// Persists column proportions so the table can scale to a different viewport width.
-		/// </summary>
-		/// <remarks>
-		/// Only the sender and receipt-time proportions are stored; the subject uses the remaining width after the view is resized.
-		/// </remarks>
-		/// <param name="From">Fraction of viewport width assigned to the sender.</param>
-		/// <param name="Received">Fraction assigned to receipt time; the subject takes the remainder.</param>
-		sealed record ColumnWidths (double From, double Received);
-
-		/// <summary>
 		/// Creates the message list with its initial sort direction and interactive column headers.
 		/// </summary>
 		/// <remarks>
@@ -378,7 +368,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		internal void LoadColumnWidths ()
 		{
-			if (Preferences.User.Get<ColumnWidths> ("messageColumnWidths") is { } widths) {
+			if (Preferences.User.Get<MessageColumnWidths> ("messageColumnWidths") is { } widths) {
 				if (widths.From > 0 && widths.Received > 0 && widths.From + widths.Received < 1)
 					proportions = (widths.From, widths.Received);
 				else
@@ -454,7 +444,7 @@ namespace DoodleMail.Desktop {
 		void SaveColumnWidths ()
 		{
 			try {
-				Preferences.User.Set ("messageColumnWidths", proportions is { } p ? new ColumnWidths (p.From, p.Received) : null);
+				Preferences.User.Set ("messageColumnWidths", proportions is { } p ? new MessageColumnWidths (p.From, p.Received) : null);
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 				Trace.TraceWarning ("Cannot save message column widths: {0}", ex.Message);
 			}

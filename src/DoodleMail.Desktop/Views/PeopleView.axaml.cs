@@ -13,6 +13,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using DoodleMail.Storage;
+using SortField = DoodleMail.Desktop.ContactSortField;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -20,10 +21,6 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	public partial class PeopleView : UserControl
 	{
-		enum SortField { FirstName, LastName, Company, RecentlyAdded }
-
-		sealed record ContactSort (SortField Field, bool Descending);
-
 		sealed record ContactSource (MailAccount? Account)
 		{
 			/// <summary>

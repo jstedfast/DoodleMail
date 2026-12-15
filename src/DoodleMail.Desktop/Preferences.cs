@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using DoodleMail.Storage;
 using MimeKit.Text;
 
@@ -153,7 +155,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="Field">Sort field stored by enum name rather than numeric value.</param>
 		/// <param name="Descending">Whether to reverse the field's order.</param>
-		sealed record SavedSort (string Field, bool Descending);
+		internal sealed record SavedSort (string Field, bool Descending);
 
 		/// <summary>
 		/// Identifies sort preferences for a local archive folder.
@@ -221,6 +223,62 @@ namespace DoodleMail.Desktop {
 		{
 			preferences.Set (Key, field.HasValue ? new SavedSort (field.Value.ToString (), descending) : null);
 		}
+	}
+
+	/// <summary>
+	/// Stores a window's restored size in device-independent pixels.
+	/// </summary>
+	/// <param name="Width">Restored width.</param>
+	/// <param name="Height">Restored height.</param>
+	internal sealed record WindowDimensions (double Width, double Height);
+
+	/// <summary>
+	/// Persists message list column proportions so the table can scale to a different viewport width.
+	/// </summary>
+	/// <remarks>
+	/// Only the sender and receipt-time proportions are stored; the subject uses the remaining width after the view is resized.
+	/// </remarks>
+	/// <param name="From">Fraction of viewport width assigned to the sender.</param>
+	/// <param name="Received">Fraction assigned to receipt time; the subject takes the remainder.</param>
+	internal sealed record MessageColumnWidths (double From, double Received);
+
+	/// <summary>
+	/// Selects the field the People workspace sorts contacts by.
+	/// </summary>
+	internal enum ContactSortField { FirstName, LastName, Company, RecentlyAdded }
+
+	/// <summary>
+	/// Stores the People workspace's contact order.
+	/// </summary>
+	/// <param name="Field">Field to sort by.</param>
+	/// <param name="Descending">Whether to reverse the order.</param>
+	internal sealed record ContactSort (ContactSortField Field, bool Descending);
+
+	/// <summary>
+	/// Generates the serialization code for every type stored in settings.json, so preferences work without runtime reflection.
+	/// </summary>
+	/// <remarks>
+	/// <see cref="Preferences.Get{T}"/> and <see cref="Preferences.Set{T}"/> only accept types listed here.
+	/// </remarks>
+	[JsonSourceGenerationOptions (PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, RespectRequiredConstructorParameters = true)]
+	[JsonSerializable (typeof (bool))]
+	[JsonSerializable (typeof (bool?))]
+	[JsonSerializable (typeof (int))]
+	[JsonSerializable (typeof (int?))]
+	[JsonSerializable (typeof (string))]
+	[JsonSerializable (typeof (string[]))]
+	[JsonSerializable (typeof (List<string>))]
+	[JsonSerializable (typeof (Dictionary<string, string[]>))]
+	[JsonSerializable (typeof (MailTypography))]
+	[JsonSerializable (typeof (MailSignature[]))]
+	[JsonSerializable (typeof (FolderSortPreference.SavedSort))]
+	[JsonSerializable (typeof (WindowDimensions))]
+	[JsonSerializable (typeof (MessageColumnWidths))]
+	[JsonSerializable (typeof (ContactSort))]
+	[JsonSerializable (typeof (JsonObject))]
+	[JsonSerializable (typeof (JsonArray))]
+	internal sealed partial class PreferencesJson : JsonSerializerContext
+	{
 	}
 
 	/// <summary>
@@ -794,9 +852,12 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal static readonly Preferences User = new Preferences (Path.Combine (
 			Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "settings.json"));
-		static readonly JsonSerializerOptions options = new JsonSerializerOptions () {
-			PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true, RespectRequiredConstructorParameters = true
-		};
+		static readonly JsonSerializerOptions options = PreferencesJson.Default.Options;
+
+		static JsonTypeInfo<T> TypeInfo<T> ()
+		{
+			return (JsonTypeInfo<T>) options.GetTypeInfo (typeof (T));
+		}
 
 		/// <summary>
 		/// Gets or sets the fallback typography for this installation, without changing saved preferences.
@@ -951,7 +1012,7 @@ namespace DoodleMail.Desktop {
 		internal MailSignature[] Signatures {
 			get {
 				try {
-					var signatures = Load ()["signatures"]?.Deserialize<MailSignature[]> (options) ?? [];
+					var signatures = Load ()["signatures"]?.Deserialize (PreferencesJson.Default.MailSignatureArray) ?? [];
 					var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
 
 					foreach (var signature in signatures) {
@@ -989,7 +1050,7 @@ namespace DoodleMail.Desktop {
 		internal T? Get<T> (string key)
 		{
 			try {
-				return Load ()[key] is { } value ? value.Deserialize<T> (options) : default;
+				return Load ()[key] is { } value ? value.Deserialize (TypeInfo<T> ()) : default;
 			} catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) {
 				Trace.TraceWarning ("Cannot read DoodleMail setting {0}: {1}", key, ex.Message);
 				return default;
@@ -1021,7 +1082,7 @@ namespace DoodleMail.Desktop {
 			if (value is null)
 				batch.Remove (key);
 			else
-				batch[key] = JsonSerializer.SerializeToNode (value, options);
+				batch[key] = JsonSerializer.SerializeToNode (value, TypeInfo<T> ());
 		}
 
 		/// <summary>
@@ -1050,7 +1111,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				using (file)
-					JsonSerializer.Serialize (file, settings, options);
+					JsonSerializer.Serialize (file, settings, PreferencesJson.Default.JsonObject);
 
 				File.Move (temporary, path, true);
 			} finally {

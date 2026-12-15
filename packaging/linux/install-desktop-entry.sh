@@ -17,7 +17,7 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 if [ $# -gt 0 ]; then
 	command=$*
 else
-	app="$repo/src/DoodleMail.Desktop/bin/Debug/net10.0/DoodleMail.Desktop"
+	app="$repo/src/DoodleMail.Desktop/bin/Debug/net11.0/DoodleMail.Desktop"
 	[ -x "$app" ] || { echo "Build the app first (dotnet build src/DoodleMail.Desktop) or pass the command to run." >&2; exit 1; }
 	if [ -e /etc/NIXOS ]; then
 		command="nix-shell \"$repo/shell.nix\" --run \"$app\""

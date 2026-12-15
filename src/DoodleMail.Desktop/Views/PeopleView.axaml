@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <UserControl x:Class="DoodleMail.Desktop.PeopleView"
-             xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:DoodleMail.Desktop">
+             xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:DoodleMail.Desktop"
+             xmlns:storage="using:DoodleMail.Storage">
   <UserControl.Resources>
     <ResourceDictionary>
     <ResourceDictionary.MergedDictionaries>
@@ -8,7 +9,7 @@
     </ResourceDictionary.MergedDictionaries>
     <local:ContactListNameConverter x:Key="ContactListName"/>
     <StreamGeometry x:Key="OpenContactFolder">M1,12 V4 Q1,2.5 2.5,2.5 H6 L8,4 H12.5 Q14,4 14,5.5 V6 H4 Q3,6 2.6,7.3 Z M1.5,13.5 L4,7 H16 L13.7,12.9 Q13.4,13.5 12.5,13.5 Z</StreamGeometry>
-    <DataTemplate x:Key="LabeledDetail">
+    <DataTemplate x:Key="LabeledDetail" x:DataType="storage:ContactField">
       <Border Classes="addressRow" BorderBrush="{DynamicResource MailRowDivider}" Padding="14,10">
         <StackPanel>
           <TextBlock Classes="fieldLabel" Text="{Binding Label}"/>
@@ -67,10 +68,10 @@
     <Style Selector="ListBox#Contacts ListBoxItem /template/ Panel#RowBody">
       <Setter Property="MinHeight" Value="{DynamicResource ContactRowHeight}"/>
     </Style>
-    <Style Selector="TextBlock.contactSubtitle">
+    <Style Selector="TextBlock.contactSubtitle" x:DataType="storage:CachedContact">
       <Setter Property="Text" Value="{Binding JobTitle}"/>
     </Style>
-    <Style Selector="TextBlock.contactSubtitle.noTitle">
+    <Style Selector="TextBlock.contactSubtitle.noTitle" x:DataType="storage:CachedContact">
       <Setter Property="Text" Value="{Binding Company}"/>
     </Style>
     <Style Selector="WrapPanel[Orientation=Vertical] TextBlock.groupSeparator, TextBlock.groupSeparator.noEmail">
@@ -226,7 +227,7 @@
                    Background="Transparent" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
                    FontSize="{DynamicResource ListTextSize}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>
-              <DataTemplate>
+              <DataTemplate x:DataType="storage:CachedContact">
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="8" Margin="6,2">
                   <Grid ColumnDefinitions="Auto,24,Auto,*,24,24">
                     <CheckBox Padding="0" MinWidth="0" Margin="0,0,4,0" VerticalAlignment="Center"
@@ -278,7 +279,7 @@
                         <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
                       </ItemsControl.ItemsPanel>
                       <ItemsControl.ItemTemplate>
-                        <DataTemplate>
+                        <DataTemplate x:DataType="storage:ContactField">
                           <Grid ColumnDefinitions="Auto,*" MaxWidth="{Binding $parent[ItemsControl].MaxWidth}">
                             <TextBlock Classes="addressSeparator" Text="&#x2022;" Margin="6,0" VerticalAlignment="Center"/>
                             <HyperlinkButton Grid.Column="1" x:Name="AddressLink" Classes="addressLink" Padding="0" MinHeight="0"
@@ -286,7 +287,7 @@
                                              Tag="{Binding $parent[ListBoxItem].DataContext}" Click="OnContactAddress" Tapped="OnActionTapped">
                               <TextBlock Classes="addressText" Text="{Binding Value}" Foreground="{DynamicResource ContactLinkBrush}" TextTrimming="CharacterEllipsis"/>
                               <ToolTip.Tip>
-                                <TextBlock IsHitTestVisible="False"><Run Text="{Binding #AddressLink.DataContext.Label}"/><Run Text=": "/><Run Text="{Binding #AddressLink.DataContext.Value}" Foreground="{DynamicResource ContactLinkBrush}"/></TextBlock>
+                                <TextBlock IsHitTestVisible="False"><Run Text="{Binding #AddressLink.((storage:ContactField)DataContext).Label}"/><Run Text=": "/><Run Text="{Binding #AddressLink.((storage:ContactField)DataContext).Value}" Foreground="{DynamicResource ContactLinkBrush}"/></TextBlock>
                               </ToolTip.Tip>
                             </HyperlinkButton>
                           </Grid>
@@ -299,7 +300,7 @@
                       <ItemsControl x:Name="RowPhones" Classes="contactAddresses" ItemsSource="{Binding Phones}" MaxWidth="{Binding #InfoCell.Bounds.Width}">
                         <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
-                          <DataTemplate>
+                          <DataTemplate x:DataType="storage:ContactField">
                             <Grid ColumnDefinitions="Auto,*" MaxWidth="{Binding $parent[ItemsControl].MaxWidth}">
                               <TextBlock Classes="addressSeparator" Text="&#x2022;" Margin="6,0" VerticalAlignment="Center"/>
                               <TextBlock Grid.Column="1" Text="{Binding Value}" ToolTip.Tip="{Binding Label}" TextTrimming="CharacterEllipsis"/>
@@ -320,7 +321,7 @@
             <StackPanel Spacing="12">
               <Button x:Name="Back" Content="Back to contacts" IsVisible="False" Click="OnBack"/>
               <TextBlock x:Name="DetailHint" Text="Select a contact to see their details." TextWrapping="Wrap"/>
-              <StackPanel x:Name="Card" IsVisible="False" Spacing="8" Margin="0,20" MaxWidth="520">
+              <StackPanel x:Name="Card" x:DataType="storage:CachedContact" IsVisible="False" Spacing="8" Margin="0,20" MaxWidth="520">
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="20">
                   <ContentControl Width="88" Height="88" VerticalAlignment="Center"
                                   Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
@@ -363,7 +364,7 @@
                   <Border Classes="detailCard">
                     <ItemsControl Classes="detailAddresses" ItemsSource="{Binding EmailFields}" AutomationProperties.Name="Email addresses">
                       <ItemsControl.ItemTemplate>
-                        <DataTemplate>
+                        <DataTemplate x:DataType="storage:ContactField">
                           <Border Classes="addressRow" BorderBrush="{DynamicResource MailRowDivider}">
                             <HyperlinkButton Classes="addressLink" Padding="14,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                              RenderTransform="none" Transitions="{x:Null}"
@@ -401,7 +402,7 @@
                   <Border Classes="detailCard">
                     <ItemsControl x:Name="WebsiteRows" Classes="detailAddresses" ItemsSource="{Binding Websites}" AutomationProperties.Name="Websites">
                       <ItemsControl.ItemTemplate>
-                        <DataTemplate>
+                        <DataTemplate x:DataType="storage:ContactField">
                           <Border Classes="addressRow" BorderBrush="{DynamicResource MailRowDivider}" Padding="14,10">
                             <StackPanel>
                               <TextBlock Classes="fieldLabel" Text="{Binding Label}"/>

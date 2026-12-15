@@ -3,13 +3,14 @@
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
+        xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage"
         Width="500" SizeToContent="Height" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Icon="/Assets/Icons/DoodleMail.ico">
   <ScrollViewer VerticalScrollBarVisibility="Auto">
     <StackPanel Margin="16">
       <TextBlock x:Name="Explanation" TextWrapping="Wrap"/>
       <Label Target="{Binding #Accounts}" Content="_Account"/>
-      <ComboBox x:Name="Accounts" DisplayMemberBinding="{Binding Label}" HorizontalAlignment="Stretch" SelectionChanged="OnAccountChanged"/>
+      <ComboBox x:Name="Accounts" DisplayMemberBinding="{Binding Label, DataType=storage:MailAccount}" HorizontalAlignment="Stretch" SelectionChanged="OnAccountChanged"/>
       <TextBlock x:Name="CurrentKey" Margin="0,4" TextWrapping="Wrap"/>
       <Label Target="{Binding #Mailbox}" Content="_Mailbox"/>
       <TextBox x:Name="Mailbox" IsReadOnly="True"/>

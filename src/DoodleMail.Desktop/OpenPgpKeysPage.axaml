@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <UserControl x:Class="DoodleMail.Desktop.OpenPgpKeysPage" x:ClassModifier="internal"
              xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage"
              Loaded="OnLoaded">
   <UserControl.Styles><StyleInclude Source="KeyListStyles.axaml"/></UserControl.Styles>
   <UserControl.Resources>
@@ -70,7 +71,7 @@
           <ListBox Grid.Row="1" x:Name="Keys" Classes="keyList" MinHeight="90" MaxHeight="320" SelectionMode="Single"
                    SelectionChanged="OnSelection" AutomationProperties.Name="Public key identities">
             <ListBox.ItemTemplate>
-              <DataTemplate>
+              <DataTemplate x:DataType="storage:OpenPgpIdentity">
                 <Grid ColumnDefinitions="1.2*,1.5*,1.2*,*,*,1*" ColumnSpacing="8">
                   <DockPanel>
                     <PathIcon DockPanel.Dock="Right" IsVisible="{Binding HasSecretKey}" Width="14" Height="14" Margin="4,0,0,0"

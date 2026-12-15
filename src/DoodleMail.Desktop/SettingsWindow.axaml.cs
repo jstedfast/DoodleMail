@@ -42,7 +42,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="Address">Address label displayed for the account.</param>
 		/// <param name="Service">Provider label, or the protocol and host for other accounts.</param>
 		/// <param name="Icon">Provider image loaded from the application's Avalonia resources.</param>
-		sealed record AccountRow (MailAccount Account, string Address, string Service, IImage Icon)
+		internal sealed record AccountRow (MailAccount Account, string Address, string Service, IImage Icon)
 		{
 			/// <summary>
 			/// Gets the account description followed by its address, or just the address when no distinct description is set.
@@ -60,7 +60,12 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Identifies a searchable setting and the existing control to focus when it is chosen.
 		/// </summary>
-		sealed record SearchEntry (string Label, string Keywords, TabItem Page, Control Target);
+		internal sealed record SearchEntry (string Label, string Keywords, TabItem Page, Control Target);
+
+		/// <summary>
+		/// Pairs a date or time pattern with its formatted example.
+		/// </summary>
+		internal sealed record FormatChoice (string Key, string Value);
 
 		SearchEntry[] searchEntries = [];
 
@@ -239,14 +244,14 @@ namespace DoodleMail.Desktop {
 			var sampleDate = new DateTime (2027, 9, 1);
 			var selectedPattern = Preferences.User.ReceivedDatePattern;
 			DateFormat.ItemsSource = Preferences.ReceivedDatePatterns.Append (selectedPattern).Distinct ()
-				.ToDictionary (p => p, p => sampleDate.ToString (p, CultureInfo.InvariantCulture));
+				.Select (p => new FormatChoice (p, sampleDate.ToString (p, CultureInfo.InvariantCulture))).ToArray ();
 			DateFormat.SelectedValue = selectedPattern;
 
 			var morning = new TimeOnly (1, 1);
 			var evening = new TimeOnly (23, 59);
 
-			TimeFormat.ItemsSource = Preferences.ReceivedTimePatterns.ToDictionary (p => p, p =>
-				morning.ToString (p, CultureInfo.InvariantCulture) + " - " + evening.ToString (p, CultureInfo.InvariantCulture));
+			TimeFormat.ItemsSource = Preferences.ReceivedTimePatterns.Select (p => new FormatChoice (p,
+				morning.ToString (p, CultureInfo.InvariantCulture) + " - " + evening.ToString (p, CultureInfo.InvariantCulture))).ToArray ();
 			TimeFormat.SelectedValue = Preferences.User.ReceivedTimePattern;
 			DateFormat.SelectionChanged += OnTimestampFormatChanged;
 			TimeFormat.SelectionChanged += OnTimestampFormatChanged;

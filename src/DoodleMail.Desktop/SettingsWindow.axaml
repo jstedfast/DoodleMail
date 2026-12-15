@@ -295,7 +295,7 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="AccountsList" AutomationProperties.Name="Configured accounts">
                 <ItemsControl.ItemTemplate>
-                  <DataTemplate>
+                  <DataTemplate x:DataType="local:SettingsWindow+AccountRow">
                     <Border Padding="6,14,6,13" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
                       <DockPanel>
                         <Button DockPanel.Dock="Right" Content="Manage" Width="96" Height="32" Margin="8,0,0,0"
@@ -315,7 +315,7 @@
                        TextWrapping="Wrap" Margin="12" IsHitTestVisible="False"/>
           </Grid>
         </DockPanel>
-          <DockPanel x:Name="ManagePage" IsVisible="False">
+          <DockPanel x:Name="ManagePage" IsVisible="False" x:DataType="local:SettingsWindow+AccountRow">
             <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
               <Image Width="36" Height="36" Margin="0,0,12,0" Source="{Binding Icon}"/>
               <TextBlock x:Name="EmailAddress" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/>
@@ -402,7 +402,7 @@
                 </Style>
               </ListBox.Styles>
               <ListBox.ItemTemplate>
-                <DataTemplate>
+                <DataTemplate x:DataType="local:MailSignature">
                   <Border Classes="SignatureRow" Padding="8,5" Margin="0,1" CornerRadius="4" BorderThickness="1">
                     <DockPanel>
                       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
@@ -444,10 +444,10 @@
               <TextBox x:Name="DisplayLanguage" Text="English" IsEnabled="False" MinWidth="160" HorizontalAlignment="Left"
                        Padding="8,5" AutomationProperties.LabeledBy="{Binding #LanguageLabel}"/>
               <Label x:Name="DateFormatLabel" Target="{Binding #DateFormat}" Content="Date format (example: September 1, 2027)" Padding="0" Margin="0,16,0,4"/>
-              <ComboBox x:Name="DateFormat" Width="{Binding #TimeFormat.Bounds.Width}" HorizontalAlignment="Left" DisplayMemberBinding="{Binding Value}" SelectedValueBinding="{Binding Key}"
+              <ComboBox x:Name="DateFormat" Width="{Binding #TimeFormat.Bounds.Width}" HorizontalAlignment="Left" DisplayMemberBinding="{Binding Value, DataType=local:SettingsWindow+FormatChoice}" SelectedValueBinding="{Binding Key, DataType=local:SettingsWindow+FormatChoice}"
                         AutomationProperties.LabeledBy="{Binding #DateFormatLabel}"/>
               <Label x:Name="TimeFormatLabel" Target="{Binding #TimeFormat}" Content="Time format" Padding="0" Margin="0,16,0,4"/>
-              <ComboBox x:Name="TimeFormat" MinWidth="190" HorizontalAlignment="Left" DisplayMemberBinding="{Binding Value}" SelectedValueBinding="{Binding Key}"
+              <ComboBox x:Name="TimeFormat" MinWidth="190" HorizontalAlignment="Left" DisplayMemberBinding="{Binding Value, DataType=local:SettingsWindow+FormatChoice}" SelectedValueBinding="{Binding Key, DataType=local:SettingsWindow+FormatChoice}"
                         AutomationProperties.LabeledBy="{Binding #TimeFormatLabel}"/>
               <Label x:Name="TimeZoneLabel" Target="{Binding #WindowsTimeZone}" Content="Time zone" Padding="0" Margin="0,16,0,4"/>
               <WrapPanel>
@@ -668,7 +668,7 @@
               <TextBlock x:Name="ComposeFontPreview" Text="This is how your text will look as you compose a message." TextWrapping="Wrap" Margin="0,8,0,0"/>
               <TextBlock Text="Cut, copy, and paste" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
               <Label x:Name="PasteLabel" Content="Default paste in HTML messages" Target="{Binding #HtmlPasteChoice}" Padding="0" Margin="0,0,0,4"/>
-              <ComboBox x:Name="HtmlPasteChoice" SelectedValueBinding="{Binding Tag}" HorizontalAlignment="Left" AutomationProperties.LabeledBy="{Binding #PasteLabel}">
+              <ComboBox x:Name="HtmlPasteChoice" SelectedValueBinding="{Binding Tag, DataType=ComboBoxItem}" HorizontalAlignment="Left" AutomationProperties.LabeledBy="{Binding #PasteLabel}">
                 <ComboBoxItem Content="Text only" Tag="{x:Static local:HtmlPasteMode.TextOnly}"/>
                 <ComboBoxItem Content="Merge formatting" Tag="{x:Static local:HtmlPasteMode.MergeFormatting}"/>
                 <ComboBoxItem Content="Keep source formatting" Tag="{x:Static local:HtmlPasteMode.KeepSourceFormatting}"/>
@@ -904,7 +904,7 @@
       <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" BorderThickness="1" MinWidth="240">
         <Grid>
           <ListBox x:Name="SearchResults" BorderThickness="0" MaxHeight="240" AutomationProperties.Name="Matching settings"
-                   DisplayMemberBinding="{Binding Label}"/>
+                   DisplayMemberBinding="{Binding Label, DataType=local:SettingsWindow+SearchEntry}"/>
           <TextBlock x:Name="NoSearchResults" Text="No matching settings" Margin="8" IsVisible="False"/>
         </Grid>
       </Border>

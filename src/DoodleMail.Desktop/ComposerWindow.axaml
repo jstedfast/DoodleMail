@@ -2,6 +2,7 @@
 
 <Window x:Class="DoodleMail.Desktop.ComposerWindow" x:ClassModifier="internal"
         xmlns:local="clr-namespace:DoodleMail.Desktop"
+        xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="New mail" Width="980" Height="730" MinWidth="480" MinHeight="500"
@@ -482,7 +483,7 @@
                   <Button x:Name="FolderSettings" DockPanel.Dock="Right" Content="Choose filing folders…" Click="OnReviewFolders" IsVisible="False"/>
                   <StackPanel x:Name="FromSelector" Orientation="Horizontal">
                     <Label Classes="from" Target="{Binding #AccountList}" Content="_From"/>
-                    <ComboBox x:Name="AccountList" MinWidth="150" DisplayMemberBinding="{Binding Label}" AutomationProperties.Name="Sending account"/>
+                    <ComboBox x:Name="AccountList" MinWidth="150" DisplayMemberBinding="{Binding Label, DataType=storage:MailAccount}" AutomationProperties.Name="Sending account"/>
                   </StackPanel>
                 </DockPanel>
               </Border>
@@ -531,7 +532,7 @@
                 <ItemsControl x:Name="AttachmentList" AutomationProperties.Name="Attachments">
                   <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                   <ItemsControl.ItemTemplate>
-                    <DataTemplate>
+                    <DataTemplate x:DataType="local:ComposerAttachment">
                       <Border Classes="surface" CornerRadius="4" Padding="8,4,2,4" Width="238" Margin="0,0,6,6">
                         <DockPanel>
                           <Path DockPanel.Dock="Left" Classes="glyph" Data="{StaticResource FileGlyph}" Margin="0,0,7,0"/>

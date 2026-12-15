@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
+using DoodleMail.Storage;
 using Avalonia.Threading;
 
 namespace DoodleMail.Desktop {
@@ -27,7 +28,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="Owner">List whose unloaded slot this object represents.</param>
 		/// <param name="Index">Zero-based slot in that list.</param>
-		internal sealed record Placeholder (VirtualMessageList Owner, int Index)
+		internal sealed record Placeholder (VirtualMessageList Owner, int Index) : IMessageListItem
 		{
 			/// <summary>
 			/// Gets the subject label for an unloaded row.

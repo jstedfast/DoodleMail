@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Text.Json.Nodes;
 using DoodleMail.Desktop;
 using MimeKit.Text;
 using NUnit.Framework;
@@ -260,7 +261,7 @@ namespace DoodleMail.Storage.Tests {
 		public void SavedSignatureRequiresHtml ()
 		{
 			var preferences = new Preferences (path);
-			preferences.Set ("signatures", new[] { new { name = "Work", rtf = "<b>Regards</b>"u8.ToArray () } });
+			preferences.Set ("signatures", new JsonArray (new JsonObject { ["name"] = "Work", ["rtf"] = Convert.ToBase64String ("<b>Regards</b>"u8) }));
 
 			Assert.That (() => preferences.Signatures, Throws.TypeOf<IOException> ());
 		}
@@ -378,7 +379,7 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (store.Get<string[]> ("trustedImageHosts"), Is.Null);
 			store.Set ("trustedImageHosts", new[] { "images.example" });
 			store.Set ("threaded", true);
-			store.Set ("messageColumnWidths", new { From = 0.3, Received = 0.2 });
+			store.Set ("messageColumnWidths", new MessageColumnWidths (0.3, 0.2));
 			store.Set<object?> ("messageColumnWidths", null);
 
 			var reopened = new Preferences (path);
@@ -410,7 +411,7 @@ namespace DoodleMail.Storage.Tests {
 			var secondInbox = FolderSortPreference.Account (account with { Id = Guid.NewGuid () }, "INBOX");
 			var local = FolderSortPreference.Local (LocalMailbox.Inbox);
 
-			store.Set ("messageSort", new { Field = "Size", Descending = true });
+			store.Set ("messageSort", new FolderSortPreference.SavedSort ("Size", true));
 			Assert.That (inbox.Read (store), Is.Null);
 			Assert.That (inbox.DefaultField, Is.EqualTo (MailSortField.Index));
 			Assert.That (local.DefaultField, Is.EqualTo (MailSortField.Date));

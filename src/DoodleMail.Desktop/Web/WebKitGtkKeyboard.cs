@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -42,6 +43,9 @@ namespace DoodleMail.Desktop.Web {
 			view.AddHandler (InputElement.KeyUpEvent, (_, e) => OnKey (view, e, false), RoutingStrategies.Tunnel);
 		}
 
+		// Keeps the method when the app is trimmed or compiled ahead of time.
+		[DynamicDependency ("ScanCodeFromPhysicalKey", "Avalonia.Controls.Gtk.KeyTransform", "Avalonia.Controls.WebView")]
+		[UnconditionalSuppressMessage ("Trimming", "IL2026", Justification = "The method is kept by DynamicDependency; a missing type falls back to the package's key handling.")]
 		static Func<PhysicalKey, ushort>? FindScanCodeTable ()
 		{
 			var method = typeof (WebViewAdapterInfo).Assembly.GetType ("Avalonia.Controls.Gtk.KeyTransform")?

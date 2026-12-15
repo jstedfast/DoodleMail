@@ -6,6 +6,8 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using MimeKit;
 using Org.BouncyCastle.Bcpg;
@@ -90,15 +92,15 @@ namespace DoodleMail.Desktop {
 			return new KeyserverMatch (actual, string.Join ("; ", ids)) { Certificate = ring.GetEncoded () };
 		}
 
-		sealed record DirectoryReply (string? Token, [property: JsonPropertyName ("key_fpr")] string? Fingerprint, Dictionary<string, string>? Status);
+		internal sealed record DirectoryReply (string? Token, [property: JsonPropertyName ("key_fpr")] string? Fingerprint, Dictionary<string, string>? Status);
 
-		static async Task<DirectoryReply> PostAsync<T> (HttpClient http, string path, T payload, string fingerprint)
+		static async Task<DirectoryReply> PostAsync (HttpClient http, string path, JsonObject payload, string fingerprint)
 		{
-			using var response = await http.PostAsJsonAsync (DirectoryApi + path, payload).ConfigureAwait (false);
+			using var response = await http.PostAsJsonAsync (DirectoryApi + path, payload, KeyserverJson.Default.JsonObject).ConfigureAwait (false);
 
 			response.EnsureSuccessStatusCode ();
 
-			var reply = await response.Content.ReadFromJsonAsync<DirectoryReply> ().ConfigureAwait (false);
+			var reply = await response.Content.ReadFromJsonAsync (KeyserverJson.Default.DirectoryReply).ConfigureAwait (false);
 
 			if (reply?.Fingerprint != fingerprint || reply.Status == null)
 				throw new InvalidDataException ("Unexpected directory response. Publication status could not be confirmed.");
@@ -113,14 +115,14 @@ namespace DoodleMail.Desktop {
 		{
 			var http = transport ?? client;
 			var fingerprint = Convert.ToHexString (certificate.GetPublicKey ().GetFingerprint ());
-			var reply = await PostAsync (http, "upload", new { keytext = Convert.ToBase64String (certificate.GetEncoded ()) }, fingerprint).ConfigureAwait (false);
+			var reply = await PostAsync (http, "upload", new JsonObject { ["keytext"] = Convert.ToBase64String (certificate.GetEncoded ()) }, fingerprint).ConfigureAwait (false);
 			var request = addresses.Where (address => reply.Status!.GetValueOrDefault (address) == "unpublished").ToArray ();
 
 			if (request.Length != 0) {
 				if (string.IsNullOrEmpty (reply.Token))
 					throw new InvalidDataException ("Certificate uploaded, but the directory did not provide an address verification token.");
 				try {
-					reply = await PostAsync (http, "request-verify", new { token = reply.Token, addresses = request }, fingerprint).ConfigureAwait (false);
+					reply = await PostAsync (http, "request-verify", new JsonObject { ["token"] = reply.Token, ["addresses"] = new JsonArray (request.Select (a => JsonValue.Create (a)).ToArray<JsonNode?> ()) }, fingerprint).ConfigureAwait (false);
 				} catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or System.Text.Json.JsonException) {
 					throw new InvalidDataException ("Certificate uploaded. The address verification request could not be confirmed.", ex);
 				}
@@ -309,5 +311,15 @@ namespace DoodleMail.Desktop {
 
 			return ring.GetEncoded ();
 		}
+	}
+
+	/// <summary>
+	/// Generates the serialization code for the keys.openpgp.org API, with web defaults: camel-case names, read case-insensitively.
+	/// </summary>
+	[JsonSourceGenerationOptions (JsonSerializerDefaults.Web)]
+	[JsonSerializable (typeof (KeyserverLookup.DirectoryReply))]
+	[JsonSerializable (typeof (JsonObject))]
+	internal sealed partial class KeyserverJson : JsonSerializerContext
+	{
 	}
 }

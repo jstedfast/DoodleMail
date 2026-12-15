@@ -311,7 +311,7 @@ namespace DoodleMail.Storage {
 
 		static string SerializeFields (IReadOnlyList<ContactField> fields)
 		{
-			return JsonSerializer.Serialize (fields.Where (field => !string.IsNullOrWhiteSpace (field.Value)));
+			return JsonSerializer.Serialize (fields.Where (field => !string.IsNullOrWhiteSpace (field.Value)).ToArray (), StorageJson.Default.ContactFieldArray);
 		}
 
 		SqliteConnection OpenWithContacts ()
@@ -636,10 +636,10 @@ namespace DoodleMail.Storage {
 						AccountId = id, GivenName = reader.GetString (3), FamilyName = reader.GetString (4),
 						Company = reader.GetString (5), AddedAt = new DateTimeOffset (reader.GetInt64 (6), TimeSpan.Zero),
 						IsFavorite = reader.GetBoolean (7), EmailFields = emails,
-						Phones = JsonSerializer.Deserialize<ContactField[]> (reader.GetString (9))!,
-						PostalAddresses = JsonSerializer.Deserialize<ContactField[]> (reader.GetString (10))!,
+						Phones = JsonSerializer.Deserialize (reader.GetString (9), StorageJson.Default.ContactFieldArray)!,
+						PostalAddresses = JsonSerializer.Deserialize (reader.GetString (10), StorageJson.Default.ContactFieldArray)!,
 						JobTitle = reader.GetString (11), Department = reader.GetString (12),
-						Birthday = reader.GetString (13), Websites = JsonSerializer.Deserialize<ContactField[]> (reader.GetString (14))!,
+						Birthday = reader.GetString (13), Websites = JsonSerializer.Deserialize (reader.GetString (14), StorageJson.Default.ContactFieldArray)!,
 						Notes = reader.GetString (15), Anniversary = reader.GetString (16), SignificantOther = reader.GetString (17),
 						WorkLocation = reader.GetString (18), CompanyNamePronunciation = reader.GetString (19),
 						LocalRevision = reader.IsDBNull (20) ? null : reader.GetString (20)
@@ -694,7 +694,7 @@ namespace DoodleMail.Storage {
 				cmd.CommandText = "UPDATE people SET favorite=$favorite,revision=$revision WHERE contact IN (SELECT value FROM json_each($contacts)) AND favorite<>$favorite";
 				cmd.Parameters.AddWithValue ("$revision", Guid.NewGuid ().ToString ("N"));
 			}
-			cmd.Parameters.AddWithValue ("$contacts", JsonSerializer.Serialize (contactIds));
+			cmd.Parameters.AddWithValue ("$contacts", JsonSerializer.Serialize (contactIds.ToArray (), StorageJson.Default.StringArray));
 			cmd.Parameters.AddWithValue ("$favorite", favorite);
 
 			return cmd.ExecuteNonQuery ();

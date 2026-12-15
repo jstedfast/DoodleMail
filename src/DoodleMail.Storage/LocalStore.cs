@@ -213,7 +213,7 @@ namespace DoodleMail.Storage {
 
 		static object EncodeReferences (string[] chain)
 		{
-			return chain.Length == 0 ? DBNull.Value : JsonSerializer.Serialize (chain);
+			return chain.Length == 0 ? DBNull.Value : JsonSerializer.Serialize (chain, StorageJson.Default.StringArray);
 		}
 
 		/// <summary>
@@ -1016,7 +1016,7 @@ namespace DoodleMail.Storage {
 				Flagged = reader.GetBoolean (9),
 				Answered = reader.GetBoolean (10),
 				MessageId = reader.IsDBNull (5) ? null : reader.GetString (5),
-				ThreadReferences = reader.IsDBNull (6) ? [] : JsonSerializer.Deserialize<string[]> (reader.GetString (6))!
+				ThreadReferences = reader.IsDBNull (6) ? [] : JsonSerializer.Deserialize (reader.GetString (6), StorageJson.Default.StringArray)!
 			};
 		}
 

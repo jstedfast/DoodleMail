@@ -11,8 +11,6 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	internal static class WindowSizePreference
 	{
-		sealed record Dimensions (double Width, double Height);
-
 		/// <summary>
 		/// Returns the work area, in device-independent pixels, of the screen that shows <paramref name="window"/>.
 		/// </summary>
@@ -41,7 +39,7 @@ namespace DoodleMail.Desktop {
 			window.Opened += (_, _) => {
 				double width = window.Width, height = window.Height;
 
-				if (Preferences.User.Get<Dimensions> (key) is { } size) {
+				if (Preferences.User.Get<WindowDimensions> (key) is { } size) {
 					if (size.Width > 0 && size.Height > 0) {
 						width = size.Width;
 						height = size.Height;
@@ -67,7 +65,7 @@ namespace DoodleMail.Desktop {
 					return;
 
 				try {
-					Preferences.User.Set (key, new Dimensions (restored.Width, restored.Height));
+					Preferences.User.Set (key, new WindowDimensions (restored.Width, restored.Height));
 				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 					Trace.TraceWarning ("Cannot save window size: {0}", ex.Message);
 				}

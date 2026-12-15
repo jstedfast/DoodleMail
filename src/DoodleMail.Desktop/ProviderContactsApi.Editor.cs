@@ -142,7 +142,7 @@ namespace DoodleMail.Desktop {
 				request.Headers.IfMatch.Add (EntityTagHeaderValue.Parse (ifMatch));
 
 			if (body != null)
-				request.Content = JsonContent.Create (body);
+				request.Content = new StringContent (body.ToJsonString (), System.Text.Encoding.UTF8, "application/json");
 
 			using var response = await http.SendAsync (request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
 			if (!response.IsSuccessStatusCode) {
@@ -197,7 +197,7 @@ namespace DoodleMail.Desktop {
 
 		static JsonObject CopyObject (JsonElement element)
 		{
-			return JsonSerializer.SerializeToNode (element)!.AsObject ();
+			return JsonNode.Parse (element.GetRawText ())!.AsObject ();
 		}
 
 		static string? GoogleEmailTypeChange (ContactChange details, int index, string address, string originalLabel)
@@ -238,7 +238,7 @@ namespace DoodleMail.Desktop {
 					typesChanged = true;
 				}
 
-				emails.Add (email);
+				emails.Add ((JsonNode) email);
 			}
 
 			return emails;
@@ -342,7 +342,7 @@ namespace DoodleMail.Desktop {
 				var numbers = GraphValues (after.Phones, label);
 
 				if (!numbers.SequenceEqual (GraphValues (before.Phones, label)))
-					patch[property] = JsonSerializer.SerializeToNode (numbers);
+					patch[property] = new JsonArray (numbers.Select (number => (JsonNode?) number).ToArray ());
 			}
 
 			var mobile = GraphSingle (after.Phones, "Mobile", "phone");
@@ -536,13 +536,13 @@ namespace DoodleMail.Desktop {
 				var value = property == "addresses" ? GooglePostalAddress (raw) : SortText (raw, "value");
 
 				if (value.Length == 0) {
-					result.Add (entry);
+					result.Add ((JsonNode) entry);
 					continue;
 				}
 
 				if (index < after.Count && after[index].Value.Length > 0) {
 					ApplyGoogleField (entry, property, before[index], after[index]);
-					result.Add (entry);
+					result.Add ((JsonNode) entry);
 				}
 
 				index++;
@@ -554,7 +554,7 @@ namespace DoodleMail.Desktop {
 
 				var entry = new JsonObject ();
 				ApplyGoogleField (entry, property, null, field);
-				result.Add (entry);
+				result.Add ((JsonNode) entry);
 			}
 
 			patch[property] = result;
@@ -575,15 +575,15 @@ namespace DoodleMail.Desktop {
 
 			foreach (var entry in entries) {
 				if (!selected.HasValue || !entry.Equals (selected.Value))
-					result.Add (CopyObject (entry));
+					result.Add ((JsonNode) CopyObject (entry));
 				else if (after.Company.Length > 0 || after.JobTitle.Length > 0 || after.Department.Length > 0 ||
 					after.WorkLocation.Length > 0 || after.CompanyNamePronunciation.Length > 0 ||
 					organization.Any (p => p.Key is not ("metadata" or "name" or "title" or "department" or "location" or "phoneticName")))
-					result.Add (organization);
+					result.Add ((JsonNode) organization);
 			}
 
 			if (!selected.HasValue)
-				result.Add (organization);
+				result.Add ((JsonNode) organization);
 
 			patch["organizations"] = result;
 		}
@@ -616,13 +616,13 @@ namespace DoodleMail.Desktop {
 
 			foreach (var entry in entries) {
 				if (!selected.HasValue || !entry.Equals (selected.Value))
-					result.Add (CopyObject (entry));
+					result.Add ((JsonNode) CopyObject (entry));
 				else if (value.Length > 0)
-					result.Add (edited);
+					result.Add ((JsonNode) edited);
 			}
 
 			if (!selected.HasValue && value.Length > 0)
-				result.Add (edited);
+				result.Add ((JsonNode) edited);
 
 			patch[property] = result;
 		}
@@ -648,7 +648,7 @@ namespace DoodleMail.Desktop {
 					entry["contentType"] = "TEXT_PLAIN";
 				}
 
-				result.Add (entry);
+				result.Add ((JsonNode) entry);
 			}
 
 			patch[property] = result;
@@ -844,7 +844,7 @@ namespace DoodleMail.Desktop {
 				if (provider == MailHost.Gmail && GoogleEmailTypeChange (details, i, address, "") is { } type)
 					email["type"] = type;
 
-				emails.Add (email);
+				emails.Add ((JsonNode) email);
 			}
 
 			if (emails.Count > 0)

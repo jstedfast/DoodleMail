@@ -152,9 +152,9 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$anniversary", change.Anniversary);
 			cmd.Parameters.AddWithValue ("$other", change.SignificantOther);
 			cmd.Parameters.AddWithValue ("$notes", change.Notes);
-			cmd.Parameters.AddWithValue ("$phones", JsonSerializer.Serialize (change.Phones));
-			cmd.Parameters.AddWithValue ("$postal", JsonSerializer.Serialize (change.PostalAddresses));
-			cmd.Parameters.AddWithValue ("$websites", JsonSerializer.Serialize (change.Websites));
+			cmd.Parameters.AddWithValue ("$phones", JsonSerializer.Serialize (change.Phones.ToArray (), StorageJson.Default.ContactFieldArray));
+			cmd.Parameters.AddWithValue ("$postal", JsonSerializer.Serialize (change.PostalAddresses.ToArray (), StorageJson.Default.ContactFieldArray));
+			cmd.Parameters.AddWithValue ("$websites", JsonSerializer.Serialize (change.Websites.ToArray (), StorageJson.Default.ContactFieldArray));
 
 			if (original == null) {
 				cmd.CommandText = """

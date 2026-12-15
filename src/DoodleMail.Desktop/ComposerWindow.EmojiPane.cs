@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using DoodleMail.Desktop.Web;
@@ -11,7 +12,7 @@ namespace DoodleMail.Desktop {
 	internal partial class ComposerWindow
 	{
 		const string EmojiPage = "https://emoji.doodlemail.invalid/picker.html";
-		sealed record EmojiEntry (string Group, string Subgroup, string Glyph, string Name, string? Alias);
+		internal sealed record EmojiEntry (string Group, string Subgroup, string Glyph, string Name, string? Alias);
 		static EmojiEntry[]? emojiCatalog;
 		HtmlView? emojiBrowser;
 		bool emojiPageLoaded;
@@ -20,7 +21,7 @@ namespace DoodleMail.Desktop {
 		{
 			// The page follows a light or dark color scheme chosen by the host rather than the system preference.
 			if (emojiPageLoaded)
-				emojiBrowser?.PostMessageAsJson (JsonSerializer.Serialize (new { dark = !SystemTheme.HighContrast && IsDarkCompose }));
+				emojiBrowser?.PostMessageAsJson (new JsonObject { ["dark"] = !SystemTheme.HighContrast && IsDarkCompose }.ToJsonString ());
 		}
 
 		static EmojiEntry[] LoadEmojiCatalog (string folder)
@@ -111,7 +112,7 @@ namespace DoodleMail.Desktop {
 
 			emojiPageLoaded = true;
 			UpdateEmojiTheme ();
-			browser.PostMessageAsJson (JsonSerializer.Serialize (emojiCatalog));
+			browser.PostMessageAsJson (JsonSerializer.Serialize (emojiCatalog, ScriptJson.Default.EmojiEntryArray));
 
 			if (EmojiPane.IsVisible)
 				browser.FocusPage ();

@@ -2,6 +2,7 @@
 <Window x:Class="DoodleMail.Desktop.KeyserverWindow" x:ClassModifier="internal"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
         Title="Find a public key" Width="780" Height="420" MinWidth="440" MinHeight="320"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="/Assets/Icons/DoodleMail.ico">
   <Window.Styles><StyleInclude Source="KeyListStyles.axaml"/></Window.Styles>
@@ -37,7 +38,7 @@
       <ListBox Grid.Row="1" x:Name="Results" Classes="keyList" SelectionMode="Single"
                SelectionChanged="OnSelection" AutomationProperties.Name="Matching public keys">
         <ListBox.ItemTemplate>
-          <DataTemplate>
+          <DataTemplate x:DataType="local:KeyserverMatch">
             <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
               <TextBlock Text="{Binding DisplayIdentities}" TextWrapping="Wrap"/>
               <TextBlock Grid.Column="1" Text="{Binding Fingerprint}" TextWrapping="Wrap"/>

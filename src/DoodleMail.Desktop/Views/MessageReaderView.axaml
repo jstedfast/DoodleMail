@@ -2,7 +2,8 @@
 
 <UserControl x:Class="DoodleMail.Desktop.MessageReaderView"
     xmlns="https://github.com/avaloniaui"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:DoodleMail.Desktop">
   <UserControl.Template>
     <ControlTemplate TargetType="UserControl">
       <Border CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{TemplateBinding Background}" ClipToBounds="True"
@@ -33,7 +34,7 @@
         <ItemsControl Name="Attachments" AutomationProperties.Name="Attachments">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
           <ItemsControl.ItemTemplate>
-            <DataTemplate>
+            <DataTemplate x:DataType="local:ReaderAttachment">
               <Button Margin="0,6,6,0" Padding="8,4" Click="OnAttachmentMenu" AutomationProperties.Name="{Binding Name}">
                 <DockPanel>
                   <Path DockPanel.Dock="Left" Width="12" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"

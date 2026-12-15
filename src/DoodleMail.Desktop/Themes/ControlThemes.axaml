@@ -139,6 +139,6 @@
 
   <!-- Font picker entries drawn in their own typeface (falls back to the UI font for symbol fonts). -->
   <ControlTheme x:Key="FontPreviewItem" TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
-    <Setter Property="FontFamily" Value="{Binding Converter={StaticResource FontPreview}}"/>
+    <Setter Property="FontFamily" Value="{Binding Converter={StaticResource FontPreview}, DataType=x:Object}"/>
   </ControlTheme>
 </ResourceDictionary>

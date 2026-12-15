@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
@@ -202,7 +203,8 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		internal void SetAutoFormat (bool ordinals, bool dashes, bool fractions, bool bullets, bool numbering, bool lines, bool emoji)
 		{
-			Run ("editor.setOptions(" + JsonSerializer.Serialize (new { ordinals, dashes, fractions, bullets, numbering, lines, emoji }) + ");");
+			Run ("editor.setOptions(" + new JsonObject { ["ordinals"] = ordinals, ["dashes"] = dashes, ["fractions"] = fractions, ["bullets"] = bullets, ["numbering"] = numbering,
+				["lines"] = lines, ["emoji"] = emoji }.ToJsonString () + ");");
 		}
 
 		/// <summary>
@@ -220,7 +222,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="pictures">Pictures that <c>cid:</c> references in <paramref name="html"/> may name.</param>
 		internal void SetHtml (string html, IEnumerable<ComposerPicture>? pictures = null)
 		{
-			Run ("editor.setHtml(" + JsonSerializer.Serialize (Import (html, pictures, false, true)) + ");");
+			Run ("editor.setHtml(" + ScriptJson.Quote (Import (html, pictures, false, true)) + ");");
 		}
 
 		/// <summary>
@@ -228,7 +230,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void SetText (string text)
 		{
-			Run ("editor.setHtml(" + JsonSerializer.Serialize (TextToHtml (text)) + ");");
+			Run ("editor.setHtml(" + ScriptJson.Quote (TextToHtml (text)) + ");");
 		}
 
 		/// <summary>
@@ -311,7 +313,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		internal void ExecCommand (string name, object? value = null)
 		{
-			Run ("editor.exec(" + JsonSerializer.Serialize (name) + "," + JsonSerializer.Serialize (value) + ");");
+			Run ("editor.exec(" + ScriptJson.Quote (name) + "," + ScriptJson.Value (value) + ");");
 		}
 
 		/// <summary>
@@ -322,7 +324,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="merge">Whether to drop fonts, sizes and colors so that the text takes the formatting at the caret.</param>
 		internal void InsertHtml (string html, IEnumerable<ComposerPicture>? pictures = null, bool merge = false)
 		{
-			Run ("editor.insertHtml(" + JsonSerializer.Serialize (Import (html, pictures, merge, false)) + ");");
+			Run ("editor.insertHtml(" + ScriptJson.Quote (Import (html, pictures, merge, false)) + ");");
 		}
 
 		/// <summary>
@@ -330,7 +332,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void InsertAtStart (string html, IEnumerable<ComposerPicture>? pictures = null)
 		{
-			Run ("editor.insertAtStart(" + JsonSerializer.Serialize (Import (html, pictures, false, false)) + ");");
+			Run ("editor.insertAtStart(" + ScriptJson.Quote (Import (html, pictures, false, false)) + ");");
 		}
 
 		/// <summary>
@@ -338,7 +340,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void InsertText (string text)
 		{
-			Run ("editor.insertText(" + JsonSerializer.Serialize (text) + ");");
+			Run ("editor.insertText(" + ScriptJson.Quote (text) + ");");
 		}
 
 		/// <summary>
@@ -347,7 +349,7 @@ namespace DoodleMail.Desktop {
 		internal void InsertPicture (ComposerPicture picture, int pixelWidth)
 		{
 			pictures[picture.ContentId] = picture;
-			Run ("editor.insertImage(" + JsonSerializer.Serialize (PictureUrl (picture)) + "," + JsonSerializer.Serialize (picture.ContentId) + "," +
+			Run ("editor.insertImage(" + ScriptJson.Quote (PictureUrl (picture)) + "," + ScriptJson.Quote (picture.ContentId) + "," +
 				Math.Min (pixelWidth, 800).ToString (CultureInfo.InvariantCulture) + ");");
 		}
 
@@ -375,7 +377,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void SetLink (string text, Uri destination)
 		{
-			Run ("editor.setLink(" + JsonSerializer.Serialize (text) + "," + JsonSerializer.Serialize (destination.AbsoluteUri) + ");");
+			Run ("editor.setLink(" + ScriptJson.Quote (text) + "," + ScriptJson.Quote (destination.AbsoluteUri) + ");");
 		}
 
 		/// <summary>
@@ -409,7 +411,7 @@ namespace DoodleMail.Desktop {
 		/// <returns>Whether the text matched and was replaced.</returns>
 		internal Task<bool> ReplaceBeforeCaretAsync (string expected, string replacement)
 		{
-			return EvaluateAsync<bool> ("return editor.replaceBeforeCaret(" + JsonSerializer.Serialize (expected) + "," + JsonSerializer.Serialize (replacement) + ");");
+			return EvaluateAsync<bool> ("return editor.replaceBeforeCaret(" + ScriptJson.Quote (expected) + "," + ScriptJson.Quote (replacement) + ");");
 		}
 
 		/// <summary>
@@ -440,7 +442,7 @@ namespace DoodleMail.Desktop {
 				return await MessageReaderView.ShowPrintPreviewAsync (owner, "Print draft", ReaderDocument.Build (html, images, false, false));
 			}
 
-			await EvaluateAsync<bool> ("editor.setPrint(" + JsonSerializer.Serialize (headerHtml) + "," + JsonSerializer.Serialize (plainText) + "); return true;");
+			await EvaluateAsync<bool> ("editor.setPrint(" + ScriptJson.Quote (headerHtml) + "," + ScriptJson.Quote (plainText) + "); return true;");
 
 			return await view.PrintAsync ();
 		}
@@ -552,17 +554,17 @@ namespace DoodleMail.Desktop {
 
 		void ApplyDefaults ()
 		{
-			var settings = new {
-				family = MailFont.CssFamily (DefaultFamily),
-				size = DefaultPoints,
-				composer = TopLevel.GetTopLevel (this) is ComposerWindow,
-				dark = ActualThemeVariant == ThemeVariant.Dark,
-				paper = Background is ISolidColorBrush brush ? CssColor (brush.Color) : CssColor ("ApplicationBackgroundBrush", Colors.White),
-				ink = CssColor ("TextFillColorPrimaryBrush", Colors.Black),
-				border = CssColor ("MessageTableBorder", Color.FromRgb (0xA0, 0xA0, 0xA0))
+			var settings = new JsonObject {
+				["family"] = MailFont.CssFamily (DefaultFamily),
+				["size"] = DefaultPoints,
+				["composer"] = TopLevel.GetTopLevel (this) is ComposerWindow,
+				["dark"] = ActualThemeVariant == ThemeVariant.Dark,
+				["paper"] = Background is ISolidColorBrush brush ? CssColor (brush.Color) : CssColor ("ApplicationBackgroundBrush", Colors.White),
+				["ink"] = CssColor ("TextFillColorPrimaryBrush", Colors.Black),
+				["border"] = CssColor ("MessageTableBorder", Color.FromRgb (0xA0, 0xA0, 0xA0))
 			};
 
-			Run ("editor.setDefaults(" + JsonSerializer.Serialize (settings) + ");");
+			Run ("editor.setDefaults(" + settings.ToJsonString () + ");");
 		}
 
 		string CssColor (string key, Color fallback)
