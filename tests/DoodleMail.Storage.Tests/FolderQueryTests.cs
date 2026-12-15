@@ -142,6 +142,20 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void ListIdUsesPortableOrEvenOnGmail ()
+		{
+			var query = FolderQuery.Parse ("from:bob OR listid:team.lists.example", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var criteria = query.Criteria (false, Gmail);
+			var either = (BinarySearchQuery) criteria.Candidates;
+			var header = (HeaderSearchQuery) either.Right;
+
+			Assert.That (either.Term, Is.EqualTo (SearchTerm.Or));
+			Assert.That (either.Left.Term, Is.EqualTo (SearchTerm.FromContains));
+			Assert.That ((header.Field, header.Value), Is.EqualTo (("List-Id", "<team.lists.example>")));
+			Assert.That (criteria.NeedsRefinement, Is.False);
+		}
+
+		[Test]
 		public void FuzzyIsNeverSentAsGmailRawEvenIfBothExtensionsAreEnabled ()
 		{
 			var query = FolderQuery.Parse ("fuzzy:invoice", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);

@@ -173,6 +173,7 @@ namespace DoodleMail.Desktop {
 
 		void ResetSearch ()
 		{
+			findingSimilar?.Cancel ();
 			jumping?.Cancel ();
 			loadingExtras?.Cancel ();
 			Messages.SetSelectableResult (null);
@@ -210,16 +211,27 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async void OnSearchOptions (object? sender, RoutedEventArgs e)
+		void OnSearchOptions (object? sender, RoutedEventArgs e)
 		{
-			var dialog = new SearchOptionsWindow (SearchBox.Text ?? "", Preferences.User.SearchSyntax);
+			OpenSearchOptions (SearchBox.Text ?? "");
+		}
 
-			if (await dialog.ShowDialog<bool?> (this) != true)
+		async void OpenSearchOptions (string text, FolderSearchOptions? seed = null)
+		{
+			var target = location;
+			var syntax = Preferences.User.SearchSyntax;
+			var dialog = new SearchOptionsWindow (text, syntax, seed);
+
+			if (await dialog.ShowDialog<bool?> (this) != true || location != target)
 				return;
 
 			SearchBox.Text = dialog.Query;
 			SearchBox.Focus ();
-			OnSearch (sender, e);
+
+			if (string.IsNullOrWhiteSpace (dialog.Query))
+				OnClearSearch (this, new RoutedEventArgs ());
+			else
+				StartSortedList (dialog.Query.Trim (), submittedSyntax: syntax);
 		}
 
 		void OnSearchIcon (object sender, RoutedEventArgs e)
@@ -270,6 +282,7 @@ namespace DoodleMail.Desktop {
 		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, InboxRow[]? movePreview = null,
 			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null)
 		{
+			findingSimilar?.Cancel ();
 			jumping?.Cancel ();
 
 			if (location == emptyingFolder) {

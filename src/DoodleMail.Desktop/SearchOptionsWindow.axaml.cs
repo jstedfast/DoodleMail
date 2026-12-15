@@ -27,16 +27,20 @@ namespace DoodleMail.Desktop {
 		/// Initializes options for the current search text and syntax preference.
 		/// </summary>
 		/// <param name="text">Editable base expression from the folder search box.</param>
-		/// <param name="syntax">Dialect used for the examples and generated expression.</param>
-		internal SearchOptionsWindow (string text, SearchSyntax syntax)
+		/// <param name="syntax">Dialect used for the generated expression.</param>
+		/// <param name="seed">Suggested sender or mailing list from the selected messages.</param>
+		internal SearchOptionsWindow (string text, SearchSyntax syntax, FolderSearchOptions? seed = null)
 		{
 			this.syntax = syntax;
 			InitializeComponent ();
 
 			BaseQuery.Text = text;
-			var date = syntax == SearchSyntax.Outlook ? "received:06/01/2026..06/30/2026" : "after:2026/06/01 before:2026/07/01";
-			Examples.Text = $"{syntax}-style examples:\nReceived in June 2026: {date}\nSubject phrase: subject:\"release notes\"\nEither sender: from:amy OR from:lee";
-			Opened += (_, _) => SenderText.Focus ();
+			SenderText.Text = seed?.From ?? "";
+			ListIdText.Text = seed?.ListId ?? "";
+			if (seed is { From.Length: 0, ListId.Length: 0 } && text.Length == 0)
+				ErrorText.Text = "No mailing list ID or sender address was found. Enter your own search criteria.";
+
+			Opened += (_, _) => (seed is { ListId.Length: > 0 } ? ListIdText : seed != null && text.Length != 0 ? BaseQuery : SenderText).Focus ();
 		}
 
 		/// <summary>
@@ -61,7 +65,7 @@ namespace DoodleMail.Desktop {
 			var interval = (ComboBoxItem) DateWindow.SelectedItem!;
 			var options = new FolderSearchOptions (SenderText.Text ?? "", RecipientText.Text ?? "", SubjectText.Text ?? "", IncludeText.Text ?? "", ExcludeText.Text ?? "",
 				Unread.IsChecked == true, Attachments.IsChecked == true, SizeText.Text ?? "", (string) unit.Content!, SizeComparison.SelectedIndex == 1,
-				ReceivedDate.SelectedDate, int.Parse ((string) interval.Tag!, CultureInfo.InvariantCulture));
+				ReceivedDate.SelectedDate, int.Parse ((string) interval.Tag!, CultureInfo.InvariantCulture), ListIdText.Text ?? "");
 
 			if (options.Days != 0 && !options.Date.HasValue) {
 				ErrorText.Text = "Choose a received date for the selected interval.";

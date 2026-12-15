@@ -390,6 +390,9 @@
                 <MenuItem.Icon><PathIcon Data="{StaticResource Junk}"/></MenuItem.Icon>
               </MenuItem>
               <Separator/>
+              <MenuItem x:Name="ContextFindSimilar" Header="Find messages like this..." Click="OnFindSimilar">
+                <MenuItem.Icon><PathIcon Data="{StaticResource Search}"/></MenuItem.Icon>
+              </MenuItem>
               <MenuItem x:Name="ContextSave" Header="Save as..." Click="OnSaveMessage">
                 <MenuItem.Icon><PathIcon Data="{StaticResource Save}"/></MenuItem.Icon>
               </MenuItem>

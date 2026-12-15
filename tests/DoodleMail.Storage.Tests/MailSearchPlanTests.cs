@@ -11,6 +11,7 @@ namespace DoodleMail.Storage.Tests {
 		{
 			return query switch {
 				null => "None",
+				HeaderSearchQuery header => $"{header.Field}:{header.Value}",
 				TextSearchQuery text => $"{text.Term}:{text.Text}",
 				DateSearchQuery date => $"{date.Term}:{date.Date:yyyy-MM-dd}",
 				NumericSearchQuery number => $"{number.Term}:{number.Value}",
@@ -18,6 +19,18 @@ namespace DoodleMail.Storage.Tests {
 				UnarySearchQuery unary => $"{unary.Term}({Describe (unary.Operand)})",
 				_ => query.Term.ToString ()
 			};
+		}
+
+		[TestCase ("\"Team <2025>\" (discussion)\r\n\t<Team+Dev.Lists.Example>\r\n", "Team+Dev.Lists.Example")]
+		[TestCase ("team.example", null)]
+		[TestCase ("Offers <<team.example>", null)]
+		[TestCase ("<first.example> <second.example>", null)]
+		[TestCase ("<team..example>", null)]
+		[TestCase ("<team@lists.example>", null)]
+		[TestCase ("Other\r\nX-Injected: <team.example>", null)]
+		public void ReadsBracketedIdentifierFromListHeader (string header, string? expected)
+		{
+			Assert.That (MailingListId.FromHeader (header), Is.EqualTo (expected));
 		}
 
 		/// <summary>
@@ -56,6 +69,9 @@ namespace DoodleMail.Storage.Tests {
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "subject:\"Sue said \\\"OK\\\"\" OR to:one AND (cc:two bcc:three)",
 			"Or(SubjectContains:Sue said \"OK\",And(ToContains:one,And(CcContains:two,BccContains:three)))")]
+		[TestCase (SearchSyntax.Gmail, "listid:staff.example.org OR from:Pat", "Or(List-Id:<staff.example.org>,FromContains:Pat)")]
+		[TestCase (SearchSyntax.Gmail, "listid://bad.example", "List-Id:<//bad.example>")]
+		[TestCase (SearchSyntax.Outlook, "NOT listid:\"<Staff.Example.Org>\"", "Not(List-Id:<Staff.Example.Org>)")]
 		[TestCase (SearchSyntax.Gmail, "-{from:ann from:bob} IS:UNREAD", "And(Not(Or(FromContains:ann,FromContains:bob)),NotSeen)")]
 		[TestCase (SearchSyntax.Gmail, "is:starred is:read", "And(Flagged,Seen)")]
 		[TestCase (SearchSyntax.Gmail, "from:me@example.com", "FromContains:me@example.com")]
@@ -132,6 +148,7 @@ namespace DoodleMail.Storage.Tests {
 		/// The original text can go to Gmail only when it is structured, native Gmail syntax.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "subject:(release notes) -has:attachment", true)]
+		[TestCase (SearchSyntax.Gmail, "from:ann OR (subject:x listid:staff.example)", false)]
 		[TestCase (SearchSyntax.Gmail, "larger:5M", true)]
 		[TestCase (SearchSyntax.Gmail, "newer_than:2d", true)]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:penguin", false)]
@@ -167,6 +184,8 @@ namespace DoodleMail.Storage.Tests {
 		/// Unknown fields, malformed numeric bounds and invalid calendar dates never go to Gmail.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "labal:friends", "labal")]
+		[TestCase (SearchSyntax.Gmail, "listid:news@lists.example", "listid")]
+		[TestCase (SearchSyntax.Outlook, "listid:\"Staff <staff.example>\"", "listid")]
 		[TestCase (SearchSyntax.Gmail, "is:imprtant", "is")]
 		[TestCase (SearchSyntax.Gmail, "has:attachmnt", "has")]
 		[TestCase (SearchSyntax.Outlook, "filename:pdf", "filename")]
@@ -197,6 +216,8 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "label:test OR")]
 		[TestCase (SearchSyntax.Gmail, "(label:test")]
 		[TestCase (SearchSyntax.Gmail, "label:test OR is:flagged")]
+		[TestCase (SearchSyntax.Gmail, "listid:team.example OR label:team")]
+		[TestCase (SearchSyntax.Gmail, "label:team OR listid:team.example")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:x label:family")]
 		[TestCase (SearchSyntax.Gmail, "older_than:3m fuzzy:(from:bob)")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(label:finance OR subject:report)")]

@@ -521,6 +521,8 @@ namespace DoodleMail.Desktop {
 			}
 
 			singleContextMessage = Messages.SelectedResult == null && Messages.SelectedCount == 1;
+			ContextFindSimilar.Header = (Messages.SelectedResult?.Count ?? Messages.SelectedCount) > 1 ? "Find messages like these..." : "Find messages like this...";
+			ContextFindSimilar.IsEnabled = search?.Target == location && findingSimilar == null;
 			contextMessage = row;
 			UpdateMarkContextActions ();
 			UpdateResponseButtons ();

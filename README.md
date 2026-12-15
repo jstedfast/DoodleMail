@@ -7,7 +7,8 @@ for the full terms. Third-party dependencies retain their own licenses.
 ## First release checklist
 
 - [x] Fresh account databases (`accounts.db`) use schema version 6; local mail
-  archives (`archive.db`) use version 1. Opening a supported version 1 account
+  archives (`archive.db`) use version 2. Version 1 archives upgrade in place;
+  mailing list headers in existing mail are indexed as needed. Opening a supported version 1 account
   database preserves the old sender name as both the initial local description
   and the outgoing display name. Unrecognized pre-release layouts are
   not upgraded automatically. Back up existing data and verify the schema before
@@ -24,17 +25,22 @@ for the full terms. Third-party dependencies retain their own licenses.
 
 Type a word or phrase to search the current folder. To narrow the results without
 learning operators, select the **Search options** sliders at the right of the search
-box. The dialog lets you filter by sender, recipient, subject, included or excluded
+box. The dialog lets you filter by sender, recipient, subject, mailing list ID, included or excluded
 phrase, message size, received date, unread state, and attachments. A date interval
 includes the selected day and the specified number of days on either side. Choose
 **Search** to apply the options or **Cancel** to leave the search alone. The resulting query
-stays in the search box for editing. **More search examples** shows date, phrase
-and alternative-sender searches in your selected syntax.
+stays in the search box for editing.
+
+Right-click a message and choose **Find messages like this...** to start a fresh search
+in the current folder. Search options suggests the identifier from the `List-Id` header
+(for example, `offers.shop.example`), or the From address when there is no usable list ID.
+Select several messages and choose **Find messages like these...** to match any of their
+lists or senders. Review the suggestions before choosing **Search**.
 
 Choose **Settings → Mail → Other mail settings → Search syntax** to use
 **Gmail-style** (default) or **Outlook-style** queries across all accounts.
 Plain text still searches the whole phrase in the subject, sender, or body.
-Both dialects support `from:`, `to:`, `cc:`, `bcc:`, `subject:`, quoted phrases,
+Both dialects support `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `listid:`, quoted phrases,
 parentheses, `AND` and `OR`. Search stays within the current folder and its
 active filter. For example, these find unread messages from Amy with attachments:
 

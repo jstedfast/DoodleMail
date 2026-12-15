@@ -30,6 +30,7 @@ namespace DoodleMail.Desktop {
 	internal static partial class ImapInbox
 	{
 		static readonly string[] ImportanceHeaders = ["Importance", "X-Priority", "X-MSMail-Priority", "Priority"];
+		static readonly string[] CachedHeaders = [.. ImportanceHeaders, "List-Id"];
 		const int MetadataBatchSize = 256;
 
 		// Keep just the selected sort value, not every fetched envelope/header list.

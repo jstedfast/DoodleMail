@@ -64,7 +64,7 @@ namespace DoodleMail.Storage {
 
 			if (version == 0) {
 				CreateArchive (cmd);
-			} else if (version != 1) {
+			} else if (version is not (1 or 2)) {
 				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
@@ -77,6 +77,12 @@ namespace DoodleMail.Storage {
 
 				if (cmd.ExecuteScalar () == null)
 					throw new InvalidDataException ("Unrecognized archive schema; preserve the directory for recovery.");
+
+				if (version == 1) {
+					// NULL marks headers not yet indexed. Never open every MIME file at startup.
+					cmd.CommandText = "ALTER TABLE emails ADD COLUMN list_id_headers TEXT; PRAGMA user_version=2";
+					cmd.ExecuteNonQuery ();
+				}
 			}
 
 			cmd.CommandText = "CREATE TABLE IF NOT EXISTS read_receipts (account TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY(account,original)) WITHOUT ROWID";
@@ -96,7 +102,7 @@ namespace DoodleMail.Storage {
 			cmd.CommandText = $"""
 				CREATE TABLE emails (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, sender TEXT NOT NULL,
 					message_id TEXT, thread_refs TEXT, size INTEGER NOT NULL DEFAULT 0, importance INTEGER NOT NULL DEFAULT 0,
-					internal_ticks INTEGER NOT NULL DEFAULT 0);
+					internal_ticks INTEGER NOT NULL DEFAULT 0, list_id_headers TEXT);
 				CREATE TABLE mailboxes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, next_uid INTEGER NOT NULL,
 					parent_id INTEGER REFERENCES mailboxes(id), uid_validity INTEGER NOT NULL DEFAULT 0);
 				CREATE TABLE memberships (mailbox INTEGER NOT NULL REFERENCES mailboxes, uid INTEGER NOT NULL,
@@ -128,7 +134,7 @@ namespace DoodleMail.Storage {
 					(7,'{LocalMailbox.ArchiveName}',1,1+(random() & 2147483647));
 				INSERT INTO folder_sequence SELECT max(id) FROM mailboxes;
 				PRAGMA application_id={ArchiveApplicationId};
-				PRAGMA user_version=1;
+				PRAGMA user_version=2;
 				""";
 			cmd.ExecuteNonQuery ();
 			CreateReplySchema (cmd);
@@ -197,6 +203,12 @@ namespace DoodleMail.Storage {
 		static byte[]? GetRawHeader (HeaderList headers, HeaderId id)
 		{
 			return headers.FirstOrDefault (h => h.Id == id)?.RawValue;
+		}
+
+		static string ReadListIdHeaders (HeaderList headers)
+		{
+			// A bracketed search token cannot span fields. Keep repeated fields just as IMAP HEADER does.
+			return string.Join ("\n", headers.Where (header => header.Id == HeaderId.ListId).Select (header => header.Value));
 		}
 
 		static object EncodeReferences (string[] chain)
@@ -909,7 +921,7 @@ namespace DoodleMail.Storage {
 
 			try {
 				(string? MessageId, string[] References) thread;
-				string subject, sender;
+				string subject, sender, listIdHeaders;
 				int importance;
 				long size;
 
@@ -918,6 +930,7 @@ namespace DoodleMail.Storage {
 
 					subject = headers[HeaderId.Subject] ?? "";
 					sender = headers[HeaderId.From] ?? "";
+					listIdHeaders = ReadListIdHeaders (headers);
 					size = file.Length;
 					importance = MailImportance.Parse (headers);
 					thread = ReadThreadHeaders (headers);
@@ -948,13 +961,14 @@ namespace DoodleMail.Storage {
 				var received = date ?? DateTimeOffset.FromUnixTimeMilliseconds (Convert.ToInt64 (id.ToString ("N")[..12], 16));
 
 				cmd.CommandText = """
-					INSERT INTO emails (id,subject,sender,message_id,thread_refs,size,importance,internal_ticks)
-					VALUES ($id,$subject,$sender,$mid,$refs,$size,$importance,$ticks);
+					INSERT INTO emails (id,subject,sender,message_id,thread_refs,size,importance,internal_ticks,list_id_headers)
+					VALUES ($id,$subject,$sender,$mid,$refs,$size,$importance,$ticks,$lists);
 					INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered) VALUES ($mailbox,$uid,$id,$unread,$deleted,$flagged,$answered);
 					""";
 				cmd.Parameters.AddWithValue ("$id", id.ToString ("N"));
 				cmd.Parameters.AddWithValue ("$subject", subject);
 				cmd.Parameters.AddWithValue ("$sender", sender);
+				cmd.Parameters.AddWithValue ("$lists", listIdHeaders);
 				cmd.Parameters.AddWithValue ("$size", size);
 				cmd.Parameters.AddWithValue ("$importance", importance);
 				cmd.Parameters.AddWithValue ("$ticks", received.UtcTicks);

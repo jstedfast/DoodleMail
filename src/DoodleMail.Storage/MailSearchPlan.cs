@@ -192,6 +192,8 @@ namespace DoodleMail.Storage {
 		/// proximity (word AROUND distance word) searches require Gmail server evaluation.
 		/// Gmail newer_than/older_than accept positive day counts as fixed 24-hour durations;
 		/// months, years and day counts beyond the portable seconds limit require Gmail.
+		/// Both dialects accept <c>listid:</c>, which matches a complete bracketed identifier
+		/// in the List-Id header rather than searching its display name.
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
 		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
@@ -313,6 +315,7 @@ namespace DoodleMail.Storage {
 			return (left, right) switch {
 				(BinarySearchQuery a, BinarySearchQuery b) => SamePredicate (a.Left, b.Left) && SamePredicate (a.Right, b.Right),
 				(UnarySearchQuery a, UnarySearchQuery b) => SamePredicate (a.Operand, b.Operand),
+				(HeaderSearchQuery a, HeaderSearchQuery b) => a.Field == b.Field && a.Value == b.Value,
 				(TextSearchQuery a, TextSearchQuery b) => a.Text == b.Text,
 				(DateSearchQuery a, DateSearchQuery b) => a.Date == b.Date,
 				(NumericSearchQuery a, NumericSearchQuery b) => a.Value == b.Value,
@@ -335,7 +338,7 @@ namespace DoodleMail.Storage {
 				"from", "to", "cc", "bcc", "subject", "body", "content"
 			};
 			static readonly HashSet<string> KnownFields = new HashSet<string> (TextFields, StringComparer.Ordinal) {
-				"fuzzy",
+				"fuzzy", "listid",
 				// Gmail
 				"is", "has", "after", "before", "newer", "older", "newer_than", "older_than",
 				"larger", "smaller", "size", "in", "category", "label", "filename", "list",
@@ -395,6 +398,9 @@ namespace DoodleMail.Storage {
 
 				var value = word[(colon + 1)..];
 				var key = word[..colon];
+
+				if (key.Equals ("listid", StringComparison.OrdinalIgnoreCase))
+					return true;
 
 				return !value.StartsWith ("//") && !(colon == 1 && !value.IsEmpty && value[0] is ('\\' or '/'))
 					&& !key.Equals ("mailto", StringComparison.OrdinalIgnoreCase) && !key.Equals ("urn", StringComparison.OrdinalIgnoreCase)
@@ -903,6 +909,11 @@ namespace DoodleMail.Storage {
 					return Unsupported (key);
 
 				switch (key) {
+				case "listid":
+					gmailExtension = true;
+					var id = MailingListId.Normalize (value) ?? throw InvalidValue (key);
+
+					return Both (SearchQuery.HeaderContains ("List-Id", "<" + id + ">"));
 				case "from": return Both (SearchQuery.FromContains (value));
 				case "to": return Both (SearchQuery.ToContains (value));
 				case "cc": return Both (SearchQuery.CcContains (value));

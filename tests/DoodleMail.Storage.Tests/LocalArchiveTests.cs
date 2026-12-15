@@ -236,6 +236,28 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void ListIdSearchUsesBracketedHeaderMetadataAcrossCopies ()
+		{
+			var root = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var matching = Import (store, "A\r\nList-Id: First <other.test>\r\nList-Id: Staff\r\n <Team.Lists.Example>");
+				var copy = folder.CopyTo (matching.Uid, folder);
+				var other = Import (store, "B\r\nList-Id: team.lists.example <bigteam.lists.example>");
+				var absent = Import (store, "C");
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+
+				Assert.That (StructuredQuery (folder, "subject:C OR listid:<team.lists.example>", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { absent.Uid, copy, matching.Uid }));
+				Assert.That (StructuredQuery (folder, "NOT listid:TEAM.LISTS.EXAMPLE", SearchSyntax.Outlook),
+					Is.EqualTo (new[] { absent.Uid, other.Uid }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void StructuredDatesDistinguishTheSendersCalendarDayFromArchiveReceipt ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-date-");
@@ -508,7 +530,7 @@ namespace DoodleMail.Storage.Tests {
 					archiveId = saved.Id;
 					validity = saved.UidValidity;
 					nestedTrashId = store.CreateFolder ("Trash", saved.Id).Id;
-					using var input = new MemoryStream ("Subject: retained\r\n\r\nmail"u8.ToArray ());
+					using var input = new MemoryStream ("Subject: retained\r\nList-Id: A <old.list.example>\r\n\r\nmail"u8.ToArray ());
 					row = saved.Import (input);
 					saved.SetUnread (row.Uid, false);
 				}
@@ -519,7 +541,9 @@ namespace DoodleMail.Storage.Tests {
 					cmd.CommandText = "PRAGMA application_id";
 					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (1));
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (2));
+					cmd.CommandText = "ALTER TABLE emails DROP COLUMN list_id_headers; PRAGMA user_version=1";
+					cmd.ExecuteNonQuery ();
 				}
 
 				using var reopened = new LocalStore (root.FullName);
@@ -536,6 +560,9 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (reopened.GetFolder (nestedTrashId).Attributes.HasFlag (FolderAttributes.Trash), Is.False);
 				Assert.That (reopened.GetFolder (SpecialFolder.Trash)!.Name, Is.EqualTo ("Trash"));
 				Assert.That (reopened.GetFolder (SpecialFolder.Junk)!.Name, Is.EqualTo ("Junk Mail"));
+				Assert.That (StructuredQuery (archive, "listid:old.list.example", SearchSyntax.Outlook), Is.EqualTo (new[] { row.Uid }));
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (archive, "listid:old.list.example", SearchSyntax.Gmail), Is.EqualTo (new[] { row.Uid }));
 			} finally {
 				root.Delete (true);
 			}
@@ -544,7 +571,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (1, 0, typeof (InvalidDataException))]
 		[TestCase (1, 0x42524348, typeof (InvalidDataException))] // BRCH
 		[TestCase (1, 0x444D4C41, typeof (InvalidDataException))]
-		[TestCase (2, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (2, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (3, 0x444D4C41, typeof (NotSupportedException))]
 		[TestCase (4, 0x444D4C41, typeof (NotSupportedException))]
 		[TestCase (5, 0, typeof (NotSupportedException))]

@@ -140,6 +140,12 @@ namespace DoodleMail.Desktop {
 		internal bool ExtrasLoaded { get; set; }
 
 		/// <summary>
+		/// Gets the first cached List-Id header value for this message.
+		/// </summary>
+		/// <value>Null if not fetched, empty if the server returned no such field, otherwise the field value.</value>
+		internal string? ListIdHeader { get; set; }
+
+		/// <summary>
 		/// Occurs when the displayed preview or read state changes.
 		/// </summary>
 		/// <remarks>
@@ -153,13 +159,14 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Always marks extras loaded; notifies bindings only if the displayed preview changes.
 		/// </remarks>
-		/// <param name="preview">Fetched preview text, or null if none was supplied.</param>
-		internal void ApplyExtras (string? preview)
+		/// <param name="extras">Fetched preview text and the cached List-Id field, if requested.</param>
+		internal void ApplyExtras ((string? Preview, string? ListId) extras)
 		{
 			ExtrasLoaded = true;
+			ListIdHeader = extras.ListId ?? ListIdHeader;
 
-			if (Preview != preview) {
-				Preview = preview;
+			if (Preview != extras.Preview) {
+				Preview = extras.Preview;
 				PropertyChanged?.Invoke (this, new PropertyChangedEventArgs (nameof (Preview)));
 			}
 		}
@@ -261,7 +268,7 @@ namespace DoodleMail.Desktop {
 
 			return ImapCacheLease.Acquire (DirectoryFor (account), account.Id.ToString ("N"), new OfflineImapSummaryPolicy (
 				MessageSummaryItems.Envelope | MessageSummaryItems.InternalDate | MessageSummaryItems.References | MessageSummaryItems.Size,
-				previews == true, baseOnly ? null : new HeaderSet (ImportanceHeaders)), previews.HasValue || baseOnly, cancellationToken);
+				previews == true, baseOnly ? null : new HeaderSet (CachedHeaders)), previews.HasValue || baseOnly, cancellationToken);
 		}
 
 		/// <summary>
@@ -358,6 +365,11 @@ namespace DoodleMail.Desktop {
 			return cache.GetFolders ().OrderBy (offlineFolder => offlineFolder.FullName, StringComparer.Ordinal).ToArray ();
 		}
 
+		static string? CachedListIdHeader (OfflineImapMessageSummary summary)
+		{
+			return summary.FetchedHeaders.Contains ("List-Id") ? summary.Headers?["List-Id"] ?? "" : null;
+		}
+
 		static InboxRow Row (MailAccount account, OfflineImapMessageSummary summary)
 		{
 			return new InboxRow (summary.Key, summary.UniqueId, MessageHeaders.FromEnvelope (summary.Envelope) with { AccountId = account.Id },
@@ -365,7 +377,8 @@ namespace DoodleMail.Desktop {
 				Deleted = (summary.Flags & MessageFlags.Deleted) == MessageFlags.Deleted,
 				Flagged = (summary.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
 				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
-				ExtrasLoaded = (summary.Fields & MessageSummaryItems.PreviewText) != 0 && ImportanceHeaders.All (summary.FetchedHeaders.Contains),
+				ExtrasLoaded = (summary.Fields & MessageSummaryItems.PreviewText) != 0 && CachedHeaders.All (summary.FetchedHeaders.Contains),
+				ListIdHeader = CachedListIdHeader (summary),
 				Size = summary.Size, MessageId = summary.Envelope?.MessageId, ThreadReferences = References (summary.References, summary.Envelope)
 			};
 		}
@@ -457,11 +470,11 @@ namespace DoodleMail.Desktop {
 		/// <param name="name">Full mailbox name.</param>
 		/// <param name="rows">Nonempty page of rows from the same mailbox generation.</param>
 		/// <param name="cancellationToken">Cancels cache acquisition and the IMAP preview fetch.</param>
-		/// <returns>Cached membership keys mapped to the resulting, possibly absent, preview text.</returns>
+		/// <returns>Cached membership keys mapped to preview text and List-Id field values; null List-Id means not fetched.</returns>
 		/// <exception cref="MailboxPositionsChangedException">
 		/// The named mailbox is no longer present in the cache.
 		/// </exception>
-		internal static async Task<Dictionary<Guid, string?>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken cancellationToken)
+		internal static async Task<Dictionary<Guid, (string? Preview, string? ListId)>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account, previews: true, cancellationToken: cancellationToken);
 			var cache = lease.Account;
@@ -471,7 +484,8 @@ namespace DoodleMail.Desktop {
 
 			await cache.RefreshCachedPageExtrasAsync (client, folder.Key, ids, cancellationToken).ConfigureAwait (false);
 
-			return snapshot.GetCachedPage (cache, 0, ids.Length).Rows.ToDictionary (row => row.Summary.Key, row => row.Summary.PreviewText);
+			return snapshot.GetCachedPage (cache, 0, ids.Length).Rows.ToDictionary (row => row.Summary.Key,
+				row => (row.Summary.PreviewText, CachedListIdHeader (row.Summary)));
 		}
 
 		static string[] References (IEnumerable<string>? ids, Envelope? envelope)
@@ -807,6 +821,7 @@ namespace DoodleMail.Desktop {
 					Deleted = (offlineMessage.Flags & MessageFlags.Deleted) != 0,
 					Flagged = (offlineMessage.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
 					Answered = (offlineMessage.Flags & MessageFlags.Answered) == MessageFlags.Answered,
+					ListIdHeader = offlineMessage.HeaderValues?.TryGetValue ("LIST-ID", out var lists) == true ? lists.FirstOrDefault () ?? "" : null,
 					Size = offlineMessage.Size, MessageId = envelope?.MessageId, ThreadReferences = References (offlineMessage.References, envelope)
 				});
 			}

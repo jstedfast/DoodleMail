@@ -4,6 +4,7 @@ using System.Globalization;
 using DoodleMail.Storage;
 using MailKit.Net.Imap;
 using MailKit.Search;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -21,8 +22,44 @@ namespace DoodleMail.Desktop {
 	/// <param name="Smaller">Whether the size is an upper rather than a lower bound.</param>
 	/// <param name="Date">Center received date, or null for unrestricted dates.</param>
 	/// <param name="Days">Number of calendar days on either side of the center to include.</param>
+	/// <param name="ListId">Mailing list identifier, without the optional display name.</param>
 	internal sealed record FolderSearchOptions (string From = "", string To = "", string Subject = "", string Include = "", string Exclude = "",
-		bool Unread = false, bool Attachments = false, string Size = "", string Unit = "MB", bool Smaller = false, DateTime? Date = null, int Days = 0);
+		bool Unread = false, bool Attachments = false, string Size = "", string Unit = "MB", bool Smaller = false, DateTime? Date = null, int Days = 0,
+		string ListId = "");
+
+	/// <summary>
+	/// Collects one mailing list per selected message, or its From mailboxes when it has no usable List-Id.
+	/// </summary>
+	internal sealed class SimilarMessageCriteria
+	{
+		readonly HashSet<string> lists = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+		readonly HashSet<string> senders = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+
+		/// <summary>
+		/// Adds the narrowest available identifier without using a display name as an address.
+		/// </summary>
+		internal void Add (string? listIdHeader, string? fromHeader)
+		{
+			if (MailingListId.FromHeader (listIdHeader) is { } id) {
+				lists.Add (id);
+			} else if (InternetAddressList.TryParse (fromHeader ?? "", out var from)) {
+				foreach (var mailbox in from.Mailboxes)
+					senders.Add (mailbox.Address);
+			}
+		}
+
+		/// <summary>
+		/// Seeds the individual dialog field for a single criterion or an editable OR expression for alternatives.
+		/// </summary>
+		internal (string Query, FolderSearchOptions Options) ForDialog (SearchSyntax syntax)
+		{
+			var options = lists.Select (id => new FolderSearchOptions (ListId: id))
+				.Concat (senders.Select (address => new FolderSearchOptions (From: address))).ToArray ();
+
+			return options.Length == 1 ? ("", options[0]) :
+				(string.Join (" OR ", options.Select (option => FolderQuery.AddFilters ("", option, syntax))), new FolderSearchOptions ());
+		}
+	}
 
 	/// <summary>
 	/// Captures a submitted search, its dialect, and the ordering and flag filter for the whole folder view.
@@ -78,16 +115,25 @@ namespace DoodleMail.Desktop {
 
 			if (!string.IsNullOrWhiteSpace (options.From))
 				terms.Add ("from:" + Quote (options.From.Trim ()));
+
+			if (!string.IsNullOrWhiteSpace (options.ListId))
+				terms.Add ("listid:" + Quote (options.ListId.Trim ()));
+
 			if (!string.IsNullOrWhiteSpace (options.To))
 				terms.Add ("to:" + Quote (options.To.Trim ()));
+
 			if (!string.IsNullOrWhiteSpace (options.Subject))
 				terms.Add ("subject:" + Quote (options.Subject.Trim ()));
+
 			if (!string.IsNullOrWhiteSpace (options.Include))
 				terms.Add (Quote (options.Include.Trim ()));
+
 			if (!string.IsNullOrWhiteSpace (options.Exclude))
 				terms.Add ((gmail ? "-" : "NOT ") + Quote (options.Exclude.Trim ()));
+
 			if (options.Unread)
 				terms.Add (gmail ? "is:unread" : "read:no");
+
 			if (options.Attachments)
 				terms.Add (gmail ? "has:attachment" : "hasattachment:yes");
 
@@ -96,11 +142,14 @@ namespace DoodleMail.Desktop {
 					throw new FormatException ("Enter a whole number of bytes, KB, MB or GB.");
 
 				var prefix = gmail ? (options.Smaller ? "smaller:" : "larger:") : (options.Smaller ? "messagesize:<" : "messagesize:>");
+
 				// Gmail's native suffixes are K and M. Use bytes for GB so native-only
 				// criteria elsewhere in the query can still be submitted unchanged.
 				long unit = options.Unit switch { "B" => 1, "KB" => 1024, "MB" => 1048576, "GB" => 1073741824, _ => 0 };
+
 				if (unit == 0 || size > long.MaxValue / unit)
 					throw new FormatException ("The message size is outside the supported range.");
+
 				var quantity = gmail && options.Unit == "GB" ? size * unit : size;
 				var suffix = gmail ? (options.Unit is "KB" or "MB" ? options.Unit[..1] : "") : options.Unit;
 
@@ -109,8 +158,10 @@ namespace DoodleMail.Desktop {
 
 			if (options.Date is { } date) {
 				var day = DateOnly.FromDateTime (date);
+
 				if (options.Days < 0 || options.Days > day.DayNumber || options.Days >= DateOnly.MaxValue.DayNumber - day.DayNumber)
 					throw new FormatException ("Choose a date interval within the supported calendar range.");
+
 				var start = day.AddDays (-options.Days);
 				var end = day.AddDays (options.Days);
 
@@ -126,8 +177,10 @@ namespace DoodleMail.Desktop {
 				return text;
 
 			text = text.Trim ();
+
 			if (text.Length != 0) {
 				bool structured;
+
 				try {
 					structured = MailSearchPlan.Parse (text, syntax).IsStructured;
 				} catch (UnsupportedSearchOperatorException) {
@@ -170,6 +223,7 @@ namespace DoodleMail.Desktop {
 		{
 			try {
 				var plan = MailSearchPlan.Parse (text, syntax);
+
 				if (!remote && plan.RequiresFuzzy)
 					throw new FormatException ("Fuzzy search requires an online IMAP server advertising SEARCH=FUZZY.");
 
@@ -215,6 +269,7 @@ namespace DoodleMail.Desktop {
 
 			if (Plan == null)
 				throw new InvalidOperationException (Unsupported + " This search requires an online Gmail folder.");
+
 			if (Plan.RequiresFuzzy && capabilities?.Contains (ImapCapability.FuzzySearch) != true)
 				throw new InvalidOperationException ("This search requires an online IMAP server advertising SEARCH=FUZZY.");
 

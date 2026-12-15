@@ -15,7 +15,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
       <StackPanel>
         <TextBlock Text="Search the current folder. Blank fields add no restriction." Margin="0,0,0,8"/>
-        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
           <Grid.Styles>
             <Style Selector="Label">
               <Setter Property="VerticalAlignment" Value="Center"/>
@@ -55,14 +55,13 @@
             </ComboBox>
             <CalendarDatePicker x:Name="ReceivedDate" HorizontalAlignment="Stretch" DateValidationError="OnInvalidDate"/>
           </DockPanel>
+          <Label Grid.Row="8" Target="{Binding #ListIdText}" Content="Mailing _list ID"/>
+          <TextBox Grid.Row="8" Grid.Column="1" x:Name="ListIdText" PlaceholderText="offers.shop.example"/>
         </Grid>
         <WrapPanel Margin="0,8">
           <CheckBox x:Name="Unread" Content="Unread only" Margin="0,0,12,0"/>
           <CheckBox x:Name="Attachments" Content="Has attachments"/>
         </WrapPanel>
-        <Expander Header="More search examples" HorizontalAlignment="Stretch">
-          <TextBlock x:Name="Examples" TextWrapping="Wrap" Margin="4"/>
-        </Expander>
       </StackPanel>
     </ScrollViewer>
   </DockPanel>
