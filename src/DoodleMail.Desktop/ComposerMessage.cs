@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Text;
 using System.Text.RegularExpressions;
 using DoodleMail.Storage;
 using MimeKit;
@@ -248,6 +249,148 @@ namespace DoodleMail.Desktop {
 		string Subject, string Text, TextFormat Format, IReadOnlyList<ComposerAttachment> Attachments, MimeMessage? Initial, byte[]? Rtf = null, string? DefaultFamily = null)
 	{
 		static readonly ParserOptions strict = new ParserOptions () { AddressParserComplianceMode = RfcComplianceMode.Strict };
+
+		static string CardText (string value)
+		{
+			return value.Replace ("\\", "\\\\").ReplaceLineEndings ("\\n").Replace (";", "\\;").Replace (",", "\\,");
+		}
+
+		static void AppendCardLine (StringBuilder card, string line)
+		{
+			// Fold at 75 UTF-8 octets without splitting a character; the continuation space counts.
+			int length = 0;
+
+			foreach (var rune in line.EnumerateRunes ()) {
+				if (Rune.IsControl (rune) && rune.Value != '\t')
+					continue;
+
+				if (length + rune.Utf8SequenceLength > 75) {
+					card.Append ("\r\n ");
+					length = 1;
+				}
+
+				card.Append (rune.ToString ());
+				length += rune.Utf8SequenceLength;
+			}
+
+			card.Append ("\r\n");
+		}
+
+		/// <summary>
+		/// Creates one message with a To mailbox for each contact address, in the supplied order.
+		/// </summary>
+		/// <returns>The initial message, owned by the caller until the composer closes.</returns>
+		internal static MimeMessage CreateContactMessage (IReadOnlyList<ContactAddress> recipients)
+		{
+			var addresses = new InternetAddressList ();
+
+			foreach (var (name, address) in recipients) {
+				if (!MailboxAddress.TryParse (address, out var mailbox) || string.IsNullOrEmpty (mailbox.Domain) || name.IndexOfAny (['\r', '\n']) >= 0)
+					throw new FormatException ("A contact has an invalid email address or name.");
+
+				mailbox.Name = name == address ? "" : name;
+				addresses.Add (mailbox);
+			}
+
+			var message = new MimeMessage ();
+			message.To.AddRange (addresses);
+			return message;
+		}
+
+		/// <summary>
+		/// Creates an unaddressed message with one UTF-8 vCard file containing only the contacts' cached names, companies and email addresses.
+		/// </summary>
+		/// <returns>The initial message, owned by the caller until the composer closes.</returns>
+		internal static MimeMessage CreateContactShare (IReadOnlyList<CachedContact> contacts)
+		{
+			ArgumentOutOfRangeException.ThrowIfZero (contacts.Count);
+
+			var body = new BodyBuilder { TextBody = string.Empty };
+			var fileName = contacts.Count == 1 ? "contact.vcf" : "contacts.vcf";
+
+			body.Attachments.Add (fileName, SerializeContactCards (contacts, includeDetails: false), new ContentType ("text", "vcard") { Charset = "utf-8" });
+
+			return new MimeMessage { Body = body.ToMessageBody () };
+		}
+
+		/// <summary>
+		/// Serializes a single .vcf file with a separate card for each contact in the supplied order.
+		/// </summary>
+		internal static byte[] SerializeContactCards (IReadOnlyList<CachedContact> contacts, bool includeDetails)
+		{
+			using var cards = new MemoryStream ();
+
+			foreach (var person in contacts)
+				cards.Write (SerializeContactCard (person, includeDetails));
+
+			return cards.ToArray ();
+		}
+
+		/// <summary>
+		/// Serializes a UTF-8 vCard from the offline contact. File exports include personal details;
+		/// mail attachments omit them so sharing does not disclose notes or birthdays.
+		/// </summary>
+		internal static byte[] SerializeContactCard (CachedContact person, bool includeDetails)
+		{
+			var card = new StringBuilder ("BEGIN:VCARD\r\nVERSION:4.0\r\n");
+
+			AppendCardLine (card, "FN:" + CardText (person.Name));
+
+			if (person.FamilyName.Length > 0 || person.GivenName.Length > 0)
+				AppendCardLine (card, $"N:{CardText (person.FamilyName)};{CardText (person.GivenName)};;;");
+
+			if (includeDetails && person.Department.Length > 0)
+				AppendCardLine (card, $"ORG:{CardText (person.Company)};{CardText (person.Department)}");
+			else if (person.Company.Length > 0)
+				AppendCardLine (card, "ORG:" + CardText (person.Company));
+
+			foreach (var address in person.Addresses)
+				AppendCardLine (card, "EMAIL:" + CardText (address));
+
+			if (includeDetails) {
+				foreach (var phone in person.Phones)
+					AppendCardLine (card, "TEL;VALUE=text:" + CardText (phone.Value));
+
+				foreach (var address in person.PostalAddresses)
+					AppendCardLine (card, "ADR:;;" + CardText (address.Value) + ";;;;");
+
+				foreach (var site in person.Websites) {
+					if ((Uri.TryCreate (site.Value, UriKind.Absolute, out var uri) || Uri.TryCreate ("https://" + site.Value, UriKind.Absolute, out uri)) &&
+						uri.Scheme is "http" or "https" && uri.Host.Length > 0)
+						AppendCardLine (card, "URL:" + uri.AbsoluteUri);
+					else
+						AppendCardLine (card, "X-WEBSITE:" + CardText (site.Value));
+				}
+
+				if (person.JobTitle.Length > 0)
+					AppendCardLine (card, "TITLE:" + CardText (person.JobTitle));
+
+				if (person.Birthday.Length > 0)
+					AppendCardLine (card, BirthdayCardLine (person.Birthday));
+
+				if (person.Notes.Length > 0)
+					AppendCardLine (card, "NOTE:" + CardText (person.Notes));
+			}
+
+			card.Append ("END:VCARD\r\n");
+
+			return Encoding.UTF8.GetBytes (card.ToString ());
+		}
+
+		static string BirthdayCardLine (string birthday)
+		{
+			if (DateOnly.TryParseExact (birthday, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+				return "BDAY:" + date.ToString ("yyyyMMdd", CultureInfo.InvariantCulture);
+
+			if (birthday.StartsWith ("--", StringComparison.Ordinal) && DateOnly.TryParseExact ("2000" + birthday[1..], "yyyy-MM-dd",
+				CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
+				return "BDAY:--" + date.ToString ("MMdd", CultureInfo.InvariantCulture);
+
+			if (DateTimeOffset.TryParseExact (birthday, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var timestamp))
+				return "BDAY:" + timestamp.ToString ("yyyyMMdd'T'HHmmsszzz", CultureInfo.InvariantCulture).Replace (":", "");
+
+			return "BDAY;VALUE=text:" + CardText (birthday);
+		}
 
 		/// <summary>
 		/// Records the editor's encryption choice on editable drafts only.

@@ -1,0 +1,66 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<ResourceDictionary xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StreamGeometry x:Key="FolderFilled">M1,4 Q1,2 3,2 H6 L8,4 H13 Q15,4 15,6 V7 H1 Z M1,8 H15 V12 Q15,14 13,14 H3 Q1,14 1,12 Z</StreamGeometry>
+  <!-- The two outer contours of the Person outline, without its cutouts. -->
+  <StreamGeometry x:Key="PersonFilled">M11.5 8C12.3284 8 13 8.67157 13 9.5V10C13 11.9714 11.1405 14 8 14C4.85951 14 3 11.9714 3 10V9.5C3 8.67157 3.67157 8 4.5 8H11.5Z M8 1.5C9.51878 1.5 10.75 2.73122 10.75 4.25C10.75 5.76878 9.51878 7 8 7C6.48122 7 5.25 5.76878 5.25 4.25C5.25 2.73122 6.48122 1.5 8 1.5Z</StreamGeometry>
+  <ControlTheme x:Key="FolderTreeExpander" TargetType="ToggleButton">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}">
+          <Path Name="Arrow" Data="M0,0 L4,4 L0,8" HorizontalAlignment="Center" VerticalAlignment="Center"
+                Stroke="{DynamicResource TextFillColorPrimaryBrush}" StrokeThickness="1"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:checked /template/ Path#Arrow">
+      <Setter Property="RenderTransform" Value="rotate(90deg)"/>
+    </Style>
+  </ControlTheme>
+
+  <ControlTheme x:Key="FolderTreeItem" TargetType="TreeViewItem">
+    <Setter Property="Foreground" Value="{DynamicResource MailRowForeground}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid ColumnDefinitions="18,*,Auto" RowDefinitions="Auto,Auto">
+          <Border Name="ScrollGutter" Grid.Column="2" Width="{DynamicResource ScrollBarSize}"/>
+          <Border Name="PART_Header" Grid.ColumnSpan="2" Background="{TemplateBinding Background}"
+                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="3"
+                  Padding="{DynamicResource FolderRowPadding}">
+            <DockPanel>
+              <ToggleButton Name="Expander" DockPanel.Dock="Left" Width="18" Focusable="False" ClickMode="Press"
+                            Theme="{StaticResource FolderTreeExpander}" IsChecked="{TemplateBinding IsExpanded, Mode=TwoWay}"/>
+              <ContentPresenter Name="PART_HeaderPresenter" Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"/>
+            </DockPanel>
+          </Border>
+          <Border Name="DropCue" Grid.ColumnSpan="2" IsHitTestVisible="False" BorderBrush="{DynamicResource Accent}"/>
+          <ItemsPresenter Name="PART_ItemsPresenter" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2"
+                          IsVisible="{TemplateBinding IsExpanded}" ItemsPanel="{TemplateBinding ItemsPanel}"/>
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:empty /template/ ToggleButton#Expander">
+      <Setter Property="Opacity" Value="0"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style Selector="^ /template/ Border#PART_Header:pointerover">
+      <Setter Property="Background" Value="{DynamicResource FolderRowHoverBackground}"/>
+    </Style>
+    <Style Selector="^:selected /template/ Border#PART_Header">
+      <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
+    </Style>
+    <Style Selector="^.drop-before /template/ Border#DropCue">
+      <Setter Property="BorderThickness" Value="0,2,0,0"/>
+    </Style>
+    <Style Selector="^.drop-after /template/ Border#DropCue">
+      <Setter Property="BorderThickness" Value="0,0,0,2"/>
+    </Style>
+    <Style Selector="^.drop-inside /template/ Border#DropCue">
+      <Setter Property="BorderThickness" Value="2"/>
+      <Setter Property="CornerRadius" Value="3"/>
+    </Style>
+  </ControlTheme>
+</ResourceDictionary>

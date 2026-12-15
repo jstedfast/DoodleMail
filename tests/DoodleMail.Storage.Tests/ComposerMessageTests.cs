@@ -16,6 +16,68 @@ namespace DoodleMail.Storage.Tests {
 		readonly MailAccount account = new MailAccount (Guid.NewGuid (), MailHost.Other, "alice@example.org", "example.org", 993) { DisplayName = "Alice", Description = "Personal mail" };
 		readonly ComposerMessage blank = new ComposerMessage (null, "", "", "", "", "", TextFormat.Plain, [], null);
 
+		/// <summary>
+		/// Each contact stays a separate To recipient when a pre-addressed message goes through the composer.
+		/// </summary>
+		[Test]
+		public void ComposeToMultipleContacts ()
+		{
+			using var initial = ComposerMessage.CreateContactMessage ([
+				new ContactAddress ("Lovelace, Ada", "ada@example.org"), new ContactAddress ("bob@example.org", "bob@example.org")
+			]);
+			using var message = RoundTrip (blank with { Account = account, Initial = initial, To = initial.To.ToString () }, false);
+
+			Assert.That (message.To.Mailboxes.Select (m => (m.Name, m.Address)), Is.EqualTo (new[] {
+				("Lovelace, Ada", "ada@example.org"), ("", "bob@example.org")
+			}));
+		}
+
+		[TestCase (true)]
+		[TestCase (false)]
+		public void SharedContactSurvivesComposerAsOneVCardAttachment (bool multiple)
+		{
+			var person = new CachedContact ("private-id", "Ada, A.", multiple ? ["one@example.org", "two@example.org"] : []) {
+				GivenName = "Ada", FamilyName = "A.", Company = new string ('é', 50) + ";Lab\\West\r\nOffice", Notes = "Private note"
+			};
+			var other = new CachedContact ("other-id", "Grace", []) { Notes = "Also private" };
+			using var initial = ComposerMessage.CreateContactShare (multiple ? [person, other] : [person]);
+			var attachments = ComposerAttachment.FromMessage (initial).ToArray ();
+			using var sent = RoundTrip (blank with { Account = account, To = "recipient@example.org", Attachments = attachments }, false);
+			var part = (MimePart) sent.Attachments.Single ();
+			using var bytes = new MemoryStream ();
+
+			Assert.That (initial.To, Is.Empty);
+			Assert.That (part.FileName, Is.EqualTo (multiple ? "contacts.vcf" : "contact.vcf"));
+			Assert.That (part.ContentType.MimeType, Is.EqualTo ("text/vcard"));
+			part.Content!.DecodeTo (bytes);
+			string text = new UTF8Encoding (false, true).GetString (bytes.ToArray ()).ReplaceLineEndings ("\n");
+			Assert.That (text.Split ('\n').All (line => Encoding.UTF8.GetByteCount (line) <= 75), Is.True);
+			string emails = string.Concat (person.Addresses.Select (address => $"EMAIL:{address}\n"));
+			Assert.That (text.Replace ("\n ", ""), Is.EqualTo ("BEGIN:VCARD\nVERSION:4.0\nFN:Ada\\, A.\nN:A.;Ada;;;\nORG:" +
+				new string ('é', 50) + "\\;Lab\\\\West\\nOffice\n" + emails + "END:VCARD\n" +
+				(multiple ? "BEGIN:VCARD\nVERSION:4.0\nFN:Grace\nEND:VCARD\n" : "")));
+		}
+
+		[TestCase ("--02-29", "BDAY:--0229")]
+		[TestCase ("2000-02-29", "BDAY:20000229")]
+		[TestCase ("early April", "BDAY;VALUE=text:early April")]
+		public void SavedContactCardIncludesOfflineDetails (string birthday, string birthdayLine)
+		{
+			var person = new CachedContact ("local-id", "Ada", []) {
+				Company = "Engine", Department = "Research", JobTitle = "Engineer", Birthday = birthday,
+				Phones = [new ContactField ("Work", "+1 555")], PostalAddresses = [new ContactField ("Home", "A St\nLondon")],
+				Websites = [new ContactField ("Work", "example.org")], Notes = "First\nSecond, last"
+			};
+			var second = new CachedContact ("second-id", "Grace", []) { Notes = "Second card" };
+			var text = Encoding.UTF8.GetString (ComposerMessage.SerializeContactCards ([person, second], includeDetails: true));
+			var lines = text.Split ("\r\n");
+
+			Assert.That (text, Does.EndWith ("END:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:Grace\r\nNOTE:Second card\r\nEND:VCARD\r\n"));
+			Assert.That (lines, Does.Contain (birthdayLine));
+			Assert.That (lines, Is.SupersetOf (new[] { "FN:Ada", "ORG:Engine;Research", "TITLE:Engineer", "TEL;VALUE=text:+1 555",
+				"ADR:;;A St\\nLondon;;;;", "URL:https://example.org/", "NOTE:First\\nSecond\\, last", "END:VCARD" }));
+		}
+
 		[Test]
 		public void EncryptionPreflightIncludesGroupsAndBlindRecipientsWithoutDuplicateWarnings ()
 		{

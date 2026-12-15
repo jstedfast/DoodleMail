@@ -21,6 +21,15 @@
       </ResourceDictionary.MergedDictionaries>
       <CornerRadius x:Key="ButtonCorners">4</CornerRadius>
       <StreamGeometry x:Key="ShieldGlyph">M8,1 L14,3 V8 Q14,13 8,15 Q2,13 2,8 V3 Z</StreamGeometry>
+      <StreamGeometry x:Key="PeopleWorkspaceGlyph">M9,4.25 A2.75,2.75 0 1 1 3.5,4.25 A2.75,2.75 0 1 1 9,4.25 Z M2.75,8 H9.75 Q11.25,8 11.25,9.5 V10 C11.25,12 9.4,14 6.25,14 C3.1,14 1.25,12 1.25,10 V9.5 Q1.25,8 2.75,8 Z M10,3 A2.5,2.5 0 1 1 10,6.8 Q11,5 10,3 Z M11.8,8.2 H14 Q15.5,8.2 15.5,9.6 V10 C15.5,12 13.9,13.2 11.5,13.2 Q13.5,10.5 11.8,8.2 Z</StreamGeometry>
+      <StreamGeometry x:Key="ExportGlyph">M1,0 H15 V1 H1 Z M7.5,4.25 L2.9,8.85 L2.2,8.15 L8,2.35 L13.8,8.15 L13.1,8.85 L8.5,4.25 V16 H7.5 Z</StreamGeometry>
+      <StreamGeometry x:Key="ImportGlyph">M1,16 H15 V15 H1 Z M7.5,11.75 L2.9,7.15 L2.2,7.85 L8,13.65 L13.8,7.85 L13.1,7.15 L8.5,11.75 V0 H7.5 Z</StreamGeometry>
+      <DataTemplate x:Key="ImportButtonContent">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <PathIcon Width="16" Height="16" Data="{StaticResource ImportGlyph}"/>
+          <AccessText Text="{Binding}"/>
+        </StackPanel>
+      </DataTemplate>
       <SolidColorBrush x:Key="EncryptionBlueBrush" Color="#3788D8"/>
       <DrawingImage x:Key="SigningSealIcon">
         <DrawingImage.Drawing>
@@ -39,6 +48,57 @@
       <!-- The WPF original drew this folder outline rotated by 180°; the rotation is applied to the coordinates. -->
       <StreamGeometry x:Key="EmptyFolderIcon">F0 M15,13 Q15,14 14,14 H10 L8,12 H4 Q3,12 3,11 V10 H1 Q0,10 0.4,9 L3,3 Q3.4,2 4.4,2 H14 Q15,2 15,3 Z M13.8,12.8 V5.2 L12,9.2 Q11.6,10 10.7,10 H4.2 V10.8 H8.5 L10.5,12.8 Z M10.8,8.8 L13.2,3.2 H4.2 L1.8,8.8 Z</StreamGeometry>
       <local:SenderBadge x:Key="Badge"/>
+      <StreamGeometry x:Key="ClosedEnvelope">M1,5 Q1,4 2,4 H14 Q15,4 15,5 V12.5 Q15,14 13.5,14 H2.5 Q1,14 1,12.5 Z</StreamGeometry>
+      <StreamGeometry x:Key="FilledStar">M8,1 L10.1,5.6 15,6.1 11.3,9.4 12.4,14.3 8,11.8 3.6,14.3 4.7,9.4 1,6.1 5.9,5.6 Z</StreamGeometry>
+      <ControlTheme x:Key="RowGlyphButton" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Padding" Value="4,2"/>
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="Template">
+          <ControlTemplate>
+            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+          </ControlTemplate>
+        </Setter>
+      </ControlTheme>
+      <!-- Shared full-width row face. Only Mail supplies date headings and the unread class. -->
+      <ControlTheme x:Key="MailListRow" TargetType="ListBoxItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Foreground" Value="{DynamicResource MailRowForeground}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Template">
+          <ControlTemplate>
+            <StackPanel>
+              <TextBlock Name="DayHeading" Text="{Binding $parent[ListBoxItem].(AutomationProperties.ItemStatus)}"
+                         IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                         Margin="6,6,0,2" FontWeight="SemiBold" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+              <Panel Name="RowBody">
+                <Border Height="1" VerticalAlignment="Bottom" Background="{DynamicResource MailRowDivider}" IsHitTestVisible="False"/>
+                <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+                  <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                </Border>
+                <Border Name="UnreadBar" Width="4" HorizontalAlignment="Left" Background="{DynamicResource Accent}"
+                        IsHitTestVisible="False" IsVisible="False"/>
+              </Panel>
+            </StackPanel>
+          </ControlTemplate>
+        </Setter>
+        <Style Selector="^:pointerover">
+          <Setter Property="Background" Value="{DynamicResource MouseOverRowBackground}"/>
+        </Style>
+        <Style Selector="^:selected">
+          <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
+          <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+        </Style>
+      </ControlTheme>
       <sys:Double x:Key="FontFamilyPickerWidth">224</sys:Double>
       <!-- Circular sender avatar: initials on a colored disc, covered by a photo when one is found. -->
       <DataTemplate x:Key="SenderAvatar">

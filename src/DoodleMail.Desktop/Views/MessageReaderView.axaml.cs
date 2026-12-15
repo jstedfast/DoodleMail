@@ -443,7 +443,10 @@ namespace DoodleMail.Desktop {
 
 			var source = attachmentSource;
 			var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedLeft };
-			var save = new MenuItem { Header = "_Save as..." };
+			var save = new MenuItem {
+				Header = "_Save as...",
+				Icon = new PathIcon { Width = 16, Height = 16, Data = (Geometry?) App.Current.Resource ("Save") }
+			};
 
 			save.Click += async (_, _) => {
 				using var timing = ActionTiming.Begin ("attachment.save");

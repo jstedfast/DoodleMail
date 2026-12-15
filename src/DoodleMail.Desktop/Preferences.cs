@@ -622,6 +622,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets or saves whether People list rows display the family name before the given name.
+		/// </summary>
+		internal bool ContactLastNameFirst {
+			get => Get<bool> ("contactLastNameFirst");
+			set => Set ("contactLastNameFirst", value);
+		}
+
+		/// <summary>
 		/// Gets or saves the reading pane action after a successful single-message move or deletion.
 		/// </summary>
 		internal AfterMove AfterMovingMessage {

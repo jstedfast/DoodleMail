@@ -1,0 +1,152 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ContactEditorWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:DoodleMail.Desktop"
+        Title="Edit contact" Width="800" Height="630" MinWidth="560" MinHeight="400"
+        Background="{DynamicResource ApplicationBackgroundBrush}" WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False" Icon="/Assets/Icons/DoodleMail.ico">
+  <Window.Resources>
+    <StreamGeometry x:Key="BriefcaseOutline">M5,4 V3 Q5,1 7,1 H9 Q11,1 11,3 V4 H14 Q16,4 16,6 V13 Q16,15 14,15 H2 Q0,15 0,13 V6 Q0,4 2,4 Z M6.5,4 H9.5 V3 Q9.5,2.5 9,2.5 H7 Q6.5,2.5 6.5,3 Z M1.5,6 V8 H14.5 V6 Q14.5,5.5 14,5.5 H2 Q1.5,5.5 1.5,6 Z M1.5,9.5 V13 Q1.5,13.5 2,13.5 H14 Q14.5,13.5 14.5,13 V9.5 H9 V11 H7 V9.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="EmailOutline">M1,3 H15 V13 H1 Z M1,3 L8,9 L15,3</StreamGeometry>
+    <StreamGeometry x:Key="PhoneOutline">M3,1 L6,1 L7,5 L5,7 Q6.5,10 9,11 L11,9 L15,10 V13 Q14,16 11,15 Q4,13 1.5,5 Q0.5,2 3,1 Z</StreamGeometry>
+    <StreamGeometry x:Key="AddressOutline">M8,15 Q2.5,9 2.5,6.5 A5.5,5.5 0 1 1 13.5,6.5 Q13.5,9 8,15 Z M10,6.5 A2,2 0 1 1 6,6.5 A2,2 0 1 1 10,6.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="WebsiteOutline">M15,8 A7,7 0 1 1 1,8 A7,7 0 1 1 15,8 Z M8,1 Q2,8 8,15 Q14,8 8,1 Z M1,8 H15</StreamGeometry>
+    <ControlTheme x:Key="AddContactFieldButton" TargetType="Button" BasedOn="{StaticResource AccentActionButton}">
+      <Setter Property="HorizontalAlignment" Value="Left"/>
+      <Setter Property="ContentTemplate">
+        <DataTemplate>
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Grid Width="20" Height="20" VerticalAlignment="Center">
+              <Path Width="15" Height="15" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="Uniform"
+                    Data="{Binding $parent[Button].Tag}" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.5"/>
+              <Path Data="M11,15.5 H20 M15.5,11 V20" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="2"/>
+            </Grid>
+            <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+          </StackPanel>
+        </DataTemplate>
+      </Setter>
+    </ControlTheme>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="StackPanel.sectionBody">
+      <Setter Property="Margin" Value="0,0,16,0"/>
+    </Style>
+    <Style Selector="TextBox:focus:not(:error) /template/ Border#PART_BorderElement, ComboBox[IsEditable=True]:focus-within /template/ Border#Background">
+      <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+      <Setter Property="BorderThickness" Value="0,0,0,2"/>
+    </Style>
+    <Style Selector="TextBlock.section"><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="17"/></Style>
+  </Window.Styles>
+  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="24" RowSpacing="14">
+    <StackPanel Spacing="3">
+      <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="22" TextWrapping="Wrap"/>
+      <TextBlock x:Name="OwnerLabel" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+    </StackPanel>
+    <TextBlock Grid.Row="1" x:Name="DeleteSummary" IsVisible="False" TextWrapping="Wrap"/>
+    <TabControl Grid.Row="1" x:Name="Fields" IsVisible="False" TabStripPlacement="Left" SelectedIndex="0"
+                AutomationProperties.Name="Contact sections" ItemContainerTheme="{StaticResource CategoryTab}">
+      <TabControl.Template>
+        <ControlTemplate TargetType="TabControl">
+          <Grid ColumnDefinitions="190,*" ColumnSpacing="16">
+            <Border Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
+              <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                <ItemsPresenter Name="PART_ItemsPresenter" ItemsPanel="{TemplateBinding ItemsPanel}"/>
+              </ScrollViewer>
+            </Border>
+            <ContentPresenter Grid.Column="1" Name="PART_SelectedContentHost" Margin="0,3,0,8"
+                              Content="{TemplateBinding SelectedContent}" ContentTemplate="{TemplateBinding SelectedContentTemplate}"/>
+          </Grid>
+        </ControlTemplate>
+      </TabControl.Template>
+      <TabControl.ItemsPanel>
+        <ItemsPanelTemplate><StackPanel/></ItemsPanelTemplate>
+      </TabControl.ItemsPanel>
+      <TabItem x:Name="InformationTab" Header="Contact _information" Tag="{StaticResource Person}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Classes="sectionBody" Spacing="10">
+            <StackPanel Spacing="10">
+              <TextBlock Classes="section" Text="Contact picture"/>
+              <Grid Width="88" Height="88" HorizontalAlignment="Left">
+                <Border CornerRadius="44" Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}">
+                  <PathIcon Width="40" Height="40" Data="{StaticResource Person}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </Border>
+                <ContentControl x:Name="Picture" ContentTemplate="{StaticResource SenderAvatar}"/>
+              </Grid>
+              <Separator Margin="0,4"/>
+            </StackPanel>
+            <TextBlock Classes="section" Text="Name"/>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+              <StackPanel Spacing="4"><TextBlock Text="First name"/><TextBox x:Name="Given" AutomationProperties.Name="First name" TextChanged="OnChanged"/></StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4"><TextBlock Text="Last name"/><TextBox x:Name="Family" AutomationProperties.Name="Last name" TextChanged="OnChanged"/></StackPanel>
+            </Grid>
+            <Separator Margin="0,6"/>
+            <TextBlock Classes="section" Text="Email"/>
+            <StackPanel x:Name="Emails" Spacing="8"/>
+            <Button Theme="{StaticResource AddContactFieldButton}" Tag="{StaticResource EmailOutline}" Content="Add email" Click="OnAddEmail"/>
+            <Separator Margin="0,6"/>
+            <TextBlock Classes="section" Text="Phone"/>
+            <StackPanel x:Name="Phones" Spacing="8"/>
+            <Button Theme="{StaticResource AddContactFieldButton}" Tag="{StaticResource PhoneOutline}" Content="Add phone" Click="OnAddPhone"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem x:Name="WorkTab" Header="_Work" Tag="{StaticResource BriefcaseOutline}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Classes="sectionBody" Spacing="8">
+            <TextBlock Classes="section" Text="Work"/>
+            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="16" RowSpacing="14">
+              <StackPanel Spacing="4"><TextBlock Text="Company"/><TextBox x:Name="Company" AutomationProperties.Name="Company" TextChanged="OnChanged"/></StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4"><TextBlock Text="Job title"/><TextBox x:Name="JobTitle" AutomationProperties.Name="Job title" TextChanged="OnChanged"/></StackPanel>
+              <StackPanel Grid.Row="1" Spacing="4"><TextBlock Text="Department"/><TextBox x:Name="Department" AutomationProperties.Name="Department" TextChanged="OnChanged"/></StackPanel>
+              <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4"><TextBlock Text="Work location"/><TextBox x:Name="WorkLocation" AutomationProperties.Name="Work location" TextChanged="OnChanged"/></StackPanel>
+              <StackPanel Grid.Row="2" Spacing="4"><TextBlock Text="Company name pronunciation" TextWrapping="Wrap"/><TextBox x:Name="CompanyNamePronunciation" AutomationProperties.Name="Company name pronunciation" TextChanged="OnChanged"/></StackPanel>
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem x:Name="AddressTab" Header="_Address" Tag="{StaticResource AddressOutline}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Classes="sectionBody" Spacing="10">
+            <TextBlock Classes="section" Text="Address"/>
+            <StackPanel x:Name="PostalAddresses" Spacing="18"/>
+            <Button x:Name="AddAddress" Theme="{StaticResource AddContactFieldButton}" Tag="{StaticResource AddressOutline}" Content="Add address" Click="OnAddAddress"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem x:Name="OtherTab" Header="_Other" Tag="{StaticResource Info}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Classes="sectionBody" Spacing="10">
+            <TextBlock Classes="section" Text="Birthday"/>
+            <local:ContactDateField x:Name="Birthday"/>
+            <Separator Margin="0,6"/>
+            <TextBlock Classes="section" Text="Anniversary"/>
+            <local:ContactDateField x:Name="Anniversary"/>
+            <TextBlock x:Name="AnniversaryUnavailable" Text="Anniversary editing is unavailable for Microsoft 365 contacts."
+                       Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" IsVisible="False"/>
+            <Separator Margin="0,6"/>
+            <TextBlock Text="Significant other"/>
+            <TextBox x:Name="SignificantOther" AutomationProperties.Name="Significant other" TextChanged="OnChanged"/>
+            <Separator Margin="0,6"/>
+            <TextBlock x:Name="WebsiteHeading" Text="Website"/>
+            <TextBox x:Name="BusinessWebsite" AutomationProperties.Name="Business website" IsVisible="False" TextChanged="OnChanged"/>
+            <StackPanel x:Name="Websites" Spacing="8"/>
+            <Button x:Name="AddWebsite" Theme="{StaticResource AddContactFieldButton}" Tag="{StaticResource WebsiteOutline}" Content="Add website" Click="OnAddWebsite"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem x:Name="NotesTab" Header="_Notes" Tag="{StaticResource Compose}">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Classes="sectionBody" Spacing="10">
+            <TextBlock Classes="section" Text="Notes"/>
+            <TextBox x:Name="Notes" MinHeight="140" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
+                     AutomationProperties.Name="Notes" TextChanged="OnChanged"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+    <TextBlock x:Name="Status" Grid.Row="2" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="CancelEdit" Content="Cancel" MinWidth="96" HorizontalContentAlignment="Center" IsCancel="True" Click="OnCancel"/>
+      <Button x:Name="Save" Content="Save" MinWidth="96" IsEnabled="False" Click="OnSave" Theme="{StaticResource AccentActionButton}"/>
+    </StackPanel>
+  </Grid>
+</Window>

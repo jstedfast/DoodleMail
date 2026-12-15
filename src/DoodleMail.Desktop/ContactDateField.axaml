@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<UserControl x:Class="DoodleMail.Desktop.ContactDateField" x:ClassModifier="internal"
+             xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel Spacing="6">
+    <TextBlock x:Name="OriginalText" IsVisible="False" TextWrapping="Wrap"/>
+    <Grid ColumnDefinitions="*,*,*" ColumnSpacing="10">
+      <StackPanel Spacing="4"><TextBlock Text="Month"/><ComboBox x:Name="Month" HorizontalAlignment="Stretch"/></StackPanel>
+      <StackPanel Grid.Column="1" Spacing="4"><TextBlock Text="Day"/><ComboBox x:Name="Day" HorizontalAlignment="Stretch"/></StackPanel>
+      <StackPanel Grid.Column="2" Spacing="4"><TextBlock Text="Year"/><ComboBox x:Name="Year" HorizontalAlignment="Stretch"/></StackPanel>
+    </Grid>
+    <Button x:Name="ClearDate" Content="Clear date" HorizontalAlignment="Left" Click="OnClear" IsVisible="False"/>
+  </StackPanel>
+</UserControl>

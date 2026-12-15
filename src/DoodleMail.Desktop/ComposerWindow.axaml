@@ -19,7 +19,6 @@
     <StreamGeometry x:Key="FileGlyph">M3,1 H10 L13,4 V15 H3 Z M10,1 V4 H13</StreamGeometry>
     <StreamGeometry x:Key="BrushGlyph">M3,14 Q3,10 6,10 L13,3 L14,4 L7,11 Q7,14 3,14 Z</StreamGeometry>
     <StreamGeometry x:Key="LineSpacingGlyph">M0,2 H8 M0,7 H8 M0,12 H8 M13,1 V13 M10,4 L13,1 L16,4 M10,10 L13,13 L16,10</StreamGeometry>
-    <StreamGeometry x:Key="SaveAsGlyph">M8,1 V11.5 M3.5,7 L8,11.5 L12.5,7 M1,14.5 H15</StreamGeometry>
     <StreamGeometry x:Key="PrintGlyph">M4,5 V1.5 H12 V5 M4,12 H1.5 V5.5 H14.5 V12 H12 M4,9.5 H12 V14.5 H4 Z M11,7.5 H13</StreamGeometry>
     <StreamGeometry x:Key="OptionsGlyph">M9,4 H1 V14 H15 V8 M1,4 L8,10 L11,7</StreamGeometry>
     <StreamGeometry x:Key="SparkleGlyph">M12,0.8 L13,3 L15.3,4 L13,5 L12,7.3 L11,5 L8.7,4 L11,3 Z</StreamGeometry>
@@ -169,7 +168,7 @@
               <MenuItem.Icon><PathIcon Data="{StaticResource Save}" Width="16" Height="16"/></MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="Save _as..." Click="OnExportMessage">
-              <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource SaveAsGlyph}"/></MenuItem.Icon>
+              <MenuItem.Icon><PathIcon Data="{StaticResource Save}" Width="16" Height="16"/></MenuItem.Icon>
             </MenuItem>
             <MenuItem Header="_Print" Click="OnPrintDraft">
               <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource PrintGlyph}"/></MenuItem.Icon>
@@ -356,7 +355,7 @@
                     </MenuItem.Icon>
                   </MenuItem>
                   <MenuItem Header="Save as..." Click="OnExportMessage">
-                    <MenuItem.Icon><Path Classes="glyph" Data="{StaticResource SaveAsGlyph}"/></MenuItem.Icon>
+                    <MenuItem.Icon><PathIcon Data="{StaticResource Save}" Width="16" Height="16"/></MenuItem.Icon>
                   </MenuItem>
                   <MenuItem Header="More options" Click="OnMessageOptions">
                     <MenuItem.Icon>

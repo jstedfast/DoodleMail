@@ -131,7 +131,6 @@ namespace DoodleMail.Desktop {
 			resources["SettingsRailDivider"] = dark ? Brush (Color.FromRgb (0x52, 0x52, 0x52)) : Lookup (window, "ControlStrokeColorDefaultBrush");
 			resources["SettingsPageDivider"] = dark ? Brush (Color.FromRgb (0x3D, 0x3D, 0x3D)) : Lookup (window, "ControlStrokeColorDefaultBrush");
 			resources["SettingsSelectedPageBackground"] = dark ? Brush (Colors.Transparent) : Lookup (window, "SolidBackgroundFillColorTertiaryBrush");
-			resources["SettingsSelectedCategoryBackground"] = dark ? Brush (Colors.Transparent) : Lookup (window, "ApplicationBackgroundBrush");
 		}
 
 		static object? Lookup (Window window, string key)

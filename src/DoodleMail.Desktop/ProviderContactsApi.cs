@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using DoodleMail.Storage;
+using MimeKit.Text;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Synchronizes Google personal contacts or the default Microsoft Graph Contacts folder, never a directory.
 	/// </summary>
-	internal static class ProviderContactsApi
+	internal static partial class ProviderContactsApi
 	{
 		static readonly HttpClient client = new HttpClient (new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-		const string People = "https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses" +
-			"&sources=READ_SOURCE_TYPE_CONTACT&requestSyncToken=true&pageSize=500";
+		const string GoogleProjection = "personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations&sources=READ_SOURCE_TYPE_CONTACT";
+		const string People = "https://people.googleapis.com/v1/people/me/connections?" + GoogleProjection + "&requestSyncToken=true&pageSize=500";
+		const string GraphContactFields = "displayName,emailAddresses,givenName,surname,companyName,createdDateTime,jobTitle,department,officeLocation,yomiCompanyName," +
+			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName";
 		const string Graph = "https://graph.microsoft.com/v1.0/me/";
 		const string GraphProbe = Graph + "contacts?$select=parentFolderId&$top=1";
 		const string EmptyFolder = "graph:empty";
@@ -80,64 +84,206 @@ namespace DoodleMail.Desktop {
 			return element.TryGetProperty (property, out var value) ? value.GetString () : null;
 		}
 
+		static string SortText (JsonElement? element, string property)
+		{
+			return element.HasValue ? Text (element.Value, property)?.Trim () ?? string.Empty : string.Empty;
+		}
+
 		static string Required (JsonElement element, string property)
 		{
 			var value = Text (element, property);
 			return !string.IsNullOrWhiteSpace (value) ? value : throw new InvalidDataException ("Missing provider contact field: " + property);
 		}
 
-		static IReadOnlyList<ContactAddress> Addresses (JsonElement contact, string field, string? name)
+		static string GoogleLabel (JsonElement entry)
 		{
-			var addresses = new List<ContactAddress> ();
+			var formatted = SortText (entry, "formattedType");
+			if (formatted.Length > 0)
+				return formatted;
 
-			if (contact.TryGetProperty ("emailAddresses", out var emails)) {
-				foreach (var email in emails.EnumerateArray ()) {
-					var address = Text (email, field)?.Trim ();
+			var type = SortText (entry, "type");
+			return type switch {
+				"work" => "Work",
+				"home" => "Home",
+				"mobile" => "Mobile",
+				"other" => "Other",
+				_ => type
+			};
+		}
 
-					if (!string.IsNullOrEmpty (address))
-						addresses.Add (new ContactAddress (name?.Trim () ?? string.Empty, address));
+		static string AddressLines (JsonElement address, params string[] properties)
+		{
+			return string.Join ("\n", properties.Select (key => SortText (address, key)).Where (value => value.Length > 0));
+		}
+
+		static string GooglePostalAddress (JsonElement address)
+		{
+			var formatted = SortText (address, "formattedValue");
+			if (formatted.Length > 0)
+				return formatted;
+
+			return AddressLines (address, "poBox", "streetAddress", "extendedAddress", "city", "region", "postalCode",
+				SortText (address, "country").Length == 0 ? "countryCode" : "country");
+		}
+
+		static ContactAddressParts? GoogleAddressParts (JsonElement address)
+		{
+			if (AddressLines (address, "poBox", "streetAddress", "extendedAddress", "city", "region", "postalCode", "country", "countryCode").Length == 0)
+				return null;
+
+			var country = SortText (address, "country");
+
+			return new ContactAddressParts (SortText (address, "streetAddress"), SortText (address, "city"), SortText (address, "region"),
+				country.Length > 0 ? country : SortText (address, "countryCode"), SortText (address, "postalCode"));
+		}
+
+		static int DatePart (JsonElement date, string property)
+		{
+			if (!date.TryGetProperty (property, out var value))
+				return 0;
+
+			return value.ValueKind == JsonValueKind.Number && value.TryGetInt32 (out int part) ? part : -1;
+		}
+
+		static string GoogleDate (JsonElement entry)
+		{
+			if (entry.TryGetProperty ("date", out var date) && date.ValueKind == JsonValueKind.Object) {
+				int year = DatePart (date, "year"), month = DatePart (date, "month"), day = DatePart (date, "day");
+
+				if (year is >= 0 and <= 9999 && month is >= 1 and <= 12) {
+					// February 29 is valid when the year is unspecified.
+					if (day > 0 && day <= DateTime.DaysInMonth (year == 0 ? 2000 : year, month))
+						return year == 0 ? FormattableString.Invariant ($"--{month:D2}-{day:D2}") :
+							FormattableString.Invariant ($"{year:D4}-{month:D2}-{day:D2}");
+
+					if (day == 0 && year > 0)
+						return FormattableString.Invariant ($"{year:D4}-{month:D2}");
+				} else if (year is >= 1 and <= 9999 && month == 0 && day == 0) {
+					return year.ToString ("D4", CultureInfo.InvariantCulture);
 				}
 			}
 
-			return addresses;
+			return SortText (entry, "text");
+		}
+
+		static string GoogleNotes (JsonElement person)
+		{
+			var plain = PrimaryEntry (person, "biographies", entry => Text (entry, "contentType") == "TEXT_PLAIN" &&
+				!string.IsNullOrWhiteSpace (Text (entry, "value")));
+
+			if (plain.HasValue)
+				return SortText (plain, "value");
+
+			var other = PrimaryEntry (person, "biographies", entry =>
+				Text (entry, "contentType") is (null or "CONTENT_TYPE_UNSPECIFIED" or "TEXT_HTML") &&
+				!string.IsNullOrWhiteSpace (Text (entry, "value")));
+			var value = SortText (other, "value");
+
+			if (other.HasValue && (Text (other.Value, "contentType") == "TEXT_HTML" || value.Contains ('<')))
+				return new HtmlToText ().Convert (value).Trim ();
+
+			return value;
+		}
+
+		static List<ContactField> ReadFields (JsonElement contact, string property, bool google, Func<JsonElement, string> readValue,
+			Func<JsonElement, ContactAddressParts?>? readParts = null)
+		{
+			var fields = new List<ContactField> ();
+
+			if (contact.TryGetProperty (property, out var entries) && entries.ValueKind == JsonValueKind.Array) {
+				foreach (var entry in entries.EnumerateArray ()) {
+					var value = readValue (entry);
+
+					if (value.Length > 0)
+						fields.Add (new ContactField (google ? GoogleLabel (entry) : string.Empty, value) { Parts = readParts?.Invoke (entry) });
+				}
+			}
+
+			return fields;
+		}
+
+		static JsonElement? PrimaryEntry (JsonElement person, string field, Func<JsonElement, bool> usable)
+		{
+			JsonElement? first = null;
+
+			if (person.TryGetProperty (field, out var entries) && entries.ValueKind == JsonValueKind.Array) {
+				foreach (var entry in entries.EnumerateArray ()) {
+					if (!usable (entry))
+						continue;
+
+					if (entry.TryGetProperty ("metadata", out var flags) && flags.TryGetProperty ("primary", out var primary) && primary.GetBoolean ())
+						return entry;
+
+					first ??= entry;
+				}
+			}
+
+			return first;
+		}
+
+		static bool HasOrganizationDetails (JsonElement entry)
+		{
+			return SortText (entry, "name").Length > 0 || SortText (entry, "title").Length > 0 || SortText (entry, "department").Length > 0 ||
+				SortText (entry, "location").Length > 0 || SortText (entry, "phoneticName").Length > 0;
+		}
+
+		static bool IsAnniversary (JsonElement entry)
+		{
+			return Text (entry, "type") == "anniversary" && GoogleDate (entry).Length > 0;
+		}
+
+		static bool IsSignificantOther (JsonElement entry)
+		{
+			return Text (entry, "type") is ("spouse" or "domesticPartner" or "partner") && SortText (entry, "person").Length > 0;
 		}
 
 		static void AddPerson (List<ContactChange> changes, JsonElement person)
 		{
 			var id = Required (person, "resourceName");
-			string? name = null;
 
 			if (person.TryGetProperty ("metadata", out var metadata)) {
 				if (metadata.TryGetProperty ("previousResourceNames", out var previous)) {
 					foreach (var old in previous.EnumerateArray ()) {
 						if (old.GetString () is string oldId && oldId != id)
-							changes.Add (new ContactChange (oldId, []));
+							changes.Add (new ContactChange (oldId, []) { IsDeleted = true });
 					}
 				}
 
 				if (metadata.TryGetProperty ("deleted", out var deleted) && deleted.GetBoolean ()) {
-					changes.Add (new ContactChange (id, []));
+					changes.Add (new ContactChange (id, []) { IsDeleted = true });
 					return;
 				}
 			}
 
-			if (person.TryGetProperty ("names", out var names)) {
-				foreach (var entry in names.EnumerateArray ()) {
-					var display = Text (entry, "displayName");
+			var name = PrimaryEntry (person, "names", entry => !string.IsNullOrWhiteSpace (Text (entry, "displayName")) ||
+				!string.IsNullOrWhiteSpace (Text (entry, "givenName")) || !string.IsNullOrWhiteSpace (Text (entry, "familyName")));
+			var organization = PrimaryEntry (person, "organizations", HasOrganizationDetails);
+			var emails = ReadFields (person, "emailAddresses", true, entry => SortText (entry, "value"));
+			var birthday = PrimaryEntry (person, "birthdays", entry => GoogleDate (entry).Length > 0);
+			var anniversary = PrimaryEntry (person, "events", IsAnniversary);
+			var significantOther = PrimaryEntry (person, "relations", IsSignificantOther);
 
-					if (string.IsNullOrWhiteSpace (display))
-						continue;
+			var display = SortText (name, "displayName");
+			if (display.Length == 0 && name.HasValue)
+				display = SortText (PrimaryEntry (person, "names", entry => !string.IsNullOrWhiteSpace (Text (entry, "displayName"))), "displayName");
 
-					if (entry.TryGetProperty ("metadata", out var flags) && flags.TryGetProperty ("primary", out var primary) && primary.GetBoolean ()) {
-						name = display;
-						break;
-					}
-
-					name ??= display;
-				}
-			}
-
-			changes.Add (new ContactChange (id, Addresses (person, "value", name)));
+			changes.Add (new ContactChange (id, emails.Select (email => new ContactAddress (display, email.Value)).ToArray ()) {
+				IsDeleted = false, DisplayName = display,
+				GivenName = SortText (name, "givenName"),
+				FamilyName = SortText (name, "familyName"),
+				Company = SortText (organization, "name"),
+				JobTitle = SortText (organization, "title"),
+				Department = SortText (organization, "department"),
+				WorkLocation = SortText (organization, "location"), CompanyNamePronunciation = SortText (organization, "phoneticName"),
+				EmailFields = emails,
+				Phones = ReadFields (person, "phoneNumbers", true, entry => SortText (entry, "value")),
+				PostalAddresses = ReadFields (person, "addresses", true, GooglePostalAddress, GoogleAddressParts),
+				Birthday = birthday.HasValue ? GoogleDate (birthday.Value) : string.Empty,
+				Anniversary = anniversary.HasValue ? GoogleDate (anniversary.Value) : string.Empty,
+				SignificantOther = SortText (significantOther, "person"),
+				Websites = ReadFields (person, "urls", true, entry => SortText (entry, "value")),
+				Notes = GoogleNotes (person)
+			});
 		}
 
 		static async Task<ContactSyncBatch> ReadPeopleAsync (HttpClient http, string token, string? cursor, CancellationToken cancellationToken)
@@ -191,11 +337,87 @@ namespace DoodleMail.Desktop {
 
 			foreach (var pair in uri.Query.TrimStart ('?').Split ('&')) {
 				var fields = pair.Split ('=', 2);
+
 				if (fields.Length == 2 && fields[1].Length > 0 && Uri.UnescapeDataString (fields[0]).Equals (parameter, StringComparison.OrdinalIgnoreCase))
 					return true;
 			}
 
 			return false;
+		}
+
+		static IReadOnlyList<ContactField> GraphPhones (JsonElement contact)
+		{
+			var phones = new List<ContactField> ();
+
+			foreach (var (property, label) in new[] { ("homePhones", "Home"), ("businessPhones", "Work") }) {
+				if (contact.TryGetProperty (property, out var values) && values.ValueKind == JsonValueKind.Array) {
+					foreach (var value in values.EnumerateArray ()) {
+						if (value.GetString ()?.Trim () is { Length: > 0 } phone)
+							phones.Add (new ContactField (label, phone));
+					}
+				}
+			}
+
+			var mobile = SortText (contact, "mobilePhone");
+
+			if (mobile.Length > 0)
+				phones.Add (new ContactField ("Mobile", mobile));
+
+			return phones;
+		}
+
+		static readonly (string Property, string Label)[] GraphAddressSlots = [
+			("homeAddress", "Home"), ("businessAddress", "Work"), ("otherAddress", "Other")
+		];
+
+		static IReadOnlyList<ContactField> GraphPostalAddresses (JsonElement contact)
+		{
+			var addresses = new List<ContactField> ();
+
+			foreach (var (property, label) in GraphAddressSlots) {
+				if (contact.TryGetProperty (property, out var address) && address.ValueKind == JsonValueKind.Object) {
+					var value = AddressLines (address, "street", "city", "state", "postalCode", "countryOrRegion");
+
+					if (value.Length > 0) {
+						addresses.Add (new ContactField (label, value) { Parts = new ContactAddressParts (SortText (address, "street"),
+							SortText (address, "city"), SortText (address, "state"), SortText (address, "countryOrRegion"), SortText (address, "postalCode")) });
+					}
+				}
+			}
+
+			return addresses;
+		}
+
+		static ContactChange GraphChange (JsonElement contact)
+		{
+			var id = Required (contact, "id");
+
+			if (contact.TryGetProperty ("@removed", out _))
+				return new ContactChange (id, []) { IsDeleted = true };
+
+			var display = SortText (contact, "displayName");
+			var emails = ReadFields (contact, "emailAddresses", false, entry => SortText (entry, "address"));
+			var website = SortText (contact, "businessHomePage");
+
+			return new ContactChange (id, emails.Select (email => new ContactAddress (display, email.Value)).ToArray ()) {
+				IsDeleted = false, DisplayName = display,
+				GivenName = SortText (contact, "givenName"),
+				FamilyName = SortText (contact, "surname"),
+				Company = SortText (contact, "companyName"),
+				Department = SortText (contact, "department"),
+				WorkLocation = SortText (contact, "officeLocation"), CompanyNamePronunciation = SortText (contact, "yomiCompanyName"),
+				JobTitle = SortText (contact, "jobTitle"),
+				EmailFields = emails,
+				Phones = GraphPhones (contact),
+				PostalAddresses = GraphPostalAddresses (contact),
+				Birthday = contact.TryGetProperty ("birthday", out var birthday) && birthday.ValueKind == JsonValueKind.String &&
+					birthday.TryGetDateTimeOffset (out var date) ? date.ToString (date.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "O", CultureInfo.InvariantCulture) : string.Empty,
+				Websites = website.Length > 0 ? [new ContactField ("Work", website)] : [],
+				Notes = SortText (contact, "personalNotes"),
+				SignificantOther = SortText (contact, "spouseName"),
+				CreatedAt = contact.TryGetProperty ("createdDateTime", out var created) && created.ValueKind == JsonValueKind.String &&
+					created.TryGetDateTimeOffset (out var timestamp) ? timestamp : null
+			};
 		}
 
 		static async Task<ContactSyncBatch> ReadGraphAsync (HttpClient http, string token, string? cursor, CancellationToken cancellationToken)
@@ -220,7 +442,7 @@ namespace DoodleMail.Desktop {
 				if (!IsFolderId (folderId))
 					throw new InvalidDataException ("Invalid default contact folder ID.");
 
-				url = Graph + "contactFolders/" + Uri.EscapeDataString (folderId) + "/contacts/delta?$select=displayName,emailAddresses";
+				url = Graph + "contactFolders/" + Uri.EscapeDataString (folderId) + "/contacts/delta?$select=" + GraphContactFields;
 			} else {
 				folderId = Uri.UnescapeDataString (new Uri (cursor).AbsolutePath.Split ('/')[4]);
 				url = cursor;
@@ -233,10 +455,7 @@ namespace DoodleMail.Desktop {
 				foreach (var contact in root.GetProperty ("value").EnumerateArray ()) {
 					cancellationToken.ThrowIfCancellationRequested ();
 
-					var id = Required (contact, "id");
-
-					changes.Add (new ContactChange (id, contact.TryGetProperty ("@removed", out _) ? [] :
-						Addresses (contact, "address", Text (contact, "displayName"))));
+					changes.Add (GraphChange (contact));
 				}
 
 				var next = Text (root, "@odata.nextLink");

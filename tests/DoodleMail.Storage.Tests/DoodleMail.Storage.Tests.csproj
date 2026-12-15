@@ -34,6 +34,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Preferences.cs" Link="Preferences.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderPhotoApi.cs" Link="ProviderPhotoApi.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.cs" Link="ProviderContactsApi.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.Editor.cs" Link="ProviderContactsApi.Editor.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\SummaryBackfill.cs" Link="SummaryBackfill.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\InboxUidWindow.cs" Link="InboxUidWindow.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\InboxArrivalTracker.cs" Link="InboxArrivalTracker.cs" />

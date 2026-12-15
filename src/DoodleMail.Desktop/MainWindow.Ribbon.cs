@@ -12,7 +12,7 @@ namespace DoodleMail.Desktop {
 			ShowSettings (this, settings => settings.ShowMessageListSettings ());
 		}
 
-		void OnViewMenu (object sender, RoutedEventArgs e)
+		void OnViewMenu (object? sender, RoutedEventArgs e)
 		{
 			if (sender is Button button)
 				button.ContextMenu?.Open (button);
@@ -37,7 +37,7 @@ namespace DoodleMail.Desktop {
 				menu.Items.Add (new MenuItem { Header = "Sort folders", FontWeight = FontWeight.SemiBold, IsEnabled = false });
 				AddViewChoice (menu, "Order folders A to Z", alphabetical, () => SetFolderOrder (true));
 				AddViewChoice (menu, "Custom folder order", !alphabetical, () => SetFolderOrder (false));
-			} else if (menu == DensityMenu) {
+			} else if (menu == DensityMenu || menu == PeopleWorkspace.PeopleDensityMenu) {
 				var current = Preferences.User.Density;
 
 				foreach (var (label, density) in new[] { ("Roomy", ListDensity.Large), ("Cozy", ListDensity.Medium), ("Compact", ListDensity.Small) })
@@ -96,14 +96,17 @@ namespace DoodleMail.Desktop {
 		{
 			var item = new MenuItem { Header = label, ToggleType = MenuItemToggleType.Radio, IsChecked = selected };
 
-			item.Click += (_, _) => {
+			item.Click += async (_, _) => {
 				if (selected)
 					return;
 
 				try {
 					apply ();
 				} catch (Exception ex) when (IsMailError (ex)) {
-					Status.Text = $"Cannot change view: {ex.Message}";
+					if (PeopleWorkspace.IsVisible)
+						await MessageBox.ShowAsync (this, $"Cannot change view: {ex.Message}", "People", MessageBoxButton.OK, MessageBoxImage.Error);
+					else
+						Status.Text = $"Cannot change view: {ex.Message}";
 				}
 			};
 

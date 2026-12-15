@@ -36,6 +36,7 @@ namespace DoodleMail.Desktop {
 		readonly ReaderConnection connection = new ReaderConnection ();
 		Location location = new Location (Destination.Inbox);
 		Task contactRefresh = Task.CompletedTask;
+		bool otherWorkspaceViewTab;
 		MailAccount? lastAccount;
 		CancellationTokenSource? reading;
 		IFolderEntry? contextMessage;
@@ -52,6 +53,13 @@ namespace DoodleMail.Desktop {
 		public MainWindow ()
 		{
 			InitializeComponent ();
+
+			PeopleWorkspace.ComposeRequested += ComposeToContact;
+			PeopleWorkspace.ShareRequested += ShareContact;
+			PeopleWorkspace.ToolbarExport.Click += OnSaveContact;
+			PeopleWorkspace.SettingsRequested += () => ShowSettings (this, settings => settings.ShowPeopleSettings ());
+			PeopleWorkspace.PeopleDensityButton.Click += OnViewMenu;
+			PeopleWorkspace.PeopleDensityMenu.Opened += OnViewMenuOpened;
 
 			// Tunnel handlers see keys before the focused control, including the off-screen reader.
 			AddHandler (KeyDownEvent, OnWindowPreviewKeyDown, RoutingStrategies.Tunnel);
@@ -220,6 +228,29 @@ namespace DoodleMail.Desktop {
 			Close ();
 		}
 
+		void OnWorkspaceClick (object? sender, RoutedEventArgs e)
+		{
+			bool people = sender == PeopleWorkspaceButton;
+
+			if (PeopleWorkspace.IsVisible == people)
+				return;
+
+			MailWorkspace.IsVisible = !people;
+			PeopleWorkspace.IsVisible = people;
+
+			bool previousViewTab = ViewRibbon.IsSelected;
+
+			(otherWorkspaceViewTab ? ViewRibbon : HomeRibbon).IsSelected = true;
+			otherWorkspaceViewTab = previousViewTab;
+
+			ScheduleAutoRead ();
+
+			if (people)
+				PeopleWorkspace.ShowAccounts (book, location.Account?.Id ?? lastAccount?.Id);
+			else if (Body.IsDocumentVisible)
+				OnReceiptDocumentShown ();
+		}
+
 		void SetLayout (bool below)
 		{
 			RightLayout.IsChecked = !below;
@@ -244,6 +275,7 @@ namespace DoodleMail.Desktop {
 			Grid.SetColumn (PaneSplitter, below ? 0 : 1);
 			Grid.SetColumn (Body, below ? 0 : 1);
 			Grid.SetRow (Body, below ? 1 : 0);
+
 			// Avalonia has no style triggers on the resize direction, so place the splitter here.
 			PaneSplitter.ResizeDirection = below ? GridResizeDirection.Rows : GridResizeDirection.Columns;
 			PaneSplitter.ResizeBehavior = below ? GridResizeBehavior.CurrentAndNext : GridResizeBehavior.PreviousAndCurrent;
@@ -262,6 +294,7 @@ namespace DoodleMail.Desktop {
 		{
 			if (e.WidthChanged && ReadingArea.ColumnDefinitions.Count == 2)
 				UpdatePaneMinimumWidths (e.NewSize.Width);
+
 			if (e.HeightChanged)
 				UpdatePaneMinimumHeights ();
 		}
@@ -298,6 +331,7 @@ namespace DoodleMail.Desktop {
 		void UpdateDeletedVisibilityOption ()
 		{
 			var enabled = !IsRemote || connection.For (location.Account!.Id) is { } client && !FolderActions.MarksDeletedInPlace (client);
+
 			hideDeleted = enabled && Preferences.User.Get<bool> ("hideDeleted");
 		}
 
@@ -369,7 +403,7 @@ namespace DoodleMail.Desktop {
 				var profiles = book.List ();
 
 				foreach (var profile in profiles.Where (p => p.Provider is MailHost.Microsoft365 or MailHost.Gmail))
-					App.Current.SetPhotoAccount (book, profile, book.ReadPhotoGrant (profile.Id));
+					App.Current.SetPhotoAccount (book, profile, true);
 
 				Populate (profiles);
 				StartDelivery (archive, directory);
@@ -448,6 +482,12 @@ namespace DoodleMail.Desktop {
 				Populate (profiles);
 
 				FolderTree.Select (new Location (Destination.Account, dialog.Connected));
+
+				if (dialog.Connected?.Provider is MailHost.Gmail or MailHost.Microsoft365) {
+					App.Current.SetPhotoAccount (book, dialog.Connected, true);
+					AddressSuggestions.RequestRefresh ();
+				}
+
 				Status.Text = $"{dialog.Connected!.Login}: {dialog.MessageCount} messages in remote Inbox." +
 					(dialog.InboxPage == null ? " Showing local archive." : $" Showing {dialog.InboxPage.Length} newest summaries.");
 			} catch (Exception ex) when (IsMailError (ex)) {
@@ -468,6 +508,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			SaveMessage.IsEnabled = Body.CanSave;
+			SaveContact.IsEnabled = PeopleWorkspace.ToolbarExport.IsEffectivelyEnabled;
 			PrintMessage.IsEnabled = Body.CanPrint;
 		}
 
@@ -494,6 +535,43 @@ namespace DoodleMail.Desktop {
 				PopulateFilingActions (ContextCopy, ContextMove);
 			} catch (Exception ex) when (IsConnectionError (ex)) {
 				Status.Text = $"Cannot list folders: {ex.Message}";
+			}
+		}
+
+		async void OnSaveContact (object? sender, RoutedEventArgs e)
+		{
+			if (!PeopleWorkspace.IsVisible || !PeopleWorkspace.ToolbarExport.IsEffectivelyEnabled)
+				return;
+
+			var contacts = PeopleWorkspace.SelectedContacts;
+
+			try {
+				using var file = await StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
+					Title = contacts.Length == 1 ? "Export contact" : "Export contacts",
+					SuggestedFileName = contacts.Length == 1 ? ReaderAttachment.ContactFileName (contacts[0]) : "contacts.vcf",
+					DefaultExtension = "vcf",
+					ShowOverwritePrompt = true,
+					FileTypeChoices = [new FilePickerFileType ("vCard") { Patterns = ["*.vcf"], MimeTypes = ["text/vcard"] }]
+				});
+
+				if (file == null)
+					return;
+
+				var destination = file.TryGetLocalPath () ?? throw new NotSupportedException ("The selected location is not a local file.");
+				var card = ComposerMessage.SerializeContactCards (contacts, includeDetails: true);
+				var temp = Path.Combine (Path.GetDirectoryName (destination)!, Path.GetRandomFileName ());
+				using var output = new FileStream (temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+
+				try {
+					await output.WriteAsync (card);
+					output.Close ();
+					File.Move (temp, destination, true);
+				} finally {
+					output.Close ();
+					File.Delete (temp);
+				}
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot export contacts", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
@@ -567,6 +645,10 @@ namespace DoodleMail.Desktop {
 				};
 
 				await settings.ShowDialog<bool?> (owner);
+
+				if (PeopleWorkspace.IsVisible)
+					PeopleWorkspace.ShowAccounts (book, null);
+
 				UpdateNotificationStyle ();
 				opening?.Mark ("closed-before-render");
 
@@ -622,7 +704,7 @@ namespace DoodleMail.Desktop {
 
 				try {
 					book.Delete (account.Id);
-					App.Current.SetPhotoAccount (book, account, null);
+					App.Current.SetPhotoAccount (book, account, false);
 				} catch {
 					if (staged != null)
 						Directory.Move (staged, path);

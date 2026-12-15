@@ -58,7 +58,7 @@ namespace DoodleMail.Storage {
 					cmd.Transaction = null;
 				}
 
-				if (version is not (1 or 2 or 3))
+				if (version is not (1 or 2 or 3 or 4 or 5 or 6))
 					throw new NotSupportedException ($"Unsupported DoodleMail account database version {version}. Preserve the database for recovery.");
 
 				// Pre-release v1 did not include the Archive mapping.
@@ -66,7 +66,7 @@ namespace DoodleMail.Storage {
 				if (cmd.ExecuteScalar () == null)
 					throw new InvalidDataException ("Unrecognized account database schema; preserve the database for recovery.");
 
-				if (version < 3) {
+				if (version < 6) {
 					using var transaction = db.BeginTransaction ();
 					cmd.Transaction = transaction;
 					cmd.CommandText = "PRAGMA user_version";
@@ -82,6 +82,15 @@ namespace DoodleMail.Storage {
 
 					if (version < 3)
 						CreateContactSchema (cmd);
+					else if (version == 3)
+						CreateContactDetails (cmd);
+					else if (version == 4 && !HasContactFavorites (cmd))
+						UpgradeContactDetails (cmd);
+
+					if (version < 5)
+						AddContactFields (cmd);
+					if (version < 6)
+						AddContactPersonalDetails (cmd);
 
 					transaction.Commit ();
 				}
@@ -121,6 +130,8 @@ namespace DoodleMail.Storage {
 				""";
 			cmd.ExecuteNonQuery ();
 			CreateContactSchema (cmd);
+			AddContactFields (cmd);
+			AddContactPersonalDetails (cmd);
 		}
 
 		/// <summary>
@@ -179,7 +190,7 @@ namespace DoodleMail.Storage {
 		/// </exception>
 		public void Delete (Guid id)
 		{
-			using var db = Open ();
+			using var db = OpenWithContacts ();
 			using var transaction = db.BeginTransaction ();
 			using var cmd = db.CreateCommand ();
 
@@ -191,7 +202,8 @@ namespace DoodleMail.Storage {
 				DELETE FROM sender_names WHERE id=$id;
 				DELETE FROM photo_grants WHERE id=$id;
 				DELETE FROM contact_grants WHERE id=$id;
-				DELETE FROM contact_addresses WHERE id=$id;
+				DELETE FROM contacts.addresses WHERE id=$id;
+				DELETE FROM contacts.details WHERE id=$id;
 				DELETE FROM account_addresses WHERE id=$id;
 				DELETE FROM folder_status WHERE id=$id;
 				DELETE FROM inbox_status WHERE id=$id;
@@ -228,6 +240,21 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$id", id);
 
 			return cmd.ExecuteScalar () as byte[] ?? throw new KeyNotFoundException ("Account no longer exists.");
+		}
+
+		/// <summary>
+		/// Stores a renewed protected OAuth credential unless another operation already replaced or removed it.
+		/// </summary>
+		public void UpdateOAuthCredential (Guid id, byte[] previous, byte[] renewed)
+		{
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "UPDATE profiles SET credential=$renewed WHERE id=$id AND credential=$previous";
+			cmd.Parameters.AddWithValue ("$id", id);
+			cmd.Parameters.AddWithValue ("$previous", previous);
+			cmd.Parameters.AddWithValue ("$renewed", renewed);
+			cmd.ExecuteNonQuery ();
 		}
 
 		/// <summary>

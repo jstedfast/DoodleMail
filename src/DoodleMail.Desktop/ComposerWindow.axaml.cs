@@ -72,6 +72,11 @@ namespace DoodleMail.Desktop {
 		internal bool? OriginalDraftUsesPgp { get; init; }
 
 		/// <summary>
+		/// Gets whether a pre-addressed message should open with the caret in the subject field.
+		/// </summary>
+		internal bool FocusSubjectOnOpen { get; init; }
+
+		/// <summary>
 		/// Gets the draft revision being edited, including a replacement created by autosave.
 		/// </summary>
 		internal DraftRevision? CurrentRevision => revision;
@@ -296,6 +301,8 @@ namespace DoodleMail.Desktop {
 			Opened += (_, _) => {
 				if (RecipientText (ToField).Length == 0)
 					ToField.Focus ();
+				else if (FocusSubjectOnOpen)
+					SubjectField.Focus ();
 				else
 					FocusBody ();
 			};

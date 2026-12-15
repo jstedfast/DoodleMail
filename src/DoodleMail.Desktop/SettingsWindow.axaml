@@ -9,6 +9,14 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="/Assets/Icons/DoodleMail.ico">
   <Window.Resources>
     <Thickness x:Key="PageInset">20,20,16,12</Thickness>
+    <StreamGeometry x:Key="PeopleOutlineGlyph">
+      F0 M9,4.25 A2.75,2.75 0 1 1 3.5,4.25 A2.75,2.75 0 1 1 9,4.25 Z
+      M8,4.25 A1.75,1.75 0 1 1 4.5,4.25 A1.75,1.75 0 1 1 8,4.25 Z
+      M2.75,8 H9.75 Q11.25,8 11.25,9.5 V10 C11.25,12 9.4,14 6.25,14 C3.1,14 1.25,12 1.25,10 V9.5 Q1.25,8 2.75,8 Z
+      M2.75,9 H9.75 Q10.25,9 10.25,9.5 V10 C10.25,11.6 8.7,13 6.25,13 C3.8,13 2.25,11.6 2.25,10 V9.5 Q2.25,9 2.75,9 Z
+      M10,3 A2.5,2.5 0 1 1 10,6.8 L10.65,6.04 A1.5,1.5 0 1 0 10.65,3.76 Z
+      M11.8,8.2 H14 Q15.5,8.2 15.5,9.6 V10 C15.5,12 13.9,13.2 11.5,13.2 L12,12.15 Q14.5,12 14.5,10 V9.6 Q14.5,9.2 14,9.2 H12.2 Z
+    </StreamGeometry>
     <ControlTheme x:Key="AccentTile" TargetType="RadioButton">
       <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
       <Setter Property="Background" Value="Transparent"/>
@@ -185,39 +193,6 @@
         <Setter Property="Background" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
       </Style>
     </ControlTheme>
-    <ControlTheme x:Key="CategoryTab" TargetType="TabItem">
-      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Margin" Value="6,1"/>
-      <Setter Property="MinHeight" Value="40"/>
-      <Setter Property="Template">
-        <ControlTemplate>
-          <Border Name="Row" Background="Transparent" CornerRadius="4">
-            <Grid>
-              <Border Name="Indicator" Width="3" Height="16" CornerRadius="1.5" HorizontalAlignment="Left"
-                      Background="{DynamicResource Accent}" Opacity="0"/>
-              <StackPanel Orientation="Horizontal" Margin="14,4" VerticalAlignment="Center">
-                <PathIcon Name="Icon" Data="{TemplateBinding Tag}" Width="16" Height="16" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                <ContentPresenter Name="PART_HeaderPresenter" Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
-                                  RecognizesAccessKey="True" VerticalAlignment="Center"/>
-              </StackPanel>
-            </Grid>
-          </Border>
-        </ControlTemplate>
-      </Setter>
-      <Style Selector="^:pointerover /template/ Border#Row">
-        <Setter Property="Background" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-      </Style>
-      <Style Selector="^:selected">
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Style Selector="^ /template/ Border#Row"><Setter Property="Background" Value="{DynamicResource SettingsSelectedCategoryBackground}"/></Style>
-        <Style Selector="^ /template/ Border#Indicator"><Setter Property="Opacity" Value="1"/></Style>
-        <Style Selector="^ /template/ PathIcon#Icon"><Setter Property="Foreground" Value="{DynamicResource Accent}"/></Style>
-      </Style>
-      <Style Selector="^:disabled">
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
-      </Style>
-    </ControlTheme>
     <ControlTheme x:Key="OutlineButton" TargetType="Button">
       <Setter Property="Background" Value="{DynamicResource ApplicationBackgroundBrush}"/>
       <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
@@ -372,14 +347,6 @@
                 <Expander x:Name="ServerSection" Header="Advanced settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                   <local:ServerSettingsForm x:Name="Servers"/>
                 </Expander>
-                <StackPanel x:Name="ContactPhotoOptions" IsVisible="False" Margin="0,12,0,0">
-                  <TextBlock Text="Sender photos for this mailbox" FontWeight="SemiBold"/>
-                  <TextBlock Text="Look up displayed sender addresses in this account's contacts. Directory access is optional and may require administrator approval." TextWrapping="Wrap"/>
-                  <CheckBox x:Name="ContactPhotos" Content="Use contact photos" Margin="0,5,0,0"/>
-                  <CheckBox x:Name="DirectoryPhotos" Content="Also search my organization directory" IsEnabled="{Binding #ContactPhotos.IsChecked}"/>
-                  <Button Content="Apply photo permissions..." Click="OnPhotoPermissions" HorizontalAlignment="Left" Margin="0,5,0,0" Padding="8,3"/>
-                  <TextBlock x:Name="PhotoPermissionStatus" TextWrapping="Wrap"/>
-                </StackPanel>
                 <Button x:Name="ReviewFolders" Content="Review _filing folders..." Click="OnReviewFolders"
                         HorizontalAlignment="Left" Margin="0,10,0,2" Padding="8,4"
                         ToolTip.Tip="Review folders from the last IMAP sync and choose whether the server saves sent messages"/>
@@ -862,8 +829,13 @@
               <TextBlock TextWrapping="Wrap" Text="DoodleMail automatically selects a signing certificate from your personal certificate store. It must be trusted, match your From address, and have a private key. If signing fails, the message stays open and is not queued. When encryption is also selected, DoodleMail signs first, then encrypts."/>
               <TextBlock Text="Digital IDs (Certificates)" FontWeight="SemiBold" Margin="0,16,0,8" AutomationProperties.HeadingLevel="2"/>
               <WrapPanel>
-                <Button x:Name="OpenDigitalIdImport" Content="Import..." Padding="16,4" Click="OnOpenDigitalIdImport"/>
-                <Button x:Name="OpenDigitalIdExport" Content="Export..." Padding="16,4" Margin="8,0,0,0" Click="OnOpenDigitalIdExport"/>
+                <Button x:Name="OpenDigitalIdImport" Content="Import..." ContentTemplate="{StaticResource ImportButtonContent}" Padding="16,4" Click="OnOpenDigitalIdImport"/>
+                <Button x:Name="OpenDigitalIdExport" AutomationProperties.Name="Export..." Padding="16,4" Margin="8,0,0,0" Click="OnOpenDigitalIdExport">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <PathIcon Width="16" Height="16" Data="{StaticResource ExportGlyph}"/>
+                    <TextBlock Text="Export..."/>
+                  </StackPanel>
+                </Button>
               </WrapPanel>
               <TextBlock x:Name="DigitalIdConfirmation" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
@@ -878,7 +850,7 @@
                 <Label Target="{Binding #DigitalIdPassword}" Content="_Password" Padding="0" Margin="0,8,0,4"/>
                 <local:PasswordReveal x:Name="DigitalIdPassword" Width="240" HorizontalAlignment="Left"/>
                 <WrapPanel Margin="0,16,0,0">
-                  <Button x:Name="ImportDigitalId" Content="Import" Click="OnImportDigitalId" IsEnabled="False" Padding="16,4"/>
+                  <Button x:Name="ImportDigitalId" Content="Import" ContentTemplate="{StaticResource ImportButtonContent}" Click="OnImportDigitalId" IsEnabled="False" Padding="16,4"/>
                   <Button Content="Discard" Click="OnDiscardDigitalId" Margin="8,0,0,0" Padding="16,4"/>
                 </WrapPanel>
                 <TextBlock x:Name="DigitalIdStatus" Margin="0,8,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
@@ -899,7 +871,7 @@
           </ScrollViewer>
         </Grid>
       </TabItem>
-      <TabItem x:Name="PeopleTab" Header="_People" Tag="{StaticResource Person}">
+      <TabItem x:Name="PeopleTab" Header="_People" Tag="{StaticResource PeopleOutlineGlyph}">
         <Grid>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" MinWidth="136" MaxWidth="210"/>
@@ -907,18 +879,15 @@
           </Grid.ColumnDefinitions>
           <Border Padding="0,20,0,0" Classes="NavigationPane">
             <StackPanel>
-              <RadioButton x:Name="AddressSuggestionsNav" Theme="{StaticResource SettingsSubpage}" Content="Address suggestions" IsChecked="True"/>
+              <RadioButton x:Name="PeopleViewNav" Theme="{StaticResource SettingsSubpage}" Content="View" IsChecked="True"/>
             </StackPanel>
           </Border>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel Spacing="8">
-              <TextBlock Text="Address suggestions" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock TextWrapping="Wrap" Text="Choose which accounts can suggest recipients from your contacts as you type. Checking an account asks its provider for permission and downloads suggestions to this device."/>
-              <TextBlock TextWrapping="Wrap" Text="Unchecking an account immediately clears its local suggestions. These choices take effect without Save and are not undone by Discard."/>
-              <StackPanel x:Name="SuggestionAccounts"/>
-              <TextBlock x:Name="NoSuggestionAccounts" TextWrapping="Wrap" Text="Add a Microsoft 365 or Gmail account to use address suggestions."/>
-              <TextBlock x:Name="SuggestionStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-              <Button x:Name="CancelSuggestionConsent" Content="_Cancel request" IsVisible="False" Click="OnCancelSuggestionConsent"/>
+          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" HorizontalScrollBarVisibility="Disabled" IsVisible="{Binding #PeopleViewNav.IsChecked}">
+            <StackPanel>
+              <TextBlock Text="View" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
+              <TextBlock Text="Display contacts as" FontWeight="SemiBold" Margin="0,20,0,8"/>
+              <RadioButton x:Name="ContactFirstName" GroupName="ContactNameOrder" Content="First name first (First Last)" Margin="0,3" Click="OnContactNameOrder"/>
+              <RadioButton x:Name="ContactLastName" GroupName="ContactNameOrder" Content="Last name first (Last, First)" Margin="0,3" Click="OnContactNameOrder"/>
             </StackPanel>
           </ScrollViewer>
         </Grid>
@@ -944,7 +913,7 @@
             BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SettingsPageDivider}" ClipToBounds="True">
       <StackPanel x:Name="FooterButtons" Orientation="Horizontal" HorizontalAlignment="Right">
         <Button Content="_Save" Width="96" Classes="AddAction" Theme="{StaticResource AccentActionButton}" Click="OnSavePreferences"/>
-        <Button Content="_Discard" Width="96" Margin="10,0,0,0" Click="OnDiscardPreferences"/>
+        <Button Content="_Discard" Width="96" HorizontalContentAlignment="Center" Margin="10,0,0,0" Click="OnDiscardPreferences"/>
       </StackPanel>
     </Border>
   </Grid>

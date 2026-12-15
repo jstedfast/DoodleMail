@@ -33,7 +33,7 @@ namespace DoodleMail.Desktop
 		sealed record PhotoResult (Bitmap? Source, string Status);
 
 		/// <summary>
-		/// Holds one mailbox's consent and token state for contact and optional directory photo lookups.
+		/// Caches access tokens for a mailbox's contact and directory photo lookups.
 		/// </summary>
 		sealed class PhotoGrant
 		{
@@ -46,16 +46,6 @@ namespace DoodleMail.Desktop
 			/// Mailbox whose provider and identity are used for photo authorization.
 			/// </summary>
 			internal readonly MailAccount Account;
-
-			/// <summary>
-			/// Whether consent includes directory lookups in addition to personal contacts.
-			/// </summary>
-			internal readonly bool Directory;
-
-			/// <summary>
-			/// Protected credential for renewing photo access, separate from the mailbox sign-in credential.
-			/// </summary>
-			internal byte[] Credential;
 
 			/// <summary>
 			/// In-memory provider access token, or null before the first successful token request.
@@ -73,18 +63,14 @@ namespace DoodleMail.Desktop
 			internal Task<string>? Refresh;
 
 			/// <summary>
-			/// Retains the protected photo grant without decrypting it until a badge needs a token.
+			/// Associates the mailbox with its credential store without acquiring a token until a badge needs it.
 			/// </summary>
 			/// <param name="book">Store for renewed credentials.</param>
 			/// <param name="account">Mailbox that authorized photo access.</param>
-			/// <param name="credential">Protected provider credential from the saved photo grant.</param>
-			/// <param name="directory">Whether the grant permits organization directory lookups.</param>
-			internal PhotoGrant (AccountBook book, MailAccount account, byte[] credential, bool directory)
+			internal PhotoGrant (AccountBook book, MailAccount account)
 			{
 				Book = book;
 				Account = account;
-				Credential = credential;
-				Directory = directory;
 			}
 		}
 
@@ -109,29 +95,19 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
-		/// Applies or forgets an account's saved contact-photo grant and invalidates stale badges.
+		/// Registers or forgets a mailbox for provider photo lookup and invalidates stale badges.
 		/// </summary>
 		/// <param name="book">Account store used to persist credential renewals.</param>
 		/// <param name="account">Mailbox whose photo lookup settings changed.</param>
-		/// <param name="grant">Protected credential and directory permission, or null to stop provider lookups for this mailbox.</param>
-		internal void SetPhotoAccount (AccountBook book, MailAccount account, (byte[] Credential, bool Directory)? grant)
+		/// <param name="enabled">Whether the mailbox is available for photo lookups.</param>
+		internal void SetPhotoAccount (AccountBook book, MailAccount account, bool enabled)
 		{
-			if (grant is { } stored)
-				grants[account.Id] = new PhotoGrant (book, account, stored.Credential, stored.Directory);
+			if (enabled)
+				grants[account.Id] = new PhotoGrant (book, account);
 			else if (!grants.Remove (account.Id))
 				return;
 
 			RestartPhotos ();
-		}
-
-		/// <summary>
-		/// Gets the directory preference for a mailbox, or null if contact photos are disabled.
-		/// </summary>
-		/// <param name="id">Mailbox account identifier.</param>
-		/// <returns>True for contacts and directory, false for contacts only, or null if no grant is loaded.</returns>
-		internal bool? PhotoDirectory (Guid id)
-		{
-			return grants.GetValueOrDefault (id)?.Directory;
 		}
 
 		void RestartPhotos ()
@@ -231,12 +207,10 @@ namespace DoodleMail.Desktop
 
 		static async Task<string> RefreshPhotoTokenAsync (PhotoGrant grant, CancellationToken cancellationToken)
 		{
-			var result = await AccountSignIn.PhotoAccessAsync (grant.Account, grant.Directory, grant.Credential, cancellationToken);
+			var result = await AccountSignIn.GetPeopleAccessAsync (grant.Book, grant.Account, true, cancellationToken);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			grant.Book.SetPhotoGrant (grant.Account.Id, result.Credential, grant.Directory);
-			grant.Credential = result.Credential;
 			grant.Expires = result.Expires;
 
 			return grant.Token = result.Token;
@@ -259,7 +233,7 @@ namespace DoodleMail.Desktop
 					token = await grant.Refresh;
 				}
 
-				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, grant.Directory, cancellationToken).ConfigureAwait (false) is { } bytes) {
+				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, true, cancellationToken).ConfigureAwait (false) is { } bytes) {
 					using var stream = new MemoryStream (bytes, false);
 					return new PhotoResult (DecodePhoto (stream), $"Photo from {provider}.");
 				}
@@ -270,7 +244,7 @@ namespace DoodleMail.Desktop
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				Trace.TraceWarning ("{0} photo lookup failed ({1}).", provider, ex.GetType ().Name);
-				status = $"{provider} photo lookup failed. Check the account's photo permissions.";
+				status = $"{provider} photo lookup failed. If permissions are missing, reconnect this mailbox in Mail.";
 			}
 
 			cancellationToken.ThrowIfCancellationRequested ();

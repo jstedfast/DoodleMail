@@ -3,6 +3,7 @@
 using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
+using DoodleMail.Storage;
 using MimeKit;
 
 namespace DoodleMail.Desktop {
@@ -74,11 +75,38 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal static string MessageFileName (string subject)
 		{
-			var stem = SafeName (subject, "Message");
-			if (stem.Length > 251)
-				stem = stem[..(char.IsHighSurrogate (stem[250]) ? 250 : 251)];
+			return ExportFileName (subject, "Message", ".eml");
+		}
 
-			return stem + ".eml";
+		/// <summary>
+		/// Suggests a safe vCard filename, using the company when the list shows a placeholder or email address instead of a name.
+		/// </summary>
+		internal static string ContactFileName (CachedContact person)
+		{
+			var name = person.Name;
+
+			if (string.IsNullOrWhiteSpace (name) || name == "Unnamed contact" || person.Addresses.Contains (name, StringComparer.OrdinalIgnoreCase)) {
+				name = (person.GivenName + " " + person.FamilyName).Trim ();
+
+				if (name.Length == 0)
+					name = person.Company;
+			}
+
+			return ExportFileName (name, "Contact", ".vcf");
+		}
+
+		/// <summary>
+		/// Suggests a safe leaf name with room for the supplied extension, including its leading dot.
+		/// </summary>
+		internal static string ExportFileName (string name, string fallback, string extension)
+		{
+			var stem = SafeName (name, fallback);
+			int limit = 255 - extension.Length;
+
+			if (stem.Length > limit)
+				stem = stem[..(char.IsHighSurrogate (stem[limit - 1]) ? limit - 1 : limit)];
+
+			return stem + extension;
 		}
 
 		static string SafeName (string leaf, string fallback)

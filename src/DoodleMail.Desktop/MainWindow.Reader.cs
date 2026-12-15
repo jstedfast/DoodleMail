@@ -193,6 +193,11 @@ namespace DoodleMail.Desktop {
 				ConversationRow.Key (current) != ConversationRow.Key (item.Row))
 				return;
 
+			if (!MailWorkspace.IsVisible) {
+				pendingReceipt = item;
+				return;
+			}
+
 			try {
 				var policy = Preferences.User.ReadReceipts;
 				var request = item.Request;
@@ -262,7 +267,7 @@ namespace DoodleMail.Desktop {
 		{
 			CancelAutoRead ();
 
-			if (!Body.IsDocumentVisible || RequiresExplicitRead || autoReadMode == AutoReadMode.Never || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location ||
+			if (!MailWorkspace.IsVisible || !Body.IsDocumentVisible || RequiresExplicitRead || autoReadMode == AutoReadMode.Never || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location ||
 				Messages.SelectedResult != null || Messages.SelectedItem is not IFolderEntry { Unread: true } row)
 				return;
 

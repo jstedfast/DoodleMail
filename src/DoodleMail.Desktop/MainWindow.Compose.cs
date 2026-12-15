@@ -34,12 +34,13 @@ namespace DoodleMail.Desktop {
 
 		async Task ShowComposerAsync (IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null,
 			ReplyTarget? target = null, DraftRevision? revision = null, bool response = false,
-			bool? originalDraftUsesPgp = null)
+			bool? originalDraftUsesPgp = null, bool focusSubjectOnOpen = false)
 		{
 			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision, response) {
 				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true),
 				OpenMailSettings = ShowSettings,
-				OriginalDraftUsesPgp = originalDraftUsesPgp
+				OriginalDraftUsesPgp = originalDraftUsesPgp,
+				FocusSubjectOnOpen = focusSubjectOnOpen
 			};
 
 			var closed = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
@@ -76,13 +77,46 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		MailAccount? ContactSendingAccount (List<MailAccount> accounts, MailAccount? account)
+		{
+			return account == null ? location.Account ?? lastAccount :
+				accounts.Find (item => item.Id == account.Id) ?? throw new InvalidOperationException ("This account no longer exists.");
+		}
+
+		async void ShareContact (MailAccount? account, IReadOnlyList<CachedContact> contacts)
+		{
+			try {
+				var accounts = book.List ();
+				var preferred = ContactSendingAccount (accounts, account);
+				using var initial = ComposerMessage.CreateContactShare (contacts);
+
+				await ShowComposerAsync (accounts, preferred, initial);
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot share contact", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		async void ComposeToContact (MailAccount? account, IReadOnlyList<ContactAddress> recipients)
+		{
+			try {
+				var accounts = book.List ();
+				var preferred = ContactSendingAccount (accounts, account);
+				using var initial = ComposerMessage.CreateContactMessage (recipients);
+
+				await ShowComposerAsync (accounts, preferred, initial, focusSubjectOnOpen: true);
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FormatException) {
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
 		async void OnReaderLink (string destination)
 		{
 			try {
 				if (destination.StartsWith ("mailto:", StringComparison.OrdinalIgnoreCase)) {
 					using var initial = ReaderLink.CreateMessage (destination);
 
-					await ShowComposerAsync (book.List (), location.Account ?? lastAccount, initial);
+					await ShowComposerAsync (book.List (), location.Account ?? lastAccount, initial,
+						focusSubjectOnOpen: string.IsNullOrWhiteSpace (initial.Subject));
 				} else if (!DesktopLauncher.Open (destination)) {
 					throw new InvalidOperationException ("The system could not open the default web browser.");
 				}

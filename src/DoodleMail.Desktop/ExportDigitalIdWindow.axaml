@@ -31,7 +31,12 @@
     <local:PasswordReveal x:Name="Confirm" PasswordChanged="OnPasswordChanged"/>
     <TextBlock x:Name="Feedback" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite"/>
     <WrapPanel Margin="0,14,0,0">
-      <Button x:Name="Export" IsDefault="True" IsEnabled="False" Content="Export..." Click="OnExport" Padding="16,4"/>
+      <Button x:Name="Export" IsDefault="True" IsEnabled="False" AutomationProperties.Name="Export..." Click="OnExport" Padding="16,4">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <PathIcon Width="16" Height="16" Data="{StaticResource ExportGlyph}"/>
+          <TextBlock Text="Export..."/>
+        </StackPanel>
+      </Button>
       <Button Content="Discard" IsCancel="True" Click="OnDiscard" Padding="16,4" Margin="8,0,0,0"/>
     </WrapPanel>
   </StackPanel>

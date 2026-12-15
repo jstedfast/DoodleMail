@@ -6,12 +6,19 @@ for the full terms. Third-party dependencies retain their own licenses.
 
 ## First release checklist
 
-- [x] Fresh account databases (`accounts.db`) use schema version 2; local mail
+- [x] Fresh account databases (`accounts.db`) use schema version 6; local mail
   archives (`archive.db`) use version 1. Opening a supported version 1 account
   database preserves the old sender name as both the initial local description
   and the outgoing display name. Unrecognized pre-release layouts are
   not upgraded automatically. Back up existing data and verify the schema before
   converting it; a version number alone does not identify a compatible layout.
+- [x] Synced contacts and local Favorites live in `contacts.db`, versioned separately
+  from accounts. Upgrading to version 3 preserves contacts and Favorites and requests a full
+  sync to populate the expanded work details. To reset only contacts, close DoodleMail and move `contacts.db`
+  aside. The next sync downloads a full contact list using the existing account
+  grant. Local Favorites are not restored by the provider. Keep `accounts.db`.
+- [x] **Local Contacts** and their favorites live in `local-contacts.db`. This is an
+  address book, not a sync cache: back it up rather than deleting it to troubleshoot sync.
 
 ## Folder search
 
@@ -277,25 +284,74 @@ cached in memory; disabling the setting clears the cache and restores initials.
 Hover over a sender badge to see whether Gravatar returned a photo, had no
 G-rated photo for that address, or could not complete the lookup.
 
-For a Microsoft or Google OAuth mailbox, open **Settings > Accounts > Manage**,
-select **Use contact photos**, and choose **Apply photo permissions**. The browser
-requests read-only access for that account. **Also search my organization directory**
-is a separate opt-in. Both the list and reader try the mailbox's contacts first,
-then its directory if enabled, then Gravatar only if independently enabled.
+For a Microsoft or Google OAuth mailbox, sender photos use the mailbox sign-in.
+Both the list and reader look up displayed senders in the mailbox's contacts first,
+then its organization directory, then Gravatar only if independently enabled.
 Local folders and password-based accounts never send addresses to Graph or Google.
-To stop provider lookups and forget the saved photo credential, uncheck **Use
-contact photos** and apply. This does not revoke the provider's server-side grant.
+For an existing mailbox, select its Inbox in Mail and choose **View > Reconnect**
+to grant the additional permissions. Photo lookups never open a consent prompt.
 
-**Settings > People > Address suggestions** lets you opt in to recipient
-autocomplete separately for each Microsoft 365 or Gmail account. DoodleMail
-caches contact names and email addresses locally; typing in To, Cc, or Bcc
-searches only the selected From account's cache, even offline. Suggestions
+Signing in to Gmail or Microsoft 365 grants DoodleMail access to sync and edit
+your personal contacts. For an account added before contacts were included in
+sign-in, select its mailbox in Mail and choose **Reconnect** to grant access.
+Opening People, typing a recipient, and editing a contact never open a browser
+to request permissions. DoodleMail caches contact details locally; typing in
+To, Cc, or Bcc searches **Local Contacts** alongside the selected From account's cache,
+never another mailbox's contacts. Both sources work offline. Exact email
+addresses rank above prefix and substring matches; favorites break ties. Suggestions
 include Google's saved contacts or Microsoft's default Contacts folder, not
 organization directories. Use the arrow
 keys and Enter or Tab to choose a suggestion, or Escape to keep typing.
-The cache refreshes at startup, every six hours, or when you choose **Refresh**.
-Unchecking an account clears its suggestions and saved contacts credential,
-without deleting provider contacts or changing sender photos.
+The cache refreshes after account setup or reconnection, at startup, and every
+six hours. Opening **People** starts the first sync if needed. Choose **View → Sync**
+in People to sync the selected account now, or to reload **Local Contacts** from disk
+without a network request. If a refresh fails, previously
+downloaded contacts remain available.
+
+Choose **People** on the left navigation rail to browse these contacts offline.
+Choose **Local Contacts → Your contacts** to create and manage contacts on this
+device without a mail account. This address book supports Google-style fields,
+including custom labels, multiple websites, structured postal addresses, and dates
+without a year. Local contacts are never uploaded, even when you reconnect or sync
+a mailbox. Sending email to a local contact uses the usual From account.
+Select **Your contacts** under an account, then search by name or email. The
+**Name** and **Contact Info** columns show each person's name, company (when
+available), email addresses, and phone numbers. Open a contact to see labeled
+email addresses, phone numbers, postal addresses, work details, websites, birthday, anniversary, significant other, and notes
+when the provider supplies them. These details are available offline after the
+next full contact refresh and require no additional permissions. The contact editor
+groups related fields into sections. **Work** includes company, job title, department,
+work location, and company name pronunciation. **Address** separates street, city, state/province, country/region,
+and postal code. Google accepts custom address types; Microsoft 365 accepts one Home, Work, and Other address each.
+**Other** contains birthday, anniversary, significant other,
+and websites. Google supports yearless birthdays and anniversaries. Microsoft 365 syncs the
+significant other as the spouse name; anniversary editing is unavailable there. The picture is a preview, not an editable field.
+The sort menu remembers your choice of first
+name, last name, company, or recently added, and the direction. Each
+person has one card with their cached addresses. Use the star on a contact row
+to add or remove it from that account's local **Favorites** folder. The envelope
+starts a message from that account to the first listed address. To use a
+specific address, click its link in **Contact Info** or choose it on the card.
+On a narrow window, **Back to contacts** returns to
+the list. Browsing and autocomplete do not change provider contacts.
+
+The People Home toolbar includes **New contact**, **Edit**, **Delete**, **Email**, **Share as vCard**,
+**Add/Remove favorite**, and **Export**. **Share as vCard** attaches all selected contacts to one message
+in a single `.vcf` file, including contacts without email addresses. **Export** saves the selected cards
+with their offline contact details. It suggests the contact or company name for one card and `contacts.vcf`
+for multiple cards. **People settings** is on the View toolbar. New contacts are created in the
+selected address book. Deleting a local contact removes it only from this device.
+For a synced contact, Delete shows the online contact for review before you confirm
+and removes it from the provider.
+To delete several contacts, check their rows and choose **Delete**. Review the
+account and contact count before confirming. Filtering drops checks on hidden
+rows, and changing folders clears the checks.
+
+To change an existing contact, select **Edit**. For synced contacts, DoodleMail loads the latest
+contact online using the selected account's sign-in. Switching editor sections
+keeps your changes in the form. **Save** updates the selected address book;
+**Cancel** does not.
+Contacts without email addresses stay in People and can be favorited, but cannot be used as recipients.
 
 Sort field and direction are saved per folder. IMAP folders default to Index
 descending; local folders and POP3 downloads default to Date descending. Choose
@@ -594,19 +650,19 @@ For OAuth, mailbox users sign in through their default browser, not by pasting a
 
 | Provider | Registration |
 |---|---|
-| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost` and delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
-| Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to test Gmail sign-in, IMAP, and SMTP. |
+| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permission `Contacts.ReadWrite`. Sign-in requests consent for both services; DoodleMail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
+| Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to enable the People API and configure Gmail and contacts access. |
 | Other IMAP / POP3 | The server type selects the incoming settings from Thunderbird's provider profile, with DNS discovery as a fallback. Only the domain is sent for discovery. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
 
-Optional photos use the same desktop client registrations but separate tokens
-from mail. For Microsoft Graph, configure delegated `Contacts.Read`; organization
+Sender photos use the same desktop client registrations as mail.
+For Microsoft Graph, configure delegated `Contacts.ReadWrite`; organization
 photos additionally require `ProfilePhoto.Read.All` and may require admin consent.
 The directory lookup uses the sender address as the Microsoft user principal name;
 an alias that is not also a saved contact may not have a match.
 For Google, enable the **People API** and configure `openid`, `email`, and
-`https://www.googleapis.com/auth/contacts.readonly`. Workspace directory photos
+`https://www.googleapis.com/auth/contacts`. Workspace directory photos
 also need `https://www.googleapis.com/auth/directory.readonly` and a directory
-that permits access. No extra scopes are requested during normal mail sign-in.
+that permits access. Mailbox sign-in requests these directory permissions.
 
 After IMAP sign-in, DoodleMail suggests Sent and Drafts using the server's
 SPECIAL-USE roles (or XLIST), then unambiguous folder names. Choose other
@@ -671,8 +727,10 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    the seven-day test-token expiry and cannot be converted to a public app;
    use a separate project for release. To test multiple accounts instead,
    choose **External** and leave the app in **Testing**. Under **Audience → Test
-   users**, add each test address. Under **Data Access**, add
-   `https://mail.google.com/`. With this scope, External Testing refresh tokens
+   users**, add each test address. Enable the **People API** in the project.
+   Under **Data Access**, add `https://mail.google.com/`,
+   `https://www.googleapis.com/auth/contacts`, `https://www.googleapis.com/auth/directory.readonly`, `openid`, and `email`.
+   With these scopes, External Testing refresh tokens
    expire after seven days.
 2. **Create the client.** Choose **Desktop app** (not **Web application**) and
    name it `DoodleMail Development`. The browser redirects back to the desktop
@@ -697,11 +755,11 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    dotnet run --project src/DoodleMail.Desktop
    ```
 
-4. **Verify reading and sending.** In **Add account**, choose Google / Gmail
+4. **Verify mail and contacts.** In **Add account**, choose Google / Gmail
    and use browser sign-in with the authorized account. DoodleMail requests
-   `https://mail.google.com/` for IMAP and SMTP; neither Calendar nor Contacts
-   access is needed. Open the Inbox, then send yourself a message and confirm
-   it arrives.
+   Gmail for IMAP and SMTP, contacts for sync and editing, and `openid` and
+   `email` to verify the account. Open the Inbox, send yourself a message,
+   and open **People** to see your saved contacts.
 
 DoodleMail verifies mailbox access before saving a profile. OAuth credentials
 and generic mail passwords are encrypted with Windows current-user DPAPI, or on

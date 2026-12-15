@@ -148,12 +148,17 @@ namespace DoodleMail.Desktop {
 					? new Display (name, address) : ParseSender (row.Sender));
 			} else if (value is MessageHeaders headers) {
 				display = ParseSender (headers.From);
+			} else if (value is CachedContact person) {
+				display = new Display (person.Name, person.Addresses.FirstOrDefault ());
 			} else {
 				display = ParseSender (value as string ?? "");
 			}
 
 			if (Equals (parameter, "address")) {
-				var id = (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId;
+				if (value is CachedContact local && local.AccountId == Guid.Empty)
+					return "";
+
+				var id = (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId ?? (value as CachedContact)?.AccountId;
 				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant ()) : "";
 			}
 

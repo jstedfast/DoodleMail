@@ -68,6 +68,22 @@
   <Style Selector="ScrollBar[AllowAutoHide=True][IsExpanded=False]:not(:pointerover) /template/ local|ScrollIndicatorTrack:not(:scrolling)">
     <Setter Property="Opacity" Value="0"/>
   </Style>
+  <!-- Mail and People actions use the same icon, label and optional menu chevron. -->
+  <Style Selector="Button.MailAction">
+    <Setter Property="Padding" Value="8,2"/>
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="ContentTemplate">
+      <DataTemplate>
+        <StackPanel Orientation="Horizontal">
+          <PathIcon Width="16" Height="16" Margin="0,0,6,0" Focusable="False"
+                    Data="{Binding $parent[Button].Tag}" Foreground="{Binding $parent[Button].Foreground}"/>
+          <AccessText Text="{Binding}" VerticalAlignment="Center"/>
+          <Path Theme="{StaticResource ToolbarMenuChevron}"
+                IsVisible="{Binding $parent[Button].ContextMenu, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+        </StackPanel>
+      </DataTemplate>
+    </Setter>
+  </Style>
   <!-- Rounded strip behind toolbars. -->
   <Style Selector="Border.EditorToolbarSurface">
     <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>

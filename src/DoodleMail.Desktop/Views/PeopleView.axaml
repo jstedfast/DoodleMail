@@ -1,0 +1,446 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<UserControl x:Class="DoodleMail.Desktop.PeopleView"
+             xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:DoodleMail.Desktop">
+  <UserControl.Resources>
+    <ResourceDictionary>
+    <ResourceDictionary.MergedDictionaries>
+      <ResourceInclude Source="avares://DoodleMail.Desktop/Themes/FolderTreeRows.axaml"/>
+    </ResourceDictionary.MergedDictionaries>
+    <local:ContactListNameConverter x:Key="ContactListName"/>
+    <StreamGeometry x:Key="OpenContactFolder">M1,12 V4 Q1,2.5 2.5,2.5 H6 L8,4 H12.5 Q14,4 14,5.5 V6 H4 Q3,6 2.6,7.3 Z M1.5,13.5 L4,7 H16 L13.7,12.9 Q13.4,13.5 12.5,13.5 Z</StreamGeometry>
+    <DataTemplate x:Key="LabeledDetail">
+      <Border Classes="addressRow" BorderBrush="{DynamicResource MailRowDivider}" Padding="14,10">
+        <StackPanel>
+          <TextBlock Classes="fieldLabel" Text="{Binding Label}"/>
+          <SelectableTextBlock Text="{Binding Value}" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Border>
+    </DataTemplate>
+    <DataTemplate x:Key="AccountHeader">
+      <Grid Classes="treeHeader" Classes.chosen="{Binding $parent[TreeViewItem].IsSelected}" ColumnDefinitions="16,*" ColumnSpacing="6"
+            Background="Transparent" PointerPressed="OnAccountHeaderPressed">
+        <PathIcon Classes="accountGlyph" Width="16" Height="16"/>
+        <TextBlock Grid.Column="1" Text="{Binding}" FontWeight="Bold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="FolderHeader">
+      <Grid Classes="treeHeader" Classes.chosen="{Binding $parent[TreeViewItem].IsSelected}" ColumnDefinitions="16,*" ColumnSpacing="6">
+        <PathIcon Classes="folderGlyph" Width="16" Height="16"/>
+        <TextBlock Grid.Column="1" Text="{Binding}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      </Grid>
+    </DataTemplate>
+    <DataTemplate x:Key="FavoritesHeader">
+      <Grid Classes="treeHeader" Classes.chosen="{Binding $parent[TreeViewItem].IsSelected}" ColumnDefinitions="16,*" ColumnSpacing="6">
+        <PathIcon Classes="starGlyph" Width="16" Height="16"/>
+        <TextBlock Grid.Column="1" Text="{Binding}" VerticalAlignment="Center"/>
+      </Grid>
+    </DataTemplate>
+    </ResourceDictionary>
+  </UserControl.Resources>
+  <UserControl.Styles>
+    <Style Selector="local|PeopleView WrapPanel.peopleViewActions, local|PeopleView.viewRibbon WrapPanel.peopleHomeActions">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="local|PeopleView.viewRibbon WrapPanel.peopleViewActions">
+      <Setter Property="IsVisible" Value="True"/>
+    </Style>
+    <Style Selector="Border.detailCard">
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="ClipToBounds" Value="True"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource MailRowDivider}"/>
+      <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}"/>
+    </Style>
+    <Style Selector="TextBlock.fieldLabel">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+      <Setter Property="FontSize" Value="{DynamicResource ListSecondarySize}"/>
+    </Style>
+    <Style Selector="Border.addressRow">
+      <Setter Property="BorderThickness" Value="0,1,0,0"/>
+    </Style>
+    <Style Selector="ItemsControl.detailAddresses ContentPresenter:nth-child(1) Border.addressRow">
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="ItemsControl.contactAddresses ContentPresenter:nth-child(1) TextBlock.addressSeparator">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="ListBox#Contacts ListBoxItem /template/ Panel#RowBody">
+      <Setter Property="MinHeight" Value="{DynamicResource ContactRowHeight}"/>
+    </Style>
+    <Style Selector="TextBlock.contactSubtitle">
+      <Setter Property="Text" Value="{Binding JobTitle}"/>
+    </Style>
+    <Style Selector="TextBlock.contactSubtitle.noTitle">
+      <Setter Property="Text" Value="{Binding Company}"/>
+    </Style>
+    <Style Selector="WrapPanel[Orientation=Vertical] TextBlock.groupSeparator, TextBlock.groupSeparator.noEmail">
+      <Setter Property="IsVisible" Value="False"/>
+    </Style>
+    <Style Selector="HyperlinkButton.addressLink:pointerover TextBlock.addressText">
+      <Setter Property="TextDecorations" Value="Underline"/>
+    </Style>
+    <Style Selector="Grid.actionSlot">
+      <Setter Property="Opacity" Value="0"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style Selector="ListBoxItem:pointerover Grid.actionSlot, ListBoxItem:focus-within Grid.actionSlot, Grid.actionSlot.favorite, Grid.actionSlot.menu">
+      <Setter Property="Opacity" Value="1"/>
+      <Setter Property="IsHitTestVisible" Value="True"/>
+    </Style>
+    <Style Selector="Button.moreActions PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Button.moreActions:pointerover PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource AccentForeground}"/>
+    </Style>
+    <Style Selector="PathIcon.starGlyph">
+      <Setter Property="Data" Value="{StaticResource Star}"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Grid.favorite PathIcon.starGlyph, Grid.treeHeader.chosen PathIcon.starGlyph">
+      <Setter Property="Data" Value="{StaticResource FilledStar}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentForeground}"/>
+    </Style>
+    <Style Selector="Button.favoriteAction:pointerover PathIcon.starGlyph">
+      <Setter Property="Foreground" Value="{DynamicResource AccentForeground}"/>
+    </Style>
+    <Style Selector="Button.favoriteAction">
+      <Setter Property="AutomationProperties.Name" Value="Add to Favorites"/>
+      <Setter Property="ToolTip.Tip" Value="Add to Favorites"/>
+    </Style>
+    <Style Selector="Grid.favorite Button.favoriteAction">
+      <Setter Property="AutomationProperties.Name" Value="Remove from Favorites"/>
+      <Setter Property="ToolTip.Tip" Value="Remove from Favorites"/>
+    </Style>
+    <Style Selector="Button.emailAction Path">
+      <Setter Property="Stroke" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="Button.emailAction:not(:disabled):pointerover Path.envelope">
+      <Setter Property="Stroke" Value="{DynamicResource PrimaryButtonBackground}"/>
+      <Setter Property="Fill" Value="{DynamicResource PrimaryButtonBackground}"/>
+    </Style>
+    <Style Selector="Button.emailAction:not(:disabled):pointerover Path.seam">
+      <Setter Property="Stroke" Value="{DynamicResource PrimaryButtonForeground}"/>
+    </Style>
+    <Style Selector="Grid.noAddress">
+      <Setter Property="Cursor" Value="No"/>
+      <Setter Property="ToolTip.Tip" Value="No email address"/>
+    </Style>
+    <Style Selector="Grid.noAddress Button.emailAction">
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style Selector="Grid.noAddress Button.emailAction Path">
+      <Setter Property="Stroke" Value="{DynamicResource TextFillColorDisabledBrush}"/>
+    </Style>
+    <Style Selector="TreeViewItem"><Setter Property="Theme" Value="{StaticResource FolderTreeItem}"/></Style>
+    <Style Selector="Grid.treeHeader > PathIcon">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+    </Style>
+    <Style Selector="PathIcon.accountGlyph"><Setter Property="Data" Value="{StaticResource Person}"/></Style>
+    <Style Selector="PathIcon.folderGlyph"><Setter Property="Data" Value="{StaticResource Folder}"/></Style>
+    <Style Selector="Grid.treeHeader.chosen > TextBlock"><Setter Property="FontWeight" Value="Bold"/></Style>
+    <Style Selector="Grid.treeHeader.chosen > PathIcon.accountGlyph">
+      <Setter Property="Data" Value="{StaticResource PersonFilled}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
+    </Style>
+    <Style Selector="Grid.treeHeader.chosen > PathIcon.folderGlyph">
+      <Setter Property="Data" Value="{StaticResource OpenContactFolder}"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    </Style>
+  </UserControl.Styles>
+  <Grid RowDefinitions="Auto,Auto,*" Background="{DynamicResource MailNavigationBackground}">
+    <Border Classes="EditorToolbarSurface" Padding="6,3" Margin="8,0,8,6" BoxShadow="0 1 3 0 #18000000">
+      <Grid>
+      <WrapPanel x:Name="ContactActions" Classes="peopleHomeActions" AutomationProperties.Name="Contact actions">
+        <Button x:Name="ToolbarNew" Classes="MailAction" Theme="{StaticResource AccentActionButton}" Tag="{StaticResource Person}"
+                Content="New contact" Click="OnNewContact"/>
+        <Border Classes="ActionDivider"/>
+        <Button x:Name="ToolbarEdit" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Compose}"
+                Content="Edit" Click="OnEdit"/>
+        <Button x:Name="ToolbarDelete" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Delete}"
+                Content="Delete" Click="OnDelete"/>
+        <Border Classes="ActionDivider"/>
+        <Button x:Name="ToolbarEmail" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Mail}" Content="Email" Click="OnEmail"/>
+        <Button x:Name="ToolbarShare" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}"
+                Content="Share as vCard" Click="OnShare"/>
+        <Border Classes="ActionDivider"/>
+        <Button x:Name="ToolbarFavorite" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Star}"
+                Content="Add to Favorites" Click="OnFavorite"/>
+        <Border Classes="ActionDivider"/>
+        <Button x:Name="ToolbarExport" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ExportGlyph}"
+                Content="Export" IsEnabled="{Binding #ToolbarShare.IsEnabled}"/>
+      </WrapPanel>
+      <WrapPanel Classes="peopleViewActions" AutomationProperties.Name="People view actions">
+        <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Settings}" Content="People settings"
+                Click="OnSettings"/>
+        <Border Classes="ActionDivider"/>
+        <Button x:Name="PeopleDensityButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{DynamicResource DensityGlyph}"
+                Content="Density">
+          <Button.ContextMenu><ContextMenu x:Name="PeopleDensityMenu" Placement="BottomEdgeAlignedLeft"/></Button.ContextMenu>
+        </Button>
+        <Border Classes="ActionDivider"/>
+        <Button x:Name="PeopleSync" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ArrowSync}" Content="Sync"
+                Click="OnRefresh" ToolTip.Tip="Refresh the current address book"/>
+      </WrapPanel>
+      </Grid>
+    </Border>
+    <TextBlock Grid.Row="1" x:Name="CheckedStatus" Margin="16,0,16,6" AutomationProperties.LiveSetting="Polite"
+               IsVisible="{Binding #CheckedStatus.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+    <Grid Grid.Row="2" ColumnDefinitions="210,*">
+      <TreeView x:Name="Folders" AutomationProperties.Name="Contact folders" Margin="4" Background="Transparent" BorderThickness="0"
+                ScrollViewer.HorizontalScrollBarVisibility="Disabled" FontSize="{DynamicResource ListTextSize}"
+                SelectionChanged="OnFolderSelected"/>
+      <Grid Grid.Column="1" x:Name="Panes" ColumnDefinitions="*,*" SizeChanged="OnPaneSizeChanged"
+            Background="{DynamicResource MailSurfaceBackground}">
+        <Grid x:Name="ListPane" RowDefinitions="Auto,Auto,Auto,Auto,*" Margin="12">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock x:Name="FolderTitle" Text="Your contacts" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <Button x:Name="SortButton" Grid.Column="1" Background="Transparent" BorderThickness="0" Click="OnSortMenu"
+                    AutomationProperties.Name="Sort contacts" ToolTip.Tip="Sort contacts">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <Grid ColumnDefinitions="9,10" ColumnSpacing="1" VerticalAlignment="Center">
+                  <Path x:Name="AlphabeticGlyph" Width="9" Height="20" Data="M1,9 L4.5,1.5 L8,9 M2.3,6.3 H6.7 M1,11 H8 L1,18.5 H8"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.25"/>
+                  <Path x:Name="ReverseAlphabeticGlyph" Width="9" Height="20" Data="M1,1.5 H8 L1,9 H8 M1,18.5 L4.5,11 L8,18.5 M2.3,15.8 H6.7"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.25" IsVisible="False"/>
+                  <Path x:Name="DateGlyph" Width="9" Height="20" Data="M1,5 H8 M1,10 H6 M1,15 H4"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.25" IsVisible="False"/>
+                  <Path x:Name="SortGlyph" Grid.Column="1" Width="10" Height="20" Data="M5,1 V18 M1,14 L5,18 L9,14"
+                        Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.25"/>
+                </Grid>
+                <TextBlock x:Name="SortLabel" Text="First Name" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </Grid>
+          <TextBox x:Name="Search" Grid.Row="1" IsEnabled="False" PlaceholderText="Search by name or email"
+                   AutomationProperties.Name="Search contacts" TextChanged="OnSearch" Margin="0,8"/>
+          <Border Grid.Row="2" Background="{DynamicResource MailColumnHeaderBackground}" Padding="{DynamicResource CardPadding}">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8" Margin="1,0">
+              <TextBlock Text="Name" FontWeight="SemiBold"/>
+              <TextBlock Grid.Column="1" Text="Contact Info" FontWeight="SemiBold"/>
+            </Grid>
+          </Border>
+          <TextBlock Grid.Row="3" x:Name="Status" Margin="8" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+          <ListBox Grid.Row="4" x:Name="Contacts" AutomationProperties.Name="Contacts" SelectionMode="Multiple" SelectionChanged="OnContactSelected"
+                   Tapped="OnContactTapped" KeyDown="OnContactKey" ItemContainerTheme="{StaticResource MailListRow}"
+                   Background="Transparent" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
+                   FontSize="{DynamicResource ListTextSize}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8" Margin="6,2">
+                  <Grid ColumnDefinitions="Auto,24,Auto,*,24,24">
+                    <CheckBox Padding="0" MinWidth="0" Margin="0,0,4,0" VerticalAlignment="Center"
+                              AutomationProperties.Name="{Binding #RowName.Text, StringFormat='Select {0}'}"
+                              IsChecked="{Binding $parent[ListBoxItem].IsSelected, Mode=TwoWay}" Tapped="OnActionTapped"/>
+                    <Grid Grid.Column="1" Classes="actionSlot" Classes.favorite="{Binding IsFavorite}" Tapped="OnActionTapped">
+                      <Button Classes="favoriteAction" Theme="{StaticResource RowGlyphButton}" Focusable="True" Click="OnFavorite">
+                        <PathIcon Classes="starGlyph" Width="16" Height="16"/>
+                      </Button>
+                    </Grid>
+                    <ContentControl Grid.Column="2" Width="{DynamicResource ContactAvatarSize}" Height="{DynamicResource ContactAvatarSize}" Margin="2,0,8,0" VerticalAlignment="Center"
+                                    Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
+                    <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                      <TextBlock x:Name="RowName" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding #RowName.Text}"
+                                 Tag="{DynamicResource ContactLastNameFirst}">
+                        <TextBlock.Text>
+                          <MultiBinding Converter="{StaticResource ContactListName}">
+                            <Binding/>
+                            <Binding Path="Tag" RelativeSource="{RelativeSource Self}"/>
+                          </MultiBinding>
+                        </TextBlock.Text>
+                      </TextBlock>
+                      <Panel IsVisible="{DynamicResource ContactShowSubtitle}">
+                        <TextBlock Classes="contactSubtitle" Classes.noTitle="{Binding JobTitle, Converter={x:Static StringConverters.IsNullOrEmpty}}"
+                                   IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="{DynamicResource ListSecondarySize}" TextTrimming="CharacterEllipsis"/>
+                      </Panel>
+                    </StackPanel>
+                    <Grid Grid.Column="4" Classes="actionSlot" Classes.noAddress="{Binding !HasEmailAddress}" Background="Transparent"
+                          VerticalAlignment="Center" PointerPressed="OnEmailSlotPressed" Tapped="OnActionTapped">
+                      <Button Classes="emailAction" Theme="{StaticResource RowGlyphButton}" Focusable="True" IsEnabled="{Binding HasEmailAddress}"
+                              AutomationProperties.Name="Compose email" ToolTip.Tip="Compose email" Click="OnEmail">
+                        <Canvas Width="16" Height="16">
+                          <Path Classes="envelope" Data="{StaticResource ClosedEnvelope}" StrokeThickness="1" StrokeJoin="Round"/>
+                          <Path Classes="seam" Data="M1.5,6 L8,10 14.5,6" StrokeThickness="1" StrokeJoin="Round"/>
+                        </Canvas>
+                      </Button>
+                    </Grid>
+                    <Grid Grid.Column="5" Classes="actionSlot" VerticalAlignment="Center" Tapped="OnActionTapped">
+                      <Button Classes="moreActions" Theme="{StaticResource RowGlyphButton}" Focusable="True" Click="OnContactMenu"
+                              AutomationProperties.Name="More contact actions" ToolTip.Tip="More contact actions">
+                        <PathIcon Width="16" Height="16" Data="{StaticResource More}"/>
+                      </Button>
+                    </Grid>
+                  </Grid>
+                  <WrapPanel Grid.Column="1" x:Name="InfoCell" Orientation="{DynamicResource ContactInfoOrientation}" VerticalAlignment="Center">
+                    <ItemsControl Classes="contactAddresses" ItemsSource="{Binding EmailFields}" MaxWidth="{Binding #InfoCell.Bounds.Width}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Grid ColumnDefinitions="Auto,*" MaxWidth="{Binding $parent[ItemsControl].MaxWidth}">
+                            <TextBlock Classes="addressSeparator" Text="&#x2022;" Margin="6,0" VerticalAlignment="Center"/>
+                            <HyperlinkButton Grid.Column="1" x:Name="AddressLink" Classes="addressLink" Padding="0" MinHeight="0"
+                                             HorizontalAlignment="Left" VerticalContentAlignment="Center" AutomationProperties.Name="{Binding Value}"
+                                             Tag="{Binding $parent[ListBoxItem].DataContext}" Click="OnContactAddress" Tapped="OnActionTapped">
+                              <TextBlock Classes="addressText" Text="{Binding Value}" Foreground="{DynamicResource ContactLinkBrush}" TextTrimming="CharacterEllipsis"/>
+                              <ToolTip.Tip>
+                                <TextBlock IsHitTestVisible="False"><Run Text="{Binding #AddressLink.DataContext.Label}"/><Run Text=": "/><Run Text="{Binding #AddressLink.DataContext.Value}" Foreground="{DynamicResource ContactLinkBrush}"/></TextBlock>
+                              </ToolTip.Tip>
+                            </HyperlinkButton>
+                          </Grid>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <DockPanel IsVisible="{Binding !!#RowPhones.ItemCount}">
+                      <TextBlock Classes="groupSeparator" Classes.noEmail="{Binding !HasEmailAddress}" Text="&#x2022;"
+                                 Margin="6,0" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                      <ItemsControl x:Name="RowPhones" Classes="contactAddresses" ItemsSource="{Binding Phones}" MaxWidth="{Binding #InfoCell.Bounds.Width}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Grid ColumnDefinitions="Auto,*" MaxWidth="{Binding $parent[ItemsControl].MaxWidth}">
+                              <TextBlock Classes="addressSeparator" Text="&#x2022;" Margin="6,0" VerticalAlignment="Center"/>
+                              <TextBlock Grid.Column="1" Text="{Binding Value}" ToolTip.Tip="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </DockPanel>
+                  </WrapPanel>
+                </Grid>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+        <Border Grid.Column="1" x:Name="DetailPane" BorderThickness="1,0,0,0"
+                BorderBrush="{DynamicResource MailRowDivider}" Padding="18">
+          <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="12">
+              <Button x:Name="Back" Content="Back to contacts" IsVisible="False" Click="OnBack"/>
+              <TextBlock x:Name="DetailHint" Text="Select a contact to see their details." TextWrapping="Wrap"/>
+              <StackPanel x:Name="Card" IsVisible="False" Spacing="8" Margin="0,20" MaxWidth="520">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="20">
+                  <ContentControl Width="88" Height="88" VerticalAlignment="Center"
+                                  Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
+                  <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <Button Classes="MailAction" Theme="{StaticResource AccentActionButton}" Tag="{StaticResource Compose}"
+                            Content="Edit" AutomationProperties.Name="Edit contact" HorizontalAlignment="Left" Padding="16,4"
+                            IsEnabled="{Binding #ToolbarEdit.IsEnabled}" Click="OnEdit"/>
+                  </StackPanel>
+                </Grid>
+                <StackPanel x:Name="WorkSection" Margin="0,16,0,0" Spacing="6">
+                  <TextBlock Text="Work" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard" Padding="14,10">
+                    <StackPanel Spacing="8">
+                      <StackPanel IsVisible="{Binding Company, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="fieldLabel" Text="Company"/>
+                        <TextBlock Text="{Binding Company}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <StackPanel IsVisible="{Binding JobTitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="fieldLabel" Text="Job title"/>
+                        <TextBlock Text="{Binding JobTitle}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <StackPanel IsVisible="{Binding Department, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="fieldLabel" Text="Department"/>
+                        <TextBlock Text="{Binding Department}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <StackPanel IsVisible="{Binding WorkLocation, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="fieldLabel" Text="Work location"/>
+                        <TextBlock Text="{Binding WorkLocation}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                      <StackPanel IsVisible="{Binding CompanyNamePronunciation, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                        <TextBlock Classes="fieldLabel" Text="Company name pronunciation"/>
+                        <TextBlock Text="{Binding CompanyNamePronunciation}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+                <StackPanel IsVisible="{Binding HasEmailAddress}" Margin="0,16,0,0" Spacing="6">
+                  <TextBlock Text="Email addresses" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard">
+                    <ItemsControl Classes="detailAddresses" ItemsSource="{Binding EmailFields}" AutomationProperties.Name="Email addresses">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Border Classes="addressRow" BorderBrush="{DynamicResource MailRowDivider}">
+                            <HyperlinkButton Classes="addressLink" Padding="14,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                             RenderTransform="none" Transitions="{x:Null}"
+                                             Tag="{Binding $parent[ItemsControl].DataContext}" Click="OnContactAddress" AutomationProperties.Name="{Binding Value}">
+                              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                <PathIcon Width="16" Height="16" Data="{StaticResource Mail}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel Grid.Column="1">
+                                  <TextBlock Classes="fieldLabel" Text="{Binding Label}"/>
+                                  <TextBlock Classes="addressText" Text="{Binding Value}" TextWrapping="Wrap" Foreground="{DynamicResource ContactLinkBrush}"/>
+                                </StackPanel>
+                              </Grid>
+                            </HyperlinkButton>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding !!#PhoneRows.ItemCount}">
+                  <TextBlock Text="Phone numbers" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard">
+                    <ItemsControl x:Name="PhoneRows" Classes="detailAddresses" ItemsSource="{Binding Phones}"
+                                  ItemTemplate="{StaticResource LabeledDetail}" AutomationProperties.Name="Phone numbers"/>
+                  </Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding !!#PostalRows.ItemCount}">
+                  <TextBlock Text="Postal addresses" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard">
+                    <ItemsControl x:Name="PostalRows" Classes="detailAddresses" ItemsSource="{Binding PostalAddresses}"
+                                  ItemTemplate="{StaticResource LabeledDetail}" AutomationProperties.Name="Postal addresses"/>
+                  </Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding !!#WebsiteRows.ItemCount}">
+                  <TextBlock Text="Websites" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard">
+                    <ItemsControl x:Name="WebsiteRows" Classes="detailAddresses" ItemsSource="{Binding Websites}" AutomationProperties.Name="Websites">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                          <Border Classes="addressRow" BorderBrush="{DynamicResource MailRowDivider}" Padding="14,10">
+                            <StackPanel>
+                              <TextBlock Classes="fieldLabel" Text="{Binding Label}"/>
+                              <HyperlinkButton Classes="addressLink" Padding="0" MinHeight="0" HorizontalAlignment="Left"
+                                               RenderTransform="none" Transitions="{x:Null}" Click="OnContactWebsite" AutomationProperties.Name="{Binding Value}">
+                                <TextBlock Classes="addressText" Text="{Binding Value}" TextWrapping="Wrap" Foreground="{DynamicResource ContactLinkBrush}"/>
+                              </HyperlinkButton>
+                            </StackPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding Birthday, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                  <TextBlock Text="Birthday" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard" Padding="14,10">
+                    <TextBlock x:Name="BirthdayText" TextWrapping="Wrap"/>
+                  </Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding Anniversary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                  <TextBlock Text="Anniversary" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard" Padding="14,10"><TextBlock x:Name="AnniversaryText" TextWrapping="Wrap"/></Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding SignificantOther, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                  <TextBlock Text="Significant other" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard" Padding="14,10"><SelectableTextBlock Text="{Binding SignificantOther}" TextWrapping="Wrap"/></Border>
+                </StackPanel>
+                <StackPanel Margin="0,12,0,0" Spacing="6" IsVisible="{Binding Notes, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                  <TextBlock Text="Notes" FontWeight="SemiBold"/>
+                  <Border Classes="detailCard" Padding="14,10">
+                    <SelectableTextBlock Text="{Binding Notes}" TextWrapping="Wrap"/>
+                  </Border>
+                </StackPanel>
+              </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using DoodleMail.Storage;
+using Google.Apis.Auth;
 using Google.Apis.Auth.OAuth2;
 using Google.Apis.Auth.OAuth2.Flows;
 using Google.Apis.Auth.OAuth2.Responses;
@@ -85,7 +86,11 @@ namespace DoodleMail.Desktop {
 		const string DefaultMicrosoftClientId = "bdf68de0-bedd-4122-8893-28157a0b9a60";
 		const string ExchangeScope = "https://outlook.office.com/IMAP.AccessAsUser.All";
 		const string SubmissionScope = "https://outlook.office.com/SMTP.Send";
-		const string GmailScope = "https://mail.google.com/";
+		const string GoogleMailScope = "https://mail.google.com/";
+		const string GoogleContactsScope = "https://www.googleapis.com/auth/contacts";
+		const string GoogleDirectoryScope = "https://www.googleapis.com/auth/directory.readonly";
+		const string GraphContactsScope = "https://graph.microsoft.com/Contacts.ReadWrite";
+		static readonly string[] GraphPhotoScopes = [GraphContactsScope, "https://graph.microsoft.com/ProfilePhoto.Read.All"];
 
 		/// <summary>
 		/// Signals a failed IMAP greeting on port 993 when implicit TLS was not selected.
@@ -253,8 +258,8 @@ namespace DoodleMail.Desktop {
 			return Task.CompletedTask;
 		}
 
-		static async Task<(string Login, string Token, byte[] Cache)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
-			bool interactive, bool submission, CancellationToken cancellationToken)
+		static async Task<(string Login, string Token, byte[] Cache, DateTimeOffset Expires)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
+			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false)
 		{
 			string login = account.Login;
 			byte[]? next = null;
@@ -264,26 +269,64 @@ namespace DoodleMail.Desktop {
 				case MailHost.Gmail:
 					using (var flow = new GoogleAuthorizationCodeFlow (new GoogleAuthorizationCodeFlow.Initializer () {
 						ClientSecrets = new ClientSecrets { ClientId = Setting ("GOOGLE_CLIENT_ID"), ClientSecret = Setting ("GOOGLE_CLIENT_SECRET") },
-						Scopes = [GmailScope], LoginHint = login, DataStore = new GoogleSession ()
+						Scopes = [GoogleMailScope, GoogleContactsScope, GoogleDirectoryScope, "openid", "email"], Prompt = "consent", LoginHint = login, DataStore = new GoogleSession ()
 					})) {
-						UserCredential credential;
+						UserCredential? credential = null;
 
 						if (saved != null) {
 							credential = new UserCredential (flow, login, new TokenResponse { RefreshToken = Encoding.UTF8.GetString (saved) });
 
 							try {
 								await credential.RefreshTokenAsync (cancellationToken);
-							} catch (TokenResponseException ex) when (interactive && ex.Error?.Error == "invalid_grant") {
-								credential = await new AuthorizationCodeInstalledApp (flow, new BrowserCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
+
+								var granted = credential.Token.Scope?.Split (' ') ?? [];
+
+								if (interactive && (!granted.Contains (GoogleContactsScope) || !granted.Contains (GoogleDirectoryScope)))
+									credential = null;
+							} catch (TokenResponseException ex) when (interactive && ex.Error?.Error is "invalid_grant" or "invalid_scope") {
+								credential = null;
 							}
-						} else if (interactive) {
-							credential = await new AuthorizationCodeInstalledApp (flow, new BrowserCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
-						} else {
-							throw new InvalidOperationException ("Reconnect this account to renew browser sign-in.");
 						}
 
+						if (credential == null) {
+							if (!interactive)
+								throw new InvalidOperationException ("Reconnect this account to renew browser sign-in.");
+
+							// Refresh can cache an insufficient grant in this flow. Don't let it satisfy browser authorization.
+							await flow.DeleteTokenAsync (login, cancellationToken);
+
+							credential = await new AuthorizationCodeInstalledApp (flow, new BrowserCodeReceiver ()).AuthorizeAsync (login, cancellationToken);
+
+							if (string.IsNullOrEmpty (credential.Token.IdToken))
+								throw new InvalidOperationException ("Google sign-in returned no ID token. Reconnect and complete browser sign-in for this mailbox.");
+
+							GoogleJsonWebSignature.Payload identity;
+
+							try {
+								identity = await GoogleJsonWebSignature.ValidateAsync (credential.Token.IdToken,
+									new GoogleJsonWebSignature.ValidationSettings { Audience = [Setting ("GOOGLE_CLIENT_ID")] });
+							} catch (InvalidJwtException ex) {
+								throw new InvalidOperationException ("The Google ID token could not be verified. Check the system clock and the configured Google client ID, then reconnect.", ex);
+							}
+
+							if (!identity.EmailVerified || !StringComparer.OrdinalIgnoreCase.Equals (identity.Email, login))
+								throw new InvalidOperationException ("Choose the Google identity belonging to this mailbox.");
+
+							var granted = credential.Token.Scope?.Split (' ') ?? [];
+
+							if (!granted.Contains (GoogleMailScope) || !granted.Contains (GoogleContactsScope) || !granted.Contains (GoogleDirectoryScope))
+								throw new InvalidOperationException ("Sign in again and allow access to Gmail, contacts and directory photos.");
+						}
+
+						if (contacts && credential.Token.Scope is { Length: > 0 } authorized && !authorized.Split (' ').Contains (GoogleContactsScope))
+							throw new InvalidOperationException ("Reconnect this Gmail account to grant contacts access.");
+
+						if (directory && credential.Token.Scope is { Length: > 0 } photoScopes && !photoScopes.Split (' ').Contains (GoogleDirectoryScope))
+							throw new InvalidOperationException ("Reconnect this Gmail account to grant directory photo access.");
+
 						return (login, credential.Token.AccessToken, Encoding.UTF8.GetBytes (credential.Token.RefreshToken ??
-							throw new InvalidOperationException ("Google did not grant offline access. Revoke the old DoodleMail grant and sign in again.")));
+							throw new InvalidOperationException ("Google did not grant offline access. Revoke the old DoodleMail grant and sign in again.")),
+							DateTimeOffset.UtcNow.AddSeconds (credential.Token.ExpiresInSeconds ?? 0));
 					}
 				case MailHost.Microsoft365:
 					var app = PublicClientApplicationBuilder.Create (Setting ("MICROSOFT_CLIENT_ID"))
@@ -297,26 +340,68 @@ namespace DoodleMail.Desktop {
 							next = args.TokenCache.SerializeMsalV3 ();
 					});
 
+					string[] scopes = directory ? GraphPhotoScopes : contacts ? [GraphContactsScope] : interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
 					AuthenticationResult result;
-					string[] scopes = interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
 
 					try {
+						if (interactive)
+							await app.AcquireTokenSilent (GraphPhotoScopes, login).ExecuteAsync (cancellationToken);
+
 						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (cancellationToken);
 					} catch (MsalUiRequiredException) when (interactive) {
-						result = await app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false)
+						// Consent to Graph alongside Exchange, but keep their access-token audiences separate.
+						result = await app.AcquireTokenInteractive (scopes).WithExtraScopesToConsent (GraphPhotoScopes).WithLoginHint (login).WithUseEmbeddedWebView (false)
 							.WithSystemWebViewOptions (new SystemWebViewOptions { OpenBrowserAsync = OpenSystemBrowserAsync }).ExecuteAsync (cancellationToken);
 					}
 
 					if (saved != null && !StringComparer.OrdinalIgnoreCase.Equals (login, result.Account.Username))
 						throw new InvalidOperationException ("Choose the identity belonging to this saved account.");
 
-					return (result.Account.Username, result.AccessToken, next ?? throw new InvalidOperationException ("Microsoft did not return a reusable token cache."));
+					return (result.Account.Username, result.AccessToken, next ?? throw new InvalidOperationException ("Microsoft did not return a reusable token cache."), result.ExpiresOn);
 				default: throw new NotSupportedException ("Unknown OAuth provider.");
 				}
 			} catch {
 				if (next != null && next != saved)
 					CryptographicOperations.ZeroMemory (next);
 				throw;
+			}
+		}
+
+		/// <summary>
+		/// Silently acquires a contacts token from the mailbox credential without opening a browser.
+		/// </summary>
+		internal static async Task<string> GetContactTokenAsync (AccountBook book, MailAccount account, CancellationToken cancellationToken)
+		{
+			return (await GetPeopleAccessAsync (book, account, false, cancellationToken).ConfigureAwait (false)).Token;
+		}
+
+		/// <summary>
+		/// Silently acquires contacts access, including directory photo access when requested, from the saved mailbox credential.
+		/// </summary>
+		internal static async Task<(string Token, DateTimeOffset Expires)> GetPeopleAccessAsync (AccountBook book, MailAccount account, bool directory, CancellationToken cancellationToken)
+		{
+			var previous = book.ReadCredential (account.Id);
+			var saved = CredentialProtection.Unprotect (previous, account.Id.ToByteArray ());
+			byte[]? next = null;
+
+			try {
+				var result = await AcquireOAuthAsync (account, saved, false, false, cancellationToken, contacts: true, directory: directory).ConfigureAwait (false);
+
+				next = result.Cache;
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (!next.AsSpan ().SequenceEqual (saved))
+					book.UpdateOAuthCredential (account.Id, previous, CredentialProtection.Protect (next, account.Id.ToByteArray ()));
+
+				return (result.Token, result.Expires);
+			} catch (MsalUiRequiredException ex) {
+				throw new InvalidOperationException ("Reconnect this account to grant contacts access.", ex);
+			} finally {
+				CryptographicOperations.ZeroMemory (saved);
+
+				if (next != null)
+					CryptographicOperations.ZeroMemory (next);
 			}
 		}
 
@@ -372,7 +457,7 @@ namespace DoodleMail.Desktop {
 				switch (account.Provider) {
 				case MailHost.Gmail:
 				case MailHost.Microsoft365:
-					(login, accessToken, next) = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken);
+					(login, accessToken, next, _) = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken);
 					break;
 				case MailHost.Other:
 				case MailHost.Pop3:
@@ -598,7 +683,7 @@ namespace DoodleMail.Desktop {
 				string? token = null;
 
 				if (account.Provider != MailHost.Other)
-					(login, token, cache) = await AcquireOAuthAsync (account, saved, false, false, cancellationToken).ConfigureAwait (false);
+					(login, token, cache, _) = await AcquireOAuthAsync (account, saved, false, false, cancellationToken).ConfigureAwait (false);
 
 				await ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, cancellationToken).ConfigureAwait (false);
 			} catch (Exception ex) when (ex is MsalUiRequiredException or TokenResponseException) {
@@ -682,7 +767,7 @@ namespace DoodleMail.Desktop {
 				if (oauth) {
 					string token;
 
-					(_, token, cache) = await AcquireOAuthAsync (account, saved, false, true, cancellationToken).ConfigureAwait (false);
+					(_, token, cache, _) = await AcquireOAuthAsync (account, saved, false, true, cancellationToken).ConfigureAwait (false);
 
 					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")
 						? new SaslMechanismOAuthBearer (smtp.Username, token) : new SaslMechanismOAuth2 (smtp.Username, token);

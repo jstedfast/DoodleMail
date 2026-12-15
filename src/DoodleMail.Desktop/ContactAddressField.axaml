@@ -1,0 +1,25 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<UserControl x:Class="DoodleMail.Desktop.ContactAddressField" x:ClassModifier="internal"
+             xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel Spacing="8">
+    <TextBlock Text="Address type"/>
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+      <ComboBox x:Name="Kind" HorizontalAlignment="Stretch" AutomationProperties.Name="Address type"/>
+      <Button x:Name="Remove" Grid.Column="1" Background="Transparent" AutomationProperties.Name="Remove address" ToolTip.Tip="Remove address">
+        <PathIcon Width="16" Height="16" Data="{StaticResource Delete}"/>
+      </Button>
+    </Grid>
+    <TextBlock Text="Street"/>
+    <TextBox x:Name="Street" AcceptsReturn="True" TextWrapping="Wrap" AutomationProperties.Name="Street"/>
+    <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="6">
+      <TextBlock Text="City"/>
+      <TextBlock Grid.Column="1" Text="State/Province"/>
+      <TextBox x:Name="City" Grid.Row="1" AutomationProperties.Name="City"/>
+      <TextBox x:Name="Region" Grid.Row="1" Grid.Column="1" AutomationProperties.Name="State/Province"/>
+      <TextBlock Grid.Row="2" Text="Country/Region"/>
+      <TextBlock Grid.Row="2" Grid.Column="1" Text="Postal code/ZIP code"/>
+      <TextBox x:Name="Country" Grid.Row="3" AutomationProperties.Name="Country/Region"/>
+      <TextBox x:Name="PostalCode" Grid.Row="3" Grid.Column="1" AutomationProperties.Name="Postal code/ZIP code"/>
+    </Grid>
+  </StackPanel>
+</UserControl>

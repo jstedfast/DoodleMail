@@ -25,7 +25,8 @@
       <TextBlock x:Name="Status" Margin="0,6" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
       <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
         <Button Content="_Cancel" IsCancel="True" Click="OnCancel" Padding="12,4"/>
-        <Button x:Name="Import" Content="_Import selected key" IsEnabled="False" Margin="6,0,0,0" Padding="12,4" Click="OnImport"/>
+        <Button x:Name="Import" Content="_Import selected key" ContentTemplate="{StaticResource ImportButtonContent}"
+                IsEnabled="False" Margin="6,0,0,0" Padding="12,4" Click="OnImport"/>
       </StackPanel>
     </StackPanel>
     <Grid RowDefinitions="Auto,*">

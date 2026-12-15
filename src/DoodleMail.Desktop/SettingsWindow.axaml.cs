@@ -19,7 +19,6 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DoodleMail.Desktop.Web;
 using DoodleMail.Storage;
-using Google.Apis.Auth;
 using Microsoft.Data.Sqlite;
 using MimeKit.Text;
 
@@ -72,8 +71,6 @@ namespace DoodleMail.Desktop {
 		readonly Action<bool> setLayout;
 		readonly AccountBook book;
 
-		CancellationTokenSource? photoConsent;
-		CancellationTokenSource? suggestionConsent;
 		MailSignature[] savedSignatures = [];
 		MailAccount? reviewedFolders;
 		bool showingTypography;
@@ -114,8 +111,8 @@ namespace DoodleMail.Desktop {
 			InitializeComponent ();
 
 			searchEntries = [
+				new SearchEntry ("People → View → Display contacts as", "contact list name order first last given family", PeopleTab, ContactFirstName),
 				new SearchEntry ("Accounts → Your accounts", "email add manage mailbox", AccountsTab, AddAccountButton),
-				new SearchEntry ("People → Address suggestions", "autocomplete recipients contacts Microsoft 365 Outlook Gmail Google permission cache", PeopleTab, AddressSuggestionsNav),
 				new SearchEntry ("General → Display language", "language and time English", GeneralTab, DisplayLanguage),
 				new SearchEntry ("General → Date format", "language and time received message list date", GeneralTab, DateFormat),
 				new SearchEntry ("General → Time format", "language and time received message list 12-hour 24-hour clock AM PM", GeneralTab, TimeFormat),
@@ -197,8 +194,6 @@ namespace DoodleMail.Desktop {
 			Servers.SmtpUser.TextChanged += OnOutgoingIdentityChanged;
 			this.book = book;
 			Closed += (_, _) => ClearPasswords ();
-			Closed += (_, _) => photoConsent?.Cancel ();
-			Closed += (_, _) => suggestionConsent?.Cancel ();
 			this.setLayout = setLayout;
 			savedBelow = below;
 			this.setGravatar = setGravatar;
@@ -216,6 +211,7 @@ namespace DoodleMail.Desktop {
 			ClassicIndent.IsChecked = Preferences.User.IndentConversations;
 			ShowSenderDisplay (Preferences.User.ListSenderDisplay);
 			(Preferences.User.SubjectFirst ? SubjectFirstChoice : SenderFirstChoice).IsChecked = true;
+			(Preferences.User.ContactLastNameFirst ? ContactLastName : ContactFirstName).IsChecked = true;
 			DateHeaders.IsChecked = Preferences.User.ShowDateHeaders;
 			ShowFavorites.IsChecked = Preferences.User.ShowFavorites;
 			AlwaysShowBcc.IsChecked = Preferences.User.AlwaysShowBcc;
@@ -293,7 +289,7 @@ namespace DoodleMail.Desktop {
 			return [
 				YourAccounts, SignaturesNav, LanguageNav, AppearanceNav, NotificationsNav, AccessibilityNav, AboutNav,
 				MessageListNav, ReadingPaneNav, FolderPaneNav, ComposeNav, AttachmentsNav, CustomizeActionsNav, MessageHandlingNav,
-				SecureMailNav, OpenPgpKeysNav, OtherMailNav, AddressSuggestionsNav
+				SecureMailNav, OpenPgpKeysNav, OtherMailNav, PeopleViewNav
 			];
 		}
 
@@ -384,7 +380,7 @@ namespace DoodleMail.Desktop {
 			if (entry.Page == AccountsTab) {
 				page = entry.Target != AddAccountButton ? SignaturesNav : YourAccounts;
 			} else if (entry.Page == PeopleTab) {
-				page = AddressSuggestionsNav;
+				page = PeopleViewNav;
 			} else if (entry.Page == GeneralTab) {
 				if (entry.Target == AppearanceNav)
 					page = AppearanceNav;
@@ -591,6 +587,12 @@ namespace DoodleMail.Desktop {
 		{
 			Edit (Preferences.User.SubjectFirst, sender == SubjectFirstChoice, (p, v) => p.SubjectFirst = v,
 				v => (v ? SubjectFirstChoice : SenderFirstChoice).IsChecked = true, v => App.Current.Resources["SubjectFirst"] = v);
+		}
+
+		void OnContactNameOrder (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ContactLastNameFirst, sender == ContactLastName, (p, v) => p.ContactLastNameFirst = v,
+				v => (v ? ContactLastName : ContactFirstName).IsChecked = true, v => App.Current.Resources["ContactLastNameFirst"] = v);
 		}
 
 		void OnHtmlPasteChanged (object? sender, SelectionChangedEventArgs e)
@@ -990,6 +992,15 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Opens the View page for the People workspace.
+		/// </summary>
+		internal void ShowPeopleSettings ()
+		{
+			PeopleTab.IsSelected = true;
+			PeopleViewNav.IsChecked = true;
+		}
+
+		/// <summary>
 		/// Opens General settings at the About DoodleMail page.
 		/// </summary>
 		internal void ShowAboutPage ()
@@ -1106,92 +1117,8 @@ namespace DoodleMail.Desktop {
 
 		void SetAccounts (IReadOnlyList<MailAccount> accounts)
 		{
-			var rows = accounts.Select (Row).ToArray ();
-
-			AccountsList.ItemsSource = rows;
+			AccountsList.ItemsSource = accounts.Select (Row).ToArray ();
 			EmptyNotice.IsVisible = accounts.Count == 0;
-			SuggestionAccounts.Children.Clear ();
-			SuggestionStatus.Text = "";
-
-			foreach (var row in rows) {
-				if (row.Account.Provider is not (MailHost.Microsoft365 or MailHost.Gmail))
-					continue;
-
-				var choice = new CheckBox { Content = $"{row.Title} · {row.Service}" };
-				var refresh = new Button { Content = "Refresh", Margin = new Thickness (8, 0, 0, 0) };
-				var actions = new WrapPanel ();
-
-				Avalonia.Automation.AutomationProperties.SetName (refresh, $"Refresh suggestions for {row.Title}");
-				ShowSuggestionChoice (choice, refresh, row.Account);
-				choice.Click += async (_, _) => await ChangeSuggestionsAsync (choice, refresh, row.Account, false);
-				refresh.Click += async (_, _) => await ChangeSuggestionsAsync (choice, refresh, row.Account, true);
-				actions.Children.Add (choice);
-				actions.Children.Add (refresh);
-				SuggestionAccounts.Children.Add (actions);
-			}
-
-			NoSuggestionAccounts.IsVisible = SuggestionAccounts.Children.Count == 0;
-		}
-
-		void ShowSuggestionChoice (CheckBox choice, Button refresh, MailAccount account)
-		{
-			try {
-				choice.IsChecked = AddressSuggestions.IsEnabled (account.Id);
-			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
-				choice.IsChecked = null;
-				choice.IsEnabled = false;
-				SuggestionStatus.Text = "Cannot read address suggestion settings: " + ex.Message;
-			}
-
-			refresh.IsVisible = choice.IsChecked == true;
-		}
-
-		void OnCancelSuggestionConsent (object? sender, RoutedEventArgs e)
-		{
-			suggestionConsent?.Cancel ();
-			CancelSuggestionConsent.IsEnabled = false;
-		}
-
-		async Task ChangeSuggestionsAsync (CheckBox choice, Button refresh, MailAccount account, bool refreshOnly)
-		{
-			if (suggestionConsent != null)
-				return;
-
-			using var consent = new CancellationTokenSource ();
-
-			try {
-				if (choice.IsChecked == true) {
-					suggestionConsent = consent;
-					SuggestionAccounts.IsEnabled = false;
-					AccountsTab.IsEnabled = false;
-					CancelSuggestionConsent.IsEnabled = true;
-					CancelSuggestionConsent.IsVisible = true;
-
-					if (refreshOnly) {
-						SuggestionStatus.Text = $"Refreshing suggestions for {account.Login}…";
-						await AddressSuggestions.RefreshAsync (account, consent.Token);
-						SuggestionStatus.Text = $"Address suggestions refreshed for {account.Login}.";
-					} else {
-						SuggestionStatus.Text = $"Requesting permission and loading suggestions for {account.Login}…";
-						await AddressSuggestions.EnableAsync (account, consent.Token);
-						SuggestionStatus.Text = $"Address suggestions are on for {account.Login}.";
-					}
-				} else {
-					AddressSuggestions.Disable (account.Id);
-					SuggestionStatus.Text = $"Local suggestions cleared for {account.Login}.";
-				}
-			} catch (OperationCanceledException) when (consent.IsCancellationRequested) {
-				SuggestionStatus.Text = "Address suggestion request canceled.";
-			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
-				SuggestionStatus.Text = "Cannot update address suggestions: " + ex.Message +
-					(refreshOnly ? " If permission has expired, uncheck this account and check it again to reconnect." : "");
-			} finally {
-				suggestionConsent = null;
-				CancelSuggestionConsent.IsVisible = false;
-				AccountsTab.IsEnabled = true;
-				SuggestionAccounts.IsEnabled = true;
-				ShowSuggestionChoice (choice, refresh, account);
-			}
 		}
 
 		async void OnAddAccount (object? sender, RoutedEventArgs e)
@@ -1253,13 +1180,6 @@ namespace DoodleMail.Desktop {
 
 			var account = row.Account;
 
-			ContactPhotoOptions.IsVisible = account.Provider is MailHost.Microsoft365 or MailHost.Gmail;
-
-			if (ContactPhotoOptions.IsVisible) {
-				ShowPhotoPermissions (account.Id);
-				PhotoPermissionStatus.Text = "";
-			}
-
 			reviewedFolders = null;
 			ReviewFolders.IsVisible = account.Provider != MailHost.Pop3;
 			EmailAddress.Text = row.Address;
@@ -1319,52 +1239,6 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
 				InvalidOperationException or JsonException) {
 				EditError.Text = "Cannot load the saved folder list: " + ex.Message;
-			}
-		}
-
-		void ShowPhotoPermissions (Guid id)
-		{
-			var directory = App.Current.PhotoDirectory (id);
-
-			ContactPhotos.IsChecked = directory.HasValue;
-			DirectoryPhotos.IsChecked = directory == true;
-		}
-
-		async void OnPhotoPermissions (object? sender, RoutedEventArgs e)
-		{
-			if (ManagePage.DataContext is not AccountRow { Account: var account } ||
-				account.Provider is not (MailHost.Microsoft365 or MailHost.Gmail))
-				return;
-
-			bool directory = ContactPhotos.IsChecked == true && DirectoryPhotos.IsChecked == true;
-			using var consent = new CancellationTokenSource ();
-
-			photoConsent = consent;
-			IsEnabled = false;
-			PhotoPermissionStatus.Text = "";
-
-			try {
-				byte[]? credential = null;
-
-				if (ContactPhotos.IsChecked == true) {
-					PhotoPermissionStatus.Text = "Waiting for browser authorization...";
-					var access = await AccountSignIn.PhotoAccessAsync (account, directory, null, consent.Token);
-					credential = access.Credential;
-				}
-
-				consent.Token.ThrowIfCancellationRequested ();
-				book.SetPhotoGrant (account.Id, credential, directory);
-
-				App.Current.SetPhotoAccount (book, account, credential == null ? null : (credential, directory));
-
-				DirectoryPhotos.IsChecked = directory;
-				PhotoPermissionStatus.Text = credential == null ? "Provider photos are off." : "Photo permissions saved.";
-			} catch (Exception ex) when (MainWindow.IsConnectionError (ex) || ex is InvalidJwtException) {
-				ShowPhotoPermissions (account.Id);
-				PhotoPermissionStatus.Text = "Photo permissions were not changed: " + ex.Message;
-			} finally {
-				photoConsent = null;
-				IsEnabled = true;
 			}
 		}
 

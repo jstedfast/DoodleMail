@@ -2,6 +2,7 @@
 
 using System.IO;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using DoodleMail.Storage;
 
@@ -49,6 +50,9 @@ namespace DoodleMail.Desktop {
 				_ => $"Set this personal key as the account's preferred key:\n{fingerprint}"
 			};
 			Apply.Content = action switch { PersonalKeyAction.Generate => "_Generate", PersonalKeyAction.Import => "_Import", _ => "_Use key" };
+			if (action == PersonalKeyAction.Import)
+				Apply.ContentTemplate = (IDataTemplate) App.Current.Resources["ImportButtonContent"]!;
+
 			Generation.IsVisible = Confirmation.IsVisible = action == PersonalKeyAction.Generate;
 			Passphrases.IsVisible = action != PersonalKeyAction.Select;
 			Accounts.ItemsSource = accounts;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -9,11 +10,22 @@ using Google.Apis.Auth;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Maintains opt-in local address suggestions independently of mail and sender-photo credentials.
+	/// Synchronizes saved contacts for OAuth mail accounts using their mailbox credentials.
 	/// </summary>
 	internal static class AddressSuggestions
 	{
 		static readonly AccountBook book = new AccountBook (Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail"));
+		static readonly ConcurrentDictionary<Guid, SemaphoreSlim> syncLocks = new ConcurrentDictionary<Guid, SemaphoreSlim> ();
+		static readonly SemaphoreSlim refreshRequested = new SemaphoreSlim (0);
+
+		/// <summary>
+		/// Wakes the background refresh after an OAuth mailbox has been added or reconnected.
+		/// </summary>
+		internal static void RequestRefresh ()
+		{
+			if (refreshRequested.CurrentCount == 0)
+				refreshRequested.Release ();
+		}
 
 		/// <summary>
 		/// Returns whether this account has authorized and cached its contacts.
@@ -24,59 +36,150 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Searches only the selected account's local snapshot; typing never contacts the provider.
+		/// Searches the local address book and only the selected account's cached contacts; typing never contacts a provider.
 		/// </summary>
 		internal static IReadOnlyList<ContactAddress> Search (Guid accountId, string query)
 		{
-			return book.SearchContacts (accountId, query);
+			return book.SearchRecipientContacts (accountId, query);
 		}
 
 		/// <summary>
-		/// Requests interactive consent and saves the grant only after the first complete download.
+		/// Acquires a contacts access token silently using the selected mailbox's saved credential.
 		/// </summary>
-		internal static Task EnableAsync (MailAccount account, CancellationToken cancellationToken)
+		internal static Task<string> GetContactTokenAsync (MailAccount account, CancellationToken cancellationToken)
 		{
-			return SyncAsync (account, null, cancellationToken);
+			return AccountSignIn.GetContactTokenAsync (book, account, cancellationToken);
+		}
+
+		static (byte[] Credential, string Cursor) RequireGrant (MailAccount account)
+		{
+			if (book.ReadContactGrant (account.Id) is not { } grant || !book.List ().Any (saved => saved.Id == account.Id &&
+				saved.Provider == account.Provider && saved.Port == account.Port && string.Equals (saved.Host, account.Host, StringComparison.OrdinalIgnoreCase) &&
+				string.Equals (saved.Login, account.Login, StringComparison.OrdinalIgnoreCase)))
+				throw new InvalidOperationException ("This account or its contacts permission has changed. Reopen People.");
+
+			return grant;
 		}
 
 		/// <summary>
-		/// Removes the grant and cached addresses without changing mail sign-in or photo consent.
+		/// Reads a contact for confirmation, binding its provider version to the selected account.
 		/// </summary>
-		internal static void Disable (Guid id)
+		internal static async Task<ContactEditSnapshot> OpenContactAsync (MailAccount account, string token, CachedContact contact,
+			CancellationToken cancellationToken)
 		{
-			book.ClearContacts (id);
+			if (contact.AccountId != account.Id)
+				throw new InvalidOperationException ("This contact belongs to another account.");
+
+			RequireGrant (account);
+
+			var snapshot = await ProviderContactsApi.OpenEditorAsync (account.Provider, token, contact.Id, cancellationToken).ConfigureAwait (false);
+			return snapshot with { AccountId = account.Id };
 		}
 
 		/// <summary>
-		/// Refreshes an opted-in account silently, leaving its previous snapshot available on failure.
+		/// Creates one contact and caches only the provider's confirmed response.
+		/// </summary>
+		internal static Task<ContactChange> CreateContactAsync (MailAccount account, string token, string givenName, string familyName,
+			IReadOnlyList<string> addresses, ContactChange details, CancellationToken cancellationToken)
+		{
+			return WriteContactAsync (account, _ =>
+				ProviderContactsApi.CreateContactAsync (account.Provider, token, givenName, familyName, addresses, details, cancellationToken), cancellationToken);
+		}
+
+		/// <summary>
+		/// Deletes the contact confirmed in this account and removes its cached addresses only after success.
+		/// </summary>
+		internal static Task<ContactChange> DeleteContactAsync (MailAccount account, string token, ContactEditSnapshot original,
+			CancellationToken cancellationToken)
+		{
+			if (original.AccountId != account.Id)
+				throw new InvalidOperationException ("Reopen this contact in its own account before deleting.");
+
+			return WriteContactAsync (account, check =>
+				ProviderContactsApi.DeleteContactAsync (account.Provider, token, original, check, cancellationToken), cancellationToken);
+		}
+
+		static async Task<ContactChange> WriteContactAsync (MailAccount account, Func<Action, Task<ContactChange>> write,
+			CancellationToken cancellationToken)
+		{
+			var gate = syncLocks.GetOrAdd (account.Id, static _ => new SemaphoreSlim (1));
+
+			await gate.WaitAsync (cancellationToken).ConfigureAwait (false);
+
+			try {
+				var grant = RequireGrant (account);
+				Action check = () => {
+					var current = RequireGrant (account);
+
+					if (grant.Cursor != current.Cursor ||
+						!grant.Credential.AsSpan ().SequenceEqual (current.Credential))
+						throw new InvalidOperationException ("Contacts access changed. Reopen People before trying again.");
+				};
+
+				check ();
+				var change = await write (check).ConfigureAwait (false);
+
+				book.ApplyContactSync (account.Id, grant, grant.Credential, new ContactSyncBatch (false, [change], grant.Cursor), default);
+				return change;
+			} finally {
+				gate.Release ();
+			}
+		}
+
+		/// <summary>
+		/// Downloads the initial snapshot or refreshes an OAuth mailbox silently, keeping cached contacts on failure.
 		/// </summary>
 		internal static async Task RefreshAsync (MailAccount account, CancellationToken cancellationToken)
 		{
-			if (book.ReadContactGrant (account.Id) is { } grant)
-				await SyncAsync (account, grant, cancellationToken).ConfigureAwait (false);
-		}
+			var gate = syncLocks.GetOrAdd (account.Id, static _ => new SemaphoreSlim (1));
 
-		static async Task SyncAsync (MailAccount account, (byte[] Credential, string Cursor)? grant, CancellationToken cancellationToken)
-		{
-			var access = await AccountSignIn.PhotoAccessAsync (account, false, grant?.Credential, cancellationToken).ConfigureAwait (false);
-			var batch = await ProviderContactsApi.FetchAsync (account.Provider, access.Token, grant?.Cursor, cancellationToken).ConfigureAwait (false);
+			await gate.WaitAsync (cancellationToken).ConfigureAwait (false);
 
-			if (!book.ApplyContactSync (account.Id, grant, access.Credential, batch, cancellationToken) && grant == null)
-				throw new InvalidOperationException ("The account or its contact permissions changed during synchronization.");
+			try {
+				var grant = book.ReadContactGrant (account.Id);
+				var token = await GetContactTokenAsync (account, cancellationToken).ConfigureAwait (false);
+				var batch = await ProviderContactsApi.FetchAsync (account.Provider, token, grant?.Cursor, cancellationToken).ConfigureAwait (false);
+
+				// Keep only sync state here; the reusable credential belongs to the mailbox.
+				if (!book.ApplyContactSync (account.Id, grant, [], batch, cancellationToken))
+					throw new InvalidOperationException ("The account changed during contact synchronization.");
+			} finally {
+				gate.Release ();
+			}
 		}
 
 		/// <summary>
-		/// Refreshes saved grants at startup and every six hours while the app remains open.
+		/// Applies a provider-confirmed edit after any in-flight refresh without advancing the sync cursor or restoring a removed grant.
+		/// </summary>
+		internal static async Task CacheEditAsync (Guid accountId, ContactChange change)
+		{
+			var gate = syncLocks.GetOrAdd (accountId, static _ => new SemaphoreSlim (1));
+
+			await gate.WaitAsync ().ConfigureAwait (false);
+
+			try {
+				if (book.ReadContactGrant (accountId) is { } grant &&
+					!book.ApplyContactSync (accountId, grant, grant.Credential, new ContactSyncBatch (false, [change], grant.Cursor), default) &&
+					IsEnabled (accountId))
+					throw new InvalidOperationException ("The account changed during synchronization. Reopen People.");
+			} finally {
+				gate.Release ();
+			}
+		}
+
+		/// <summary>
+		/// Refreshes all OAuth mailboxes at startup and every six hours while the app remains open.
 		/// </summary>
 		internal static async Task RunAsync (CancellationToken cancellationToken)
 		{
-			using var timer = new PeriodicTimer (TimeSpan.FromHours (6));
-
 			try {
 				do {
 					try {
 						foreach (var account in book.List ()) {
 							cancellationToken.ThrowIfCancellationRequested ();
+
+							if (account.Provider is not (MailHost.Gmail or MailHost.Microsoft365))
+								continue;
 
 							try {
 								await RefreshAsync (account, cancellationToken).ConfigureAwait (false);
@@ -87,7 +190,9 @@ namespace DoodleMail.Desktop {
 					} catch (Exception ex) when (MainWindow.IsConnectionError (ex) && !cancellationToken.IsCancellationRequested) {
 						Trace.TraceWarning ("Unable to read address suggestion settings ({0}).", ex.GetType ().Name);
 					}
-				} while (await timer.WaitForNextTickAsync (cancellationToken).ConfigureAwait (false));
+
+					await refreshRequested.WaitAsync (TimeSpan.FromHours (6), cancellationToken).ConfigureAwait (false);
+				} while (!cancellationToken.IsCancellationRequested);
 			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
 				// Normal application shutdown.
 			}

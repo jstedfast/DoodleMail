@@ -10,8 +10,9 @@ namespace DoodleMail.Storage.Tests {
 	{
 		const string Graph = "https://graph.microsoft.com/v1.0/me/contactFolders/book/contacts/delta";
 		const string FirstGraph = "https://graph.microsoft.com/v1.0/me/contacts?$select=parentFolderId&$top=1";
-		const string FirstDelta = Graph + "?$select=displayName,emailAddresses";
-		const string Google = "https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses" +
+		const string FirstDelta = Graph + "?$select=displayName,emailAddresses,givenName,surname,companyName,createdDateTime,jobTitle,department,officeLocation,yomiCompanyName," +
+			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName";
+		const string Google = "https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations" +
 			"&sources=READ_SOURCE_TYPE_CONTACT&requestSyncToken=true&pageSize=500";
 
 		sealed class Transport : HttpMessageHandler
@@ -52,23 +53,104 @@ namespace DoodleMail.Storage.Tests {
 
 			transport.Expect (url, """
 				{"connections":[{"resourceName":"people/1","metadata":{"previousResourceNames":["people/old"]},
-				"names":[{"displayName":"Alias"},{"displayName":"Primary","metadata":{"primary":true}}],
-				"emailAddresses":[{"value":"one@example.test"},{"value":"two@example.test"}]}],"nextPageToken":"a&b"}
+				"names":[{"displayName":"Alias"},{"displayName":"Primary","givenName":"Jean Marie","familyName":"van Dyke","metadata":{"primary":true}}],
+				"organizations":[{"name":"Previous"},{"name":"Current","title":"Manager","department":"Sales","location":"West","phoneticName":"Kur-ent","metadata":{"primary":true}}],
+				"birthdays":[{"date":{"year":1978,"month":1,"day":12}},{"date":{"month":2,"day":29},"metadata":{"primary":true}}],
+				"events":[{"type":"other","date":{"year":1970}},{"type":"anniversary","date":{"month":2,"day":29}}],
+				"relations":[{"type":"manager","person":"Other"},{"type":"spouse","person":"Lee"}],
+				"biographies":[{"value":"<i>Primary</i>","contentType":"TEXT_HTML","metadata":{"primary":true}},{"value":"Plain\nnote","contentType":"TEXT_PLAIN"}],
+				"urls":[{"type":"work","value":"https://work.example"},{"value":" "},{"formattedType":"Portfolio","value":"https://art.example"}],
+				"phoneNumbers":[{"value":"123","type":"mobile"},{"value":" "},{"value":"456","type":"Hotline"}],
+				"addresses":[{"formattedValue":" PO Box 12\nExample ","streetAddress":"Redundant","type":"home"},
+				{"streetAddress":"Test Lane","city":"Town","postalCode":"12345","countryCode":"US","type":"work"},{}],
+				"emailAddresses":[{"value":"one@example.test","type":"home"},{"value":"two@example.test","type":"custom","formattedType":"Mailing list"}]}],"nextPageToken":"a&b"}
 				""");
 			transport.Expect (url + "&pageToken=a%26b", """
-				{"connections":[{"resourceName":"people/2","metadata":{"deleted":true}}],"nextSyncToken":"new"}
+				{"connections":[{"resourceName":"people/2","metadata":{"deleted":true}},
+				{"resourceName":"people/3","names":[{"displayName":"Phone only"}]}],"nextSyncToken":"new"}
 				""");
 
 			var batch = await ProviderContactsApi.FetchAsync (http, MailHost.Gmail, "test", "old/sync", default);
 
 			Assert.That (batch.ReplaceAll, Is.False);
 			Assert.That (batch.Cursor, Is.EqualTo ("new"));
-			Assert.That (batch.Changes.Select (change => change.Id), Is.EqualTo (new[] { "people/old", "people/1", "people/2" }));
+			Assert.That (batch.Changes.Select (change => change.Id), Is.EqualTo (new[] { "people/old", "people/1", "people/2", "people/3" }));
+			Assert.That (batch.Changes.Select (change => change.IsDeleted), Is.EqualTo (new[] { true, false, true, false }));
+			Assert.That (batch.Changes[3].DisplayName, Is.EqualTo ("Phone only"));
+			Assert.That (batch.Changes[3].Addresses, Is.Empty);
 			Assert.That (batch.Changes[0].Addresses, Is.Empty);
 			Assert.That (batch.Changes[1].Addresses, Is.EqualTo (new[] {
 				new ContactAddress ("Primary", "one@example.test"), new ContactAddress ("Primary", "two@example.test")
 			}));
 			Assert.That (batch.Changes[2].Addresses, Is.Empty);
+			var person = batch.Changes[1];
+			Assert.That ((person.GivenName, person.FamilyName, person.Company), Is.EqualTo (("Jean Marie", "van Dyke", "Current")));
+			Assert.That ((person.WorkLocation, person.CompanyNamePronunciation), Is.EqualTo (("West", "Kur-ent")));
+			Assert.That ((person.JobTitle, person.Department), Is.EqualTo (("Manager", "Sales")));
+			Assert.That (person.EmailFields, Is.EqualTo (new[] { new ContactField ("Home", "one@example.test"), new ContactField ("Mailing list", "two@example.test") }));
+			Assert.That (person.Phones, Is.EqualTo (new[] { new ContactField ("Mobile", "123"), new ContactField ("Hotline", "456") }));
+			Assert.That (person.PostalAddresses, Is.EqualTo (new[] {
+				new ContactField ("Home", "PO Box 12\nExample") { Parts = new ContactAddressParts ("Redundant", "", "", "", "") },
+				new ContactField ("Work", "Test Lane\nTown\n12345\nUS") { Parts = new ContactAddressParts ("Test Lane", "Town", "", "US", "12345") }
+			}));
+			Assert.That (person.CreatedAt, Is.Null);
+			Assert.That (person.Birthday, Is.EqualTo ("--02-29"));
+			Assert.That ((person.Anniversary, person.SignificantOther), Is.EqualTo (("--02-29", "Lee")));
+			Assert.That (person.Websites, Is.EqualTo (new[] { new ContactField ("Work", "https://work.example"), new ContactField ("Portfolio", "https://art.example") }));
+			Assert.That (person.Notes, Is.EqualTo ("Plain\nnote"));
+		}
+
+		/// <summary>
+		/// Cached postal fields round-trip with their components alongside legacy formatted-only JSON.
+		/// </summary>
+		[Test]
+		public void CachedAddressJsonRetainsLegacyShapeWhenUnstructured ()
+		{
+			const string legacy = """{"Label":"Work","Value":"Unparsed address"}""";
+			var flat = JsonSerializer.Deserialize<ContactField> (legacy)!;
+			var structured = new ContactField ("Home", "Formatted") { Parts = new ContactAddressParts ("1 Lane", "City", "Region", "Country", "Code") };
+			var fields = new[] { structured, flat };
+
+			Assert.That (flat.Parts, Is.Null);
+			Assert.That (JsonSerializer.Serialize (flat), Is.EqualTo (legacy));
+			Assert.That (JsonSerializer.Deserialize<ContactField[]> (JsonSerializer.Serialize (fields)), Is.EqualTo (fields));
+		}
+
+		/// <summary>
+		/// A birthday can have fewer than three components or only a provider-supplied description.
+		/// </summary>
+		[TestCase ("""{"date":{"year":2004,"month":2,"day":29},"text":"leap day"}""", "2004-02-29")]
+		[TestCase ("""{"date":{"year":2004,"month":2}}""", "2004-02")]
+		[TestCase ("""{"date":{"year":2004}}""", "2004")]
+		[TestCase ("""{"text":"First day of spring"}""", "First day of spring")]
+		public async Task PeoplePreservesBirthdayPrecision (string birthday, string expected)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect (Google, $$"""{"connections":[{"resourceName":"people/1","birthdays":[{{birthday}}]}],"nextSyncToken":"new"}""");
+			var batch = await ProviderContactsApi.FetchAsync (http, MailHost.Gmail, "test", null, default);
+
+			Assert.That (batch.Changes.Single ().Birthday, Is.EqualTo (expected));
+		}
+
+		/// <summary>
+		/// Only text is extracted from HTML biographies; unsupported encodings are ignored.
+		/// </summary>
+		[TestCase ("TEXT_HTML", "A & B")]
+		[TestCase ("CONTENT_TYPE_UNSPECIFIED", "A & B")]
+		[TestCase ("UNKNOWN", "")]
+		public async Task PeopleReadsBiographyAsText (string contentType, string expected)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect (Google, $$"""
+				{"connections":[{"resourceName":"people/1","biographies":[{"value":"<b>A &amp; B</b>","contentType":"{{contentType}}"}]}],"nextSyncToken":"new"}
+				""");
+			var batch = await ProviderContactsApi.FetchAsync (http, MailHost.Gmail, "test", null, default);
+
+			Assert.That (batch.Changes.Single ().Notes, Is.EqualTo (expected));
 		}
 
 		/// <summary>
@@ -104,11 +186,16 @@ namespace DoodleMail.Storage.Tests {
 
 			transport.Expect (FirstGraph, """{"value":[{"parentFolderId":"book"}]}""");
 			transport.Expect (FirstDelta, $$"""
-				{"value":[{"id":"one","displayName":"Ada","emailAddresses":[{"address":"ada@example.test"}]}],"@odata.nextLink":"{{next}}"}
+				{"value":[{"id":"one","displayName":"Ada","givenName":"Augusta Ada","surname":"King","companyName":"Engine Co",
+				"jobTitle":"Manager","department":"Sales","officeLocation":"North","yomiCompanyName":"En-jin","homePhones":["123"],"businessPhones":["456","789"],"mobilePhone":" 111 ",
+				"birthday":"1995-08-03T00:00:00+14:00","businessHomePage":"https://work.example","personalNotes":"First\nSecond","spouseName":"Lee",
+				"homeAddress":{"street":"1 Test Lane","city":"Example","countryOrRegion":"UK"},"businessAddress":null,"otherAddress":{"street":null},
+				"createdDateTime":"2022-10-12T08:30:45.123Z","emailAddresses":[{"address":"ada@example.test","name":"Looks like a label"}]}],"@odata.nextLink":"{{next}}"}
 				""");
 			transport.Expect (next, $$"""{"value":[],"@odata.deltaLink":"{{cursor}}"}""");
 			transport.Expect (cursor, $$$"""
-				{"value":[{"id":"one","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"{{{Graph}}}?$deltatoken=again"}
+				{"value":[{"id":"one","@removed":{"reason":"deleted"}},{"id":"two","displayName":"Phone only","emailAddresses":[],"birthday":"1995-08-03T02:25:00+14:00"}],
+				"@odata.deltaLink":"{{{Graph}}}?$deltatoken=again"}
 				""");
 
 			var full = await ProviderContactsApi.FetchAsync (http, MailHost.Microsoft365, "test", null, default);
@@ -116,9 +203,26 @@ namespace DoodleMail.Storage.Tests {
 
 			Assert.That (full.ReplaceAll, Is.True);
 			Assert.That (full.Changes.Single ().Addresses.Single (), Is.EqualTo (new ContactAddress ("Ada", "ada@example.test")));
+			var person = full.Changes.Single ();
+			Assert.That ((person.GivenName, person.FamilyName, person.Company), Is.EqualTo (("Augusta Ada", "King", "Engine Co")));
+			Assert.That ((person.WorkLocation, person.CompanyNamePronunciation), Is.EqualTo (("North", "En-jin")));
+			Assert.That ((person.JobTitle, person.Department), Is.EqualTo (("Manager", "Sales")));
+			Assert.That (person.EmailFields.Single (), Is.EqualTo (new ContactField ("", "ada@example.test")));
+			Assert.That (person.Phones, Is.EqualTo (new[] { new ContactField ("Home", "123"), new ContactField ("Work", "456"),
+				new ContactField ("Work", "789"), new ContactField ("Mobile", "111") }));
+			Assert.That (person.PostalAddresses, Is.EqualTo (new[] { new ContactField ("Home", "1 Test Lane\nExample\nUK") {
+				Parts = new ContactAddressParts ("1 Test Lane", "Example", "", "UK", "")
+			} }));
+			Assert.That (person.CreatedAt, Is.EqualTo (new DateTimeOffset (2022, 10, 12, 8, 30, 45, 123, TimeSpan.Zero)));
+			Assert.That (person.Birthday, Is.EqualTo ("1995-08-03"));
+			Assert.That ((person.Anniversary, person.SignificantOther), Is.EqualTo (("", "Lee")));
+			Assert.That (person.Websites.Single (), Is.EqualTo (new ContactField ("Work", "https://work.example")));
+			Assert.That (person.Notes, Is.EqualTo ("First\nSecond"));
 			Assert.That (delta.ReplaceAll, Is.False);
-			Assert.That (delta.Changes.Single ().Id, Is.EqualTo ("one"));
-			Assert.That (delta.Changes.Single ().Addresses, Is.Empty);
+			Assert.That (delta.Changes.Select (change => (change.Id, change.IsDeleted)), Is.EqualTo (new[] { ("one", true), ("two", false) }));
+			Assert.That (delta.Changes[1].DisplayName, Is.EqualTo ("Phone only"));
+			Assert.That (delta.Changes[1].Birthday, Is.EqualTo ("1995-08-03T02:25:00.0000000+14:00"));
+			Assert.That (delta.Changes[1].Addresses, Is.Empty);
 			Assert.That (delta.Cursor, Is.EqualTo (Graph + "?$deltatoken=again"));
 		}
 

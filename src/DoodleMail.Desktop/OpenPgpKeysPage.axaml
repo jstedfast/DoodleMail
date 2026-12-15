@@ -21,8 +21,12 @@
             <Button.Flyout>
               <MenuFlyout Placement="BottomEdgeAlignedLeft">
                 <MenuItem Header="_New personal key..." Click="OnGenerate"/>
-                <MenuItem Header="_Find a public key..." Click="OnLookup"/>
-                <MenuItem Header="_Import from file..." Click="OnImport"/>
+                <MenuItem Header="_Find a public key..." Click="OnLookup">
+                  <MenuItem.Icon><PathIcon Data="{StaticResource Search}"/></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="_Import from file..." Click="OnImport">
+                  <MenuItem.Icon><PathIcon Data="{StaticResource ImportGlyph}"/></MenuItem.Icon>
+                </MenuItem>
               </MenuFlyout>
             </Button.Flyout>
           </Button>
@@ -45,7 +49,9 @@
                     <MenuItem.Icon><PathIcon Data="F0 M1,9 L9,1 L15,7 L8,14 H5 Z M3,9 L5.7,12.5 H7.4 L10,9.9 L6.1,5.9 Z M7.2,4.8 L11.1,8.8 L12.9,7 L9,3.1 Z"/></MenuItem.Icon>
                   </MenuItem>
                 </MenuItem>
-                <MenuItem Header="_Export public key..." Click="OnExport"/>
+                <MenuItem Header="_Export public key..." Click="OnExport">
+                  <MenuItem.Icon><PathIcon Data="{StaticResource ExportGlyph}"/></MenuItem.Icon>
+                </MenuItem>
                 <Separator/>
                 <MenuItem x:Name="Prefer" Header="_Use for account..." Click="OnPrefer"/>
                 <MenuItem x:Name="Backup" Header="_Back up secret key..." Click="OnBackup"/>

@@ -21,9 +21,9 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	public partial class App : Application
 	{
+		ResourceDictionary? highContrastPalette;
 		ParserErrorLog? parserErrors;
 		ActionTiming? closeTiming;
-		ResourceDictionary? highContrastPalette;
 		AppearanceMode appearance;
 		AccentColorChoice accent;
 
@@ -80,6 +80,7 @@ namespace DoodleMail.Desktop {
 			Resources["SystemAccentColorLight3"] = Tint (color, 0.6);
 			Resources[nameof (ThemePalette.AccentForeground)] = palette.AccentForeground;
 			Resources[nameof (ThemePalette.AccentText)] = palette.AccentText;
+			Resources["ContactLinkBrush"] = contrast ? palette.AccentText : new SolidColorBrush (dark ? Color.FromRgb (117, 190, 255) : Color.FromRgb (0, 94, 166));
 			Resources[nameof (ThemePalette.PrimaryButtonBackground)] = palette.PrimaryButtonBackground;
 			Resources[nameof (ThemePalette.PrimaryButtonForeground)] = checkmark;
 			Resources[nameof (ThemePalette.PrimaryButtonHover)] = palette.PrimaryButtonHover;
@@ -93,6 +94,7 @@ namespace DoodleMail.Desktop {
 			Resources["NeutralHoverBackground"] = dark ? new SolidColorBrush (Color.FromRgb (0x38, 0x38, 0x38)) :
 				new SolidColorBrush (Color.FromRgb (0xEB, 0xEB, 0xEB));
 			Resources["MailColumnHeaderBackground"] = dark && !contrast ? new SolidColorBrush (Color.FromRgb (0x1C, 0x1C, 0x1C)) : Brushes.Transparent;
+			Resources["NavigationSelectedBackground"] = dark && !contrast ? Brushes.Transparent : Resource ("ApplicationBackgroundBrush");
 
 			Resources["MailNavigationBackground"] = dark && !contrast ?
 				new SolidColorBrush (Color.FromRgb (0x14, 0x14, 0x14)) : Brushes.Transparent;
@@ -145,8 +147,9 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void ApplyAppearance (AppearanceMode mode)
 		{
-			appearance = mode;
 			bool contrast = SystemTheme.HighContrast;
+
+			appearance = mode;
 
 			Resources["FileMenuHeaderPadding"] = new Thickness (10, 4);
 			RequestedThemeVariant = contrast ? ThemeVariant.Default : mode switch {
@@ -158,6 +161,7 @@ namespace DoodleMail.Desktop {
 
 			if (highContrastPalette != null)
 				Resources.MergedDictionaries.Remove (highContrastPalette);
+
 			if (contrast)
 				Resources.MergedDictionaries.Add (highContrastPalette = HighContrastPalette ());
 		}
@@ -175,9 +179,11 @@ namespace DoodleMail.Desktop {
 			foreach (var key in new[] { "ApplicationBackgroundBrush", "SolidBackgroundFillColorBaseBrush", "SolidBackgroundFillColorQuarternaryBrush",
 				"SolidBackgroundFillColorTertiaryBrush", "SolidBackgroundFillColorSecondaryBrush", "ControlAltFillColorTertiaryBrush" })
 				palette[key] = window;
+
 			foreach (var key in new[] { "TextFillColorPrimaryBrush", "ControlStrokeColorDefaultBrush", "ControlStrongStrokeColorDefaultBrush",
 				"SystemFillColorAttentionBrush", "SystemFillColorCautionBrush", "SurfaceStrokeColorDefaultBrush", "AccentTextFillColorPrimaryBrush" })
 				palette[key] = text;
+
 			palette["TextFillColorSecondaryBrush"] = gray;
 			palette["TextFillColorDisabledBrush"] = gray;
 			palette["SubtleFillColorTertiaryBrush"] = Brushes.Transparent;
@@ -216,6 +222,18 @@ namespace DoodleMail.Desktop {
 
 			Resources["ListTextSize"] = size;
 			Resources["ListSecondarySize"] = size - point;
+
+			var (contactHeight, avatarSize) = density switch {
+				ListDensity.Small => (40d, 24d),
+				ListDensity.Medium => (46d, 28d),
+				_ => (69d, 32d)
+			};
+
+			Resources["ContactRowHeight"] = contactHeight;
+			Resources["ContactAvatarSize"] = avatarSize;
+			Resources["ContactShowSubtitle"] = density != ListDensity.Small;
+			Resources["ContactInfoOrientation"] = density == ListDensity.Small ? Avalonia.Layout.Orientation.Horizontal : Avalonia.Layout.Orientation.Vertical;
+
 			double previewLineHeight = Math.Ceiling ((size - point) * 1.4);
 			Resources["PreviewLineHeight"] = previewLineHeight;
 			Resources["TwoPreviewLinesHeight"] = 2 * previewLineHeight;
@@ -263,6 +281,7 @@ namespace DoodleMail.Desktop {
 			ApplyListDensity (Preferences.User.Density);
 			ApplyPreviewLayout (Preferences.User.ListPreviewLayout);
 			Resources["SubjectFirst"] = Preferences.User.SubjectFirst;
+			Resources["ContactLastNameFirst"] = Preferences.User.ContactLastNameFirst;
 			Resources["ShowDateHeaders"] = Preferences.User.ShowDateHeaders;
 			Resources["ReadQuickActionVisible"] = Preferences.User.ShowReadQuickAction;
 			Resources["MoveQuickActionVisible"] = Preferences.User.ShowMoveQuickAction;
