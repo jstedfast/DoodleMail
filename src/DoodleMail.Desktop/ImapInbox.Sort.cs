@@ -117,12 +117,19 @@ namespace DoodleMail.Desktop {
 			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
 				return (Guid.Empty, 0, []);
 
-			using var cacheLease = Open (account);
+			using var cacheLease = Open (account, cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, name);
 
 			if (folder == null)
 				return (Guid.Empty, 0, []);
+
+			if (field == MailSortField.Date && !query.NeedsRefinement && (query.Candidates == SearchQuery.All || query.Candidates == SearchQuery.NotDeleted)) {
+				using var phase = ActionTiming.Measure ("cache.arrival-keys");
+				var order = descending ? SortOrder.Descending : SortOrder.Ascending;
+
+				return (folder.Key, folder.UidValidity, cache.GetCachedArrivalKeys (folder.Key, order, query.Candidates == SearchQuery.NotDeleted, cancellationToken));
+			}
 
 			HashSet<Guid>? matches = null;
 			if (query.NeedsRefinement || query.Candidates != SearchQuery.All) {
