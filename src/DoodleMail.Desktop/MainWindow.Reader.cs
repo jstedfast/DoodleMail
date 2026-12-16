@@ -2,6 +2,8 @@
 
 using System.Collections.ObjectModel;
 using System.IO;
+using Avalonia.Automation;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
@@ -10,7 +12,7 @@ using MimeKit;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
-		readonly DispatcherTimer readTimer = new DispatcherTimer () { Interval = TimeSpan.FromMilliseconds (100) };
+		readonly DispatcherTimer readTimer = new DispatcherTimer ();
 		readonly DispatcherTimer autoReadTimer = new DispatcherTimer ();
 		(Location Folder, IFolderEntry Row, ReadReceiptRequest Request)? pendingReceipt;
 		(Location Folder, (Guid Id, long Uid) Message) autoReadTarget;
@@ -25,16 +27,22 @@ namespace DoodleMail.Desktop {
 
 		void UpdateReadProgress (object? sender, EventArgs e)
 		{
-			if (readProgress == null || reading?.IsCancellationRequested != false) {
+			if (readProgress == null || reading?.IsCancellationRequested == true) {
 				HideReadProgress ();
 				return;
 			}
 
 			var state = readProgress.Current;
 
-			ReadLabel.Text = state.Percent is int percent ? $"{state.Label}: {percent}%" : state.Label;
+			ToolTip.SetTip (ReadPanel, state.Percent is int percent ? $"{state.Label}: {percent}%" : state.Label);
+			AutomationProperties.SetName (ReadBar, state.Label);
 			ReadBar.IsIndeterminate = state.Percent == null;
 			ReadBar.Value = state.Percent ?? 0;
+
+			if (!ReadPanel.IsVisible) {
+				ReadPanel.IsVisible = true;
+				readTimer.Interval = TimeSpan.FromMilliseconds (100);
+			}
 		}
 
 		void HideReadProgress ()
@@ -80,13 +88,15 @@ namespace DoodleMail.Desktop {
 
 			if (selected is InboxRow summary) {
 				timing?.Mark ("selected", requested: 1, messageBytes: summary.Size);
-				Body.ShowPreview (summary);
+				Body.BeginMessageLoad (summary);
 			} else if (Messages.SelectedResult is { } result) {
 				Body.ShowNotice ($"All {result.Count:N0} messages selected.");
 			} else if (Messages.SelectedCount > 1) {
 				Body.ShowNotice ($"{Messages.SelectedCount:N0} messages selected.");
 			} else if (selected == null) {
 				Body.ShowEmpty ();
+			} else if (selected is IFolderEntry) {
+				Body.BeginMessageLoad (null);
 			} else {
 				Body.ShowNotice ("Loading message...");
 			}
@@ -97,10 +107,8 @@ namespace DoodleMail.Desktop {
 			var request = reading = new CancellationTokenSource ();
 			var progress = readProgress = new MessageReadProgress ();
 
-			ReadPanel.IsVisible = true;
-			UpdateReadProgress (null, EventArgs.Empty);
 			readTimer.Tick += UpdateReadProgress;
-			readTimer.Interval = TimeSpan.FromMilliseconds (100);
+			readTimer.Interval = TimeSpan.FromMilliseconds (300);
 			readTimer.Start ();
 
 			var target = location;
@@ -131,6 +139,7 @@ namespace DoodleMail.Desktop {
 		{
 			using var context = timing.Activate ();
 			var stop = request.Token;
+			bool handedToReader = false;
 
 			try {
 				stop.ThrowIfCancellationRequested ();
@@ -153,10 +162,13 @@ namespace DoodleMail.Desktop {
 					content = content with { Headers = content.Headers with { AccountId = remote.Headers.AccountId } };
 
 				pendingReceipt = content.Receipt is { } receipt ? (target, selected, receipt) : null;
-				Body.ShowMessage (content, () => OpenAttachmentSourceAsync (source, selected), timing);
-				progress.Update ("Message loaded", 100);
-				UpdateReadProgress (null, EventArgs.Empty);
-				readTimer.Interval = TimeSpan.FromMilliseconds (750);
+				progress.Update ("Rendering message");
+				Body.ShowMessage (content, () => OpenAttachmentSourceAsync (source, selected), timing, () => {
+					if (readProgress == progress)
+						HideReadProgress ();
+				});
+
+				handedToReader = true;
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				timing.Mark ("canceled");
 			} catch (Exception ex) when (IsConnectionError (ex)) {
@@ -167,7 +179,8 @@ namespace DoodleMail.Desktop {
 			} finally {
 				if (reading == request) {
 					reading = null;
-					if (progress.Current.Percent != 100)
+
+					if (!handedToReader)
 						HideReadProgress ();
 				}
 

@@ -296,14 +296,14 @@
     <DockPanel Margin="0,0,0,8">
     <DockPanel x:Name="DeliveryPanel" DockPanel.Dock="Top" Margin="8,0,8,8" IsVisible="False">
       <Button x:Name="RetryDelivery" DockPanel.Dock="Right" IsVisible="False" Content="_Retry delivery" Click="OnRetryDelivery" Padding="8,3"/>
-      <TextBlock x:Name="DeliveryDetails" Margin="10,0" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="DeliveryDetails" Margin="10,0" VerticalAlignment="Center" TextAlignment="Right" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
     </DockPanel>
     <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
-            Padding="0,7,8,0">
-    <DockPanel x:Name="StatusBar" TextElement.FontSize="12.67">
-      <!-- Hidden (opacity 0) rather than collapsed so the status text keeps its position under the message list. -->
+            Padding="0,7,16,0">
+    <!-- Reserve height for a single-line progress label and its bar even while they are hidden. -->
+    <DockPanel x:Name="StatusBar" MinHeight="24" TextElement.FontSize="12.67">
       <DockPanel x:Name="FolderTotals" DockPanel.Dock="Left" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False"
-                 Width="{Binding #FolderTree.Bounds.Width}" Margin="0,0,5,0">
+                 Margin="0,0,5,0">
         <TextBlock x:Name="FolderTotal" Margin="8,0,12,0"/>
         <TextBlock x:Name="FolderUnread"/>
       </DockPanel>
@@ -314,10 +314,10 @@
         </DockPanel>
         <ProgressBar x:Name="CoverageBar" Height="4" MinHeight="4" AutomationProperties.LabeledBy="{Binding #CoverageLabel}"/>
       </StackPanel>
-      <StackPanel x:Name="ReadPanel" DockPanel.Dock="Right" Margin="12,0,0,0" IsVisible="False" VerticalAlignment="Center">
-        <TextBlock x:Name="ReadLabel"/>
-        <ProgressBar x:Name="ReadBar" Height="4" MinHeight="4" AutomationProperties.LabeledBy="{Binding #ReadLabel}"/>
-      </StackPanel>
+      <Border x:Name="ReadPanel" DockPanel.Dock="Right" Margin="12,0,0,0" Width="100" Background="Transparent" IsVisible="False">
+        <!-- Let the bar fit its 100-DIP host instead of the Fluent theme's 200-DIP minimum. -->
+        <ProgressBar x:Name="ReadBar" MinWidth="0" Height="4" MinHeight="4" VerticalAlignment="Center"/>
+      </Border>
       <DockPanel x:Name="MarkPanel" DockPanel.Dock="Right" IsVisible="False">
         <Button x:Name="StopMark" DockPanel.Dock="Right" Content="Cancel" Padding="6,1" Click="OnStopMark"/>
         <TextBlock x:Name="MarkProgress" VerticalAlignment="Center" Margin="8,0" AutomationProperties.LiveSetting="Polite"/>
@@ -325,7 +325,7 @@
       <TextBlock x:Name="ActionConfirmation" DockPanel.Dock="Right" Margin="12,0,0,0" MaxWidth="260" IsVisible="False"
                  ToolTip.Tip="{Binding $self.Text}"
                  VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-      <TextBlock x:Name="Status" VerticalAlignment="Center" ToolTip.Tip="{Binding $self.Text}"/>
+      <TextBlock x:Name="Status" HorizontalAlignment="Right" VerticalAlignment="Center" TextAlignment="Right" ToolTip.Tip="{Binding $self.Text}"/>
     </DockPanel>
     </Border>
     <Grid x:Name="MailPanes" Grid.IsSharedSizeScope="True">

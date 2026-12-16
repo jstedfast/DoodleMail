@@ -106,7 +106,10 @@ namespace DoodleMail.Desktop {
 			Body.OriginalChanged += UpdateResponseButtons;
 			Body.PrintAvailabilityChanged += () => PrintButton.IsEnabled = Body.CanPrint;
 			Messages.MoreRequested += OnMessageScroll;
-			Messages.SortChanged += () => OnRefreshFolder (this, new RoutedEventArgs ());
+			Messages.SortChanged += () => {
+				if (search is { } current && FolderTree.SelectedLocation == current.Target && location == current.Target)
+					StartSortedList (current.Text, sortPreview: Messages.CaptureLoadedPage (PageSize));
+			};
 			Messages.FilterChanged += () => {
 				if (RequiresExplicitRead)
 					CancelAutoRead ();
@@ -162,6 +165,7 @@ namespace DoodleMail.Desktop {
 				searchRequest?.Cancel ();
 				watching?.Cancel ();
 				reading?.Cancel ();
+				HideReadProgress ();
 
 				var viewport = Messages.ItemsSource as VirtualMessageList;
 				viewport?.Dispose ();

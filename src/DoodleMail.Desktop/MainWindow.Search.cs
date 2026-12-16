@@ -80,6 +80,11 @@ namespace DoodleMail.Desktop {
 			public bool CacheBound;
 
 			/// <summary>
+			/// The list still shows loaded rows in the previous order until a nonempty preview or the final result is ready.
+			/// </summary>
+			public bool ShowingSortPreview;
+
+			/// <summary>
 			/// Index at which to start reading the next page of hits.
 			/// </summary>
 			public int Offset;
@@ -280,7 +285,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, InboxRow[]? movePreview = null,
-			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null)
+			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null, object[]? sortPreview = null)
 		{
 			findingSimilar?.Cancel ();
 			jumping?.Cancel ();
@@ -330,13 +335,17 @@ namespace DoodleMail.Desktop {
 
 			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
 				FolderPreview = query.IsFiltered ? preview : null,
-				RetriedMailboxWindow = retryingMailboxWindow
+				RetriedMailboxWindow = retryingMailboxWindow,
+				ShowingSortPreview = sortPreview is { Length: > 0 }
 			};
 
 			if (movePreview != null || retainDraftRows) {
 				reading?.Cancel ();
 				Messages.SetSelectableResult (null);
 				UpdateFilingButtons ();
+			} else if (state.ShowingSortPreview) {
+				// Bind only identified rows. Old virtual indexes cannot address the new sort result.
+				Messages.ItemsSource = new ObservableCollection<object> (sortPreview!);
 			} else if (flagPreview) {
 				Messages.ItemsSource = new ObservableCollection<InboxRow> (flagged);
 				Messages.SetSearchFeedback (flagged.Length > 0 ? $"Showing {flagged.Length:N0} loaded flagged messages · Checking IMAP..." : "Checking IMAP for flagged messages...", true);
@@ -346,7 +355,8 @@ namespace DoodleMail.Desktop {
 			}
 
 			Body.ShowEmpty ();
-			Status.Text = flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
+			Status.Text = state.ShowingSortPreview ? $"Sorting by {query.Field}; showing messages in their previous order..." :
+				flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
 			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor);
 		}
 
@@ -565,7 +575,8 @@ namespace DoodleMail.Desktop {
 			var interval = new Stopwatch ();
 			Task published = Task.CompletedTask;
 
-			Messages.ItemsSource = new ObservableCollection<InboxRow> ();
+			if (!state.ShowingSortPreview)
+				Messages.ItemsSource = new ObservableCollection<InboxRow> ();
 
 			try {
 				await remote.ScanCachedAsync (state.Query, (examined, keys) => {
@@ -615,8 +626,13 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		async void ReadCachedSearchPage (FolderSearch state)
 		{
-			if (state.Server != null || state.ReadingCachedPage || state.CachedOffset >= Math.Min (state.CachedLimit, state.CachedKeys.Count) || state.Target.Account == null ||
-				Messages.ItemsSource is not ObservableCollection<InboxRow> rows)
+			if (state.Server != null || state.ReadingCachedPage || state.CachedOffset >= Math.Min (state.CachedLimit, state.CachedKeys.Count) || state.Target.Account == null)
+				return;
+
+			var source = Messages.ItemsSource;
+			var rows = source as ObservableCollection<InboxRow>;
+
+			if (rows == null && !state.ShowingSortPreview)
 				return;
 
 			state.ReadingCachedPage = true;
@@ -628,14 +644,20 @@ namespace DoodleMail.Desktop {
 					var keys = state.CachedKeys.GetRange (state.CachedOffset, Math.Min (PageSize, Math.Min (state.CachedLimit, state.CachedKeys.Count) - state.CachedOffset));
 					var page = await Task.Run (() => ImapInbox.CachedHits (state.Target.Account, state.Target.Folder, keys, stop), stop);
 
-					if (stop.IsCancellationRequested || search != state || state.Server != null || Messages.ItemsSource != rows)
+					if (stop.IsCancellationRequested || search != state || state.Server != null || Messages.ItemsSource != source)
 						return;
 
 					state.CachedOffset += keys.Count;
 					state.CachedLimit += keys.Count - page.Length;
 
-					foreach (var row in page)
-						rows.Add (row);
+					if (rows == null && page.Length > 0) {
+						rows = new ObservableCollection<InboxRow> (page);
+						state.ShowingSortPreview = false;
+						Messages.ItemsSource = source = rows;
+					} else if (rows != null) {
+						foreach (var row in page)
+							rows.Add (row);
+					}
 				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// A new query replaced this page.
@@ -684,6 +706,9 @@ namespace DoodleMail.Desktop {
 
 				cancellationToken.ThrowIfCancellationRequested ();
 
+				if (seed.Count == 0 && state.ShowingSortPreview && state.Folder is ImapFolderSource)
+					return;
+
 				ShowVirtualResults (state, seed);
 			}
 
@@ -693,6 +718,9 @@ namespace DoodleMail.Desktop {
 
 				return;
 			}
+
+			if (state.ShowingSortPreview)
+				return;
 
 			state.CacheBound = true;
 			Status.Text = !state.Query.IsFiltered && state.Query.Field == MailSortField.Index ?
@@ -846,6 +874,8 @@ namespace DoodleMail.Desktop {
 
 		void ShowVirtualResults (FolderSearch state, IReadOnlyDictionary<int, object> seed)
 		{
+			state.ShowingSortPreview = false;
+
 			var snapshot = state.Server;
 			var result = state.Result;
 
@@ -995,6 +1025,10 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
+			if (state.ShowingSortPreview && page.Length == 0 && state.Server == null && state.Folder is ImapFolderSource)
+				return;
+
+			state.ShowingSortPreview = false;
 			state.Offset = offset;
 
 			if (state.Folder is LocalFolderSource) {

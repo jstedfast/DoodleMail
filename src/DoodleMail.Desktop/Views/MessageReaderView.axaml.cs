@@ -33,7 +33,9 @@ namespace DoodleMail.Desktop {
 	public partial class MessageReaderView : UserControl
 	{
 		readonly HashSet<string> trusted = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
-		readonly HtmlView? browser;
+		HtmlView? browser;
+		Action? presentMessage;
+		Action? renderEnded;
 		readonly Cursor? linkCursor = OperatingSystem.IsLinux () ? new Cursor (StandardCursorType.Hand) : null;
 		Point? pendingHover;
 		bool readingHover, enterDown;
@@ -100,42 +102,49 @@ namespace DoodleMail.Desktop {
 			DetachedFromVisualTree += (_, _) => unlocking?.Cancel ();
 
 			try {
-				browser = new HtmlView ();
-				browser.DocumentLoaded += OnDocumentLoaded;
-				browser.DocumentFailed += OnDocumentFailed;
-				browser.MessageReceived += (_, e) => {
-					if (!IsDocumentVisible || loadedAddress != address)
-						return;
-
-					var value = e.TryGetString ();
-
-					if (value is "link-enter" or "link-leave") {
-						if (linkCursor != null)
-							browser.Cursor = value == "link-enter" ? linkCursor : null;
-
-						if (value == "link-leave")
-							ShowLinkTip (null);
-					} else if (value?.StartsWith ("link-enter ", StringComparison.Ordinal) == true) {
-						// The Linux host-input script reports the destination, shown here in place of the page's title tooltip.
-						if (linkCursor != null)
-							browser.Cursor = linkCursor;
-
-						ShowLinkTip (ReaderLink.Destination (value["link-enter ".Length..]));
-					} else if (ReaderLink.Destination (value) is { } destination) {
-						LinkActivated?.Invoke (destination);
-					}
-				};
-
-				BrowserHost.Child = browser;
-
-				if (OperatingSystem.IsLinux ())
-					AttachOffscreenInput (browser);
+				browser = CreateBrowser (BrowserHost);
 			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
 				Trace.TraceWarning ("DoodleMail reader browser failed to start: {0}", ex.Message);
 				browserError = ex.Message;
 			}
 
 			trusted.UnionWith (Preferences.User.Get<string[]> ("trustedImageHosts") ?? []);
+		}
+
+		HtmlView CreateBrowser (Decorator host)
+		{
+			var view = new HtmlView ();
+
+			view.DocumentLoaded += OnDocumentLoaded;
+			view.DocumentFailed += OnDocumentFailed;
+			view.MessageReceived += (_, e) => {
+				if (view != browser || !IsDocumentVisible || loadedAddress != address)
+					return;
+
+				var value = e.TryGetString ();
+
+				if (value is "link-enter" or "link-leave") {
+					if (linkCursor != null)
+						view.Cursor = value == "link-enter" ? linkCursor : null;
+
+					if (value == "link-leave")
+						ShowLinkTip (null);
+				} else if (value?.StartsWith ("link-enter ", StringComparison.Ordinal) == true) {
+					if (linkCursor != null)
+						view.Cursor = linkCursor;
+
+					ShowLinkTip (ReaderLink.Destination (value["link-enter ".Length..]));
+				} else if (ReaderLink.Destination (value) is { } destination) {
+					LinkActivated?.Invoke (destination);
+				}
+			};
+
+			host.Child = view;
+
+			if (OperatingSystem.IsLinux ())
+				AttachOffscreenInput (view);
+
+			return view;
 		}
 
 		void AttachOffscreenInput (HtmlView view)
@@ -220,7 +229,7 @@ namespace DoodleMail.Desktop {
 				ToolTip.SetIsOpen (browser, true);
 		}
 
-		void SetDocumentVisible (bool visible)
+		void SetDocumentVisible (bool visible, bool retainDisplay = false)
 		{
 			documentVisible = visible;
 			pendingHover = null;
@@ -231,33 +240,49 @@ namespace DoodleMail.Desktop {
 			if (!visible)
 				ShowLinkTip (null);
 
-			BrowserHost.IsVisible = visible;
+			if (!retainDisplay) {
+				BrowserHost.IsVisible = visible && browser == BrowserHost.Child;
+				AlternateBrowserHost.IsVisible = visible && browser == AlternateBrowserHost.Child;
+			}
+
+			BrowserHost.IsEnabled = AlternateBrowserHost.IsEnabled = visible;
 			PrintAvailabilityChanged?.Invoke ();
 		}
 
-		void Reset (string text)
+		void EndRender (string stage)
 		{
-			rendering?.Mark ("superseded");
+			rendering?.Mark (stage);
 			rendering = null;
+			var ended = renderEnded;
+			renderEnded = null;
+			ended?.Invoke ();
+		}
+
+		void Reset (string text, bool retainDisplay = false)
+		{
+			presentMessage = null;
+			EndRender ("superseded");
 			address = null;
 			loadedAddress = null;
 			loadingImages?.Cancel ();
 			loadingImages = null;
 			remote = null;
 			remoteBytes = 0;
-			ImageActions.IsVisible = false;
-			ImageActions.IsEnabled = true;
-			ImageStatus.Text = "";
 			unlocking?.Cancel ();
 			unlocking = null;
 			lockedHeaders = null;
-			UnlockButton.IsEnabled = true;
-			EncryptionRow.IsVisible = SignatureRow.IsVisible = false;
-			SignatureStatus.Text = null;
+
+			if (!retainDisplay) {
+				ImageActions.IsVisible = false;
+				ImageStatus.Text = "";
+				EncryptionRow.IsVisible = SignatureRow.IsVisible = false;
+			}
+
+			UnlockButton.IsEnabled = ImageActions.IsEnabled = !retainDisplay;
 			html = null;
 			plainText = false;
 			images = null;
-			SetDocumentVisible (false);
+			SetDocumentVisible (false, retainDisplay);
 			EmptyState.IsVisible = false;
 			Notice.Text = text;
 		}
@@ -315,22 +340,30 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Shows cached message headers while the full document loads.
+		/// Invalidates actions for the previous selection without flashing a placeholder over a rendered message.
 		/// </summary>
 		/// <remarks>
-		/// The snippet is displayed when available; attachments and the original source are not yet available.
+		/// With no rendered message to retain, shows the new summary while waiting for the body.
 		/// </remarks>
 		/// <param name="summary">Inbox summary with headers and optional preview text.</param>
-		internal void ShowPreview (InboxRow summary)
+		internal void BeginMessageLoad (InboxRow? summary)
 		{
-			Attachments.ItemsSource = null;
+			bool retain = BrowserHost.IsVisible || AlternateBrowserHost.IsVisible;
+
+			if (!retain && summary == null) {
+				ShowNotice ("Loading message...");
+				return;
+			}
+
+			if (!retain) {
+				Attachments.ItemsSource = null;
+				ShowHeaders (summary!.Headers);
+			}
+
+			Attachments.IsEnabled = false;
 			originalSource = attachmentSource = null;
-
-			ShowHeaders (summary.Headers);
-
+			Reset (retain ? "" : summary?.Preview ?? "Loading message...", retain);
 			OriginalChanged?.Invoke ();
-
-			Reset (string.IsNullOrEmpty (summary.Preview) ? "Loading message..." : summary.Preview + "\n\nLoading message...");
 		}
 
 		/// <summary>
@@ -352,7 +385,7 @@ namespace DoodleMail.Desktop {
 
 		async void OnDocumentLoaded (object? sender, string url)
 		{
-			if (url != address)
+			if (sender != browser || url != address)
 				return;
 
 			bool restricted;
@@ -379,11 +412,11 @@ namespace DoodleMail.Desktop {
 
 		void OnDocumentFailed (object? sender, string error)
 		{
-			if (address == null)
+			if (sender != browser || address == null)
 				return;
 
-			rendering?.Mark ("render-failed");
-			rendering = null;
+			presentMessage?.Invoke ();
+			EndRender ("render-failed");
 			Reset (error);
 		}
 
@@ -418,20 +451,39 @@ namespace DoodleMail.Desktop {
 			var current = address = $"https://doodlemail-reader.invalid/{Guid.NewGuid ():N}/";
 
 			loadedAddress = null;
-			SetDocumentVisible (false);
+
+			// A native navigation first paints an empty bootstrap page. Load it in the hidden
+			// host so the previous, now inactive document remains painted until the swap.
+			SetDocumentVisible (false, retainDisplay: true);
+
+			var host = BrowserHost.IsVisible ? AlternateBrowserHost : BrowserHost;
+
+			try {
+				browser = host.Child as HtmlView ?? CreateBrowser (host);
+			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
+				OnDocumentFailed (browser, $"Cannot start the message reader: {ex.Message}");
+				return;
+			}
+
 			browser!.LoadHtml (current, ReaderDocument.Build (html!, images!, plainText, IsDark (), interactive: true));
 		}
 
-		void ShowDocument ()
+		async void ShowDocument ()
 		{
+			bool newMessage = presentMessage != null;
+
+			presentMessage?.Invoke ();
+			presentMessage = null;
 			Notice.Text = "";
 			SetDocumentVisible (true);
 
 			if (rendering != null) {
-				rendering.Mark ("visible");
-				rendering = null;
+				EndRender ("visible");
 				DocumentShown?.Invoke ();
 			}
+
+			if (newMessage)
+				await LoadImagesAsync (false);
 		}
 
 		void OnAttachmentMenu (object? sender, RoutedEventArgs e)
@@ -826,9 +878,10 @@ namespace DoodleMail.Desktop {
 		/// <param name="content">Prepared headers, HTML, images, and attachment metadata.</param>
 		/// <param name="openSource">Factory that opens the original message for saving or attachment access.</param>
 		/// <param name="timing">Timing context for navigation and rendering.</param>
-		internal void ShowMessage (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing)
+		/// <param name="onRenderEnded">Called when this message is displayed, fails, or is superseded.</param>
+		internal void ShowMessage (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, Action onRenderEnded)
 		{
-			Display (content, openSource, timing, null, false);
+			Display (content, openSource, timing, null, false, onRenderEnded);
 		}
 
 		async void OnUnlockMessage (object? sender, RoutedEventArgs e)
@@ -883,39 +936,46 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async void Display (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, byte[]? attachmentMessage, bool unlocked)
+		void Display (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, byte[]? attachmentMessage, bool unlocked, Action? onRenderEnded = null)
 		{
-			ShowHeaders (content.Headers);
-			Reset ("Loading message...");
-
-			if (content.SignatureStatus is { } signature) {
-				SignatureStatus.Text = "OpenPGP: " + signature;
-				SignatureRow.IsVisible = true;
-			}
+			Reset (Notice.Text ?? "", retainDisplay: !content.IsLocked && browser != null);
 
 			rendering = timing;
-			originalSource = openSource;
-			attachmentSource = unlocked ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
-			OriginalChanged?.Invoke ();
-			Attachments.ItemsSource = content.Attachments;
+			renderEnded = onRenderEnded;
 
-			if (content.IsLocked || unlocked) {
-				EncryptionRow.IsVisible = true;
-				UnlockButton.IsVisible = content.IsLocked;
-				EncryptionStatus.Text = unlocked ? "Encrypted to you with OpenPGP" : "Encrypted with OpenPGP";
+			presentMessage = () => {
+				ShowHeaders (content.Headers);
+				originalSource = openSource;
+				attachmentSource = unlocked ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
+				Attachments.ItemsSource = content.Attachments;
+				Attachments.IsEnabled = ImageActions.IsEnabled = UnlockButton.IsEnabled = true;
+				ImageActions.IsVisible = content.RemoteImages.Count != 0 && !content.IsLocked;
+				ImageStatus.Text = "";
+				EncryptionRow.IsVisible = content.IsLocked || unlocked;
+				SignatureRow.IsVisible = content.SignatureStatus != null;
+				OriginalChanged?.Invoke ();
 
-				if (content.IsLocked) {
-					lockedHeaders = content.Headers;
-					Notice.Text = "Unlock this message to read its body and attachments.";
-					timing.Mark ("locked");
-					rendering = null;
-					return;
+				if (content.SignatureStatus is { } signature)
+					SignatureStatus.Text = "OpenPGP: " + signature;
+
+				if (content.IsLocked || unlocked) {
+					UnlockButton.IsVisible = content.IsLocked;
+					EncryptionStatus.Text = unlocked ? "Encrypted to you with OpenPGP" : "Encrypted with OpenPGP";
 				}
+			};
+
+			if (content.IsLocked) {
+				presentMessage ();
+				presentMessage = null;
+				lockedHeaders = content.Headers;
+				Notice.Text = "Unlock this message to read its body and attachments.";
+				EndRender ("locked");
+				return;
 			}
 
 			if (browser == null) {
-				timing.Mark ("render-failed");
-				rendering = null;
+				presentMessage ();
+				EndRender ("render-failed");
 				Reset ($"Cannot start the message reader: {browserError}");
 				return;
 			}
@@ -927,10 +987,6 @@ namespace DoodleMail.Desktop {
 
 			timing.Mark ("navigate");
 			Navigate ();
-
-			ImageActions.IsVisible = remote.Count != 0;
-
-			await LoadImagesAsync (false);
 		}
 	}
 }

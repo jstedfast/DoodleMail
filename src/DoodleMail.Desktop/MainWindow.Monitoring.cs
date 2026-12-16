@@ -189,16 +189,17 @@ namespace DoodleMail.Desktop {
 				return;
 
 			SetFolderTotals (state.Target, total: total);
-			CoveragePanel.IsVisible = true;
+			CoveragePanel.IsVisible = cached != total;
 
-			bool complete = cached == total;
+			if (cached == total)
+				return;
+
 			double percent = total > 0 ? 100d * cached / total : 0;
 
 			CoverageBar.Value = Math.Min (100, percent);
-			CoverageLabel.Text = complete ? "All message summaries cached" :
-				cached > total ? "Cached summaries out of date" : "Synchronizing folder...";
+			CoverageLabel.Text = cached > total ? "Cached summaries out of date" : "Synchronizing folder...";
 			CoverageBar.IsVisible = cached < total;
-			CoveragePercent.IsVisible = !complete && cached < total;
+			CoveragePercent.IsVisible = cached < total;
 			CoveragePercent.Text = $"{percent:F2}%";
 			ToolTip.SetTip (CoveragePanel, $"{cached:N0} message {(cached == 1 ? "summary" : "summaries")} cached; {total:N0} {(total == 1 ? "message" : "messages")} on server");
 		}
