@@ -548,19 +548,23 @@ namespace DoodleMail.Desktop {
 			var contacts = PeopleWorkspace.SelectedContacts;
 
 			try {
-				using var file = await StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
+				var modern = new FilePickerFileType ("vCard 4.0") { Patterns = ["*.vcf"], MimeTypes = ["text/vcard"] };
+				var compatible = new FilePickerFileType ("vCard 3.0 (compatibility)") { Patterns = ["*.vcf"], MimeTypes = ["text/vcard"] };
+				var result = await StorageProvider.SaveFilePickerWithResultAsync (new FilePickerSaveOptions {
 					Title = contacts.Length == 1 ? "Export contact" : "Export contacts",
 					SuggestedFileName = contacts.Length == 1 ? ReaderAttachment.ContactFileName (contacts[0]) : "contacts.vcf",
 					DefaultExtension = "vcf",
 					ShowOverwritePrompt = true,
-					FileTypeChoices = [new FilePickerFileType ("vCard") { Patterns = ["*.vcf"], MimeTypes = ["text/vcard"] }]
+					FileTypeChoices = [modern, compatible]
 				});
+				using var file = result.File;
 
 				if (file == null)
 					return;
 
 				var destination = file.TryGetLocalPath () ?? throw new NotSupportedException ("The selected location is not a local file.");
-				var card = ComposerMessage.SerializeContactCards (contacts, includeDetails: true);
+				var version = result.SelectedFileType?.Name == compatible.Name ? VCardKit.VCardVersion.V3_0 : VCardKit.VCardVersion.V4_0;
+				var card = ComposerMessage.SerializeContactCards (contacts, includeDetails: true, version);
 				var temp = Path.Combine (Path.GetDirectoryName (destination)!, Path.GetRandomFileName ());
 				using var output = new FileStream (temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 

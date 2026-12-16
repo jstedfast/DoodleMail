@@ -168,6 +168,8 @@
         <Button x:Name="ToolbarFavorite" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Star}"
                 Content="Add to Favorites" Click="OnFavorite"/>
         <Border Classes="ActionDivider"/>
+        <Button x:Name="ToolbarImport" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ImportGlyph}"
+                Content="Import" Click="OnImport" IsEnabled="False"/>
         <Button x:Name="ToolbarExport" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ExportGlyph}"
                 Content="Export" IsEnabled="{Binding #ToolbarShare.IsEnabled}"/>
       </WrapPanel>

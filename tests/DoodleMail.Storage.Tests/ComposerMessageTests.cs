@@ -47,15 +47,19 @@ namespace DoodleMail.Storage.Tests {
 			using var bytes = new MemoryStream ();
 
 			Assert.That (initial.To, Is.Empty);
-			Assert.That (part.FileName, Is.EqualTo (multiple ? "contacts.vcf" : "contact.vcf"));
+			Assert.That (part.FileName, Is.EqualTo (multiple ? "contacts.vcf" : "Ada, A.vcf"));
 			Assert.That (part.ContentType.MimeType, Is.EqualTo ("text/vcard"));
 			part.Content!.DecodeTo (bytes);
 			string text = new UTF8Encoding (false, true).GetString (bytes.ToArray ()).ReplaceLineEndings ("\n");
 			Assert.That (text.Split ('\n').All (line => Encoding.UTF8.GetByteCount (line) <= 75), Is.True);
 			string emails = string.Concat (person.Addresses.Select (address => $"EMAIL:{address}\n"));
-			Assert.That (text.Replace ("\n ", ""), Is.EqualTo ("BEGIN:VCARD\nVERSION:4.0\nFN:Ada\\, A.\nN:A.;Ada;;;\nORG:" +
-				new string ('é', 50) + "\\;Lab\\\\West\\nOffice\n" + emails + "END:VCARD\n" +
-				(multiple ? "BEGIN:VCARD\nVERSION:4.0\nFN:Grace\nEND:VCARD\n" : "")));
+			var unfolded = text.Replace ("\n ", "");
+			Assert.That (unfolded, Does.StartWith ("BEGIN:VCARD\nVERSION:3.0\n"));
+			Assert.That (unfolded, Does.Contain ("FN:Ada\\, A.\n").And.Contain ("N:A.;Ada;;;\n"));
+			Assert.That (unfolded, Does.Contain ("ORG:" + new string ('é', 50) + "\\;Lab\\\\West\\nOffice\n"));
+			Assert.That (unfolded, Does.Not.Contain ("NOTE:").And.Not.Contain ("private-id"));
+			if (multiple)
+				Assert.That (unfolded, Does.Contain (emails).And.Contain ("FN:Grace\n").And.Contain ("N:;;;;\n"));
 		}
 
 		[TestCase ("--02-29", "BDAY:--0229")]
@@ -76,6 +80,40 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (lines, Does.Contain (birthdayLine));
 			Assert.That (lines, Is.SupersetOf (new[] { "FN:Ada", "ORG:Engine;Research", "TITLE:Engineer", "TEL;VALUE=text:+1 555",
 				"ADR:;;A St\\nLondon;;;;", "URL:https://example.org/", "NOTE:First\\nSecond\\, last", "END:VCARD" }));
+
+			using var file = new MemoryStream (Encoding.UTF8.GetBytes (text));
+			var imported = ContactCardImport.Read (file);
+
+			Assert.That (imported.Select (c => c.DisplayName), Is.EqualTo (new[] { "Ada", "Grace" }));
+			Assert.That (imported[0].Birthday, Is.EqualTo (birthday));
+			Assert.That (imported[0].PostalAddresses.Single ().Value.ReplaceLineEndings ("\n"), Is.EqualTo ("A St\nLondon"));
+			Assert.That (imported[0].Department, Is.EqualTo ("Research"));
+			Assert.That (imported[0].Notes.ReplaceLineEndings ("\n"), Is.EqualTo (person.Notes));
+			Assert.That (imported[0].IsDeleted, Is.False);
+		}
+
+		[Test]
+		public void ImportsFoldedV3ContactWithTypedAddressesAndPhones ()
+		{
+			using var stream = new MemoryStream (Encoding.UTF8.GetBytes ("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Example\r\nN:Example;Ada;;;\r\n" +
+				"item1.EMAIL;TYPE=WORK;X-LABEL=\"Office: HQ; Main\":ada@exam\r\n ple.org\r\nTEL;TYPE=CELL:+1555\r\nEND:VCARD\r\n"));
+			var contact = ContactCardImport.Read (stream).Single ();
+
+			Assert.That (contact.GivenName, Is.EqualTo ("Ada"));
+			Assert.That (contact.FamilyName, Is.EqualTo ("Example"));
+			Assert.That (contact.EmailFields.Single (), Is.EqualTo (new ContactField ("Work", "ada@example.org")));
+			Assert.That (contact.Phones.Single (), Is.EqualTo (new ContactField ("Mobile", "+1555")));
+		}
+
+		[TestCase ("not a vCard")]
+		[TestCase ("BEGIN:VCARD\r\nVERSION:1.0\r\nFN:Ada\r\nEND:VCARD")]
+		[TestCase ("BEGIN:VCARD\r\nVERSION:3.0\r\nFN;ENCODING=QUOTED-PRINTABLE:Ada\r\nEND:VCARD")]
+		[TestCase ("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:Grace")]
+		[TestCase ("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada\r\nEMAIL:not an address\r\nEND:VCARD")]
+		public void RejectsUnusableContactFiles (string text)
+		{
+			using var stream = new MemoryStream (Encoding.UTF8.GetBytes (text));
+			Assert.Throws<InvalidDataException> (() => ContactCardImport.Read (stream));
 		}
 
 		[Test]

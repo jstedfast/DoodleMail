@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.CsvMappingWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Map CSV columns" Width="720" Height="500" MinWidth="490" MinHeight="280"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Grid Margin="18" RowDefinitions="Auto,Auto,*,Auto,Auto" RowSpacing="10">
+    <TextBlock Text="Choose a contact field for each column you want to import. English headers are matched automatically."
+               TextWrapping="Wrap"/>
+    <Grid Grid.Row="1" ColumnDefinitions="*,210" ColumnSpacing="10">
+      <TextBlock Text="CSV column and sample value" FontWeight="SemiBold"/>
+      <TextBlock Grid.Column="1" Text="Contact field" FontWeight="SemiBold"/>
+    </Grid>
+    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel x:Name="Rows" Spacing="6"/>
+    </ScrollViewer>
+    <TextBlock Grid.Row="3" x:Name="Hint" TextWrapping="Wrap"/>
+    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="ContinueButton" Content="_Continue" IsDefault="True" Click="OnContinue"/>
+      <Button Content="_Cancel" IsCancel="True" Click="OnCancel"/>
+    </StackPanel>
+  </Grid>
+</Window>

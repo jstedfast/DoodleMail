@@ -8,6 +8,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <None Update="TestData\VCardNet\*" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="..\..\src\DoodleMail.Desktop\AccountSignIn.Submission.cs" Link="AccountSignIn.Submission.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\AccountSignIn.Filing.cs" Link="AccountSignIn.Filing.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\DeveloperMode.cs" Link="DeveloperMode.cs" />
@@ -26,6 +27,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\ReaderLink.cs" Link="ReaderLink.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ReadReceiptRequest.cs" Link="ReadReceiptRequest.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ComposerMessage.cs" Link="ComposerMessage.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ReaderAttachment.cs" Link="ReaderAttachment.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\OutgoingSecureMimeContext.cs" Link="OutgoingSecureMimeContext.cs" />
     <ProjectReference Include="$(MailKitSourceRoot)\submodules\MimeKit\MimeKit.Cryptography\MimeKit.Cryptography.csproj" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ParserErrorLog.cs" Link="ParserErrorLog.cs" />

@@ -21,6 +21,17 @@ for the full terms. Third-party dependencies retain their own licenses.
 - [x] **Local Contacts** and their favorites live in `local-contacts.db`. This is an
   address book, not a sync cache: back it up rather than deleting it to troubleshoot sync.
 
+## VCardKit
+
+`src/VCardKit` is a standalone .NET library with no package dependencies. `VCardReader.Read(stream)`
+reads top-level cards; grouped properties, repeated parameters, structured values, inline binary data
+and embedded agents are represented separately. It reads legacy 2.1 transfer encodings as well as
+[vCard 3.0](https://www.rfc-editor.org/rfc/rfc2426) and [vCard 4.0](https://www.rfc-editor.org/rfc/rfc6350).
+`VCardWriter.Write(stream, cards)` preserves the version of 3.0 and 4.0 cards. Pass
+`VCardVersion.V3_0` or `VCardVersion.V4_0` to choose another output format, including when
+converting a 2.1 card. Both APIs leave the stream open. This is a content-line codec, not a validator
+for every registered vCard property or extension.
+
 ## Folder search
 
 Type a word or phrase to search the current folder. To narrow the results without
@@ -342,9 +353,18 @@ On a narrow window, **Back to contacts** returns to
 the list. Browsing and autocomplete do not change provider contacts.
 
 The People Home toolbar includes **New contact**, **Edit**, **Delete**, **Email**, **Share as vCard**,
-**Add/Remove favorite**, and **Export**. **Share as vCard** attaches all selected contacts to one message
-in a single `.vcf` file, including contacts without email addresses. **Export** saves the selected cards
-with their offline contact details. It suggests the contact or company name for one card and `contacts.vcf`
+**Add/Remove favorite**, **Import**, and **Export**. **Import** reads vCard 2.1, 3.0 and 4.0 `.vcf` files,
+including multiple cards per file. It also reads comma-delimited UTF-8 Outlook `.csv` exports,
+mapping names, email addresses, phone numbers, postal addresses, company, department, job title, web page and notes.
+Review the CSV headings alongside a sample contact: English headings are matched automatically, and
+you can assign localized headings to contact fields or skip columns. Photos are skipped.
+Confirm the number of new contacts and the destination before saving to Local Contacts
+or the selected Google or Microsoft account. Import creates contacts; it does not merge duplicates.
+**Share as vCard** attaches all selected contacts to one message
+in a single vCard 3.0 `.vcf` file, including contacts without email addresses. **Export** saves the selected cards
+with their offline contact details as vCard 4.0 by default. Choose **vCard 3.0 (compatibility)** for older
+applications; export reports fields that version cannot represent, such as a birthday without a year.
+It suggests the contact or company name for one card and `contacts.vcf`
 for multiple cards. **People settings** is on the View toolbar. New contacts are created in the
 selected address book. Deleting a local contact removes it only from this device.
 For a synced contact, Delete shows the online contact for review before you confirm

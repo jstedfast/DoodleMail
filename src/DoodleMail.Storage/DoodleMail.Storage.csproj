@@ -9,6 +9,7 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\VCardKit\VCardKit.csproj" />
     <ProjectReference Include="$(MailKitSourceRoot)\MailKit\MailKit.csproj" />
     <ProjectReference Include="$(MailKitSourceRoot)\submodules\MimeKit\MimeKit.Cryptography\MimeKit.Cryptography.csproj" />
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />

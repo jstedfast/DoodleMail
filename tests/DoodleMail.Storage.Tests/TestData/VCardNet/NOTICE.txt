@@ -1,0 +1,8 @@
+These samples are derived from the MIT-licensed gachris/vCard.Net project:
+https://github.com/gachris/vCard.Net/tree/0125150ac7531269d96dbf6ce0056ef15703361e/src/vCard.Net.Tests
+
+Source: v2.1/Data/Contacts.vcf, v3.0/Data/Contacts.vcf and v4.0/Data/Contacts.vcf.
+The files contain a subset of the original fields, use CRLF, and omit
+illustrative, truncated base64 payloads. The nested AGENT examples are
+retained for legacy reader interoperability only (not v4 serialization).
+The upstream copyright and permission notice is included in LICENSE.txt.

@@ -1,0 +1,36 @@
+BEGIN:VCARD
+VERSION:3.0
+CATEGORIES:Friends,Colleagues
+EMAIL;TYPE=PREF,INTERNET:johndoe@example.com
+FN:John Doe
+GEO:37.774900;-122.419400
+N:Doe;John;;Mr;PhD
+NOTE:This is a detailed example of vCard 3.0.
+ORG:Company Inc.;Software Division
+TEL;TYPE=WORK,VOICE:+1-234-567-8900
+TEL;TYPE=HOME,VOICE:+1-234-567-8901
+URL:http://www.johndoe.com
+AGENT:BEGIN:VCARD
+VERSION:3.0
+FN:Jane Doe
+TEL:+1 987 654 3210
+END:VCARD
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+CATEGORIES:Friends,Colleagues
+EMAIL;TYPE=PREF,INTERNET:janesmith@example.com
+FN:Jane Smith
+GEO:40.712776;-74.005974
+N:Smith;Jane;;Ms;MSc
+NOTE:This is a second example of vCard 3.0.
+ORG:Business Co.;Marketing Division
+TEL;TYPE=WORK,VOICE:+1-987-654-3210
+TEL;TYPE=HOME,VOICE:+1-987-654-3211
+URL:http://www.janesmith.com
+AGENT:BEGIN:VCARD
+VERSION:3.0
+FN:Jane Doe
+TEL:+1 987 654 3215
+END:VCARD
+END:VCARD

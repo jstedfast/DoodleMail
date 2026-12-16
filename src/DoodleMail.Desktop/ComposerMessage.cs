@@ -10,6 +10,7 @@ using MimeKit;
 using MimeKit.Cryptography;
 using MimeKit.Text;
 using Org.BouncyCastle.Bcpg.OpenPgp;
+using VCardKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -250,32 +251,6 @@ namespace DoodleMail.Desktop {
 	{
 		static readonly ParserOptions strict = new ParserOptions () { AddressParserComplianceMode = RfcComplianceMode.Strict };
 
-		static string CardText (string value)
-		{
-			return value.Replace ("\\", "\\\\").ReplaceLineEndings ("\\n").Replace (";", "\\;").Replace (",", "\\,");
-		}
-
-		static void AppendCardLine (StringBuilder card, string line)
-		{
-			// Fold at 75 UTF-8 octets without splitting a character; the continuation space counts.
-			int length = 0;
-
-			foreach (var rune in line.EnumerateRunes ()) {
-				if (Rune.IsControl (rune) && rune.Value != '\t')
-					continue;
-
-				if (length + rune.Utf8SequenceLength > 75) {
-					card.Append ("\r\n ");
-					length = 1;
-				}
-
-				card.Append (rune.ToString ());
-				length += rune.Utf8SequenceLength;
-			}
-
-			card.Append ("\r\n");
-		}
-
 		/// <summary>
 		/// Creates one message with a To mailbox for each contact address, in the supplied order.
 		/// </summary>
@@ -294,6 +269,7 @@ namespace DoodleMail.Desktop {
 
 			var message = new MimeMessage ();
 			message.To.AddRange (addresses);
+
 			return message;
 		}
 
@@ -306,9 +282,9 @@ namespace DoodleMail.Desktop {
 			ArgumentOutOfRangeException.ThrowIfZero (contacts.Count);
 
 			var body = new BodyBuilder { TextBody = string.Empty };
-			var fileName = contacts.Count == 1 ? "contact.vcf" : "contacts.vcf";
+			var fileName = contacts.Count == 1 ? ReaderAttachment.ContactFileName (contacts[0]) : "contacts.vcf";
 
-			body.Attachments.Add (fileName, SerializeContactCards (contacts, includeDetails: false), new ContentType ("text", "vcard") { Charset = "utf-8" });
+			body.Attachments.Add (fileName, SerializeContactCards (contacts, includeDetails: false, VCardVersion.V3_0), new ContentType ("text", "vcard") { Charset = "utf-8" });
 
 			return new MimeMessage { Body = body.ToMessageBody () };
 		}
@@ -316,80 +292,76 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Serializes a single .vcf file with a separate card for each contact in the supplied order.
 		/// </summary>
-		internal static byte[] SerializeContactCards (IReadOnlyList<CachedContact> contacts, bool includeDetails)
+		internal static byte[] SerializeContactCards (IReadOnlyList<CachedContact> contacts, bool includeDetails, VCardVersion version = VCardVersion.V4_0)
 		{
 			using var cards = new MemoryStream ();
 
-			foreach (var person in contacts)
-				cards.Write (SerializeContactCard (person, includeDetails));
+			VCardWriter.Write (cards, contacts.Select (person => ContactCard (person, includeDetails)), version);
 
 			return cards.ToArray ();
 		}
 
-		/// <summary>
-		/// Serializes a UTF-8 vCard from the offline contact. File exports include personal details;
-		/// mail attachments omit them so sharing does not disclose notes or birthdays.
-		/// </summary>
-		internal static byte[] SerializeContactCard (CachedContact person, bool includeDetails)
+		static VCard ContactCard (CachedContact person, bool includeDetails)
 		{
-			var card = new StringBuilder ("BEGIN:VCARD\r\nVERSION:4.0\r\n");
+			var card = new VCard (VCardVersion.V4_0);
 
-			AppendCardLine (card, "FN:" + CardText (person.Name));
+			card.Add ("FN", person.Name);
 
 			if (person.FamilyName.Length > 0 || person.GivenName.Length > 0)
-				AppendCardLine (card, $"N:{CardText (person.FamilyName)};{CardText (person.GivenName)};;;");
+				card.Add ("N", person.FamilyName, person.GivenName, "", "", "");
 
 			if (includeDetails && person.Department.Length > 0)
-				AppendCardLine (card, $"ORG:{CardText (person.Company)};{CardText (person.Department)}");
+				card.Add ("ORG", person.Company, person.Department);
 			else if (person.Company.Length > 0)
-				AppendCardLine (card, "ORG:" + CardText (person.Company));
+				card.Add ("ORG", person.Company);
 
 			foreach (var address in person.Addresses)
-				AppendCardLine (card, "EMAIL:" + CardText (address));
+				card.Add ("EMAIL", address);
 
 			if (includeDetails) {
 				foreach (var phone in person.Phones)
-					AppendCardLine (card, "TEL;VALUE=text:" + CardText (phone.Value));
+					card.Add ("TEL", phone.Value).Parameters["VALUE"] = ["text"];
 
-				foreach (var address in person.PostalAddresses)
-					AppendCardLine (card, "ADR:;;" + CardText (address.Value) + ";;;;");
+				foreach (var address in person.PostalAddresses) {
+					var parts = address.Parts;
+					card.Add ("ADR", "", "", parts?.Street ?? address.Value, parts?.City ?? "", parts?.Region ?? "", parts?.PostalCode ?? "", parts?.Country ?? "");
+				}
 
 				foreach (var site in person.Websites) {
 					if ((Uri.TryCreate (site.Value, UriKind.Absolute, out var uri) || Uri.TryCreate ("https://" + site.Value, UriKind.Absolute, out uri)) &&
 						uri.Scheme is "http" or "https" && uri.Host.Length > 0)
-						AppendCardLine (card, "URL:" + uri.AbsoluteUri);
+						card.Add ("URL", uri.AbsoluteUri);
 					else
-						AppendCardLine (card, "X-WEBSITE:" + CardText (site.Value));
+						card.Add ("X-WEBSITE", site.Value);
 				}
 
 				if (person.JobTitle.Length > 0)
-					AppendCardLine (card, "TITLE:" + CardText (person.JobTitle));
+					card.Add ("TITLE", person.JobTitle);
 
 				if (person.Birthday.Length > 0)
-					AppendCardLine (card, BirthdayCardLine (person.Birthday));
+					AddDate (card, "BDAY", person.Birthday);
+
+				if (person.Anniversary.Length > 0)
+					AddDate (card, "ANNIVERSARY", person.Anniversary);
 
 				if (person.Notes.Length > 0)
-					AppendCardLine (card, "NOTE:" + CardText (person.Notes));
+					card.Add ("NOTE", person.Notes);
 			}
 
-			card.Append ("END:VCARD\r\n");
-
-			return Encoding.UTF8.GetBytes (card.ToString ());
+			return card;
 		}
 
-		static string BirthdayCardLine (string birthday)
+		static void AddDate (VCard card, string name, string value)
 		{
-			if (DateOnly.TryParseExact (birthday, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-				return "BDAY:" + date.ToString ("yyyyMMdd", CultureInfo.InvariantCulture);
-
-			if (birthday.StartsWith ("--", StringComparison.Ordinal) && DateOnly.TryParseExact ("2000" + birthday[1..], "yyyy-MM-dd",
+			if (DateOnly.TryParseExact (value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+				card.Add (name, date.ToString ("yyyyMMdd", CultureInfo.InvariantCulture));
+			else if (value.StartsWith ("--", StringComparison.Ordinal) && DateOnly.TryParseExact ("2000" + value[1..], "yyyy-MM-dd",
 				CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
-				return "BDAY:--" + date.ToString ("MMdd", CultureInfo.InvariantCulture);
-
-			if (DateTimeOffset.TryParseExact (birthday, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var timestamp))
-				return "BDAY:" + timestamp.ToString ("yyyyMMdd'T'HHmmsszzz", CultureInfo.InvariantCulture).Replace (":", "");
-
-			return "BDAY;VALUE=text:" + CardText (birthday);
+				card.Add (name, "--" + date.ToString ("MMdd", CultureInfo.InvariantCulture));
+			else if (DateTimeOffset.TryParseExact (value, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var timestamp))
+				card.Add (name, timestamp.ToString ("yyyyMMdd'T'HHmmsszzz", CultureInfo.InvariantCulture).Replace (":", ""));
+			else
+				card.Add (name, value).Parameters["VALUE"] = ["text"];
 		}
 
 		/// <summary>

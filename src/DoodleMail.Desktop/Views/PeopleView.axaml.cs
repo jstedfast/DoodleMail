@@ -11,6 +11,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using DoodleMail.Storage;
 using SortField = DoodleMail.Desktop.ContactSortField;
@@ -136,7 +137,7 @@ namespace DoodleMail.Desktop {
 			Contacts.ItemsSource = null;
 			compactCard = false;
 			UpdateLayoutMode ();
-			Search.IsEnabled = false;
+			ToolbarImport.IsEnabled = Search.IsEnabled = false;
 			UpdateContactActions ();
 		}
 
@@ -190,7 +191,7 @@ namespace DoodleMail.Desktop {
 
 					if (request == version) {
 						people = local.ToList ();
-						Search.IsEnabled = true;
+						ToolbarImport.IsEnabled = Search.IsEnabled = true;
 						Filter (previous);
 					}
 
@@ -204,6 +205,7 @@ namespace DoodleMail.Desktop {
 
 				people = snapshot.Contacts.ToList ();
 				Search.IsEnabled = snapshot.HasGrant || people.Count != 0;
+				ToolbarImport.IsEnabled = snapshot.HasGrant;
 				Filter (previous);
 
 				if (refresh || !snapshot.HasGrant) {
@@ -219,7 +221,7 @@ namespace DoodleMail.Desktop {
 						return;
 
 					people = contacts.ToList ();
-					Search.IsEnabled = true;
+					ToolbarImport.IsEnabled = Search.IsEnabled = true;
 					Filter ();
 				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
@@ -641,6 +643,11 @@ namespace DoodleMail.Desktop {
 			if (!await editor.ShowDialog<bool> (owner) || selected.Id != source?.Id)
 				return;
 
+			ShowCreatedContact (editor.SavedContactId);
+		}
+
+		void ShowCreatedContact (string? id)
+		{
 			// A new contact is not automatically a favorite or a match for the current search.
 			if (FavoritesOnly && Folders.SelectedItem is TreeViewItem { Parent: TreeViewItem root }) {
 				rebuilding = true;
@@ -653,7 +660,107 @@ namespace DoodleMail.Desktop {
 			}
 
 			Search.Text = "";
-			LoadFolder (editor.SavedContactId);
+			LoadFolder (id);
+		}
+
+		async void OnImport (object? sender, RoutedEventArgs e)
+		{
+			if (!IsEnabled || !ToolbarImport.IsEnabled || source is not { } selected || book is not { } store ||
+				TopLevel.GetTopLevel (this) is not Window owner)
+				return;
+
+			var destination = selected.Account?.Login ?? "Local Contacts";
+			var request = version;
+			string? lastId = null;
+			int saved = 0;
+			bool attempted = false;
+			using var stop = new CancellationTokenSource ();
+			EventHandler closed = (_, _) => stop.Cancel ();
+
+			IsEnabled = false;
+			owner.Closed += closed;
+
+			try {
+				var files = await owner.StorageProvider.OpenFilePickerAsync (new FilePickerOpenOptions {
+					Title = $"Import contacts into {destination}",
+					FileTypeFilter = [
+						new FilePickerFileType ("Contact files") { Patterns = ["*.vcf", "*.csv"], MimeTypes = ["text/vcard", "text/x-vcard", "text/csv"] }
+					]
+				});
+				using var file = files.FirstOrDefault ();
+
+				if (file == null || request != version || !IsEffectivelyVisible)
+					return;
+
+				using var stream = await file.OpenReadAsync ();
+				IReadOnlyList<ContactChange> cards;
+
+				if (file.Name.EndsWith (".csv", StringComparison.OrdinalIgnoreCase)) {
+					var csv = await Task.Run (() => OutlookCsvImport.Open (stream, stop.Token), stop.Token);
+
+					if (stop.IsCancellationRequested || request != version || !IsEffectivelyVisible)
+						return;
+
+					var dialog = new CsvMappingWindow (csv);
+
+					if (await dialog.ShowDialog<bool?> (owner) != true)
+						return;
+
+					var mapping = dialog.Mapping;
+					cards = await Task.Run (() => csv.ReadContacts (mapping, stop.Token), stop.Token);
+				} else {
+					cards = await Task.Run (() => ContactCardImport.Read (stream, stop.Token), stop.Token);
+				}
+
+				var count = cards.Count == 1 ? "1 new contact" : $"{cards.Count} new contacts";
+
+				if (request != version || !IsEffectivelyVisible || await MessageBox.ShowAsync (owner,
+					$"Import {count} into {destination}?\r\n\r\nExisting contacts will not be merged or replaced.",
+					"Import contacts", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				var token = selected.Account == null ? null : await AddressSuggestions.GetContactTokenAsync (selected.Account, stop.Token);
+
+				foreach (var card in cards) {
+					stop.Token.ThrowIfCancellationRequested ();
+
+					if (request != version || !IsEffectivelyVisible)
+						throw new InvalidOperationException ("The contact folder changed. Import stopped.");
+
+					CheckedStatus.Text = $"Importing contact {saved + 1} of {cards.Count}...";
+					attempted = true;
+
+					if (selected.Account == null) {
+						lastId = await Task.Run (() => store.SaveLocalContact (card, null));
+					} else {
+						var given = card.GivenName.Length == 0 && card.FamilyName.Length == 0 ? card.DisplayName : card.GivenName;
+						var created = await AddressSuggestions.CreateContactAsync (selected.Account, token!, given, card.FamilyName,
+							card.Addresses.Select (a => a.Address).ToArray (), card, CancellationToken.None);
+
+						lastId = created.Id;
+					}
+
+					saved++;
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				// The owner closed. Do not start another contact.
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex) || ex is InvalidDataException or OperationCanceledException) {
+				if (owner.IsVisible) {
+					var result = $"{saved} contacts confirmed.";
+
+					if (selected.Account != null && attempted)
+						result += " Sync this address book before retrying to avoid duplicates.";
+
+					await MessageBox.ShowAsync (owner, result + "\n\n" + ex.Message, "Cannot complete import", MessageBoxButton.OK, MessageBoxImage.Error);
+				}
+			} finally {
+				owner.Closed -= closed;
+				CheckedStatus.Text = "";
+				IsEnabled = true;
+
+				if (lastId != null && request == version && owner.IsVisible)
+					ShowCreatedContact (lastId);
+			}
 		}
 
 		async void OnDelete (object? sender, RoutedEventArgs e)

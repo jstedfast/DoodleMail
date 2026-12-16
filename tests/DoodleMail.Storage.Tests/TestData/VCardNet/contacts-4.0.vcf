@@ -1,0 +1,26 @@
+BEGIN:VCARD
+VERSION:4.0
+CATEGORIES:Friends,Colleagues
+EMAIL:johndoe@example.com
+FN:John Doe
+GEO:geo:37.774900,-122.419400
+N:Doe;John;;Mr;PhD
+NOTE:This is a detailed example of vCard 4.0 with extended properties.
+ORG:Company Inc.;Software Division
+TEL;TYPE=work,voice;VALUE=uri:tel:+1-234-567-8900
+TEL;TYPE=home,voice;VALUE=uri:tel:+1-234-567-8901
+URL:http://www.johndoe.com
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+CATEGORIES:Friends,Colleagues
+EMAIL:johndoe@example.com
+FN:John Doe
+GEO:geo:37.774900,-122.419400
+N:Doe;John;;Mr;PhD
+NOTE:This is a detailed example of vCard 4.0 with extended properties.
+ORG:Company Inc.;Software Division
+TEL;TYPE=work,voice;VALUE=uri:tel:+1-234-567-8900
+TEL;TYPE=home,voice;VALUE=uri:tel:+1-234-567-8901
+URL:http://www.johndoe.com
+END:VCARD

@@ -9,5 +9,6 @@
   </Folder>
   <Project Path="src/DoodleMail.Storage/DoodleMail.Storage.csproj" />
   <Project Path="src/DoodleMail.Desktop/DoodleMail.Desktop.csproj" />
+  <Project Path="src/VCardKit/VCardKit.csproj" />
   <Project Path="tests/DoodleMail.Storage.Tests/DoodleMail.Storage.Tests.csproj" />
 </Solution>
