@@ -233,6 +233,21 @@ introducer ownertrust separately: verifying Alice's fingerprint does not
 authorize her to vouch for Bob. Likewise, account-specific Autocrypt peer state records
 what key a sender advertised, not what key the user verified.
 
+## Design note: ownership of offline IMAP indexes
+
+For now, the message-list sort indexes live in MailKit's OfflineImap library.
+DoodleMail decides how priority headers rank a message, but OfflineImap builds
+the Importance index alongside From, Subject and Size. As a result, even a
+client that only wants to sort by size must supply an importance policy.
+
+Revisit this boundary if more DoodleMail-specific columns or policies appear.
+First consider keeping the list indexes in DoodleMail and updating them from
+a reliable feed of membership and summary changes, without reading MailKit's
+private SQLite tables. That would leave UID validity, synchronization and
+offline edit replay in MailKit. If maintaining that boundary proves more
+complex than owning the code, consider moving OfflineImap into DoodleMail
+rather than designing an extension framework for a single client.
+
 ## Future idea: optional AI assistance
 
 These are design notes, not implemented features or release requirements.

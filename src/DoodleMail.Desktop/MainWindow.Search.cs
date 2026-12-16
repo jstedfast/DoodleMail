@@ -1004,17 +1004,38 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
+		async void ReadCachedThreadPage (FolderSearch state, CancellationToken cancellationToken)
+		{
+			state.ReadingCachedPage = true;
+
+			try {
+				await ShowHitPageAsync (state, false, cancellationToken);
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+				// The folder or sort order changed.
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				if (search == state && state.Server == null)
+					ReportRangeError (ex);
+			} finally {
+				state.ReadingCachedPage = false;
+			}
+		}
+
 		async Task ShowHitPageAsync (FolderSearch state, bool replace, CancellationToken cancellationToken)
 		{
+			var snapshot = state.Result;
 			int offset = state.Offset;
 			object[] page = [];
 
-			while (offset < state.Count && page.Length == 0) {
+			while (offset < snapshot.Count && page.Length == 0) {
 				int start = offset;
 
-				offset += Math.Min (PageSize, state.Count - offset);
+				offset += Math.Min (PageSize, snapshot.Count - offset);
 
-				var rows = await state.Result.ReadRangeAsync (start, offset - start, cancellationToken);
+				var rows = await snapshot.ReadRangeAsync (start, offset - start, cancellationToken);
+
+				// IMAP reconciliation can replace the cached snapshot during a scroll read.
+				if (search != state || !ReferenceEquals (state.Result, snapshot))
+					return;
 
 				page = rows.OrderBy (p => p.Key).Select (p => p.Value).ToArray ();
 

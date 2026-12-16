@@ -124,18 +124,60 @@ namespace DoodleMail.Desktop {
 			if (folder == null)
 				return (Guid.Empty, 0, []);
 
-			if (field == MailSortField.Date && !query.NeedsRefinement && (query.Candidates == SearchQuery.All || query.Candidates == SearchQuery.NotDeleted)) {
-				using var phase = ActionTiming.Measure ("cache.arrival-keys");
-				var order = descending ? SortOrder.Descending : SortOrder.Ascending;
+			var candidates = query.Candidates;
+			var excludeDeleted = !query.NeedsRefinement && candidates == SearchQuery.NotDeleted;
+			var simple = !query.NeedsRefinement && (candidates == SearchQuery.All || excludeDeleted);
+			var order = descending ? SortOrder.Descending : SortOrder.Ascending;
 
-				return (folder.Key, folder.UidValidity, cache.GetCachedArrivalKeys (folder.Key, order, query.Candidates == SearchQuery.NotDeleted, cancellationToken));
+			if (field == MailSortField.Date && simple) {
+				using var phase = ActionTiming.Measure ("cache.arrival-keys");
+
+				return (folder.Key, folder.UidValidity, cache.GetCachedArrivalKeys (folder.Key, order, excludeDeleted, cancellationToken));
 			}
 
 			HashSet<Guid>? matches = null;
-			if (query.NeedsRefinement || query.Candidates != SearchQuery.All) {
+
+			if (!simple) {
+				matches = [];
+				query.ScanCache (cache, folder.Key, (_, keys) => matches.UnionWith (keys), cancellationToken);
+
+				if (matches.Count == 0)
+					return (folder.Key, folder.UidValidity, []);
+			}
+
+			OfflineImapSummaryOrder? summaryOrder = field switch {
+				MailSortField.From => OfflineImapSummaryOrder.From,
+				MailSortField.Subject => OfflineImapSummaryOrder.Subject,
+				MailSortField.Size => OfflineImapSummaryOrder.Size,
+				MailSortField.Importance => OfflineImapSummaryOrder.Importance,
+				_ => null
+			};
+
+			if (summaryOrder.HasValue) {
+				using var phase = ActionTiming.Measure ("cache.summary-order-keys");
+
+				if (cache.TryGetCachedSummaryKeys (folder.Key, summaryOrder.Value, order, excludeDeleted, "DoodleMail.Importance.v1", MailImportance.Parse, out var keys, cancellationToken)) {
+					if (matches == null)
+						return (folder.Key, folder.UidValidity, keys);
+
+					var filtered = new List<Guid> (matches.Count);
+
+					foreach (var key in keys) {
+						cancellationToken.ThrowIfCancellationRequested ();
+
+						if (matches.Contains (key))
+							filtered.Add (key);
+					}
+
+					return (folder.Key, folder.UidValidity, filtered.ToArray ());
+				}
+			}
+
+			if (excludeDeleted) {
 				matches = [];
 				query.ScanCache (cache, folder.Key, (_, keys) => matches.UnionWith (keys), cancellationToken);
 			}
+
 			var hits = new List<SortHit<Guid>> ();
 
 			for (int offset = 0; matches == null || matches.Count != 0;) {

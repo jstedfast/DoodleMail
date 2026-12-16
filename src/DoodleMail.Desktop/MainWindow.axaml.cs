@@ -837,8 +837,11 @@ namespace DoodleMail.Desktop {
 			if (search is { Query.IsFiltered: true, Server: null, Folder: ImapFolderSource } partial) {
 				partial.CachedLimit = Math.Max (partial.CachedLimit, partial.CachedOffset + PageSize);
 				ReadCachedSearchPage (partial);
-			} else if (Messages.IsThreaded && search is { Busy: false } state && state.Offset < state.Count) {
-				QueueSearch (state, first: false);
+			} else if (Messages.IsThreaded && search is { ReadingCachedPage: false } state && state.Offset < state.Count) {
+				if (!state.Busy)
+					QueueSearch (state, first: false);
+				else if (state.CacheBound && state.Server == null && state.Cached != null && searchRequest != null)
+					ReadCachedThreadPage (state, searchRequest.Token);
 			}
 		}
 
