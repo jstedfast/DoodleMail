@@ -23,10 +23,29 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (progress.NeedsPage (7, 3, next), Is.True);
 			Assert.That (progress.Page (2).Single ().Id, Is.EqualTo (descending ? 2 : 50));
 			progress.Advance (1);
+			progress.PreviewOffset = 2;
 			Assert.That (progress.NeedsPage (7, 3, next), Is.False);
+			Assert.That (progress.PreviewOffset, Is.EqualTo (2));
 			Assert.That (progress.NeedsPage (7, 3, new UniqueId (7, 52)), Is.True);
+			Assert.That (progress.PreviewOffset, Is.Zero);
 			Assert.That (progress.Offset, Is.Zero);
 			Assert.That (progress.Snapshot, Is.Null);
+		}
+
+		[Test]
+		public void SlowBackgroundFetchShrinksTheNextCommandAndFastFullBatchesRecover ()
+		{
+			var cursor = new SummaryBackfill ();
+			int initial = cursor.FetchLimit;
+
+			cursor.ObserveFetch (initial, TimeSpan.FromSeconds (6));
+			int reduced = cursor.FetchLimit;
+			Assert.That (reduced, Is.InRange (1, initial - 1));
+
+			cursor.ObserveFetch (1, TimeSpan.FromMilliseconds (40));
+			Assert.That (cursor.FetchLimit, Is.EqualTo (reduced));
+			cursor.ObserveFetch (reduced, TimeSpan.FromMilliseconds (50));
+			Assert.That (cursor.FetchLimit, Is.GreaterThan (reduced));
 		}
 
 		[Test]

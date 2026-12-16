@@ -9,6 +9,41 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class MailboxPositionsTests
 	{
+		[TestCase (false)]
+		[TestCase (true)]
+		public void SummaryRestartSkipsOnlyVerifiedPagesInTheSameWindow (bool descending)
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			var folder = Guid.NewGuid ();
+			var token = Guid.NewGuid ();
+			var next = new UniqueId (7, 10001);
+			var map = new MailboxPositions (directory.FullName, folder, 7, 9000, next.Id);
+			var cursor = new SummaryBackfill (descending);
+
+			try {
+				cursor.NeedsPage (7, 9000, next);
+				cursor.ResumeCoverage (map, token);
+				cursor.VerifyPage (map, 4096, true);
+				cursor.Advance (4096);
+				cursor.VerifyPage (map, 100, true);
+				cursor.Advance (100);
+				cursor.VerifyPage (map, 100, false);
+				cursor.Advance (100);
+				cursor.VerifyPage (map, 4704, true);
+
+				var restarted = new SummaryBackfill (descending);
+				restarted.NeedsPage (7, 9000, next);
+				restarted.ResumeCoverage (map, token);
+				Assert.That (restarted.Offset, Is.EqualTo (4196));
+				Assert.That (map.ReadSummaryProgress (!descending, token), Is.Zero);
+				Assert.That (map.ReadSummaryProgress (descending, Guid.NewGuid ()), Is.Zero);
+				Assert.That (new MailboxPositions (directory.FullName, folder, 7, 9000, next.Id + 1).ReadSummaryProgress (descending, token), Is.Zero);
+			} finally {
+				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
 		[Test]
 		public void AccountCacheCanBeMovedAfterReadingMailboxPositions ()
 		{
@@ -36,20 +71,23 @@ namespace DoodleMail.Storage.Tests {
 			var dir = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
 			try {
 				var folder = Guid.NewGuid ();
-				var ids = Enumerable.Range (0, 450).Select (i => new UniqueId (7, (uint) (2 * i + 1))).ToArray ();
-				var next = new UniqueId (7, 901);
+				var ids = Enumerable.Range (0, 2500).Select (i => new UniqueId (7, (uint) (2 * i + 1))).ToArray ();
+				var next = new UniqueId (7, 5001);
 				var map = new MailboxPositions (dir.FullName, folder, 7, ids.Length, next.Id);
 				var cursor = new SummaryBackfill ();
 				using var cancel = new CancellationTokenSource ();
 				var seeded = new List<UniqueId> ();
+				var indexed = new TaskCompletionSource<int> (TaskCreationOptions.RunContinuationsAsynchronously);
+				var progress = new Progress<int> (count => indexed.TrySetResult (count));
 
 				cursor.NeedsPage (7, ids.Length, next);
 				Assert.ThrowsAsync<OperationCanceledException> (async () => await cursor.DiscoverAsync (map,
 					() => Task.FromResult<IList<UniqueId>> (ids.Reverse ().ToArray ()), () => true, page => {
 						seeded.AddRange (page);
 						cancel.Cancel ();
-					}, cancel.Token));
+					}, cancel.Token, progress));
 				Assert.That (seeded.Count, Is.InRange (1, ids.Length - 1));
+				Assert.That (await indexed.Task.WaitAsync (TimeSpan.FromSeconds (5)), Is.EqualTo (seeded.Count));
 				Assert.That (map.ReadSeedProgress (), Is.EqualTo (seeded.Count));
 				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, ids[^1]), Is.Null);
 
@@ -63,8 +101,8 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (seeded, Is.EqualTo (ids));
 				var preview = MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, ids[^1]);
 				Assert.That (preview?.ReadSnapshot (225, 2, false), Is.EqualTo (ids[225..227]));
-				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, new UniqueId (7, 905)), Is.Null);
-				Assert.That (new MailboxPositions (dir.FullName, folder, 7, ids.Length, 902).ReadSeedProgress (), Is.Zero);
+				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, new UniqueId (7, 5005)), Is.Null);
+				Assert.That (new MailboxPositions (dir.FullName, folder, 7, ids.Length, 5002).ReadSeedProgress (), Is.Zero);
 			} finally {
 				SqliteConnection.ClearAllPools ();
 				dir.Delete (true);
@@ -102,6 +140,14 @@ namespace DoodleMail.Storage.Tests {
 				var map = new MailboxPositions (dir.FullName, folder, 9, 4, 93);
 				map.SaveSnapshot (progress.Snapshot!);
 				var reopened = new MailboxPositions (dir.FullName, folder, 9, 4, 93);
+				Assert.Throws<InvalidOperationException> (() => progress.ReadNewest (reopened, 0, 2));
+				progress.Advance (4);
+				Assert.That (progress.ReadNewest (reopened, 0, 2).Select (u => u.Id), Is.EqualTo (new uint[] { 92, 78 }));
+				var resumed = new SummaryBackfill ();
+				resumed.NeedsPage (9, 4, new UniqueId (93));
+				resumed.Advance (4);
+				Assert.That (resumed.ReadNewest (reopened, 2, 2).Select (u => u.Id), Is.EqualTo (new uint[] { 41, 3 }));
+				Assert.That (resumed.NeedsPage (9, 4, new UniqueId (93)), Is.False);
 				Assert.That (reopened.ReadSnapshot (0, 2, false)!.Select (u => u.Id), Is.EqualTo (new uint[] { 3, 41 }));
 				Assert.That (reopened.ReadSnapshot (1, 2, true)!.Select (u => u.Id), Is.EqualTo (new uint[] { 78, 41 }));
 				Assert.That (new MailboxPositions (dir.FullName, folder, 9, 4, 94).ReadSnapshot (0, 1, false), Is.Null);

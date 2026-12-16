@@ -367,7 +367,7 @@ namespace DoodleMail.Desktop {
 						Status.Text = "";
 						ShowActionConfirmation ($"Moved {ids.Count:N0} to {choice.Path}.");
 					} else {
-						Status.Text = $"Copied {ids.Count:N0} to {choice.Path}.";
+						ShowTemporaryStatus ($"Copied {ids.Count:N0} to {choice.Path}.");
 					}
 
 					try {

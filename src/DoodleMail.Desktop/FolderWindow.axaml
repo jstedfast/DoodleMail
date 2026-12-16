@@ -1,18 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
 <Window x:Class="DoodleMail.Desktop.FolderWindow" x:ClassModifier="internal" xmlns="https://github.com/avaloniaui"
-  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Folder assignments" SizeToContent="Height"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:DoodleMail.Desktop" Title="Folder assignments" SizeToContent="Height"
   Width="460" WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
   <StackPanel Margin="16">
-    <TextBlock TextWrapping="Wrap" Text="Choose filing folders for this IMAP account. Sent and Drafts can be left unassigned; Archive defaults to the server's archive folder."/>
-    <Label Target="{Binding #SentList}" Content="_Sent messages"/>
-    <ComboBox x:Name="SentList" HorizontalAlignment="Stretch"/>
-    <CheckBox x:Name="ServerCopies" Margin="0,8,0,3" Content="My server automatically saves a copy in Sent"/>
-    <TextBlock TextWrapping="Wrap" Text="If checked, DoodleMail won't upload a second copy after sending."/>
-    <Label Target="{Binding #DraftList}" Content="_Drafts"/>
-    <ComboBox x:Name="DraftList" HorizontalAlignment="Stretch"/>
-    <Label Target="{Binding #ArchiveList}" Content="_Archive"/>
-    <ComboBox x:Name="ArchiveList" HorizontalAlignment="Stretch"/>
+    <local:FilingFoldersForm x:Name="FilingFolders"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="6">
       <Button Content="_Save" IsDefault="True" Padding="12,4" Click="OnSave"/>
       <Button Content="_Cancel" IsCancel="True" Padding="12,4" Click="OnCancel"/>

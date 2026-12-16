@@ -77,7 +77,6 @@ namespace DoodleMail.Desktop {
 		readonly AccountBook book;
 
 		MailSignature[] savedSignatures = [];
-		MailAccount? reviewedFolders;
 		bool showingTypography;
 		bool smtpPrefilled;
 
@@ -1186,8 +1185,6 @@ namespace DoodleMail.Desktop {
 
 			var account = row.Account;
 
-			reviewedFolders = null;
-			ReviewFolders.IsVisible = account.Provider != MailHost.Pop3;
 			EmailAddress.Text = row.Address;
 			AccountDescription.Text = account.Description;
 			SenderIdentity.IsVisible = account.Provider is MailHost.Other or MailHost.Pop3;
@@ -1223,27 +1220,27 @@ namespace DoodleMail.Desktop {
 			}
 
 			EditError.Text = "";
+			FilingSection.IsVisible = account.Provider != MailHost.Pop3;
+
+			if (FilingSection.IsVisible)
+				LoadFilingFolders (account);
+
 			AccountListPage.IsVisible = false;
 			ManagePage.IsVisible = true;
 			EditScroll.ScrollToHome ();
 			AccountDescription.Focus ();
 		}
 
-		async void OnReviewFolders (object? sender, RoutedEventArgs e)
+		void LoadFilingFolders (MailAccount account)
 		{
-			if (ManagePage.DataContext is not AccountRow row)
-				return;
-
 			try {
-				var account = reviewedFolders ?? row.Account;
 				var choices = MailDiscovery.CachedFolders (account);
 
-				if (await FolderWindow.Review (this, account, choices) is { } updated)
-					reviewedFolders = updated;
-
+				FilingFolders.LoadAccount (account, choices);
 				EditError.Text = choices.Names.Length == 0 ? "No folders have been synced. Reconnect to this account to refresh the folder list." : "";
 			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
 				InvalidOperationException or JsonException) {
+				FilingSection.IsVisible = false;
 				EditError.Text = "Cannot load the saved folder list: " + ex.Message;
 			}
 		}
@@ -1331,8 +1328,10 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var account = row.Account;
+			var updated = FilingSection.IsVisible && FilingFolders.HasChanges ? FilingFolders.Apply (account) : account;
 
-			var updated = (reviewedFolders ?? account) with { Description = (AccountDescription.Text ?? "").Trim () };
+			updated = updated with { Description = (AccountDescription.Text ?? "").Trim () };
+
 			if (account.Provider is MailHost.Other or MailHost.Pop3)
 				updated = updated with { DisplayName = (SenderName.Text ?? "").Trim () };
 

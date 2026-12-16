@@ -114,6 +114,7 @@ namespace DoodleMail.Desktop {
 			if (FolderTree.SelectedLocation == target) {
 				reading?.Cancel ();
 				searchRequest?.Cancel ();
+				summaryStop?.Cancel ();
 			}
 
 			var stop = deliveryStop.Token;

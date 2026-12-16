@@ -10,6 +10,7 @@ using System.IO;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
@@ -30,7 +31,7 @@ namespace DoodleMail.Desktop {
 	/// A flat result can supply placeholders outside the viewport. In threaded mode the
 	/// selection represents the underlying message rather than its conversation wrapper.
 	/// The list is an Avalonia <see cref="ListBox"/> over a <see cref="VirtualizingStackPanel"/>, which scrolls by pixels;
-	/// the view converts between scroll offsets and row positions with the panel's average row height.
+	/// the view loads the rows intersecting the viewport and estimates positions only for navigation or before layout.
 	/// </remarks>
 	public partial class MessageListView : UserControl
 	{
@@ -204,6 +205,7 @@ namespace DoodleMail.Desktop {
 			}, RoutingStrategies.Tunnel);
 			Messages.AddHandler (Button.ClickEvent, OnRowButtonClick);
 			Messages.AddHandler (ScrollViewer.ScrollChangedEvent, OnMessageScroll);
+			Messages.LayoutUpdated += OnMessageLayoutUpdated;
 
 			TableHeader.AddHandler (PointerPressedEvent, OnGripPressed);
 			TableHeader.AddHandler (PointerMovedEvent, OnGripMoved);
@@ -574,8 +576,20 @@ namespace DoodleMail.Desktop {
 		/// Scrolls to a loaded message in conversation mode, expanding only ancestors that hide it.
 		/// </summary>
 		/// <param name="hit">Membership resolved from the current folder result.</param>
-		internal void JumpToConversation (object hit)
+		/// <param name="position">Absolute position in that result before grouping.</param>
+		internal void JumpToConversation (object hit, int position)
 		{
+			if (conversation is { } view) {
+				int index = RevealConversationPosition (view, position);
+
+				if (index >= 0) {
+					view.List.Replace (index, view.Wrap (index, hit));
+					JumpToPosition (index);
+				}
+
+				return;
+			}
+
 			var key = ConversationRow.Key (hit);
 			var bound = source;
 			var full = ConversationRow.Build (source!.Cast<object> ().ToArray (), []);
@@ -1198,7 +1212,7 @@ namespace DoodleMail.Desktop {
 			SelectAllMessages.IsChecked = false;
 			selectableResult = result;			
 
-			if (filterUids != null && (filterUids.Count > 0 || filterIntervals.Count > 0) && IsVirtual &&
+			if (filterUids != null && (filterUids.Count > 0 || filterIntervals.Count > 0) && source is VirtualMessageList &&
 				result != null && (result.OrderedUids != null || result.LocalUids != null)) {
 				var matches = new List<(int, int)> ();
 				int count = 0;
@@ -1283,7 +1297,11 @@ namespace DoodleMail.Desktop {
 		/// <returns>Loaded messages in display order, with conversation wrappers removed and placeholders omitted.</returns>
 		internal object[] CaptureLoadedPage (int pageSize)
 		{
-			int first = Math.Clamp (TopIndex (), 0, Messages.ItemCount);
+			return CaptureLoadedPage (TopIndex (), pageSize);
+		}
+
+		object[] CaptureLoadedPage (int first, int pageSize)
+		{
 			int count = Math.Min (pageSize, Messages.ItemCount - first);
 			var page = new List<object> (count);
 
@@ -1496,6 +1514,7 @@ namespace DoodleMail.Desktop {
 			}
 			set {
 				var previous = source as VirtualMessageList;
+				_ = StopConversationView ();
 
 				bindingFilter = filterSelection != null;
 				AbortRestore ();
@@ -1616,8 +1635,10 @@ namespace DoodleMail.Desktop {
 			if (selectableResult?.ReadUidsAsync is not { } read)
 				return null;
 
+			int position = conversation?.Position (index) ?? index;
+
 			return async (folder, cancellationToken) => {
-				var ids = await read (folder, index, 1, cancellationToken);
+				var ids = await read (folder, position, 1, cancellationToken);
 				return ids.Length == 1 ? ids[0] : null;
 			};
 		}
@@ -1638,11 +1659,14 @@ namespace DoodleMail.Desktop {
 		{
 			object? item;
 
-			if (source is VirtualMessageList list) {
+			if (conversation is { } view) {
+				JumpToConversation (hit, index);
+				item = view.List.ResidentPositions.GetValueOrDefault (view.Index (index));
+			} else if (source is VirtualMessageList list) {
 				list.Replace (index, hit);
 				item = hit;
 			} else {
-				JumpToConversation (hit);
+				JumpToConversation (hit, index);
 				item = Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => ConversationRow.Key (row.Message) == ConversationRow.Key (hit));
 			}
 
@@ -1735,7 +1759,7 @@ namespace DoodleMail.Desktop {
 		/// Gets whether the conversation projection is enabled.
 		/// </summary>
 		/// <remarks>
-		/// Threading uses message references from an incremental source rather than virtual placeholders.
+		/// Large results initially use sort order until a background pass groups their references.
 		/// </remarks>
 		/// <value>True in conversation mode.</value>
 		internal bool IsThreaded {
@@ -1753,7 +1777,7 @@ namespace DoodleMail.Desktop {
 		/// <value>True for a virtual message list.</value>
 		internal bool IsVirtual {
 			get {
-				return source is VirtualMessageList;
+				return source is VirtualMessageList || conversation != null;
 			}
 		}
 
@@ -1794,7 +1818,8 @@ namespace DoodleMail.Desktop {
 			if (ready)
 				firstPage ();
 
-			list.SetViewport (TopIndex (), VisibleCount ());
+			var (first, visible) = ViewportRows ();
+			list.SetViewport (first, visible);
 		}
 
 		/// <summary>
@@ -1841,8 +1866,12 @@ namespace DoodleMail.Desktop {
 
 		void Rebuild (object? selected)
 		{
+			if (conversation != null)
+				return;
+
 			double estimate = RowEstimate ();
 			int top = TopIndex ();
+
 			(Guid Id, long Uid)? anchor = top > 0 && top < Messages.ItemCount && Messages.Items[top] is ConversationRow first ? ConversationRow.Key (first.Message) : null;
 
 			updatingReadRow = true;
@@ -1883,7 +1912,7 @@ namespace DoodleMail.Desktop {
 		/// Switches between the flat list and conversation presentation.
 		/// </summary>
 		/// <remarks>
-		/// Enabling threading discards a virtual source so the host can supply an incremental result instead.
+		/// Changing modes discards a virtual source so the host can supply the appropriate projection.
 		/// </remarks>
 		/// <param name="enabled">Whether to group messages into conversations.</param>
 		internal void SetThreaded (bool enabled)
@@ -1891,9 +1920,7 @@ namespace DoodleMail.Desktop {
 			if (enabled != threaded)
 				ForgetFilterViewport ();
 
-			// Never project a virtual IList into a conversation array. The caller
-			// reloads the incremental source after the mode switch.
-			if (enabled && IsVirtual)
+			if (enabled != threaded && IsVirtual)
 				ItemsSource = null;
 
 			var selected = SelectedItem;
@@ -1914,7 +1941,10 @@ namespace DoodleMail.Desktop {
 					return null;
 
 				for (int index = Messages.SelectedIndex; row.Depth > 0 && index > 0;)
-					row = (ConversationRow) Messages.Items[--index]!;
+					if (Messages.Items[--index] is ConversationRow ancestor)
+						row = ancestor;
+					else
+						return null;
 
 				return row.HasReplies ? row : null;
 			}
@@ -1939,6 +1969,38 @@ namespace DoodleMail.Desktop {
 
 		void ToggleReplies (ConversationRow row)
 		{
+			if (conversation is { Layout: not null } view) {
+				int index = view.List.IndexOf (row);
+
+				if (index < 0)
+					return;
+
+				int position = view.Position (index);
+				bool hidesSelected = false;
+
+				if (!view.Collapsed.Remove (position)) {
+					view.Collapsed.Add (position);
+
+					int selectedIndex = Messages.SelectedIndex;
+
+					if (selectedIndex > index) {
+						int i = index + 1;
+
+						while (i <= selectedIndex && view.Visible![i].Depth > row.Depth)
+							i++;
+
+						hidesSelected = i > selectedIndex;
+					}
+				}
+
+				ReprojectConversation (view, hidesSelected ? position : null);
+
+				if (hidesSelected)
+					MessageSelected?.Invoke ();
+
+				return;
+			}
+
 			var selected = SelectedItem;
 			var key = ConversationRow.Key (row.Message);
 
@@ -2083,14 +2145,14 @@ namespace DoodleMail.Desktop {
 			if (updatingReadRow || bindingFilter || ranges.Length > 0)
 				return;
 
-			if (source is VirtualMessageList list && e.AddedItems.OfType<VirtualMessageList.Placeholder> ().Any ()) {
+			if ((conversation?.List ?? source as VirtualMessageList) is { } list && e.AddedItems.OfType<VirtualMessageList.Placeholder> ().Any ()) {
 				// SelectionChanged can expose live collections. Undo this native selection only
 				// after Avalonia finishes notifying its listeners, unless a newer selection wins.
 				var added = e.AddedItems.Cast<object> ().Select (list.IndexOf).Where (i => i >= 0).ToArray ();
-				var removed = e.RemovedItems.OfType<IFolderEntry> ().ToArray ();
+				var removed = e.RemovedItems.Cast<object> ().Where (item => item is IFolderEntry or ConversationRow).ToArray ();
 
 				Dispatcher.UIThread.Post (() => {
-					if (version != selectionVersion || source != list || ranges.Length != 0)
+					if (version != selectionVersion || (source != list && conversation?.List != list) || ranges.Length != 0)
 						return;
 
 					updatingReadRow = true;
@@ -2131,13 +2193,10 @@ namespace DoodleMail.Desktop {
 			if (belowLayout && e.ViewportDelta.X != 0)
 				SizeColumns (viewer.Viewport.Width);
 
-			if (source is VirtualMessageList list) {
+			if (Messages.ItemsSource is VirtualMessageList) {
 				if (unseenArrivals > 0 && e.OffsetDelta.Y != 0 &&
 					(Descending ? viewer.Offset.Y <= 0 : viewer.Offset.Y + viewer.Viewport.Height >= viewer.Extent.Height - 1))
 					ShowArrivalCount (0);
-
-				if (viewer.Viewport.Height > 0)
-					list.SetViewport (TopIndex (), VisibleCount ());
 
 				return;
 			}
@@ -2273,6 +2332,23 @@ namespace DoodleMail.Desktop {
 
 		void ReplaceArchiveRow (ArchiveRow row, ArchiveRow replacement)
 		{
+			if (conversation is { } view) {
+				foreach (var pair in view.List.ResidentPositions) {
+					if (pair.Value is ConversationRow thread && ReferenceEquals (thread.Message, row)) {
+						bool keep = Messages.Selection.IsSelected (pair.Key);
+
+						view.List.Replace (pair.Key, thread with { Message = replacement });
+
+						if (keep)
+							Messages.Selection.Select (pair.Key);
+
+						break;
+					}
+				}
+
+				return;
+			}
+
 			if (source is not IList rows)
 				return;
 
@@ -2311,9 +2387,14 @@ namespace DoodleMail.Desktop {
 			belowLayout = below;
 
 			Messages.ItemContainerTheme = (ControlTheme) Resources[below ? "TableRow" : "MessageRow"]!;
-			Messages.ItemTemplate = (IDataTemplate) Resources[below ? (threaded ? "ThreadTableCells" : "TableCells") :
-				(threaded ? "ThreadCard" : "Card")]!;
+
+			var flatTemplate = (IDataTemplate) Resources[below ? "TableCells" : "Card"]!;
+			var threadTemplate = (IDataTemplate) Resources[below ? "ThreadTableCells" : "ThreadCard"]!;
+
+			Messages.ItemTemplate = threaded ? new FuncDataTemplate<object> ((item, _) =>
+				(item is ConversationRow ? threadTemplate : flatTemplate).Build (item)!) : flatTemplate;
 			TableHeader.IsVisible = below;
+
 			UpdatePreviewClasses ();
 
 			if (below)
@@ -2447,22 +2528,73 @@ namespace DoodleMail.Desktop {
 			return viewer != null && count > 0 && viewer.Extent.Height > 0 ? viewer.Extent.Height / count : 24;
 		}
 
-		int TopIndex ()
+		void OnMessageLayoutUpdated (object? sender, EventArgs e)
 		{
-			var viewer = FindScrollViewer ();
-			int count = Messages.ItemCount;
-
-			if (viewer == null || count == 0)
-				return 0;
-
-			return Math.Clamp ((int) (viewer.Offset.Y / RowEstimate ()), 0, count - 1);
+			if (Messages.ItemsSource is VirtualMessageList list && TryGetVisibleRows (out var first, out var count))
+				list.SetViewport (first, count);
 		}
 
-		int VisibleCount ()
+		bool TryGetVisibleRows (out int first, out int count)
 		{
+			int last = -1;
+
+			first = Messages.ItemCount;
+			count = 0;
+
+			if (Messages.ItemsPanelRoot?.FindAncestorOfType<ScrollContentPresenter> () is not { Bounds.Height: > 0 } viewport)
+				return false;
+
+			foreach (var row in Messages.GetRealizedContainers ()) {
+				if (!row.IsVisible || row.Bounds.Height <= 0 || row.TranslatePoint (default, viewport) is not Point origin ||
+					origin.Y >= viewport.Bounds.Height || origin.Y + row.Bounds.Height <= 0) {
+					continue;
+				}
+
+				int index = Messages.IndexFromContainer (row);
+
+				if ((uint) index < (uint) Messages.ItemCount) {
+					first = Math.Min (first, index);
+					last = Math.Max (last, index);
+				}
+			}
+
+			count = last >= first ? last - first + 1 : 0;
+
+			return count > 0;
+		}
+
+		(int First, int Count) ViewportRows ()
+		{
+			if (TryGetVisibleRows (out int first, out int count))
+				return (first, count);
+
 			var viewer = FindScrollViewer ();
 
-			return viewer is { Viewport.Height: > 0 } ? (int) Math.Ceiling (viewer.Viewport.Height / RowEstimate ()) : 1;
+			if (Messages.ItemCount == 0 || viewer == null)
+				return (0, Math.Min (1, Messages.ItemCount));
+
+			double height = RowEstimate ();
+
+			first = Math.Clamp ((int) Math.Floor (viewer.Offset.Y / height), 0, Messages.ItemCount - 1);
+
+			int end = Math.Clamp ((int) Math.Ceiling ((viewer.Offset.Y + viewer.Viewport.Height) / height), first + 1, Messages.ItemCount);
+
+			return (first, end - first);
+		}
+
+		int TopIndex () => ViewportRows ().First;
+
+		/// <summary>
+		/// Captures the visible messages, or an empty page while any visible slot is still unloaded.
+		/// </summary>
+		internal object[] CaptureVisiblePage ()
+		{
+			if (!TryGetVisibleRows (out int first, out int count))
+				return [];
+
+			var page = CaptureLoadedPage (first, count);
+
+			return page.Length == count ? page : [];
 		}
 
 		void ScrollToIndex (int index, double? estimate = null)

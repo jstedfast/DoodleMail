@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<UserControl x:Class="DoodleMail.Desktop.FilingFoldersForm" x:ClassModifier="internal" xmlns="https://github.com/avaloniaui"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <StackPanel>
+    <TextBlock TextWrapping="Wrap" Text="Choose filing folders for this IMAP account. Sent and Drafts can be left unassigned; Archive defaults to the server's archive folder."/>
+    <Label Target="{Binding #SentList}" Content="_Sent messages"/>
+    <ComboBox x:Name="SentList" HorizontalAlignment="Stretch"/>
+    <CheckBox x:Name="ServerCopies" Margin="0,8,0,3" Content="My server automatically saves a copy in Sent"/>
+    <TextBlock TextWrapping="Wrap" Text="If checked, DoodleMail won't upload a second copy after sending."/>
+    <Label Target="{Binding #DraftList}" Content="_Drafts"/>
+    <ComboBox x:Name="DraftList" HorizontalAlignment="Stretch"/>
+    <Label Target="{Binding #ArchiveList}" Content="_Archive"/>
+    <ComboBox x:Name="ArchiveList" HorizontalAlignment="Stretch"/>
+  </StackPanel>
+</UserControl>

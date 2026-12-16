@@ -394,14 +394,15 @@ namespace DoodleMail.Desktop {
 			var local = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
 			var folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, local.Key, cancellationToken)).ConfigureAwait (false);
 			var epoch = MailboxPositions.Epoch.Observe (folder);
-			long membershipRevision = epoch.MembershipRevision;
 			long initialRevision = epoch.Revision;
 			int total = folder.Count;
 
+			ActionTiming.Connection (client).Mark ("reader.folder-open", total);
 			ActionTiming.FolderSelected (total);
 
 			uint validity = folder.UidValidity;
 			var next = folder.UidNext;
+			var offlineWindow = epoch.ObserveDisconnect (client, next);
 			var map = new MailboxPositions (DirectoryFor (account), local.Key, validity, total, next?.Id ?? 0);
 			var transient = new Dictionary<int, UniqueId> ();
 			InboxUidWindow? original = null;
@@ -413,6 +414,8 @@ namespace DoodleMail.Desktop {
 				var current = await getClient (operationCancellationToken).ConfigureAwait (false);
 
 				if (current != client || !folder.IsOpen) {
+					ActionTiming.Connection (client).Mark (current != client ? "reader.client-replaced" : "reader.folder-not-open");
+
 					// Count alone cannot rule out an expunge followed by an arrival while disconnected.
 					if (!next.HasValue)
 						throw new MailboxPositionsChangedException ();
@@ -422,7 +425,9 @@ namespace DoodleMail.Desktop {
 					var selected = await ActionTiming.MeasureAsync ("imap.reopen-page-folder",
 						() => reopened.OpenReadOnlyFolderAsync (current, local.Key, operationCancellationToken)).ConfigureAwait (false);
 
+					ActionTiming.Connection (current).Mark ("reader.folder-reopened", selected.Count);
 					CheckMailboxWindow (selected, validity, total, next);
+					offlineWindow = MailboxPositions.Epoch.Observe (selected).ObserveDisconnect (current, next);
 					client = current;
 					folder = selected;
 				}
@@ -473,9 +478,11 @@ namespace DoodleMail.Desktop {
 				var missing = uids.Except (page.Select (row => row.Uid)).ToArray ();
 
 				if (missing.Length > 0) {
+					var snapshot = localCache.CreateQuerySnapshot (local.Key, validity, missing);
 					var fetched = await ActionTiming.MeasureAsync ("imap-cache.fetch-page", () =>
-						localCache.RefreshUidPageAsync (client, local.Key, missing, operationCancellationToken), total, missing.Length, rows => rows.Count).ConfigureAwait (false);
-					page.AddRange (fetched.Where (summary => summary.Envelope != null).Select (summary => Row (account, summary)));
+						snapshot.GetPageAsync (localCache, client, 0, missing.Length, operationCancellationToken), total, missing.Length, page => page.Rows.Count).ConfigureAwait (false);
+
+					page.AddRange (fetched.Rows.Where (row => row.Summary.Envelope != null).Select (row => Row (account, row.Summary)));
 				}
 
 				CheckMailboxWindow (folder, validity, total, next);
@@ -498,7 +505,7 @@ namespace DoodleMail.Desktop {
 				// memberships from it; the network reader still verifies the window on reopen.
 				if (folder.IsOpen)
 					CheckMailboxWindow (folder, validity, total, next);
-				else if (client.IsConnected || !next.HasValue || epoch.MembershipRevision != membershipRevision)
+				else if (!offlineWindow ())
 					return new Dictionary<int, object> ();
 
 				if (map.ReadSnapshot (start, count, descending) is { } mapped) {
@@ -508,15 +515,12 @@ namespace DoodleMail.Desktop {
 
 					if (folder.IsOpen)
 						CheckMailboxWindow (folder, validity, total, next);
-					else if (epoch.MembershipRevision != membershipRevision)
+					else if (!offlineWindow ())
 						return new Dictionary<int, object> ();
 
 					return known.Rows.Where (row => row.Summary.Envelope != null)
 						.ToDictionary (row => start + row.ResultIndex, row => (object) Row (account, row.Summary));
 				}
-
-				if (!folder.IsOpen)
-					return new Dictionary<int, object> ();
 
 				var entries = map.Read (start, count, descending);
 				var rows = new Dictionary<int, object> ();
@@ -535,7 +539,10 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				CheckMailboxWindow (folder, validity, total, next);
+				if (folder.IsOpen)
+					CheckMailboxWindow (folder, validity, total, next);
+				else if (!offlineWindow ())
+					return new Dictionary<int, object> ();
 
 				return rows;
 			}, operationCancellationToken), async (current, start, count, operationCancellationToken) => {
@@ -575,7 +582,7 @@ namespace DoodleMail.Desktop {
 					map.Read (start, count, descending).OrderBy (entry => entry.Index).Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
 
 				return ResolveSnapshotUids (account, name, local.Key, validity, captured,
-					CanSeedWindow (folder, validity, total, next) || (!client.IsConnected && ReferenceEquals (epoch, MailboxPositions.Epoch.Observe (folder)) && epoch.MembershipRevision == membershipRevision), operationCancellationToken);
+					CanSeedWindow (folder, validity, total, next) || offlineWindow (), operationCancellationToken);
 			}, operationCancellationToken)) {
 				MailboxOrder = next.HasValue ? (new UniqueId (validity, next.Value.Id), descending) : null,
 				AppendAsync = next.HasValue && name.Equals ("INBOX", StringComparison.OrdinalIgnoreCase) ? async (remote, operationCancellationToken) => {

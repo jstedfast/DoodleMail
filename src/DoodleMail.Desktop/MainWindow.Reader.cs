@@ -14,6 +14,7 @@ namespace DoodleMail.Desktop {
 	{
 		readonly DispatcherTimer readTimer = new DispatcherTimer ();
 		readonly DispatcherTimer autoReadTimer = new DispatcherTimer ();
+		readonly ReaderConnection queryReader = new ReaderConnection ();
 		(Location Folder, IFolderEntry Row, ReadReceiptRequest Request)? pendingReceipt;
 		(Location Folder, (Guid Id, long Uid) Message) autoReadTarget;
 		AutoReadMode autoReadMode = Preferences.User.AutomaticRead;
@@ -23,6 +24,7 @@ namespace DoodleMail.Desktop {
 		MessageReadProgress? readProgress;
 		IFolderEntry? readOnLeave;
 		Func<Task>? pendingRead;
+		Task queryReaderWork = Task.CompletedTask;
 		bool keepReader;
 
 		void UpdateReadProgress (object? sender, EventArgs e)
@@ -63,6 +65,10 @@ namespace DoodleMail.Desktop {
 
 		void OnSelect ()
 		{
+			if (deliveryStop.IsCancellationRequested)
+				return;
+
+			DeferPreviews ();
 			autoReadTimer.Stop ();
 
 			MessageMenu.Close ();
@@ -112,6 +118,16 @@ namespace DoodleMail.Desktop {
 			readTimer.Start ();
 
 			var target = location;
+			if (IsRemote && search is { Busy: true } active && active.Target == target) {
+				var previous = queryReaderWork;
+				var independent = ReadSelectedAsync (target, entry, request, timing!, progress, previous, queryReader);
+
+				// Cache hits and canceled waiters may finish before the previous download.
+				// Keep the entire chain until it is safe to reuse or dispose the client.
+				queryReaderWork = previous.IsCompletedSuccessfully ? independent : Task.WhenAll (previous, independent);
+				return;
+			}
+
 			// Start the cache read now. If it misses, either the current queue owner or the queued
 			// reader can grant the same task access to IMAP without fetching the body twice.
 			var connectionReady = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
@@ -135,7 +151,8 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
-		async Task ReadSelectedAsync (Location target, IFolderEntry selected, CancellationTokenSource request, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		async Task ReadSelectedAsync (Location target, IFolderEntry selected, CancellationTokenSource request, ActionTiming timing, MessageReadProgress progress,
+			Task connectionReady, ReaderConnection? reader = null)
 		{
 			using var context = timing.Activate ();
 			var stop = request.Token;
@@ -144,10 +161,8 @@ namespace DoodleMail.Desktop {
 			try {
 				stop.ThrowIfCancellationRequested ();
 
-				var source = GetFolderSource (target);
-				var content = source is ImapFolderSource remoteSource && search is { Busy: true, Query.IsFiltered: true } active && active.Target == target
-					? await remoteSource.ReadDuringSearchAsync ((InboxRow) selected, stop, timing, progress)
-					: await source.ReadAsync (selected, stop, timing, progress, connectionReady);
+				var source = GetFolderSource (target, reader);
+				var content = await source.ReadAsync (selected, stop, timing, progress, connectionReady);
 				timing.Mark ("body-ready");
 
 				stop.ThrowIfCancellationRequested ();

@@ -3,7 +3,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using MailKit.Net.Imap;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -17,11 +19,23 @@ namespace DoodleMail.Desktop {
 		static readonly Channel<string> lines = Channel.CreateBounded<string> (1024);
 		static readonly Task writer = Task.Run (WriteAsync);
 		static readonly AsyncLocal<ActionTiming?> current = new AsyncLocal<ActionTiming?> ();
+		static readonly ConditionalWeakTable<ImapClient, ActionTiming> connections = new ConditionalWeakTable<ImapClient, ActionTiming> ();
+		static readonly ActivityListener uidPages = new ActivityListener {
+			ShouldListenTo = source => source.Name == "MailKit.Net.Imap.Offline.UidPage",
+			Sample = (ref ActivityCreationOptions<ActivityContext> _) => current.Value?.action == "imap.connection" ?
+				ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+			ActivityStopped = activity => current.Value?.Record (activity.OperationName, activity.Duration.TotalMilliseconds)
+		};
 		static long nextId, dropped;
 		readonly long id = Interlocked.Increment (ref nextId);
 		readonly long started = Stopwatch.GetTimestamp ();
 		readonly string action;
 		IDisposable? context;
+
+		static ActionTiming ()
+		{
+			ActivitySource.AddActivityListener (uidPages);
+		}
 
 		ActionTiming (string action)
 		{
@@ -41,6 +55,25 @@ namespace DoodleMail.Desktop {
 		internal static ActionTiming Start (string action)
 		{
 			return new ActionTiming (action);
+		}
+
+		/// <summary>
+		/// Gets the process-local diagnostic action for one IMAP client, independent of the current UI action.
+		/// </summary>
+		internal static ActionTiming Connection (ImapClient client)
+		{
+			return connections.GetValue (client, static _ => Start ("imap.connection"));
+		}
+
+		/// <summary>
+		/// Records a new reader or sync client's role and subsequent disconnect without logging its endpoint.
+		/// </summary>
+		internal static void TrackConnection (ImapClient client, string role)
+		{
+			var timing = Connection (client);
+
+			timing.Mark (role);
+			client.Disconnected += (_, e) => timing.Mark (e.IsRequested ? "disconnect.requested" : "disconnect.unexpected");
 		}
 
 		/// <summary>
@@ -220,6 +253,22 @@ namespace DoodleMail.Desktop {
 			Record (stage, null, folderCount, requested, returned, messageBytes);
 		}
 
+		/// <summary>
+		/// Records a stage duration from a monotonic timestamp, including time spent waiting for dispatch.
+		/// </summary>
+		internal void MarkSince (string stage, long timestamp)
+		{
+			Record (stage, Stopwatch.GetElapsedTime (timestamp).TotalMilliseconds);
+		}
+
+		/// <summary>
+		/// Records cumulative work time and row counts across several local page probes.
+		/// </summary>
+		internal void MarkScan (string stage, TimeSpan elapsed, int requested, int returned)
+		{
+			Record (stage, elapsed.TotalMilliseconds, requested: requested, returned: returned);
+		}
+
 		void Record (string stage, double? phaseMs, int? folderCount = null, int? requested = null, int? returned = null, long? messageBytes = null)
 		{
 			var line = string.Create (CultureInfo.InvariantCulture,
@@ -249,6 +298,7 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		internal static void Shutdown ()
 		{
+			uidPages.Dispose ();
 			lines.Writer.TryComplete ();
 			writer.Wait (TimeSpan.FromSeconds (2));
 		}
@@ -257,14 +307,19 @@ namespace DoodleMail.Desktop {
 		{
 			var dir = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Logs");
 			StreamWriter? file = null;
+
 			try {
 				Directory.CreateDirectory (dir);
+
 				while (await lines.Reader.WaitToReadAsync ().ConfigureAwait (false)) {
 					if (file == null || file.BaseStream.Length >= 1024 * 1024) {
 						file?.Dispose ();
+
 						var path = Path.Combine (dir, $"actions-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}-{Environment.ProcessId}.tsv");
+
 						file = new StreamWriter (new FileStream (path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
 						file.WriteLine ("utc\tid\taction\tstage\telapsed_ms\tphase_ms\tfolder_count\trequested\treturned\tmessage_bytes");
+
 						foreach (var old in Directory.GetFiles (dir, "actions-*.tsv").OrderDescending (StringComparer.Ordinal).Skip (8)) {
 							try {
 								File.Delete (old);
@@ -273,19 +328,24 @@ namespace DoodleMail.Desktop {
 							}
 						}
 					}
+
 					long lost = Interlocked.Exchange (ref dropped, 0);
+
 					if (lost != 0)
 						file.WriteLine (FormattableString.Invariant ($"# dropped {lost} timing records"));
+
 					for (int i = 0; i < 128 && lines.Reader.TryRead (out var line); i++) {
 						Debug.WriteLine (line);
 						file.WriteLine (line);
 					}
+
 					file.Flush ();
 				}
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 				Trace.TraceWarning ("DoodleMail timing log unavailable: {0}", ex.GetType ().Name);
 			} finally {
 				lines.Writer.TryComplete ();
+
 				try {
 					file?.Dispose ();
 				} catch (IOException ex) {

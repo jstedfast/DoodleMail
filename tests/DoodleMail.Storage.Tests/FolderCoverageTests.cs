@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Net;
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
 using DoodleMail.Desktop;
@@ -186,8 +187,9 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
-		[Test]
-		public async Task DraftRefreshPrunesOnlyExpungedCachedMemberships ()
+		[TestCase (false)]
+		[TestCase (true)]
+		public async Task PruningExpungedMembershipsDoesNotRefreshSurvivingSummaries (bool checkCoverage)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
@@ -209,7 +211,11 @@ namespace DoodleMail.Storage.Tests
 					[new UniqueId (17, 1), new UniqueId (17, 3)], stop.Token);
 
 				int before = wire.Count;
-				await SummaryBackfill.PruneMissingAsync (cache, cache.GetFolders ().Single (f => f.Key == key), client.Inbox, stop.Token);
+				var folder = cache.GetFolders ().Single (f => f.Key == key);
+				if (checkCoverage)
+					Assert.That (await SummaryBackfill.CountCachedAsync (cache, folder, client.Inbox, stop.Token), Is.EqualTo (1));
+				else
+					await SummaryBackfill.PruneMissingAsync (cache, folder, client.Inbox, stop.Token);
 				Assert.That (cache.GetSummaries (key).Select (r => r.UniqueId.Id), Is.EqualTo (new uint[] { 2 }));
 				Assert.That (wire.Skip (before), Is.EqualTo (new[] { "UID SEARCH ALL" }));
 			} finally {
@@ -305,6 +311,253 @@ namespace DoodleMail.Storage.Tests
 				await client.DisconnectAsync (true, stop.Token);
 				Assert.That (wire.Where (s => s.Contains ("MOVE ") || s.Contains ("STORE ") || s.Contains ("COPY ") || s.Contains ("EXPUNGE") || s == "CLOSE"),
 					Is.EqualTo (new[] { move ? "UID MOVE 1,3 Corbeille" : "UID STORE 1,3 +FLAGS.SILENT (\\Deleted)" }));
+			} finally {
+				await peer;
+			}
+		}
+
+		[Test]
+		[Explicit ("Measure local UID indexing on a disposable SQLite cache.")]
+		public async Task BenchmarkIndexing ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromMinutes (2));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var directory = Directory.CreateTempSubdirectory ();
+			var ids = Enumerable.Range (1, 20000).Select (i => new UniqueId (17, (uint) i)).ToArray ();
+			var next = new UniqueId (17, (uint) ids.Length + 1);
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, movingToTrash: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "indexing", true);
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var map = new MailboxPositions (directory.FullName, key, 17, ids.Length, next.Id);
+
+				for (int pass = 0; pass < 2; pass++) {
+					var cursor = new SummaryBackfill ();
+					var writes = new List<double> ();
+					cursor.NeedsPage (17, ids.Length, next);
+					map.SaveSeedProgress (0);
+					var timer = Stopwatch.StartNew ();
+					while (!await cursor.DiscoverAsync (map, () => Task.FromResult<IList<UniqueId>> (ids), () => true, page => {
+						long start = Stopwatch.GetTimestamp ();
+						cache.SeedMessageUids (key, 17, page, stop.Token);
+						writes.Add (Stopwatch.GetElapsedTime (start).TotalMilliseconds);
+					}, stop.Token)) {
+					}
+					timer.Stop ();
+					writes.Sort ();
+					TestContext.Out.WriteLine ($"Pass {pass}: {writes.Count} batches, {timer.ElapsedMilliseconds} ms total, {writes[(writes.Count - 1) * 95 / 100]:F1} ms p95 seed, {writes[^1]:F1} ms max seed");
+					Assert.That (map.ReadSeedProgress (), Is.EqualTo (ids.Length));
+				}
+			} finally {
+				await peer;
+				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
+		[Test]
+		public async Task EnvelopeCoverageSurvivesReopenButNotLossFollowedByAnEqualCount ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var directory = Directory.CreateTempSubdirectory ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, inboxArrivals: true);
+			try {
+				using var client = new ImapClient ();
+				Guid folder;
+				Guid? token;
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				using (var cache = new OfflineImapAccount (directory.FullName, "backfill", true)) {
+					await cache.DiscoverFoldersAsync (client, stop.Token);
+					folder = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+					await cache.RefreshUidPageAsync (client, folder, [new UniqueId (17, 2)], stop.Token);
+					token = cache.GetEnvelopeCoverageToken (folder);
+					Assert.That (token, Is.Not.Null);
+				}
+
+				using var reopened = new OfflineImapAccount (directory.FullName, "backfill", true);
+				await reopened.RefreshUidPageAsync (client, folder, [new UniqueId (17, 2)], stop.Token);
+				Assert.That (reopened.GetEnvelopeCoverageToken (folder), Is.EqualTo (token));
+				reopened.RemoveExpungedUids (folder, [new UniqueId (17, 2)], stop.Token);
+				await reopened.RefreshUidPageAsync (client, folder, [new UniqueId (17, 4)], stop.Token);
+				Assert.That (reopened.GetCachedEnvelopeCount (folder), Is.EqualTo (1));
+				Assert.That (reopened.GetEnvelopeCoverageToken (folder), Is.Not.EqualTo (token));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		[Test]
+		public async Task LargeBackfillPageDoesNotSplitAtTheInteractivePageLimit ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var directory = Directory.CreateTempSubdirectory ();
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, inboxArrivals: true);
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "backfill", true);
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var ids = Enumerable.Range (1, 250).Select (i => new UniqueId (17, (uint) (2 * i))).ToArray ();
+
+				int fetched = await SummaryBackfill.FetchEnvelopesAsync (cache, client, key, 17, ids, stop.Token);
+
+				Assert.That (fetched, Is.EqualTo (ids.Length));
+				Assert.That (cache.GetCachedEnvelopeCount (key), Is.EqualTo (ids.Length));
+				Assert.That (wire.Count (cmd => cmd.StartsWith ("UID FETCH ") && cmd.Contains ("ENVELOPE")), Is.EqualTo (1));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
+		public async Task ReconnectingToTheSameMailboxResumesBackgroundCursor (bool previews)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var cursor = new SummaryBackfill ();
+			int retries = 0;
+
+			listener.Start ();
+			await ImapWatchRecovery.RunAsync (async () => {
+				var peer = ServeAsync (listener, stop.Token, movingToTrash: true);
+
+				try {
+					using var client = new ImapClient ();
+					await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+					await client.Inbox.OpenAsync (FolderAccess.ReadOnly, stop.Token);
+
+					bool needsCore = cursor.NeedsPage (client.Inbox);
+					if (retries == 0) {
+						cursor.Advance (previews ? client.Inbox.Count : 1);
+						cursor.PreviewOffset = previews ? 1 : 0;
+						throw new TimeoutException ();
+					}
+
+					Assert.That (needsCore, Is.EqualTo (!previews));
+					Assert.That (cursor.Offset, Is.EqualTo (previews ? client.Inbox.Count : 1));
+					Assert.That (cursor.PreviewOffset, Is.EqualTo (previews ? 1 : 0));
+				} finally {
+					await peer;
+				}
+			}, (_, _) => retries++, stop.Token);
+
+			Assert.That (retries, Is.EqualTo (1));
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
+		public async Task CachedWindowRemainsReadableDuringBackgroundFetch (bool replaceView)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var view = CancellationTokenSource.CreateLinkedTokenSource (stop.Token);
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var directory = Directory.CreateTempSubdirectory ();
+			var fetching = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var release = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+
+			listener.Start ();
+			int port = ((IPEndPoint) listener.LocalEndpoint).Port;
+			var foregroundPeer = ServeAsync (listener, stop.Token, movingToTrash: true);
+			try {
+				using var foreground = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "background", true);
+				await foreground.ConnectAsync ("127.0.0.1", port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (foreground, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				await cache.RefreshFirstPageAsync (foreground, key, [OrderBy.ReverseIndex], 1, stop.Token);
+				var snapshot = cache.CreateQuerySnapshot (key, 17, [new UniqueId (17, 3), new UniqueId (17, 2), new UniqueId (17, 1)]);
+				var pendingUid = new UniqueId (17, 2);
+				cache.SeedMessageUids (key, 17, [pendingUid], stop.Token);
+
+				var backgroundPeer = ServeAsync (listener, stop.Token, movingToTrash: true, fetching: fetching, release: release.Task);
+				try {
+					using var background = new ImapClient ();
+					await background.ConnectAsync ("127.0.0.1", port, SecureSocketOptions.None, stop.Token);
+					await background.Inbox.OpenAsync (FolderAccess.ReadOnly, stop.Token);
+					var cursor = new SummaryBackfill ();
+					cursor.NeedsPage (background.Inbox);
+					cursor.Advance (1);
+					var reports = new List<int> ();
+					var fill = cursor.FillAsync (background.Inbox, 17, async () => {
+						await snapshot.GetPageAsync (cache, background, cursor.Offset, 1, stop.Token);
+						cursor.Advance (1);
+						return cache.GetCachedEnvelopeCount (key);
+					}, reports.Add, view.Token);
+
+					await fetching.Task.WaitAsync (stop.Token);
+					Assert.That (snapshot.GetCachedPage (cache, 0, 1, stop.Token).Rows.Single ().Summary.UniqueId.Id, Is.EqualTo (3));
+					var phases = new List<string> ();
+					using (var timings = new ActivityListener {
+						ShouldListenTo = source => source.Name == "MailKit.Net.Imap.Offline.UidPage",
+						Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+						ActivityStopped = activity => phases.Add (activity.OperationName)
+					}) {
+						ActivitySource.AddActivityListener (timings);
+						var visible = await snapshot.GetPageAsync (cache, foreground, 2, 1, stop.Token);
+						Assert.That (visible.Rows.Single ().Summary.UniqueId.Id, Is.EqualTo (1));
+					}
+					Assert.That (phases, Is.EqualTo (new[] { "cache.read-gate-wait", "imap.select", "imap.fetch", "cache.write-gate-wait", "sqlite.save-page" }));
+					Assert.That (fill.IsCompleted, Is.False);
+
+					if (replaceView) {
+						cache.RemoveExpungedUids (key, [pendingUid], stop.Token);
+						view.Cancel ();
+					}
+					release.SetResult ();
+					if (replaceView)
+						Assert.CatchAsync<OperationCanceledException> (async () => await fill);
+					else
+						await fill;
+					Assert.That (reports, Is.EqualTo (replaceView ? Array.Empty<int> () : new[] { 3, 3 }));
+					Assert.That (snapshot.GetCachedPage (cache, 1, 1, stop.Token).Rows.Count, Is.EqualTo (replaceView ? 0 : 1));
+				} finally {
+					release.TrySetResult ();
+					await backgroundPeer;
+				}
+			} finally {
+				await foregroundPeer;
+				directory.Delete (true);
+			}
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
+		public async Task DisconnectedViewportCanReuseOnlyAnUnchangedMailboxWindow (bool arrival)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, inboxArrivals: true);
+
+			try {
+				using var client = new ImapClient ();
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await client.Inbox.OpenAsync (FolderAccess.ReadOnly, stop.Token);
+				var offlineWindow = MailboxPositions.Epoch.Observe (client.Inbox).ObserveDisconnect (client, client.Inbox.UidNext);
+
+				if (arrival)
+					await client.NoOpAsync (stop.Token);
+
+				await client.DisconnectAsync (false, stop.Token);
+				Assert.That (offlineWindow (), Is.EqualTo (!arrival));
 			} finally {
 				await peer;
 			}
@@ -534,7 +787,7 @@ namespace DoodleMail.Storage.Tests
 
 					await client.NoOpAsync (stop.Token);
 					Assert.That (remote.Count, Is.Zero);
-					Assert.That (await SummaryBackfill.CountCachedAsync (cache, local, client, remote, stop.Token), Is.Zero);
+					Assert.That (await SummaryBackfill.CountCachedAsync (cache, local, remote, stop.Token), Is.Zero);
 					Assert.That (await FolderActions.CountsAsync (remote, stop.Token, client), Is.EqualTo ("0 items (0 unread)"));
 					await client.DisconnectAsync (true, stop.Token);
 				}
@@ -757,7 +1010,8 @@ namespace DoodleMail.Storage.Tests
 		static async Task ServeAsync (TcpListener listener, CancellationToken cancellationToken, bool readOnly = false, bool dropStore = false,
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
-			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false)
+			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
+			TaskCompletionSource? fetching = null, Task? release = null)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -784,39 +1038,44 @@ namespace DoodleMail.Storage.Tests
 				}
 
 				wire?.Add (command);
-				if (command == "NAMESPACE")
+				if (fetching != null && command.StartsWith ("UID FETCH ")) {
+					fetching.TrySetResult ();
+					await release!.WaitAsync (cancellationToken);
+					var uid = int.Parse (command.Split (' ')[2]);
+					await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"background\" NIL NIL NIL NIL NIL NIL NIL NIL))");
+				} else if (command == "NAMESPACE") {
 					await writer.WriteLineAsync ("* NAMESPACE ((\"\" \"/\")) NIL NIL");
-				else if (command.StartsWith ("LIST ", StringComparison.Ordinal)) {
+				} else if (command.StartsWith ("LIST ", StringComparison.Ordinal)) {
 					if (!command.Contains ("Missing"))
 						await writer.WriteLineAsync ("* LIST (\\HasNoChildren) \"/\" INBOX\r\n* LIST (\\HasNoChildren) \"/\" Spam" +
 							(movingToTrash ? "\r\n* LIST (\\Trash) \"/\" Corbeille\r\n* LIST () \"/\" Projects\r\n" +
 								(gmail ? "* LIST (\\All) \"/\" Tous" : "* LIST (\\Archive) \"/\" Archives") : ""));
-				} else if (command.StartsWith ("LSUB ", StringComparison.Ordinal))
+				} else if (command.StartsWith ("LSUB ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* LSUB () \"/\" Spam");
-				else if (command.StartsWith ("SELECT ", StringComparison.Ordinal))
+				} else if (command.StartsWith ("SELECT ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 3 EXISTS\r\n* FLAGS (\\Seen \\Flagged \\Deleted)\r\n* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)] flags\r\n* OK [UIDVALIDITY 17] valid");
-				else if (command.StartsWith ("UID FETCH 2 ", StringComparison.Ordinal) && command.Contains ("BODY.PEEK[]", StringComparison.Ordinal))
+				} else if (command.StartsWith ("UID FETCH 2 ", StringComparison.Ordinal) && command.Contains ("BODY.PEEK[]", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 2 FETCH (UID 2 BODY[] {4}\r\ntest)");
-				else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)"))
+				} else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)")) {
 					await writer.WriteLineAsync ("* 1 FETCH (UID 1 INTERNALDATE \"01-Feb-2025 13:00:00 +1300\")");
-				else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID BODYSTRUCTURE)", StringComparison.Ordinal))
+				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID BODYSTRUCTURE)", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 1 FETCH (UID 1 BODYSTRUCTURE (\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" NIL)))\r\n" +
 						"* 2 FETCH (UID 2 BODYSTRUCTURE (\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL)))");
-				else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID FLAGS)", StringComparison.Ordinal))
+				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID FLAGS)", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 FLAGS (\\Flagged{(seen ? " \\Seen" : "")}))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS (\\Seen))");
-				else if (movingToTrash && command.StartsWith ("UID MOVE ")) {
+				} else if (movingToTrash && command.StartsWith ("UID MOVE ")) {
 					moved = !retainAfterMove;
 					if (moved)
 						await writer.WriteLineAsync ("* 3 EXPUNGE\r\n* 1 EXPUNGE");
-				} else if (movingToTrash && command == "UID STORE 1,3 +FLAGS.SILENT (\\Deleted)")
+				} else if (movingToTrash && command == "UID STORE 1,3 +FLAGS.SILENT (\\Deleted)") {
 					deleted = true;
-				else if (command.StartsWith ("UID STORE ") && dropStore)
+				} else if (command.StartsWith ("UID STORE ") && dropStore) {
 					return;
-				else if (command is "UID STORE 1 +FLAGS.SILENT (\\Seen)" or "UID STORE 1,3 +FLAGS.SILENT (\\Seen)")
+				} else if (command is "UID STORE 1 +FLAGS.SILENT (\\Seen)" or "UID STORE 1,3 +FLAGS.SILENT (\\Seen)") {
 					seen = true;
-				else if (command == "UID STORE 1 -FLAGS.SILENT (\\Seen)")
+				} else if (command == "UID STORE 1 -FLAGS.SILENT (\\Seen)") {
 					seen = false;
-				else if (command.StartsWith ("EXAMINE ", StringComparison.Ordinal)) {
+				} else if (command.StartsWith ("EXAMINE ", StringComparison.Ordinal)) {
 					if (movingToTrash) {
 						inTrash = command.Contains ("Corbeille");
 						count = inTrash ? (moved ? 2 : 0) : (moved ? 1 : 3);
@@ -833,21 +1092,25 @@ namespace DoodleMail.Storage.Tests
 						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL NIL NIL){structure}{date})");
 					}
 				} else if (inboxArrivals && command.StartsWith ("UID FETCH ", StringComparison.Ordinal)) {
-					for (int uid = 1026; uid <= 1030; uid += 2)
-						await writer.WriteLineAsync ($"* {uid / 2 - removed} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
-				} else if (ageSearch && command == "UID SEARCH UID 2 SUBJECT known")
+					Assert.That (UniqueIdSet.TryParse (command.Split (' ')[2], out var requested), Is.True);
+					for (int index = 1; index <= count; index++) {
+						var uid = new UniqueId ((uint) (2 * (index + removed)));
+						if (requested.Contains (uid))
+							await writer.WriteLineAsync ($"* {index} FETCH (UID {uid.Id} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
+					}
+				} else if (ageSearch && command == "UID SEARCH UID 2 SUBJECT known") {
 					await writer.WriteLineAsync ("* SEARCH 2");
-				else if (ageSearch && command.StartsWith ("UID SEARCH "))
+				} else if (ageSearch && command.StartsWith ("UID SEARCH ")) {
 					await writer.WriteLineAsync ("* SEARCH 1 2 3");
-				else if (movingToTrash && command.StartsWith ("UID SEARCH ") && command.Contains ("UID 1,3"))
+				} else if (movingToTrash && command.StartsWith ("UID SEARCH ") && command.Contains ("UID 1,3")) {
 					await writer.WriteLineAsync (moved ? "* SEARCH" : "* SEARCH 1 3");
-				else if (movingToTrash && moved && !inTrash && command == "UID SEARCH ALL")
+				} else if (movingToTrash && moved && !inTrash && command == "UID SEARCH ALL") {
 					await writer.WriteLineAsync ("* SEARCH 2");
-				else if (command == "UID SEARCH SUBJECT known")
+				} else if (command == "UID SEARCH SUBJECT known") {
 					await writer.WriteLineAsync ("* SEARCH 2");
-				else if (command.StartsWith ("UID SEARCH ", StringComparison.Ordinal))
+				} else if (command.StartsWith ("UID SEARCH ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync (count == 0 || (seen && command.EndsWith ("UNSEEN", StringComparison.Ordinal)) ? "* SEARCH" : "* SEARCH 1");
-				else if (inboxArrivals && command.StartsWith ("FETCH ", StringComparison.Ordinal)) {
+				} else if (inboxArrivals && command.StartsWith ("FETCH ", StringComparison.Ordinal)) {
 					var bounds = command.Split (' ')[1].Split (':').Select (int.Parse).ToArray ();
 					for (int i = bounds[0]; i <= bounds[^1]; i++)
 						await writer.WriteLineAsync ($"* {i} FETCH (UID {(i + removed) * 2})");
@@ -858,9 +1121,9 @@ namespace DoodleMail.Storage.Tests
 					}
 					count += count == 512 ? 3 : 1;
 					await writer.WriteLineAsync ($"* {count} EXISTS");
-				} else if (command.StartsWith ("FETCH ", StringComparison.Ordinal) || command.StartsWith ("UID FETCH ", StringComparison.Ordinal))
+				} else if (command.StartsWith ("FETCH ", StringComparison.Ordinal) || command.StartsWith ("UID FETCH ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 FLAGS ({(seen ? "\\Seen" : "")}{(deleted ? " \\Deleted \\Flagged" : " \\Answered")}){(cachedModSeq ? " MODSEQ (3)" : "")} RFC822.SIZE 42 ENVELOPE (NIL \"cached\" NIL NIL NIL NIL NIL NIL NIL NIL))");
-				else if (command == "NOOP" && notifySeen) {
+				} else if (command == "NOOP" && notifySeen) {
 					seen = true;
 					deleted = !deleted;
 					string flags = deleted ? "\\Seen \\Deleted \\Flagged" : "\\Seen \\Answered";

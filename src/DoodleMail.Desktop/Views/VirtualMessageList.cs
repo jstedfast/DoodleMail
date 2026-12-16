@@ -3,6 +3,7 @@
 using System.Collections;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics;
 using DoodleMail.Storage;
 using Avalonia.Threading;
 
@@ -33,26 +34,20 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// Gets the subject label for an unloaded row.
 			/// </summary>
-			/// <remarks>
-			/// The label distinguishes a missing row from a loaded message with an empty subject.
-			/// </remarks>
-			/// <value>“Message not loaded”, rather than a fabricated subject.</value>
+			/// <value>An empty string until the row is loaded.</value>
 			public string Subject {
 				get {
-					return "Message not loaded";
+					return string.Empty;
 				}
 			}
 
 			/// <summary>
-			/// Gets the temporary sender badge.
+			/// Gets the sender label for an unloaded row.
 			/// </summary>
-			/// <remarks>
-			/// The placeholder badge does not expose an address until the real row arrives.
-			/// </remarks>
-			/// <value>An ellipsis until the real sender becomes available.</value>
+			/// <value>An empty string until the row is loaded.</value>
 			public string Sender {
 				get {
-					return "…";
+					return string.Empty;
 				}
 			}
 
@@ -100,6 +95,7 @@ namespace DoodleMail.Desktop {
 		const int MaxVisible = 1024; // Guard against transient or unconstrained layout measurements.
 		readonly Dictionary<int, object> rows;
 		readonly List<int> evictions = new List<int> ();
+		readonly ViewportDemand demand = new ViewportDemand ();
 		readonly Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>>? readCached;
 		readonly Dispatcher dispatcher;
 		readonly Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> loadRange;
@@ -110,6 +106,9 @@ namespace DoodleMail.Desktop {
 		int start, end;
 		int visibleStart, visibleEnd;
 		int loadingStart, loadingEnd;
+		long viewportChanged;
+		bool upwards;
+		bool fastFetch;
 		bool pending, pumping, disposed;
 
 		/// <summary>
@@ -157,7 +156,7 @@ namespace DoodleMail.Desktop {
 		/// Schedules loading around the visible portion of the list.
 		/// </summary>
 		/// <remarks>
-		/// The window includes neighboring blocks; scrolling away from an active range can cancel its request.
+		/// Cache-backed lists finish an active network fetch while probing the latest visible range locally.
 		/// </remarks>
 		/// <param name="first">Index of the first visible slot.</param>
 		/// <param name="visible">Estimated number of visible slots.</param>
@@ -167,20 +166,44 @@ namespace DoodleMail.Desktop {
 				return;
 
 			first = Math.Clamp (first, 0, Count - 1);
+
 			int from = Math.Max (0, first / Block * Block - Block);
 			long after = (long) first + Math.Clamp (visible, 1, MaxVisible);
 			int to = (int) Math.Min (Count, ((after + Block - 1) / Block + 1) * Block);
+			bool moved = visibleStart != first || visibleEnd != Math.Min (Count, after);
+
+			if (first != visibleStart)
+				upwards = first < visibleStart;
 
 			visibleStart = first;
 			visibleEnd = (int) Math.Min (Count, after);
 
-			if (from == start && to == end)
+			if (readCached != null) {
+				if (!moved)
+					return;
+
+				viewportChanged = Stopwatch.GetTimestamp ();
+
+				// Reuse the prefetched window until its forward margin is nearly exhausted.
+				if (first >= start && visibleEnd <= end &&
+					(upwards ? start == 0 || first - start >= Block : end == Count || end - visibleEnd >= Block)) {
+					(from, to) = (start, end);
+				} else {
+					(from, to) = ViewportDemand.Window (first, visibleEnd, Count, upwards);
+				}
+
+				demand.Move ();
+			}
+
+			bool offscreen = loadingEnd > loadingStart && (visibleEnd <= loadingStart || visibleStart >= loadingEnd);
+
+			if (from == start && to == end && !(moved && (offscreen || readCached != null)))
 				return;
 
 			(start, end) = (from, to);
 			pending = true;
 
-			if (loadingEnd > loadingStart && (to <= loadingStart || from >= loadingEnd))
+			if (offscreen && readCached == null)
 				active?.Cancel ();
 
 			if (pumping)
@@ -207,13 +230,12 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets or sets the callback for a settled viewport request.
+		/// Gets or sets the callback for a populated viewport, independent of offscreen lookahead.
 		/// </summary>
 		/// <remarks>
-		/// The callback receives resident rows after the current request finishes without cancellation or a newer pending viewport.
+		/// A newer scroll request takes precedence over notifying observers of the previous viewport.
 		/// </remarks>
-		/// <value>An optional observer of the resident row collection.</value>
-		internal Action<IReadOnlyCollection<object>>? RowsShown { get; set; }
+		internal Action? RowsShown { get; set; }
 
 		/// <summary>
 		/// Gets the currently loaded rows without visiting unloaded slots or requesting pages.
@@ -272,18 +294,23 @@ namespace DoodleMail.Desktop {
 						while (to > from && rows.ContainsKey (to - 1))
 							to--;
 
-						if (from == to || request.IsCancellationRequested)
+						if (request.IsCancellationRequested)
 							continue;
-
-						loadingStart = from;
-						loadingEnd = to;
 
 						int first = Math.Clamp (visibleStart, from, to);
 						int last = Math.Clamp (visibleEnd, first, to);
 
-						await LoadWindowAsync (first, last, timing, request.Token);
+						await LoadWindowAsync (first, last, timing, request.Token, visible: true);
 
-						if (!pending) {
+						if (RowsShown != null && !disposed && !pending && !request.IsCancellationRequested &&
+							Enumerable.Range (visibleStart, visibleEnd - visibleStart).All (rows.ContainsKey)) {
+							RowsShown ();
+						}
+
+						if (upwards && readCached != null) {
+							await LoadWindowAsync (from, first, timing, request.Token);
+							await LoadWindowAsync (last, to, timing, request.Token);
+						} else if (!pending) {
 							await LoadWindowAsync (last, to, timing, request.Token);
 							await LoadWindowAsync (from, first, timing, request.Token);
 						}
@@ -295,8 +322,6 @@ namespace DoodleMail.Desktop {
 					} finally {
 						active = null;
 						loadingStart = loadingEnd = 0;
-						if (!disposed && !pending && !request.IsCancellationRequested)
-							RowsShown?.Invoke (rows.Values);
 					}
 				}
 			} finally {
@@ -304,7 +329,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async Task LoadWindowAsync (int from, int to, ActionTiming timing, CancellationToken cancellationToken)
+		async Task LoadWindowAsync (int from, int to, ActionTiming timing, CancellationToken cancellationToken, bool visible = false)
 		{
 			while (from < to && rows.ContainsKey (from))
 				from++;
@@ -312,11 +337,18 @@ namespace DoodleMail.Desktop {
 			if (from == to || cancellationToken.IsCancellationRequested || pending)
 				return;
 
+			(loadingStart, loadingEnd) = (from, to);
+
 			if (readCached != null) {
 				var cached = await readCached (from, to - from, cancellationToken);
 
 				ShowRange (cached, from, to, cancellationToken);
 				timing.Mark ("cache-rows-shown", requested: to - from, returned: cached.Count);
+
+				// Do not put a speculative remote page ahead of the next visible
+				// miss until the foreground connection has demonstrated low latency.
+				if (!visible && !fastFetch)
+					return;
 			}
 
 			int pos = from;
@@ -332,18 +364,57 @@ namespace DoodleMail.Desktop {
 				while (pos < to && !rows.ContainsKey (pos))
 					pos++;
 
-				var page = await loadRange (gap, pos - gap, cancellationToken);
+				(loadingStart, loadingEnd) = (gap, pos);
 
-				ShowRange (page, gap, pos, cancellationToken);
+				if (readCached != null && visible && viewportChanged != 0 &&
+					!await demand.WaitForScrollPauseAsync (Stopwatch.GetElapsedTime (viewportChanged), cancellationToken)) {
+					return;
+				}
+
+				if (pending || cancellationToken.IsCancellationRequested)
+					return;
+
+				long started = Stopwatch.GetTimestamp ();
+				var page = readCached == null ? await loadRange (gap, pos - gap, cancellationToken) :
+					await demand.FetchAsync (() => loadRange (gap, pos - gap, cancellationToken),
+						() => ProbeVisibleAsync (timing, cancellationToken));
+
+				fastFetch = Stopwatch.GetElapsedTime (started) < TimeSpan.FromMilliseconds (250);
+				ShowRange (page, gap, pos, cancellationToken, timing);
 				timing.Mark ("rows-shown", requested: pos - gap, returned: page.Count);
+
+				if (readCached != null && !visible && !fastFetch)
+					return;
 			}
 		}
 
-		void ShowRange (IReadOnlyDictionary<int, object> page, int from, int to, CancellationToken cancellationToken)
+		async Task ProbeVisibleAsync (ActionTiming timing, CancellationToken cancellationToken)
+		{
+			int from = visibleStart, to = visibleEnd;
+
+			while (from < to && rows.ContainsKey (from))
+				from++;
+
+			if (from == to || cancellationToken.IsCancellationRequested)
+				return;
+
+			var cached = await readCached! (from, to - from, cancellationToken);
+
+			ShowRange (cached, from, to, cancellationToken);
+			timing.Mark ("cache-rows-shown", requested: to - from, returned: cached.Count);
+		}
+
+		void ShowRange (IReadOnlyDictionary<int, object> page, int from, int to, CancellationToken cancellationToken, ActionTiming? fetched = null)
 		{
 			for (int index = Math.Max (from, start); index < Math.Min (to, end) && !cancellationToken.IsCancellationRequested; index++) {
 				if (!rows.ContainsKey (index) && page.TryGetValue (index, out var row)) {
 					Replace (index, row);
+
+					if (fetched != null && viewportChanged != 0 && index >= visibleStart && index < visibleEnd) {
+						fetched.MarkSince ("first-visible-miss-filled", viewportChanged);
+						viewportChanged = 0;
+					}
+
 					firstPage?.Invoke ();
 					firstPage = null;
 				}

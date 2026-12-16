@@ -15,6 +15,26 @@ namespace DoodleMail.Desktop {
 	internal static class ImapWatchRecovery
 	{
 		/// <summary>
+		/// Re-enters a read-only page loader once if the mailbox closed during its first attempt.
+		/// </summary>
+		/// <remarks>
+		/// The caller retains the folder queue slot. Each attempt must obtain the current client
+		/// and verify its mailbox snapshot before trusting message positions.
+		/// </remarks>
+		internal static async Task<T> ReadPageAsync<T> (Func<Task<T>> read, CancellationToken cancellationToken, Action? retrying = null)
+		{
+			try {
+				return await read ().ConfigureAwait (false);
+			} catch (FolderNotOpenException ex) when (ex.FolderAccess == FolderAccess.ReadOnly) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				retrying?.Invoke ();
+
+				return await read ().ConfigureAwait (false);
+			}
+		}
+
+		/// <summary>
 		/// Waits for mailbox changes and gives a canceled watch two seconds to release its connection gracefully.
 		/// </summary>
 		/// <remarks>
@@ -23,7 +43,7 @@ namespace DoodleMail.Desktop {
 		/// and drain the outstanding wait before handing off the folder queue.
 		/// </remarks>
 		internal static async Task<ImapIdleChanges> WaitForChangesAsync (ImapClient client, ImapIdleSession session,
-			CancellationToken idleCancellationToken, CancellationToken cancellationToken)
+			CancellationToken idleCancellationToken, CancellationToken cancellationToken, Action? forcingDisconnect = null)
 		{
 			// A blocking socket read wakes on disconnect even if the async receive completion
 			// handler has already been detached. Only the active folder has a watch.
@@ -32,8 +52,10 @@ namespace DoodleMail.Desktop {
 			try {
 				return await wait.WaitAsync (cancellationToken).ConfigureAwait (false);
 			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !wait.IsCompleted) {
-				if (await Task.WhenAny (wait, Task.Delay (TimeSpan.FromSeconds (2))).ConfigureAwait (false) != wait)
+				if (await Task.WhenAny (wait, Task.Delay (TimeSpan.FromSeconds (2))).ConfigureAwait (false) != wait) {
+					forcingDisconnect?.Invoke ();
 					client.Disconnect (false);
+				}
 			}
 
 			try {

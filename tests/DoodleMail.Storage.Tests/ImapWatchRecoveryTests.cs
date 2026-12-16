@@ -9,6 +9,23 @@ namespace DoodleMail.Storage.Tests {
 	public class ImapWatchRecoveryTests
 	{
 		[Test]
+		public async Task PageReadRetriesLostSelectionOnlyOnce ()
+		{
+			var closed = new FolderNotOpenException ("INBOX", FolderAccess.ReadOnly);
+			int attempts = 0;
+			var row = await ImapWatchRecovery.ReadPageAsync (() => ++attempts == 1 ?
+				Task.FromException<int> (closed) : Task.FromResult (42), CancellationToken.None);
+
+			Assert.That (row, Is.EqualTo (42));
+			attempts = 0;
+			Assert.ThrowsAsync<FolderNotOpenException> (() => ImapWatchRecovery.ReadPageAsync (() => {
+				attempts++;
+				return Task.FromException<int> (closed);
+			}, CancellationToken.None));
+			Assert.That (attempts, Is.EqualTo (2));
+		}
+
+		[Test]
 		public async Task ForegroundWorkInterruptsStalledBackgroundCommand ()
 		{
 			using var stop = new CancellationTokenSource ();

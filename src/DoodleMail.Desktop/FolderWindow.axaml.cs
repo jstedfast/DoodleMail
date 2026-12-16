@@ -13,54 +13,10 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal partial class FolderWindow : Window
 	{
-		readonly string[] names;
-
-		/// <summary>
-		/// Gets the selected mailbox for sent messages.
-		/// </summary>
-		/// <remarks>
-		/// An unavailable mailbox retained from an earlier configuration keeps its original name.
-		/// </remarks>
-		/// <value>The full mailbox name, or null for the unassigned option.</value>
-		internal string? Sent {
-			get {
-				return SentList.SelectedIndex > 0 ? names[SentList.SelectedIndex - 1] : null;
-			}
-		}
-
-		/// <summary>
-		/// Gets the selected mailbox for saved drafts.
-		/// </summary>
-		/// <remarks>
-		/// The display suffix for a missing mailbox is not part of the stored path.
-		/// </remarks>
-		/// <value>The full mailbox name, or null for the unassigned option.</value>
-		internal string? Drafts {
-			get {
-				return DraftList.SelectedIndex > 0 ? names[DraftList.SelectedIndex - 1] : null;
-			}
-		}
-
-		string? Archive {
-			get {
-				return ArchiveList.SelectedIndex > 0 ? names[ArchiveList.SelectedIndex - 1] : null;
-			}
-		}
-
 		FolderWindow (FolderChoices choices, MailAccount account)
 		{
 			InitializeComponent ();
-
-			var missing = new[] { choices.Sent, choices.Drafts, account.Archive }.OfType<string> ().Except (choices.Names, StringComparer.Ordinal).ToArray ();
-			names = [..choices.Names, ..missing];
-			string[] items = ["(Unassigned)", ..choices.Names, ..missing.Select (name => $"{name} (not in folder list)")];
-
-			SentList.ItemsSource = DraftList.ItemsSource = items;
-			SentList.SelectedIndex = Array.IndexOf (names, choices.Sent) + 1;
-			DraftList.SelectedIndex = Array.IndexOf (names, choices.Drafts) + 1;
-			ArchiveList.ItemsSource = new[] { "(Automatic)" }.Concat (items.Skip (1)).ToArray ();
-			ArchiveList.SelectedIndex = Array.IndexOf (names, account.Archive) + 1;
-			ServerCopies.IsChecked = account.ServerSavesSent;
+			FilingFolders.LoadAccount (account, choices);
 		}
 
 		/// <summary>
@@ -77,8 +33,7 @@ namespace DoodleMail.Desktop {
 		{
 			var dialog = new FolderWindow (choices, account);
 
-			return await dialog.ShowDialog<bool?> (owner) == true ? account with { FoldersConfigured = true, Sent = dialog.Sent,
-				Drafts = dialog.Drafts, Archive = dialog.Archive, ServerSavesSent = dialog.ServerCopies.IsChecked == true } : null;
+			return await dialog.ShowDialog<bool?> (owner) == true ? dialog.FilingFolders.Apply (account) : null;
 		}
 
 		void OnSave (object? sender, RoutedEventArgs e)

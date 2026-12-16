@@ -601,8 +601,8 @@ and time picker. DoodleMail must be open to send; overdue messages are picked
 up the next time it opens. After SMTP accepts a message, IMAP accounts file it
 in the account's **Sent** folder. If the server saves sent mail itself (the
 default setting for new Gmail, Microsoft 365, and Outlook.com accounts), DoodleMail
-does not append a second copy. For an existing account, open **Review filing
-folders** and enable **My server automatically saves a copy in Sent**. POP3
+does not append a second copy. For an existing account, choose **Manage** in
+Settings, enable **My server automatically saves a copy in Sent** under **Filing folders**, and save. POP3
 uses local **Sent** instead. **Save draft** stages IMAP drafts durably in
 local **Drafts**, then uploads them to the account's **Drafts** folder. If
 offline, the local copy remains until upload succeeds. POP3 and drafts without
@@ -703,15 +703,15 @@ an alias that is not also a saved contact may not have a match.
 For Google, enable the **People API** and configure `openid`, `email`, and
 `https://www.googleapis.com/auth/contacts`. Workspace directory photos
 also need `https://www.googleapis.com/auth/directory.readonly` and a directory
-that permits access. Mailbox sign-in requests these directory permissions.
+that permits access. Personal Gmail accounts do not request directory access.
+Neither contacts nor directory access is required to add a Gmail mailbox.
 
 After IMAP sign-in, DoodleMail suggests Sent and Drafts using the server's
 SPECIAL-USE roles (or XLIST), then unambiguous folder names. Choose other
 folders manually when the server doesn't advertise roles. Roles can remain
 unassigned for reading, but sending requires a Sent mapping and saving an IMAP
-draft requires a Drafts mapping. To change them later, select the
-account, click **Account settings**, and check
-**Review Sent and Drafts folders**. If either mapping is missing, the composer
+draft requires a Drafts mapping. To change them later, choose **Manage** for the
+account in Settings, edit **Filing folders**, and select **Save**. If either mapping is missing, the composer
 also offers **Choose filing folders** without discarding the message.
 POP3 has no server-side folders. In
 **Account settings** for a saved POP3 account, select

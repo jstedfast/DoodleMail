@@ -96,7 +96,7 @@ namespace DoodleMail.Desktop {
 						else if (hit is ArchiveRow localRow && Messages.ItemsSource is ObservableCollection<ArchiveRow> localRows)
 							AddThreadJump (state, localRows, localRow);
 
-						Messages.JumpToConversation (hit);
+						Messages.JumpToConversation (hit, index);
 					} else if (index >= 0) {
 						Messages.JumpToPosition (index);
 					}
@@ -111,8 +111,8 @@ namespace DoodleMail.Desktop {
 					if (jumping == request) {
 						jumping = null;
 
-						if (search == state && Messages.ItemsSource is VirtualMessageList current && ReferenceEquals (Messages.SelectableResult, result))
-							QueueExtras (state, current.ResidentRows);
+						if (search == state && ReferenceEquals (Messages.SelectableResult, result))
+							SchedulePreviews ();
 					}
 
 					request.Dispose ();

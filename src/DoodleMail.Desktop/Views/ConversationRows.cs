@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Diagnostics;
 using Avalonia;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Search;
-using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -153,65 +151,10 @@ namespace DoodleMail.Desktop {
 		{
 			using var timing = ActionTiming.Measure ("conversation.build", requested: rows.Length);
 
-			var summaries = rows.Select ((row, index) => {
-				var entry = (IFolderEntry) row;
-				var chain = new MessageIdList ();
+			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary ((IFolderEntry) row, i)), rows.Length, CancellationToken.None);
+			var hidden = layout.Nodes.Where (n => collapsed.Contains (Key (rows[n.Position]))).Select (n => n.Position).ToHashSet ();
 
-				foreach (var reference in entry.ThreadReferences) {
-					try {
-						chain.Add (reference);
-					}
-					catch (ArgumentException) {
-						Trace.TraceWarning ("Ignoring malformed reply reference.");
-					}
-				}
-
-				return new MessageSummary (index) {
-					Envelope = new Envelope { MessageId = entry.MessageId, Subject = entry.Subject == "(no subject)" ? null : entry.Subject },
-					References = chain
-				};
-			});
-			var groups = new List<(int Newest, List<ConversationRow> Visible)> ();
-			var seen = new HashSet<int> ();
-
-			foreach (var root in summaries.Thread (ThreadingAlgorithm.References, [OrderBy.ReverseIndex])) {
-				var group = new List<ConversationRow> ();
-				int newest = int.MaxValue;
-				var todo = new Stack<(MessageThread Thread, int Depth, bool Visible)> ();
-				todo.Push ((root, 0, true));
-
-				while (todo.TryPop (out var next)) {
-					var (thread, depth, visible) = next;
-
-					if (thread.Message is { } message) {
-						int index = message.Index;
-
-						if (!seen.Add (index))
-							continue;
-
-						newest = Math.Min (newest, index);
-						bool expanded = !collapsed.Contains (Key (rows[index]));
-
-						if (visible)
-							group.Add (new ConversationRow (rows[index], depth, thread.Children.Count > 0, expanded));
-
-						visible &= expanded;
-						depth++;
-					}
-
-					for (int i = thread.Children.Count - 1; i >= 0; i--)
-						todo.Push ((thread.Children[i], depth, visible));
-				}
-
-				groups.Add ((newest, group));
-			}
-
-			// Malformed reference cycles must never make a message disappear.
-			for (int i = 0; i < rows.Length; i++)
-				if (!seen.Contains (i))
-					groups.Add ((i, [new ConversationRow (rows[i], 0, false, false)]));
-
-			return groups.OrderBy (g => g.Newest).SelectMany (g => g.Visible).ToList ();
+			return layout.Visible (hidden).Select (n => new ConversationRow (rows[n.Position], n.Depth, n.HasReplies, !hidden.Contains (n.Position))).ToList ();
 		}
 	}
 }

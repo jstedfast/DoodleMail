@@ -207,7 +207,7 @@ namespace DoodleMail.Desktop
 
 		static async Task<string> RefreshPhotoTokenAsync (PhotoGrant grant, CancellationToken cancellationToken)
 		{
-			var result = await AccountSignIn.GetPeopleAccessAsync (grant.Book, grant.Account, true, cancellationToken);
+			var result = await AccountSignIn.GetPeopleAccessAsync (grant.Book, grant.Account, AccountSignIn.CanRequestDirectoryPhotos (grant.Account), cancellationToken);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -233,7 +233,7 @@ namespace DoodleMail.Desktop
 					token = await grant.Refresh;
 				}
 
-				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, true, cancellationToken).ConfigureAwait (false) is { } bytes) {
+				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, AccountSignIn.CanRequestDirectoryPhotos (grant.Account), cancellationToken).ConfigureAwait (false) is { } bytes) {
 					using var stream = new MemoryStream (bytes, false);
 					return new PhotoResult (DecodePhoto (stream), $"Photo from {provider}.");
 				}

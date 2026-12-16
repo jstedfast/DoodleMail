@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using MailKit;
@@ -17,10 +18,13 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal sealed class SummaryBackfill
 	{
+		int seedBatchSize = OfflineImapAccount.SummaryFetchBatchSize;
 		(uint Generation, int Count, UniqueId? Next) window;
 		(MailboxPositions.Epoch?, long) observed;
 		(int Start, int End) processed;
 		InboxUidWindow? arrivals;
+		Guid? coverageToken;
+		int verified, checkpoint;
 
 		/// <summary>
 		/// Removes cached server memberships absent from an unfiltered UID search of the same mailbox generation.
@@ -88,7 +92,10 @@ namespace DoodleMail.Desktop {
 
 			SeedOffset = samePrefix ? Math.Max (0, SeedOffset) : 0;
 			Offset = samePrefix && !Descending ? Offset : 0;
+			PreviewOffset = 0;
 			window = (folder.UidValidity, ids.Count, folder.UidNext);
+			coverageToken = null;
+			verified = checkpoint = 0;
 			observed = (epoch, epoch.Revision);
 			arrivals = ids;
 			Snapshot = null;
@@ -100,6 +107,47 @@ namespace DoodleMail.Desktop {
 		internal bool HasInventory {
 			get {
 				return Snapshot != null || arrivals != null;
+			}
+		}
+
+		/// <summary>
+		/// Fetches a bounded list of missing summaries for a single mailbox generation.
+		/// </summary>
+		/// <remarks>
+		/// Snapshot paging can reuse the selected mailbox, but splits large requests into worker-sized commands.
+		/// Send a larger batch as a UID page instead; its UIDs carry the generation for verification on reselect.
+		/// </remarks>
+		internal static async Task<int> FetchEnvelopesAsync (OfflineImapAccount cache, ImapClient client, Guid folderKey, uint validity, IList<UniqueId> missing, CancellationToken cancellationToken)
+		{
+			if (missing.Count > OfflineImapAccount.SummaryFetchBatchSize) {
+				var rows = await cache.RefreshUidPageAsync (client, folderKey, missing, cancellationToken).ConfigureAwait (false);
+				return rows.Count (row => row.Envelope != null);
+			}
+
+			var page = cache.CreateQuerySnapshot (folderKey, validity, missing);
+			var result = await page.GetPageAsync (cache, client, 0, page.Count, cancellationToken).ConfigureAwait (false);
+
+			return result.Rows.Count (row => row.Summary.Envelope != null);
+		}
+
+		/// <summary>
+		/// Fills the selected mailbox one page at a time, publishing committed coverage between fetches.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the connection and cursor exclusively. A replacement mailbox must start its own download;
+		/// canceling a view suppresses late progress notifications without rolling back previously committed pages.
+		/// </remarks>
+		internal async Task FillAsync (IMailFolder folder, uint validity, Func<Task<int>> fetch, Action<int> report, CancellationToken cancellationToken)
+		{
+			while (folder.UidValidity == validity && NeedsPage (folder)) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				int cached = await fetch ();
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (folder.UidValidity == validity)
+					report (cached);
 			}
 		}
 
@@ -120,6 +168,27 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <value>Zero-based offset of the next position in processing order.</value>
 		internal int Offset { get; private set; }
+
+		/// <summary>
+		/// Gets the maximum number of missing envelopes to fetch in one dedicated background command.
+		/// </summary>
+		internal int FetchLimit { get; private set; } = OfflineImapAccount.SummaryFetchBatchSize;
+
+		/// <summary>
+		/// Adjusts the next batch toward half a second of fetch and commit time, growing only after a full batch.
+		/// </summary>
+		internal void ObserveFetch (int requested, TimeSpan elapsed)
+		{
+			double estimate = requested * 500d / Math.Max (1, elapsed.TotalMilliseconds);
+
+			if (elapsed.TotalMilliseconds > 500 || requested == FetchLimit)
+				FetchLimit = (int) Math.Clamp (estimate, 32, Math.Min (1000, FetchLimit * 2));
+		}
+
+		/// <summary>
+		/// Gets or sets the number of newest-first positions fully checked for previews in this window.
+		/// </summary>
+		internal int PreviewOffset { get; set; }
 
 		/// <summary>
 		/// Gets the packed identifiers captured for the current window.
@@ -143,7 +212,7 @@ namespace DoodleMail.Desktop {
 		/// changed during the command. Only committed seed batches advance the durable cursor.
 		/// </remarks>
 		internal async Task<bool> DiscoverAsync (MailboxPositions map, Func<Task<IList<UniqueId>>> search, Func<bool> current,
-			Action<UniqueId[]> seed, CancellationToken cancellationToken)
+			Action<UniqueId[]> seed, CancellationToken cancellationToken, IProgress<int>? indexed = null)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -168,22 +237,36 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			for (int i = 0; i < 16 && SeedOffset < window.Count; i++) {
+			// Bound a scheduling slice independently of the size of each SQLite transaction.
+			int remaining = Math.Min (4096, window.Count - SeedOffset);
+
+			while (remaining > 0) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				if (!current ())
 					return false;
 
-				int count = Math.Min (OfflineImapAccount.SummaryFetchBatchSize, window.Count - SeedOffset);
+				int count = Math.Min (seedBatchSize, remaining);
 				var ids = arrivals != null ? arrivals.Read (SeedOffset, count, false) : Snapshot is { } captured ?
 					Decode (captured.AsSpan (SeedOffset * sizeof (uint), count * sizeof (uint)), window.Generation, false) :
 					map.ReadSnapshot (SeedOffset, count, false) ?? throw new InvalidDataException ("The saved UID inventory was replaced.");
 
+				long started = Stopwatch.GetTimestamp ();
 				seed (ids);
-				SeedOffset += count;
+				double elapsed = Stopwatch.GetElapsedTime (started).TotalMilliseconds;
 
-				if (arrivals == null)
+				if (elapsed > 75 || count == seedBatchSize)
+					seedBatchSize = (int) Math.Clamp (count * 75d / Math.Max (1, elapsed), 64, Math.Min (seedBatchSize * 2, OfflineImapAccount.MembershipSeedBatchSize));
+
+				SeedOffset += count;
+				remaining -= count;
+
+				// Replaying a committed membership lookup reuses the same key. Checkpoint once
+				// per slice rather than flushing a second database after every transaction.
+				if (arrivals == null && (remaining == 0 || cancellationToken.IsCancellationRequested))
 					map.SaveSeedProgress (SeedOffset);
+
+				indexed?.Report (SeedOffset);
 			}
 
 			return SeedOffset == window.Count;
@@ -239,18 +322,18 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// Fetching more pages cannot fix an overfull cache, and an empty mailbox has no pages to
-		/// fetch. Refresh the mailbox read-only and count again rather than rounding down the cached count.
+		/// fetch. Compare membership UIDs and count again; refreshing every summary here holds the
+		/// shared cache lock while loading the whole mailbox, blocking visible pages.
 		/// </remarks>
 		/// <param name="cache">The account's offline cache.</param>
 		/// <param name="local">Cached mailbox corresponding to the selected server folder.</param>
-		/// <param name="client">Authenticated IMAP session, not used concurrently.</param>
 		/// <param name="remote">Selected server mailbox supplying the live count and UIDVALIDITY.</param>
 		/// <param name="cancellationToken">Cancellation token for membership reconciliation.</param>
 		/// <returns>The cached envelope count for this mailbox generation.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal static async Task<int> CountCachedAsync (OfflineImapAccount cache, OfflineImapFolder local, ImapClient client,
+		internal static async Task<int> CountCachedAsync (OfflineImapAccount cache, OfflineImapFolder local,
 			IMailFolder remote, CancellationToken cancellationToken)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
@@ -263,9 +346,9 @@ namespace DoodleMail.Desktop {
 			if (cached <= remote.Count)
 				return cached;
 
-			await cache.RefreshFolderAsync (client, local.Key, cancellationToken).ConfigureAwait (false);
+			await PruneMissingAsync (cache, local, remote, cancellationToken).ConfigureAwait (false);
 
-			return cache.GetCachedEnvelopeCount (local.Key);
+			return local.UidValidity == remote.UidValidity ? cache.GetCachedEnvelopeCount (local.Key) : 0;
 		}
 
 		/// <summary>
@@ -286,7 +369,10 @@ namespace DoodleMail.Desktop {
 				arrivals = null;
 				processed = default;
 				Offset = 0;
+				PreviewOffset = 0;
 				SeedOffset = -1;
+				coverageToken = null;
+				verified = checkpoint = 0;
 			}
 
 			return generation != 0 && Offset < count;
@@ -361,6 +447,23 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Reads a newest-first preview batch without disturbing the core summary cursor.
+		/// </summary>
+		internal UniqueId[] ReadNewest (MailboxPositions map, int offset, int count)
+		{
+			if (Offset < window.Count)
+				throw new InvalidOperationException ("The core summary pass is not complete.");
+
+			if (arrivals != null)
+				return arrivals.Read (offset, count, true);
+
+			if (Snapshot != null)
+				return Decode (Snapshot.AsSpan ((window.Count - offset - count) * sizeof (uint), count * sizeof (uint)), window.Generation, true);
+
+			return map.ReadSnapshot (offset, count, true) ?? throw new InvalidDataException ("The saved UID inventory was replaced.");
+		}
+
+		/// <summary>
 		/// Expands packed mailbox UIDs into MailKit identifiers.
 		/// </summary>
 		/// <remarks>
@@ -378,6 +481,36 @@ namespace DoodleMail.Desktop {
 				ids[descending ? ids.Length - 1 - i : i] = new UniqueId (validity, BinaryPrimitives.ReadUInt32LittleEndian (bytes.Slice (i * sizeof (uint))));
 
 			return ids;
+		}
+
+		/// <summary>
+		/// Restores only a verified prefix of this exact mailbox window, before the first page probe.
+		/// </summary>
+		internal void ResumeCoverage (MailboxPositions map, Guid? token)
+		{
+			if (Offset != 0 || arrivals != null || window.Next == null || token == null)
+				return;
+
+			coverageToken = token;
+			Offset = verified = checkpoint = map.ReadSummaryProgress (Descending, token.Value);
+		}
+
+		/// <summary>
+		/// Periodically saves complete pages in traversal order. A hole ends the provable prefix,
+		/// even when the live download continues with subsequent pages.
+		/// </summary>
+		internal void VerifyPage (MailboxPositions map, int count, bool complete)
+		{
+			if (coverageToken is not { } token || Offset != verified)
+				return;
+
+			if (complete)
+				verified += count;
+
+			if (verified > checkpoint && (!complete || verified == window.Count || verified - checkpoint >= 4096)) {
+				map.SaveSummaryProgress (Descending, token, verified);
+				checkpoint = verified;
+			}
 		}
 
 		/// <summary>

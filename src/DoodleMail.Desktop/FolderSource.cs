@@ -453,25 +453,6 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Reads a search hit without waiting for the search to release the folder connection.
-		/// </summary>
-		/// <remarks>
-		/// A cache hit needs no connection. On a miss, only this read owns the temporary IMAP session.
-		/// </remarks>
-		/// <param name="row">Search hit identified by its offline membership key in this folder.</param>
-		/// <param name="cancellationToken">Cancels the read without canceling the search.</param>
-		/// <param name="timing">Records cache and transfer milestones for the selected message.</param>
-		/// <param name="progress">Receives download and MIME preparation progress.</param>
-		/// <returns>Prepared message content for the reading pane.</returns>
-		/// <exception cref="OperationCanceledException">
-		/// The read was canceled.
-		/// </exception>
-		internal Task<MessageContent> ReadDuringSearchAsync (InboxRow row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress)
-		{
-			return Task.Run (() => ImapInbox.ReadAsync (book, account, name, row.Key, null, cancellationToken, timing, progress, Task.CompletedTask), cancellationToken);
-		}
-
-		/// <summary>
 		/// Opens a previously cached IMAP message as a MIME stream.
 		/// </summary>
 		/// <remarks>

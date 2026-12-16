@@ -4,6 +4,7 @@ using System.IO;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using MailKit;
+using MailKit.Net.Imap;
 using Microsoft.Data.Sqlite;
 
 namespace DoodleMail.Desktop {
@@ -74,6 +75,20 @@ namespace DoodleMail.Desktop {
 			/// </summary>
 			internal long MembershipRevision {
 				get { return Interlocked.Read (ref membershipRevision); }
+			}
+
+			/// <summary>
+			/// Captures whether this selected window can still supply cached positions after a disconnect.
+			/// </summary>
+			/// <remarks>
+			/// A canceled viewport fetch may close the transport without changing membership. Previously
+			/// mapped rows remain usable in that snapshot; an observed arrival or expunge invalidates it.
+			/// </remarks>
+			internal Func<bool> ObserveDisconnect (ImapClient client, UniqueId? next)
+			{
+				long original = MembershipRevision;
+
+				return () => next.HasValue && !client.IsConnected && MembershipRevision == original;
 			}
 
 			/// <summary>
@@ -250,6 +265,55 @@ namespace DoodleMail.Desktop {
 			BindWindow (cmd);
 
 			return cmd.ExecuteScalar () is long seeded ? checked ((int) seeded) : 0;
+		}
+
+		/// <summary>
+		/// Reads a verified summary prefix only for the same cached coverage, direction and mailbox window.
+		/// </summary>
+		internal int ReadSummaryProgress (bool descending, Guid token)
+		{
+			if (next == 0 || validity == 0)
+				return 0;
+
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = """
+				CREATE TABLE IF NOT EXISTS summary_progress (
+				    folder TEXT NOT NULL, descending INTEGER NOT NULL, validity INTEGER NOT NULL, total INTEGER NOT NULL,
+				    next INTEGER NOT NULL, token TEXT NOT NULL, verified INTEGER NOT NULL, PRIMARY KEY(folder,descending)
+				) WITHOUT ROWID
+				""";
+			cmd.ExecuteNonQuery ();
+			cmd.CommandText = """
+				SELECT verified FROM summary_progress WHERE folder=$folder AND descending=$descending AND validity=$validity
+				    AND total=$total AND next=$next AND token=$token AND verified BETWEEN 0 AND $total
+				""";
+			BindWindow (cmd);
+			cmd.Parameters.AddWithValue ("$descending", descending);
+			cmd.Parameters.AddWithValue ("$token", token.ToString ("N"));
+
+			return cmd.ExecuteScalar () is long verified ? checked ((int) verified) : 0;
+		}
+
+		/// <summary>
+		/// Saves a contiguous prefix proven against the coverage token obtained before scanning.
+		/// </summary>
+		internal void SaveSummaryProgress (bool descending, Guid token, int verified)
+		{
+			if (next == 0 || validity == 0)
+				return;
+
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "INSERT OR REPLACE INTO summary_progress VALUES ($folder,$descending,$validity,$total,$next,$token,$verified)";
+			BindWindow (cmd);
+
+			cmd.Parameters.AddWithValue ("$descending", descending);
+			cmd.Parameters.AddWithValue ("$token", token.ToString ("N"));
+			cmd.Parameters.AddWithValue ("$verified", verified);
+			cmd.ExecuteNonQuery ();
 		}
 
 		/// <summary>

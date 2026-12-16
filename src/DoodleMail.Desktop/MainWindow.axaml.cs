@@ -39,6 +39,7 @@ namespace DoodleMail.Desktop {
 		bool otherWorkspaceViewTab;
 		MailAccount? lastAccount;
 		CancellationTokenSource? reading;
+		IDisposable? statusExpiry;
 		IFolderEntry? contextMessage;
 		bool singleContextMessage;
 		LocalStore? archive;
@@ -63,6 +64,10 @@ namespace DoodleMail.Desktop {
 
 			// Tunnel handlers see keys before the focused control, including the off-screen reader.
 			AddHandler (KeyDownEvent, OnWindowPreviewKeyDown, RoutingStrategies.Tunnel);
+			AddHandler (PointerPressedEvent, (_, _) => DeferPreviews (), RoutingStrategies.Tunnel, handledEventsToo: true);
+			Activated += (_, _) => SchedulePreviews ();
+			Deactivated += (_, _) => DeferPreviews ();
+			previewIdle.Tick += OnPreviewIdle;
 			SearchBox.AddHandler (KeyDownEvent, OnSearchKey, RoutingStrategies.Tunnel);
 			MessageArea.AddHandler (ContextRequestedEvent, OnMessageMenuOpening, RoutingStrategies.Tunnel);
 
@@ -124,6 +129,9 @@ namespace DoodleMail.Desktop {
 			PaneSplitter.AddHandler (PointerPressedEvent, (_, _) => UpdatePaneMinimumHeights (), RoutingStrategies.Tunnel);
 			PaneSplitter.AddHandler (KeyDownEvent, (_, _) => UpdatePaneMinimumHeights (), RoutingStrategies.Tunnel);
 			Messages.AddHandler (ScrollViewer.ScrollChangedEvent, (_, e) => {
+				if (e.OffsetDelta.Y != 0 || e.ViewportDelta.Y != 0)
+					DeferPreviews ();
+
 				if (e.ViewportDelta.Y != 0)
 					UpdatePaneMinimumHeights ();
 			});
@@ -158,8 +166,11 @@ namespace DoodleMail.Desktop {
 
 				Status.Text = "Closing DoodleMail...";
 				deliveryStop.Cancel ();
+				previewIdle.Stop ();
 				autoReadTimer.Stop ();
 				confirmationTimer.Stop ();
+				statusExpiry?.Dispose ();
+				summaryStop?.Cancel ();
 				statusTimer.Stop ();
 				statusPoll?.Cancel ();
 				searchRequest?.Cancel ();
@@ -169,6 +180,8 @@ namespace DoodleMail.Desktop {
 
 				var viewport = Messages.ItemsSource as VirtualMessageList;
 				viewport?.Dispose ();
+
+				var conversations = Messages.StopConversationView ();
 				timing.Mark ("cancellation-requested");
 
 				// Cancellation requests a stop; delivery and folder work may still be using the store or client.
@@ -176,11 +189,14 @@ namespace DoodleMail.Desktop {
 					await Task.WhenAll (TimeWorkerStopAsync (delivery, timing, "outbox-stopped"),
 						TimeWorkerStopAsync (contactRefresh, timing, "contact-refresh-stopped"),
 						TimeWorkerStopAsync (folderWork, timing, "folder-work-stopped"),
-						TimeWorkerStopAsync (viewport?.ViewportWork ?? Task.CompletedTask, timing, "viewport-stopped"));
+						TimeWorkerStopAsync (summaryWork, timing, "summaries-stopped"),
+						TimeWorkerStopAsync (queryReaderWork, timing, "reader-stopped"),
+						TimeWorkerStopAsync (Task.WhenAll (viewport?.ViewportWork ?? Task.CompletedTask, conversations), timing, "viewport-stopped"));
 				} finally {
 					timing.Mark ("workers-stopped");
 					deliveryStop.Dispose ();
 					connection.Dispose ();
+					queryReader.Dispose ();
 					RemoveNotification ();
 					archive?.Dispose ();
 					timing.Mark ("resources-disposed");
@@ -220,6 +236,8 @@ namespace DoodleMail.Desktop {
 
 		void OnWindowPreviewKeyDown (object? sender, KeyEventArgs e)
 		{
+			DeferPreviews ();
+
 			if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.Alt) {
 				FileMenu.Focus ();
 				FileMenu.Open ();
@@ -448,7 +466,8 @@ namespace DoodleMail.Desktop {
 			try {
 				watching?.Cancel ();
 				reading?.Cancel ();
-				await folderWork;
+				await Task.WhenAll (folderWork, summaryWork, queryReaderWork);
+				queryReader.Dispose ();
 			} finally {
 				owner.IsEnabled = true;
 			}
@@ -492,8 +511,8 @@ namespace DoodleMail.Desktop {
 					AddressSuggestions.RequestRefresh ();
 				}
 
-				Status.Text = $"{dialog.Connected!.Login}: {dialog.MessageCount} messages in remote Inbox." +
-					(dialog.InboxPage == null ? " Showing local archive." : $" Showing {dialog.InboxPage.Length} newest summaries.");
+				ShowTemporaryStatus ($"{dialog.Connected!.Login}: {dialog.MessageCount} messages in remote Inbox." +
+					(dialog.InboxPage == null ? " Showing local archive." : $" Showing {dialog.InboxPage.Length} newest summaries."));
 			} catch (Exception ex) when (IsMailError (ex)) {
 				Status.Text = ex.Message;
 			}
@@ -502,6 +521,19 @@ namespace DoodleMail.Desktop {
 				QueueFolderWork (previous => previous);
 
 			return profiles;
+		}
+
+		void ShowTemporaryStatus (string message)
+		{
+			statusExpiry?.Dispose ();
+			Status.Text = message;
+
+			statusExpiry = DispatcherTimer.RunOnce (() => {
+				statusExpiry = null;
+
+				if (Status.Text == message)
+					Status.Text = search is { } state && state.Target == location ? FolderListStatus (state) : string.Empty;
+			}, TimeSpan.FromSeconds (5));
 		}
 
 		void OnFileOpened (object sender, RoutedEventArgs e)
@@ -693,16 +725,23 @@ namespace DoodleMail.Desktop {
 				if (IsRemote || target != location) {
 					// Detach the list before draining its queue: a live viewport can enqueue
 					// more page reads, and canceling the watcher does not cancel a server sort.
-					viewportWork = (Messages.ItemsSource as VirtualMessageList)?.ViewportWork ?? Task.CompletedTask;
+					var viewport = Messages.ViewportWork;
+
 					ResetSearch ();
 					Messages.ItemsSource = null;
+					viewportWork = Task.WhenAll (viewport, Messages.StopConversationView ());
 				}
 
 				reading?.Cancel ();
-				await Task.WhenAll (folderWork, viewportWork);
+				summaryStop?.Cancel ();
+
+				await Task.WhenAll (folderWork, summaryWork, queryReaderWork, viewportWork);
 
 				if (connection.For (account.Id) != null)
 					connection.Dispose ();
+
+				if (queryReader.For (account.Id) != null)
+					queryReader.Dispose ();
 
 				string path = ImapInbox.DirectoryFor (account);
 				string? staged = null;
@@ -759,9 +798,11 @@ namespace DoodleMail.Desktop {
 			watching?.Cancel ();
 			searchRequest?.Cancel ();
 			reading?.Cancel ();
+			summaryStop?.Cancel ();
 
 			try {
-				await folderWork;
+				await Task.WhenAll (folderWork, summaryWork, queryReaderWork);
+				queryReader.Dispose ();
 
 				book.UpdateSettings (edited, incoming, outgoing, clearOutgoing);
 

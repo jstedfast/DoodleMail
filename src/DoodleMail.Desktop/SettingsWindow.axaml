@@ -321,7 +321,7 @@
               <TextBlock x:Name="EmailAddress" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </DockPanel>
             <DockPanel x:Name="ManageActions" DockPanel.Dock="Bottom" Margin="0,8,0,0">
-              <Button DockPanel.Dock="Left" Content="_Delete..." Click="OnDeleteAccount" Padding="10,4"/>
+              <Button DockPanel.Dock="Left" Content="_Delete" Click="OnDeleteAccount" Padding="10,4"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Click="OnBackToList" Padding="8,4" Margin="0,0,8,0" ToolTip.Tip="Return to the account list without saving changes">
                 <StackPanel Orientation="Horizontal">
@@ -348,9 +348,10 @@
                 <Expander x:Name="ServerSection" Header="Advanced settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                   <local:ServerSettingsForm x:Name="Servers"/>
                 </Expander>
-                <Button x:Name="ReviewFolders" Content="Review _filing folders..." Click="OnReviewFolders"
-                        HorizontalAlignment="Left" Margin="0,10,0,2" Padding="8,4"
-                        ToolTip.Tip="Review folders from the last IMAP sync and choose whether the server saves sent messages"/>
+                <StackPanel x:Name="FilingSection" Margin="0,10,0,2" Spacing="6">
+                  <TextBlock Text="Filing folders" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+                  <local:FilingFoldersForm x:Name="FilingFolders"/>
+                </StackPanel>
               </StackPanel>
             </ScrollViewer>
           </DockPanel>

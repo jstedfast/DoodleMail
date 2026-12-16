@@ -208,10 +208,10 @@ namespace DoodleMail.Desktop {
 			return archive!.GetFolder (target.Kind == Destination.Outbox ? LocalMailbox.Outbox : target.LocalId);
 		}
 
-		IFolderSource GetFolderSource (Location target)
+		IFolderSource GetFolderSource (Location target, ReaderConnection? reader = null)
 		{
 			return target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 }
-				? new ImapFolderSource (target.Account!, target.Folder, book, connection, cancellationToken => SearchClientAsync (target, cancellationToken),
+				? new ImapFolderSource (target.Account!, target.Folder, book, reader ?? connection, cancellationToken => SearchClientAsync (target, cancellationToken),
 					() => Dispatcher.UIThread.InvokeAsync (() => ServicePendingReadAsync (target)))
 				: new LocalFolderSource (GetLocalFolder (target));
 		}
@@ -367,6 +367,7 @@ namespace DoodleMail.Desktop {
 			reading?.Cancel ();
 
 			if (selected == null) {
+				summaryStop?.Cancel ();
 				Messages.SetSelectableResult (null);
 				searchRequest?.Cancel ();
 

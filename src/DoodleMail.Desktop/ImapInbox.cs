@@ -2,6 +2,7 @@
 
 using System.IO;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Net.Sockets;
 using DoodleMail.Storage;
 using MailKit;
@@ -157,12 +158,12 @@ namespace DoodleMail.Desktop {
 		/// Applies the result of a supplemental summary fetch.
 		/// </summary>
 		/// <remarks>
-		/// Always marks extras loaded; notifies bindings only if the displayed preview changes.
+		/// The row is complete only when both the preview and requested headers are cached.
 		/// </remarks>
 		/// <param name="extras">Fetched preview text and the cached List-Id field, if requested.</param>
-		internal void ApplyExtras ((string? Preview, string? ListId) extras)
+		internal void ApplyExtras ((string? Preview, string? ListId, bool Complete) extras)
 		{
-			ExtrasLoaded = true;
+			ExtrasLoaded = extras.Complete;
 			ListIdHeader = extras.ListId ?? ListIdHeader;
 
 			if (Preview != extras.Preview) {
@@ -370,6 +371,9 @@ namespace DoodleMail.Desktop {
 			return summary.FetchedHeaders.Contains ("List-Id") ? summary.Headers?["List-Id"] ?? "" : null;
 		}
 
+		static bool HasExtras (OfflineImapMessageSummary summary) =>
+			(summary.Fields & MessageSummaryItems.PreviewText) != 0 && CachedHeaders.All (summary.FetchedHeaders.Contains);
+
 		static InboxRow Row (MailAccount account, OfflineImapMessageSummary summary)
 		{
 			return new InboxRow (summary.Key, summary.UniqueId, MessageHeaders.FromEnvelope (summary.Envelope) with { AccountId = account.Id },
@@ -377,7 +381,7 @@ namespace DoodleMail.Desktop {
 				Deleted = (summary.Flags & MessageFlags.Deleted) == MessageFlags.Deleted,
 				Flagged = (summary.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
 				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
-				ExtrasLoaded = (summary.Fields & MessageSummaryItems.PreviewText) != 0 && CachedHeaders.All (summary.FetchedHeaders.Contains),
+				ExtrasLoaded = HasExtras (summary),
 				ListIdHeader = CachedListIdHeader (summary),
 				Size = summary.Size, MessageId = summary.Envelope?.MessageId, ThreadReferences = References (summary.References, summary.Envelope)
 			};
@@ -474,18 +478,56 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="MailboxPositionsChangedException">
 		/// The named mailbox is no longer present in the cache.
 		/// </exception>
-		internal static async Task<Dictionary<Guid, (string? Preview, string? ListId)>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken cancellationToken)
+		internal static async Task<Dictionary<Guid, (string? Preview, string? ListId, bool Complete)>> LoadExtrasAsync (MailAccount account, ImapClient client, string name, InboxRow[] rows, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account, previews: true, cancellationToken: cancellationToken);
 			var cache = lease.Account;
 			var folder = Find (cache, name) ?? throw new MailboxPositionsChangedException ();
 			var ids = rows.Select (row => row.Uid).Distinct ().ToArray ();
-			var snapshot = cache.CreateQuerySnapshot (folder.Key, ids[0].Validity, ids);
 
-			await cache.RefreshCachedPageExtrasAsync (client, folder.Key, ids, cancellationToken).ConfigureAwait (false);
+			return await RefreshExtrasAsync (cache, client, folder.Key, ids, cancellationToken).ConfigureAwait (false);
+		}
+
+		static async Task<Dictionary<Guid, (string? Preview, string? ListId, bool Complete)>> RefreshExtrasAsync (OfflineImapAccount cache,
+			ImapClient client, Guid key, UniqueId[] ids, CancellationToken cancellationToken)
+		{
+			var snapshot = cache.CreateQuerySnapshot (key, ids[0].Validity, ids);
+
+			await cache.RefreshCachedPageExtrasAsync (client, key, ids, cancellationToken).ConfigureAwait (false);
 
 			return snapshot.GetCachedPage (cache, 0, ids.Length).Rows.ToDictionary (row => row.Summary.Key,
-				row => (row.Summary.PreviewText, CachedListIdHeader (row.Summary)));
+				row => (row.Summary.PreviewText, CachedListIdHeader (row.Summary), HasExtras (row.Summary)));
+		}
+
+		/// <summary>
+		/// Finds missing extras in a newest-first page of the completed core inventory without issuing IMAP commands.
+		/// </summary>
+		internal static (Guid Folder, UniqueId[] Missing) FindMissingExtras (MailAccount account, IMailFolder remote, SummaryBackfill progress,
+			int offset, int count, CancellationToken cancellationToken)
+		{
+			using var lease = Open (account, cancellationToken: cancellationToken);
+			var cache = lease.Account;
+			var folder = Find (cache, remote.FullName) ?? throw new MailboxPositionsChangedException ();
+			var map = new MailboxPositions (DirectoryFor (account), folder.Key, remote.UidValidity, remote.Count, remote.UidNext?.Id ?? 0);
+			var ids = progress.ReadNewest (map, offset, count);
+			var snapshot = cache.CreateQuerySnapshot (folder.Key, ids[0].Validity, ids);
+			var page = snapshot.GetCachedPage (cache, 0, count, cancellationToken);
+
+			return (folder.Key, page.Rows.Where (row => row.Summary.Envelope != null && !HasExtras (row.Summary)).Select (row => row.Summary.UniqueId).ToArray ());
+		}
+
+		/// <summary>
+		/// Fills missing previews and headers for a bounded page of an already cached mailbox.
+		/// </summary>
+		/// <remarks>
+		/// Like the idle viewport reader, the worker lets MailKit skip committed extras and use
+		/// non-marking body-part reads when the server does not supply snippets.
+		/// </remarks>
+		internal static async Task<Dictionary<Guid, (string? Preview, string? ListId, bool Complete)>> BackfillExtrasAsync (MailAccount account,
+			ImapClient client, Guid key, UniqueId[] ids, CancellationToken cancellationToken)
+		{
+			using var lease = Open (account, previews: true, cancellationToken: cancellationToken);
+			return await RefreshExtrasAsync (lease.Account, client, key, ids, cancellationToken).ConfigureAwait (false);
 		}
 
 		static string[] References (IEnumerable<string>? ids, Envelope? envelope)
@@ -682,19 +724,18 @@ namespace DoodleMail.Desktop {
 		/// A count from a previous UIDVALIDITY cannot establish backfill progress for the current mailbox.
 		/// </remarks>
 		/// <param name="account">Owner of the offline cache.</param>
-		/// <param name="client">Authenticated session with the selected mailbox.</param>
 		/// <param name="remote">Selected server folder defining the generation and live membership count.</param>
 		/// <param name="cancellationToken">Cancellation for membership reconciliation.</param>
 		/// <returns>The cached envelope count, or zero if the folder or generation does not match.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
-		internal static async Task<int> CachedEnvelopeCountAsync (MailAccount account, ImapClient client, IMailFolder remote, CancellationToken cancellationToken)
+		internal static async Task<int> CachedEnvelopeCountAsync (MailAccount account, IMailFolder remote, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account);
 			var folder = Find (lease.Account, remote.FullName);
 
-			return folder == null ? 0 : await SummaryBackfill.CountCachedAsync (lease.Account, folder, client, remote, cancellationToken).ConfigureAwait (false);
+			return folder == null ? 0 : await SummaryBackfill.CountCachedAsync (lease.Account, folder, remote, cancellationToken).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -710,6 +751,8 @@ namespace DoodleMail.Desktop {
 		/// <param name="progress">Cursor retained across batches.</param>
 		/// <param name="cancellationToken">Cancellation token checked between commands.</param>
 		/// <param name="identitiesOnly">Whether to stop before envelope backfill and omit its coverage count.</param>
+		/// <param name="dedicated">Whether this connection can fetch a larger envelope batch without occupying the folder queue.</param>
+		/// <param name="indexed">Receives committed identity counts during mailbox indexing.</param>
 		/// <returns>The total number of cached envelopes, or zero when only preparing the UID inventory.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The selected mailbox has not been discovered in the cache.
@@ -720,14 +763,14 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Backfill was canceled.
 		/// </exception>
-		internal static async Task<int> BackfillPageAsync (MailAccount account, ImapClient client, IMailFolder remote, SummaryBackfill progress, CancellationToken cancellationToken, bool identitiesOnly = false)
+		internal static async Task<int> BackfillPageAsync (MailAccount account, ImapClient client, IMailFolder remote, SummaryBackfill progress, CancellationToken cancellationToken, bool identitiesOnly = false, bool dedicated = false, IProgress<int>? indexed = null)
 		{
-			int batch = OfflineImapAccount.SummaryFetchBatchSize;
+			int batch = dedicated ? progress.FetchLimit : OfflineImapAccount.SummaryFetchBatchSize;
 			uint validity = remote.UidValidity;
 			int total = remote.Count;
 			var next = remote.UidNext;
 			using var timing = ActionTiming.Begin ("folder.cache-summaries");
-			using var cacheLease = Open (account, client.Capabilities.Contains (ImapCapability.Preview), cancellationToken: cancellationToken);
+			using var cacheLease = Open (account, baseOnly: true, cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, remote.FullName) ?? throw new InvalidOperationException ("The folder is missing from the offline cache.");
 			var epoch = MailboxPositions.Epoch.Observe (remote);
@@ -748,35 +791,86 @@ namespace DoodleMail.Desktop {
 				revision = epoch.Revision;
 			}
 
+			long inventoryStart = Stopwatch.GetTimestamp ();
+			bool starting = progress.Offset == 0;
+
+			if (starting)
+				timing.Mark ("sync.inventory-start");
+
 			var seeded = await progress.DiscoverAsync (map,
 				() => ActionTiming.MeasureAsync ("imap.search-all-uids", () => ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken => remote.SearchAsync (SearchQuery.All, deadlineCancellationToken), cancellationToken),
 					total, returned: values => values.Count),
 				() => epoch.Revision == revision && remote.UidValidity == validity && remote.Count == total && remote.UidNext == next,
-				ids => cache.SeedMessageUids (folder.Key, validity, ids, cancellationToken), cancellationToken).ConfigureAwait (false);
+				ids => cache.SeedMessageUids (folder.Key, validity, ids, cancellationToken), cancellationToken, indexed).ConfigureAwait (false);
+
+			if (starting || Stopwatch.GetElapsedTime (inventoryStart).TotalSeconds >= 1)
+				timing.MarkSince ("sync.inventory-and-seed", inventoryStart);
 
 			if (identitiesOnly || !seeded)
 				return identitiesOnly ? 0 : cache.GetCachedEnvelopeCount (folder.Key);
 
+			if (dedicated && progress.Offset == 0 && folder.UidValidity == validity && epoch.CanReuse && next.HasValue) {
+				progress.ResumeCoverage (map, cache.GetEnvelopeCoverageToken (folder.Key));
+				if (progress.Offset > 0)
+					timing.Mark ("sync.resume-verified-prefix", total, returned: progress.Offset);
+			}
+
+			int scanned = 0, cachedRows = 0;
+			var uidTime = TimeSpan.Zero;
+			var probeTime = TimeSpan.Zero;
+			long lastReport = Stopwatch.GetTimestamp ();
+
 			while (progress.Offset < total) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
+				long scanStart = Stopwatch.GetTimestamp ();
 				var ids = progress.HasInventory ? progress.Page (batch) :
 					map.ReadSnapshot (progress.Offset, Math.Min (batch, total - progress.Offset), progress.Descending) ?? throw new MailboxPositionsChangedException ();
+				long probeStart = Stopwatch.GetTimestamp ();
 				var snapshot = cache.CreateQuerySnapshot (folder.Key, validity, ids);
 				var missing = snapshot.GetMissingEnvelopeUids (cache, cancellationToken);
 
-				if (missing.Count > 0) {
+				uidTime += Stopwatch.GetElapsedTime (scanStart, probeStart);
+				probeTime += Stopwatch.GetElapsedTime (probeStart);
+				scanned += ids.Length;
+				cachedRows += ids.Length - missing.Count;
+
+				bool slowScan = Stopwatch.GetElapsedTime (lastReport).TotalSeconds >= 5;
+
+				if (slowScan || ((starting || scanned > ids.Length) && (missing.Count > 0 || progress.Offset + ids.Length == total))) {
+					timing.MarkScan ("sync.scan-uid-pages", uidTime, scanned, scanned);
+					timing.MarkScan ("sync.scan-cached-envelopes", probeTime, scanned, cachedRows);
+					lastReport = Stopwatch.GetTimestamp ();
+				}
+
+				bool complete = missing.Count == 0;
+
+				if (!complete) {
 					cancellationToken.ThrowIfCancellationRequested ();
 
-					var fetched = await ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken => cache.RefreshUidPageAsync (client, folder.Key, missing, deadlineCancellationToken), cancellationToken).ConfigureAwait (false);
+					long started = Stopwatch.GetTimestamp ();
+					var connectionTiming = ActionTiming.Connection (client);
+					using var fetchScope = connectionTiming.Activate ();
 
-					timing.Mark ("imap-cache.summary-page", total, missing.Count, fetched.Count);
+					connectionTiming.Mark ("sync.fetch-start", total, missing.Count);
+
+					int fetched = await ImapWatchRecovery.WithDeadlineAsync (deadlineCancellationToken =>
+						SummaryBackfill.FetchEnvelopesAsync (cache, client, folder.Key, validity, missing, deadlineCancellationToken), cancellationToken).ConfigureAwait (false);
+
+					if (dedicated)
+						progress.ObserveFetch (missing.Count, Stopwatch.GetElapsedTime (started));
+
+					timing.Mark ("imap-cache.summary-page", total, missing.Count, fetched);
 
 					if (remote.UidValidity != validity || remote.Count != total || remote.UidNext != next)
 						break;
 
 					progress.ObserveUidFetch (remote);
+					complete = fetched == missing.Count;
 				}
+
+				if (epoch.CanReuse && remote.UidValidity == validity && remote.Count == total && remote.UidNext == next)
+					progress.VerifyPage (map, ids.Length, complete);
 
 				progress.Advance (ids.Length);
 
@@ -918,7 +1012,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">The account owning the message.</param>
 		/// <param name="folder">Full server mailbox name.</param>
 		/// <param name="key">Offline membership key.</param>
-		/// <param name="connection">Owner of the reusable reader client, or null to use an independent session on a cache miss.</param>
+		/// <param name="connection">Owner of the reusable IMAP session reserved for this read.</param>
 		/// <param name="cancellationToken">Cancellation token for waiting, downloading, and parsing.</param>
 		/// <param name="timing">Receives cache and transfer milestones.</param>
 		/// <param name="progress">Receives download and parse progress.</param>
@@ -927,7 +1021,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Reading was canceled.
 		/// </exception>
-		public static async Task<MessageContent> ReadAsync (AccountBook book, MailAccount account, string folder, Guid key, ReaderConnection? connection, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		public static async Task<MessageContent> ReadAsync (AccountBook book, MailAccount account, string folder, Guid key, ReaderConnection connection, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
 		{
 			try {
 				var content = ReadCached (account, key, cancellationToken, timing, progress);
@@ -944,18 +1038,9 @@ namespace DoodleMail.Desktop {
 			await connectionReady.WaitAsync (cancellationToken).ConfigureAwait (false);
 
 			cancellationToken.ThrowIfCancellationRequested ();
+
 			timing.Mark ("reader-connection-granted");
 			progress.Update ("Downloading message");
-
-			if (connection == null) {
-				using var reader = ImapDiagnostics.CreateClient ();
-
-				await AccountSignIn.ConnectIndependentClientAsync (book, account, reader, cancellationToken).ConfigureAwait (false);
-				await DownloadAsync (account, reader, folder, key, cancellationToken, progress).ConfigureAwait (false);
-				timing.Mark ("downloaded-during-search");
-
-				return ReadCached (account, key, cancellationToken, timing, progress);
-			}
 
 			if (connection.For (account.Id) is ImapClient client) {
 				try {
@@ -969,8 +1054,19 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, cancellationToken,
-				interactive: false, folderName: folder, downloadMessage: key, connection: connection, progress: progress).ConfigureAwait (false);
+			connection.Dispose ();
+
+			var reader = ImapDiagnostics.CreateClient ();
+
+			try {
+				await AccountSignIn.ConnectIndependentClientAsync (book, account, reader, cancellationToken).ConfigureAwait (false);
+			} catch {
+				reader.Dispose ();
+				throw;
+			}
+
+			connection.Keep (account.Id, reader);
+			await DownloadAsync (account, reader, folder, key, cancellationToken, progress).ConfigureAwait (false);
 			timing.Mark ("downloaded-after-connect");
 
 			return ReadCached (account, key, cancellationToken, timing, progress);
@@ -1024,7 +1120,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		public static async Task<InboxRow[]> RefreshVisibleAsync (MailAccount account, ImapClient client, string name, int count, CancellationToken cancellationToken)
 		{
-			using var cacheLease = Open (account, baseOnly: true);
+			using var cacheLease = Open (account, baseOnly: true, cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
 			var page = await cache.RefreshFirstPageAsync (client, folder.Key, [OrderBy.ReverseIndex], Math.Max (PageSize, count), cancellationToken).ConfigureAwait (false);

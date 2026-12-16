@@ -19,12 +19,12 @@ using Microsoft.Identity.Client;
 using MimeKit;
 
 namespace DoodleMail.Desktop {
-	// Access is serialized by the window's folder-work queue.
 	/// <summary>
 	/// Owns an authenticated IMAP client between serialized reader operations.
 	/// </summary>
 	/// <remarks>
-	/// The folder-work queue serializes access; callers borrow the client rather than disposing it.
+	/// Each owner serves one serialized lane (folder work or foreground reads during a query).
+	/// Callers borrow the client rather than disposing it.
 	/// </remarks>
 	internal sealed class ReaderConnection : IDisposable
 	{
@@ -58,6 +58,7 @@ namespace DoodleMail.Desktop {
 			Dispose ();
 			owner = account;
 			client = authenticated;
+			ActionTiming.TrackConnection (authenticated, "reader.retained");
 		}
 
 		/// <summary>
@@ -258,6 +259,16 @@ namespace DoodleMail.Desktop {
 			return Task.CompletedTask;
 		}
 
+		/// <summary>
+		/// Indicates whether provider photo lookup can use an organization directory for this mailbox.
+		/// </summary>
+		internal static bool CanRequestDirectoryPhotos (MailAccount account)
+		{
+			return account.Provider == MailHost.Microsoft365 || (account.Provider == MailHost.Gmail &&
+				!account.Login.EndsWith ("@gmail.com", StringComparison.OrdinalIgnoreCase) &&
+				!account.Login.EndsWith ("@googlemail.com", StringComparison.OrdinalIgnoreCase));
+		}
+
 		static async Task<(string Login, string Token, byte[] Cache, DateTimeOffset Expires)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
 			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false)
 		{
@@ -267,9 +278,12 @@ namespace DoodleMail.Desktop {
 			try {
 				switch (account.Provider) {
 				case MailHost.Gmail:
+					bool requestDirectory = CanRequestDirectoryPhotos (account);
+
 					using (var flow = new GoogleAuthorizationCodeFlow (new GoogleAuthorizationCodeFlow.Initializer () {
 						ClientSecrets = new ClientSecrets { ClientId = Setting ("GOOGLE_CLIENT_ID"), ClientSecret = Setting ("GOOGLE_CLIENT_SECRET") },
-						Scopes = [GoogleMailScope, GoogleContactsScope, GoogleDirectoryScope, "openid", "email"], Prompt = "consent", LoginHint = login, DataStore = new GoogleSession ()
+						Scopes = requestDirectory ? [GoogleMailScope, GoogleContactsScope, GoogleDirectoryScope, "openid", "email"] :
+							[GoogleMailScope, GoogleContactsScope, "openid", "email"], Prompt = "consent", LoginHint = login, DataStore = new GoogleSession ()
 					})) {
 						UserCredential? credential = null;
 
@@ -281,8 +295,10 @@ namespace DoodleMail.Desktop {
 
 								var granted = credential.Token.Scope?.Split (' ') ?? [];
 
-								if (interactive && (!granted.Contains (GoogleContactsScope) || !granted.Contains (GoogleDirectoryScope)))
+								if (interactive && (!granted.Contains (GoogleMailScope) || !granted.Contains (GoogleContactsScope) ||
+									(requestDirectory && !granted.Contains (GoogleDirectoryScope)))) {
 									credential = null;
+								}
 							} catch (TokenResponseException ex) when (interactive && ex.Error?.Error is "invalid_grant" or "invalid_scope") {
 								credential = null;
 							}
@@ -311,12 +327,12 @@ namespace DoodleMail.Desktop {
 
 							if (!identity.EmailVerified || !StringComparer.OrdinalIgnoreCase.Equals (identity.Email, login))
 								throw new InvalidOperationException ("Choose the Google identity belonging to this mailbox.");
-
-							var granted = credential.Token.Scope?.Split (' ') ?? [];
-
-							if (!granted.Contains (GoogleMailScope) || !granted.Contains (GoogleContactsScope) || !granted.Contains (GoogleDirectoryScope))
-								throw new InvalidOperationException ("Sign in again and allow access to Gmail, contacts and directory photos.");
 						}
+
+						// Google may omit scope when it granted the requested scopes. IMAP/SMTP
+						// still verifies mail access; optional People permissions are checked below.
+						if (!contacts && credential.Token.Scope is { Length: > 0 } mailScopes && !mailScopes.Split (' ').Contains (GoogleMailScope))
+							throw new InvalidOperationException ("Sign in again and allow DoodleMail to access Gmail.");
 
 						if (contacts && credential.Token.Scope is { Length: > 0 } authorized && !authorized.Split (' ').Contains (GoogleContactsScope))
 							throw new InvalidOperationException ("Reconnect this Gmail account to grant contacts access.");
