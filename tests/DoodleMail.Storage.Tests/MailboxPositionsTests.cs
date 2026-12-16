@@ -10,6 +10,27 @@ namespace DoodleMail.Storage.Tests {
 	public class MailboxPositionsTests
 	{
 		[Test]
+		public void AccountCacheCanBeMovedAfterReadingMailboxPositions ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+			var account = root.CreateSubdirectory ("account");
+			var staged = Path.Combine (root.FullName, "staged");
+
+			try {
+				var positions = new MailboxPositions (account.FullName, Guid.NewGuid (), 1, 100, 101);
+				positions.SaveSeedProgress (10);
+				Assert.That (positions.ReadSeedProgress (), Is.EqualTo (10));
+
+				MailboxPositions.ReleasePool (account.FullName);
+				Directory.Move (account.FullName, staged);
+				Assert.That (File.Exists (Path.Combine (staged, "positions.db")), Is.True);
+			} finally {
+				SqliteConnection.ClearAllPools ();
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public async Task DiscoveryResumesOnlyCommittedSeedBatchesAndReusesCompletedWindow ()
 		{
 			var dir = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));

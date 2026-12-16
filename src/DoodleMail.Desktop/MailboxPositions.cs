@@ -129,11 +129,29 @@ namespace DoodleMail.Desktop {
 			this.next = next;
 		}
 
-		SqliteConnection Open ()
+		static SqliteConnection CreateConnection (string directory)
 		{
-			var db = new SqliteConnection (new SqliteConnectionStringBuilder {
+			return new SqliteConnection (new SqliteConnectionStringBuilder {
 				DataSource = Path.Combine (directory, "positions.db")
 			}.ToString ());
+		}
+
+		/// <summary>
+		/// Releases idle SQLite handles before renaming an account's cache directory.
+		/// </summary>
+		/// <remarks>
+		/// Stop and await the account's readers and writers first. Other accounts keep their connection pools.
+		/// </remarks>
+		internal static void ReleasePool (string directory)
+		{
+			using var connection = CreateConnection (directory);
+
+			SqliteConnection.ClearPool (connection);
+		}
+
+		SqliteConnection Open ()
+		{
+			var db = CreateConnection (directory);
 
 			db.Open ();
 

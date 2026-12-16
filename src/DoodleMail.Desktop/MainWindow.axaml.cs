@@ -709,6 +709,7 @@ namespace DoodleMail.Desktop {
 
 				if (Directory.Exists (path)) {
 					staged = path + ".deleting-" + Guid.NewGuid ().ToString ("N");
+					MailboxPositions.ReleasePool (path);
 					Directory.Move (path, staged);
 				}
 
