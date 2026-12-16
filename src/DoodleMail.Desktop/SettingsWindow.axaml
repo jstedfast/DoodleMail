@@ -320,7 +320,7 @@
               <Image Width="36" Height="36" Margin="0,0,12,0" Source="{Binding Icon}"/>
               <TextBlock x:Name="EmailAddress" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/>
             </DockPanel>
-            <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <DockPanel x:Name="ManageActions" DockPanel.Dock="Bottom" Margin="0,8,0,0">
               <Button DockPanel.Dock="Left" Content="_Delete..." Click="OnDeleteAccount" Padding="10,4"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Click="OnBackToList" Padding="8,4" Margin="0,0,8,0" ToolTip.Tip="Return to the account list without saving changes">
@@ -333,6 +333,7 @@
               <Button Content="_Save" Click="OnSaveAccount" Padding="10,4"/>
             </StackPanel>
             </DockPanel>
+            <TextBlock DockPanel.Dock="Bottom" x:Name="DeleteStatus" IsVisible="False" TextWrapping="Wrap"/>
             <TextBlock DockPanel.Dock="Bottom" x:Name="EditError" Foreground="Red" TextWrapping="Wrap"/>
             <ScrollViewer x:Name="EditScroll" VerticalScrollBarVisibility="Auto">
               <StackPanel Margin="2,6,12,4">

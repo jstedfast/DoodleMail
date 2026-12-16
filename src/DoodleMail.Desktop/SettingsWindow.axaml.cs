@@ -70,7 +70,7 @@ namespace DoodleMail.Desktop {
 		SearchEntry[] searchEntries = [];
 
 		readonly Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount;
-		readonly Func<Window, MailAccount, Task<List<MailAccount>?>> deleteAccount;
+		readonly Func<Window, MailAccount, Task<List<MailAccount>>> deleteAccount;
 		readonly Func<Window, Task<List<MailAccount>?>> addAccount;
 		readonly Action<bool> setGravatar;
 		readonly Action<bool> setLayout;
@@ -84,6 +84,7 @@ namespace DoodleMail.Desktop {
 		static readonly Dictionary<string, Bitmap> providerLogos = [];
 
 		bool closeConfirmed;
+		bool removingAccount;
 		TranslateTransform footerSlide = new TranslateTransform ();
 
 		void OnSettingsOpened (object? sender, EventArgs e)
@@ -109,9 +110,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="setGravatar">Updates sender photo lookups after the preference is saved.</param>
 		/// <param name="addAccount">Runs account setup with the dialog as owner.</param>
 		/// <param name="saveAccount">Saves profile and credential changes and returns the refreshed account list.</param>
-		/// <param name="deleteAccount">Handles account removal and returns the resulting list if confirmed.</param>
+		/// <param name="deleteAccount">Removes a confirmed account and returns the resulting list.</param>
 		internal SettingsWindow (AccountBook book, bool below, Action<bool> setLayout, Action<bool> setGravatar, Func<Window, Task<List<MailAccount>?>> addAccount,
-			Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount, Func<Window, MailAccount, Task<List<MailAccount>?>> deleteAccount)
+			Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount, Func<Window, MailAccount, Task<List<MailAccount>>> deleteAccount)
 		{
 			InitializeComponent ();
 
@@ -1251,21 +1252,41 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("SettingsWindow.DeleteAccount");
 
-			if (ManagePage.DataContext is not AccountRow row)
+			if (!ManageActions.IsEnabled || ManagePage.DataContext is not AccountRow row)
 				return;
 
-			IsEnabled = false;
+			ManageActions.IsEnabled = false;
+			EditError.Text = "";
+			DeleteStatus.Text = "Checking for unsynced changes...";
+			DeleteStatus.IsVisible = true;
 
 			try {
-				if (await deleteAccount (this, row.Account) is { } accounts) {
-					SetAccounts (accounts);
-					OnBackToList (sender, e);
-				}
+				var account = row.Account;
+				bool pending = await Task.Run (() => ImapInbox.HasPendingChanges (account));
+				if (!IsVisible)
+					return;
+
+				string warning = $"Remove {account.EmailAddress ?? account.Login} ({account.Host}) from DoodleMail and permanently delete its offline cache?";
+				if (pending)
+					warning += "\n\nThis cache contains unsynced changes. Deleting it will discard those changes permanently.";
+				warning += "\n\nMail on the server, messages in Local Inbox, and queued Outbox messages will not be deleted.";
+
+				DeleteStatus.IsVisible = false;
+				if (await MessageBox.ShowAsync (this, warning, "Delete account", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				DeleteStatus.Text = "Removing account and clearing its offline cache...";
+				DeleteStatus.IsVisible = true;
+				removingAccount = true;
+				SetAccounts (await deleteAccount (this, account));
+				OnBackToList (sender, e);
 			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
 				KeyNotFoundException or InvalidOperationException or NotSupportedException or FormatException or JsonException) {
 				EditError.Text = "Cannot delete account: " + ex.Message;
 			} finally {
-				IsEnabled = true;
+				removingAccount = false;
+				DeleteStatus.IsVisible = false;
+				ManageActions.IsEnabled = true;
 			}
 		}
 

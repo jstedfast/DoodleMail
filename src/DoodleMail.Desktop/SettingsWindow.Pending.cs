@@ -121,6 +121,11 @@ namespace DoodleMail.Desktop {
 
 		async void OnClosingWindow (object? sender, WindowClosingEventArgs e)
 		{
+			if (removingAccount) {
+				e.Cancel = true;
+				return;
+			}
+
 			if (e.Cancel || closeConfirmed || pending.Count == 0)
 				return;
 

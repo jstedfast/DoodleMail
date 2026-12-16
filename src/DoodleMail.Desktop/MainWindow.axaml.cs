@@ -677,29 +677,29 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async Task<List<MailAccount>?> DeleteAccountAsync (Window owner, MailAccount account)
+		async Task<List<MailAccount>> DeleteAccountAsync (Window owner, MailAccount account)
 		{
+			var target = location.Account?.Id == account.Id ? new Location (Destination.Inbox) : location;
+			var previous = search;
+			bool removed = false;
+
 			statusTimer.Stop ();
 			statusPoll?.Cancel ();
 			watching?.Cancel ();
 
 			try {
-				await folderWork;
+				var viewportWork = Task.CompletedTask;
 
-				var pending = await Task.Run (() => ImapInbox.HasPendingChanges (account));
+				if (IsRemote || target != location) {
+					// Detach the list before draining its queue: a live viewport can enqueue
+					// more page reads, and canceling the watcher does not cancel a server sort.
+					viewportWork = (Messages.ItemsSource as VirtualMessageList)?.ViewportWork ?? Task.CompletedTask;
+					ResetSearch ();
+					Messages.ItemsSource = null;
+				}
 
-				if (!owner.IsVisible)
-					return null;
-
-				string warning = $"Remove {account.EmailAddress ?? account.Login} ({account.Host}) from DoodleMail and permanently delete its offline cache?";
-
-				if (pending)
-					warning += "\n\nThis cache contains unsynced changes. Deleting it will discard those changes permanently.";
-
-				warning += "\n\nMail on the server, messages in Local Inbox, and queued Outbox messages will not be deleted.";
-
-				if (await MessageBox.ShowAsync (owner, warning, "Delete account", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-					return null;
+				reading?.Cancel ();
+				await Task.WhenAll (folderWork, viewportWork);
 
 				if (connection.For (account.Id) != null)
 					connection.Dispose ();
@@ -714,6 +714,7 @@ namespace DoodleMail.Desktop {
 
 				try {
 					book.Delete (account.Id);
+					removed = true;
 					App.Current.SetPhotoAccount (book, account, false);
 				} catch {
 					if (staged != null)
@@ -731,7 +732,6 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				var target = location.Account?.Id == account.Id ? new Location (Destination.Inbox) : location;
 				var profiles = book.List ();
 
 				Populate (profiles);
@@ -742,8 +742,12 @@ namespace DoodleMail.Desktop {
 			} finally {
 				statusTimer.Start ();
 
-				if (IsRemote)
+				if (!removed && search == null && previous != null && previous.Target == location) {
+					SearchBox.Text = previous.Text;
+					StartSortedList (previous.Text, submittedSyntax: previous.Query.Syntax);
+				} else if (IsRemote) {
 					QueueFolderWork (previous => previous);
+				}
 			}
 		}
 
