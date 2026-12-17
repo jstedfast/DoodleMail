@@ -760,7 +760,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets or saves whether grouped replies are indented by depth. The default is on.
+		/// Gets or saves whether to show the classic reply tree instead of a root with chronological replies. The default is on.
 		/// </summary>
 		internal bool IndentConversations {
 			get => Get<bool?> ("indentConversations") ?? true;

@@ -64,7 +64,7 @@ namespace DoodleMail.Desktop {
 			AvaloniaProperty.Register<MessageListView, bool> (nameof (IndentConversations), true);
 
 		/// <summary>
-		/// Gets whether grouped replies show their depth as a horizontal offset.
+		/// Gets whether conversations show nested reply branches instead of a single level of chronological replies.
 		/// </summary>
 		public bool IndentConversations => GetValue (IndentConversationsProperty);
 
@@ -107,7 +107,10 @@ namespace DoodleMail.Desktop {
 				Classes.Set ("subjectFirst", SubjectFirst);
 				ColumnsChanged?.Invoke ();
 			} else if (change.Property == IndentConversationsProperty) {
-				Classes.Set ("flatThreads", !IndentConversations);
+				if (conversation is { Layout: not null } view)
+					ReprojectConversation (view);
+				else if (threaded && source != null && !IsVirtual)
+					Rebuild (SelectedItem);
 			} else if (change.Property == ListSenderDisplayProperty) {
 				Classes.Set ("checkboxes", change.NewValue is SenderDisplay.Checkboxes);
 				Classes.Set ("nameOnly", change.NewValue is SenderDisplay.NameOnly);
@@ -592,7 +595,7 @@ namespace DoodleMail.Desktop {
 
 			var key = ConversationRow.Key (hit);
 			var bound = source;
-			var full = ConversationRow.Build (source!.Cast<object> ().ToArray (), []);
+			var full = ConversationRow.Build (source!.Cast<object> ().ToArray (), [], IndentConversations, NewestRepliesFirst);
 			int at = full.FindIndex (row => ConversationRow.Key (row.Message) == key);
 
 			if (at < 0)
@@ -1345,6 +1348,8 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		public bool ShowRecipients => GetValue (ShowRecipientsProperty);
 
+		bool NewestRepliesFirst => Descending && SortField is MailSortField.Date or MailSortField.Index;
+
 		static bool DefaultDescending (MailSortField field)
 		{
 			return field is MailSortField.Index or MailSortField.Date or MailSortField.Size or MailSortField.Importance;
@@ -1569,7 +1574,7 @@ namespace DoodleMail.Desktop {
 					if (!IsVirtual && source is INotifyCollectionChanged current)
 						current.CollectionChanged += OnRowsChanged;
 
-					Messages.ItemsSource = threaded && source != null && !IsVirtual ? ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed) : source;
+					Messages.ItemsSource = threaded && source != null && !IsVirtual ? ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst) : source;
 
 					if (source is VirtualMessageList list)
 						list.CollectionChanged += OnVirtualRowChanged;
@@ -1901,7 +1906,7 @@ namespace DoodleMail.Desktop {
 			try {
 				if (threaded && source != null) {
 					var selectedKeys = CaptureSelectedMessages ().Select (item => ConversationRow.Key (item)).ToHashSet ();
-					var visible = ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed);
+					var visible = ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst);
 
 					Messages.ItemsSource = visible;
 

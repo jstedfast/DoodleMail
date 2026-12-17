@@ -146,15 +146,17 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="rows">Message rows in the folder's display order.</param>
 		/// <param name="collapsed">Message keys whose replies should be hidden.</param>
+		/// <param name="indented">Show the reply tree rather than chronological children of a single root.</param>
+		/// <param name="newestFirst">Show newer replies first in flat conversations.</param>
 		/// <returns>The visible rows in conversation order with depth and disclosure state.</returns>
-		internal static List<ConversationRow> Build (object[] rows, HashSet<(Guid Id, long Uid)> collapsed)
+		internal static List<ConversationRow> Build (object[] rows, HashSet<(Guid Id, long Uid)> collapsed, bool indented, bool newestFirst)
 		{
 			using var timing = ActionTiming.Measure ("conversation.build", requested: rows.Length);
 
-			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary ((IFolderEntry) row, i)), rows.Length, CancellationToken.None);
+			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary ((IFolderEntry) row, i)), rows.Length, CancellationToken.None, newestFirst);
 			var hidden = layout.Nodes.Where (n => collapsed.Contains (Key (rows[n.Position]))).Select (n => n.Position).ToHashSet ();
 
-			return layout.Visible (hidden).Select (n => new ConversationRow (rows[n.Position], n.Depth, n.HasReplies, !hidden.Contains (n.Position))).ToList ();
+			return layout.Visible (hidden, indented).Select (n => new ConversationRow (rows[n.Position], n.Depth, n.HasReplies, !hidden.Contains (n.Position))).ToList ();
 		}
 	}
 }

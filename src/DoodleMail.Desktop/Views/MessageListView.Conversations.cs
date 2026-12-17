@@ -18,6 +18,7 @@ namespace DoodleMail.Desktop {
 			internal VirtualMessageList List = null!;
 			internal required FolderResult Result;
 			internal ConversationLayout? Layout;
+			internal bool Indented;
 			internal required Action Shown;
 
 			/// <summary>
@@ -28,8 +29,8 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// Locates a result position, or returns -1 when hidden under a collapsed ancestor.
 			/// </summary>
-			internal int Index (int position) => Visible == null ? position : Visible == Layout!.Nodes ?
-				Layout.Index (position) : Array.FindIndex (Visible, n => n.Position == position);
+			internal int Index (int position) => Visible == null ? position : Visible.Length == Result.Count ?
+				Layout!.Index (position, Indented) : Array.FindIndex (Visible, n => n.Position == position);
 
 			/// <summary>
 			/// Adds the current indentation and disclosure state to a loaded message.
@@ -172,7 +173,7 @@ namespace DoodleMail.Desktop {
 					await view.List.ViewportWork.WaitAsync (cancellationToken);
 
 					return await view.ReadRawAsync (start, count, cancellationToken);
-				}, stop);
+				}, stop, NewestRepliesFirst);
 
 				stop.ThrowIfCancellationRequested ();
 
@@ -193,8 +194,8 @@ namespace DoodleMail.Desktop {
 			if (index >= 0 || view.Layout == null)
 				return index;
 
-			var full = view.Layout.Nodes;
-			int at = view.Layout.Index (position);
+			var full = view.Indented ? view.Layout.Nodes : view.Layout.FlatNodes;
+			int at = view.Layout.Index (position, view.Indented);
 			int depth = full[at].Depth;
 
 			for (int i = at - 1; depth > 0 && i >= 0; i--) {
@@ -213,13 +214,15 @@ namespace DoodleMail.Desktop {
 		{
 			var seed = view.List.ResidentPositions.ToDictionary (p => view.Position (p.Key), p => ((ConversationRow) p.Value).Message);
 			var selected = Messages.Selection.SelectedIndexes.Select (view.Position).ToArray ();
-			int index = Math.Clamp (TopIndex (), 0, view.List.Count - 1);
+			int index = Math.Clamp (TopIndex (), 0, Math.Max (0, view.List.Count - 1));
 			int? top = index == 0 ? null : view.Position (index);
 
 			view.List.CollectionChanged -= OnVirtualRowChanged;
 			view.List.Dispose ();
+
 			view.PreviousViewport = view.PreviousViewport.IsCompleted ? view.List.ViewportWork : Task.WhenAll (view.PreviousViewport, view.List.ViewportWork);
-			view.Visible = view.Layout!.Visible (view.Collapsed);
+			view.Indented = IndentConversations;
+			view.Visible = view.Layout!.Visible (view.Collapsed, view.Indented);
 			BindConversation (view, seed, select.HasValue ? [select.Value] : selected, top);
 		}
 

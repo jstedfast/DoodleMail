@@ -441,9 +441,6 @@
       <Setter Property="Margin" Value="{Binding Indent}"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
-    <Style Selector="local|MessageListView.flatThreads Button.disclosure">
-      <Setter Property="Margin" Value="0"/>
-    </Style>
     <Style Selector="Button.disclosure.leaf">
       <Setter Property="Opacity" Value="0"/>
       <Setter Property="IsHitTestVisible" Value="False"/>
