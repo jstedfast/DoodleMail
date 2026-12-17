@@ -504,7 +504,8 @@ namespace DoodleMail.Desktop {
 				return true;
 			}
 
-			await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (state.Target.Account!, client, folder.FullName, cancellationToken), cancellationToken);
+			if (!await Task.Run (() => ImapInbox.ReconcileRemovalsAsync (state.Target.Account!, folder, cancellationToken), cancellationToken))
+				await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (state.Target.Account!, client, folder.FullName, cancellationToken), cancellationToken);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 

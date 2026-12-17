@@ -787,7 +787,7 @@ namespace DoodleMail.Desktop {
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (IsDraftFolder (target))
-				await Task.Run (() => ImapInbox.ReconcileDraftCacheAsync (target.Account!, folder, cancellationToken), cancellationToken);
+				await Task.Run (() => ImapInbox.ReconcileRemovalsAsync (target.Account!, folder, cancellationToken), cancellationToken);
 
 			await ServicePendingReadAsync (target);
 

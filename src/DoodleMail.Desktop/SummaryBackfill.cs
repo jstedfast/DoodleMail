@@ -38,22 +38,7 @@ namespace DoodleMail.Desktop {
 			if (!remote.IsOpen || folder.UidValidity == 0 || remote.UidValidity != folder.UidValidity)
 				return;
 
-			var cached = new UniqueIdSet (folder.UidValidity, SortOrder.Ascending);
-			const int batch = 256;
-
-			for (int offset = 0;; offset += batch) {
-				cancellationToken.ThrowIfCancellationRequested ();
-
-				var page = cache.GetSummaries (folder.Key, offset, batch, SortOrder.Ascending);
-
-				foreach (var row in page) {
-					if (row.UniqueId.IsValid && row.UniqueId.Validity == folder.UidValidity)
-						cached.Add (row.UniqueId);
-				}
-
-				if (page.Count < batch)
-					break;
-			}
+			var cached = cache.GetCachedServerUids (folder.Key, folder.UidValidity, cancellationToken);
 
 			if (cached.Count == 0)
 				return;

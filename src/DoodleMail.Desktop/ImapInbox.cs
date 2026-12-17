@@ -273,15 +273,21 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Prunes expunged draft revisions from the selected mailbox without loading other folders' messages.
+		/// Prunes expunged memberships from the selected mailbox without refreshing survivors' summaries.
 		/// </summary>
-		internal static async Task ReconcileDraftCacheAsync (MailAccount account, IMailFolder remote, CancellationToken cancellationToken)
+		/// <returns>False if the cached mailbox cannot be matched to the selected server generation.</returns>
+		internal static async Task<bool> ReconcileRemovalsAsync (MailAccount account, IMailFolder remote, CancellationToken cancellationToken)
 		{
 			using var lease = Open (account, cancellationToken: cancellationToken);
 			var folder = Find (lease.Account, remote.FullName);
 
-			if (folder != null)
-				await SummaryBackfill.PruneMissingAsync (lease.Account, folder, remote, cancellationToken).ConfigureAwait (false);
+			if (folder == null || !remote.IsOpen || remote.UidValidity != folder.UidValidity || folder.UidValidity == 0 ||
+				(folder.ServerId != null && folder.ServerId != remote.Id))
+				return false;
+
+			await SummaryBackfill.PruneMissingAsync (lease.Account, folder, remote, cancellationToken).ConfigureAwait (false);
+
+			return remote.IsOpen && remote.UidValidity == folder.UidValidity;
 		}
 
 		static OfflineImapFolder? Find (OfflineImapAccount cache, string name)
