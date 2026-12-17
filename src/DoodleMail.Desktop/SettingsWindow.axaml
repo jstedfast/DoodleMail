@@ -675,8 +675,6 @@
                 <ComboBoxItem Content="Merge formatting" Tag="{x:Static local:HtmlPasteMode.MergeFormatting}"/>
                 <ComboBoxItem Content="Keep source formatting" Tag="{x:Static local:HtmlPasteMode.KeepSourceFormatting}"/>
               </ComboBox>
-              <TextBlock Text="Spelling" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
-              <CheckBox x:Name="CheckSpellingBeforeSending" Content="Always check spelling before sending" Margin="0,3" Click="OnCheckSpellingBeforeSending"/>
               <TextBlock Text="Recipient separators" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
               <CheckBox x:Name="CommaRecipientSeparator" Content="Also use commas as recipient separators" Margin="0,3" Click="OnCommaRecipientSeparator"
                         ToolTip.Tip="Typing a comma, like a semicolon, finishes a complete recipient in To, Cc, or Bcc."/>

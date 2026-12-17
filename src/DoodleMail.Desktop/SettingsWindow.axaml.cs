@@ -154,7 +154,6 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
 				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
 				new SearchEntry ("Mail → Compose → Default paste in HTML messages", "cut copy clipboard text only merge keep source formatting", MailTab, HtmlPasteChoice),
-				new SearchEntry ("Mail → Compose → Always check spelling before sending", "spell checker review misspelled words", MailTab, CheckSpellingBeforeSending),
 				new SearchEntry ("Mail → Attachments → Missing attachment reminder", "warn forgotten file before sending", MailTab, WarnMissingAttachment),
 				new SearchEntry ("Mail → Customize actions → Mark as read or unread", "quick action envelope message row", MailTab, ReadQuickAction),
 				new SearchEntry ("Mail → Customize actions → Move to folder", "quick action file message row", MailTab, MoveQuickAction),
@@ -221,7 +220,6 @@ namespace DoodleMail.Desktop {
 			ShowFavorites.IsChecked = Preferences.User.ShowFavorites;
 			AlwaysShowBcc.IsChecked = Preferences.User.AlwaysShowBcc;
 			AlwaysShowFrom.IsChecked = Preferences.User.AlwaysShowFrom;
-			CheckSpellingBeforeSending.IsChecked = Preferences.User.CheckSpellingBeforeSending;
 			WarnMissingAttachment.IsChecked = Preferences.User.WarnMissingAttachment;
 			ReadQuickAction.IsChecked = Preferences.User.ShowReadQuickAction;
 			MoveQuickAction.IsChecked = Preferences.User.ShowMoveQuickAction;
@@ -415,7 +413,7 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == ImmediateRead || entry.Target == KeepUnreadInFilter || entry.Target == AskReceipt || entry.Target == ActionConfirmations)
 					page = MessageHandlingNav;
 				else if (entry.Target == AlwaysShowBcc || entry.Target == AlwaysShowFrom || entry.Target == HtmlFormat ||
-					entry.Target == ComposeFamily || entry.Target == HtmlPasteChoice || entry.Target == CheckSpellingBeforeSending || entry.Target == CommaRecipientSeparator)
+					entry.Target == ComposeFamily || entry.Target == HtmlPasteChoice || entry.Target == CommaRecipientSeparator)
 					page = ComposeNav;
 				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == ClassicIndent || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
@@ -535,12 +533,6 @@ namespace DoodleMail.Desktop {
 		{
 			Edit (Preferences.User.WarnMissingAttachment, WarnMissingAttachment.IsChecked == true, (p, v) => p.WarnMissingAttachment = v,
 				v => WarnMissingAttachment.IsChecked = v);
-		}
-
-		void OnCheckSpellingBeforeSending (object? sender, RoutedEventArgs e)
-		{
-			Edit (Preferences.User.CheckSpellingBeforeSending, CheckSpellingBeforeSending.IsChecked == true, (p, v) => p.CheckSpellingBeforeSending = v,
-				v => CheckSpellingBeforeSending.IsChecked = v);
 		}
 
 		void OnAlwaysShowBcc (object? sender, RoutedEventArgs e)

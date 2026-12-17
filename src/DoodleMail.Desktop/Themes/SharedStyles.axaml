@@ -6,6 +6,9 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:DoodleMail.Desktop">
+  <Style Selector="Button">
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+  </Style>
   <Style Selector="MenuItem:checked:radio /template/ ContentControl#PART_ToggleIconPresenter, MenuItem:checked:toggle /template/ ContentControl#PART_ToggleIconPresenter">
     <Setter Property="Content">
       <Template>
