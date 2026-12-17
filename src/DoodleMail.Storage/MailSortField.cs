@@ -38,6 +38,11 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// Sort by subject.
 		/// </summary>
-		Subject
+		Subject,
+
+		/// <summary>
+		/// Sort by recipient.
+		/// </summary>
+		To
 	}
 }

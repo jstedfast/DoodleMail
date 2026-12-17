@@ -242,8 +242,8 @@ namespace DoodleMail.Storage {
 				throw new InvalidOperationException ("The destination has exhausted its UID space.");
 
 			cmd.CommandText = """
-				INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered)
-				SELECT $dest,$new,email,unread,deleted,flagged,answered FROM memberships WHERE mailbox=$src AND uid=$uid;
+				INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered,recipients)
+				SELECT $dest,$new,email,unread,deleted,flagged,answered,recipients FROM memberships WHERE mailbox=$src AND uid=$uid;
 				""" + (move ? "DELETE FROM memberships WHERE mailbox=$src AND uid=$uid;" : "");
 			cmd.Parameters.AddWithValue ("$src", folder);
 			var uid = cmd.Parameters.Add ("$uid", SqliteType.Integer);

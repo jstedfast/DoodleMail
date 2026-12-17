@@ -383,9 +383,14 @@ namespace DoodleMail.Desktop {
 			UpdateDeletedVisibilityOption ();
 			UpdateEmptyButton ();
 
+			bool showRecipients = selected.Kind == Destination.Outbox || IsDraftFolder (selected) ||
+				selected is { Kind: Destination.Local, LocalId: LocalMailbox.Sent or LocalMailbox.Outbox } ||
+				selected is { Kind: Destination.Account, Account: { } owner } && (selected.Folder == owner.Sent ||
+					(FolderTree.AccountFolderAttributes (selected) & (FolderAttributes.Sent | FolderAttributes.Drafts)) != 0);
+
 			Messages.SetSortFolder (selected is { Kind: Destination.Account, Account: { } account }
 				? FolderSortPreference.Account (account, selected.Folder)
-				: FolderSortPreference.Local (selected.Kind == Destination.Outbox ? LocalMailbox.Outbox : selected.LocalId));
+				: FolderSortPreference.Local (selected.Kind == Destination.Outbox ? LocalMailbox.Outbox : selected.LocalId), showRecipients);
 
 			Reconnect.IsVisible = selected.Account != null;
 

@@ -61,10 +61,15 @@
     <!-- Sender avatar, row checkbox, or nothing, depending on the ListSenderDisplay preference (see the view's classes). -->
     <DataTemplate x:Key="LeadingVisual" x:DataType="storage:IMessageListItem">
       <Panel>
-        <ContentControl Classes="avatar" Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
+        <ContentControl Classes="avatar listParty" ContentTemplate="{StaticResource SenderAvatar}"/>
         <CheckBox Classes="rowCheck" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False"
                   AutomationProperties.Name="{Binding Subject, StringFormat='Select message: {0}'}"/>
       </Panel>
+    </DataTemplate>
+
+    <DataTemplate x:Key="PartyName">
+      <TextBlock Text="{Binding Converter={StaticResource Badge}}" ToolTip.Tip="{Binding Converter={StaticResource Badge}, ConverterParameter=tooltip}"
+                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </DataTemplate>
 
     <!-- Quick actions shown on the hovered row; the code-behind handles their clicks by class. -->
@@ -141,7 +146,7 @@
                   </MultiBinding>
                 </TextBlock.Text>
               </TextBlock>
-              <TextBlock Text="{Binding Converter={StaticResource Badge}}" ToolTip.Tip="{Binding Sender}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+              <ContentControl Classes="listParty" ContentTemplate="{StaticResource PartyName}" VerticalAlignment="Center"/>
             </DockPanel>
             <ContentControl Classes="subjectLine" Content="{Binding}" ContentTemplate="{StaticResource SubjectWithPreview}"/>
             <TextBlock Grid.Row="2" Classes="deliveryWarning" Text="Delivery on hold"
@@ -168,14 +173,14 @@
     </DataTemplate>
 
     <DataTemplate x:Key="TableSender" x:DataType="storage:IMessageListItem">
-      <DockPanel ToolTip.Tip="{Binding Sender}">
+      <DockPanel>
         <ContentControl DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource QuickActions}"/>
         <TextBlock Classes="deliveryWarning" Text="Delivery on hold"
                    ToolTip.Tip="{Binding Converter={StaticResource DeliveryError}}"
                    IsVisible="{Binding $self.(ToolTip.Tip), Converter={x:Static ObjectConverters.IsNotNull}}"/>
         <ContentControl Classes="leading" Width="24" Height="24" Margin="0,1,6,1"
                         Content="{Binding}" ContentTemplate="{StaticResource LeadingVisual}"/>
-        <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="{Binding Converter={StaticResource Badge}}"/>
+        <ContentControl Classes="listParty" ContentTemplate="{StaticResource PartyName}" VerticalAlignment="Center"/>
       </DockPanel>
     </DataTemplate>
 
@@ -216,6 +221,14 @@
   </UserControl.Resources>
 
   <UserControl.Styles>
+    <Style Selector="ContentControl.listParty" x:DataType="storage:IMessageListItem">
+      <Setter Property="Content">
+        <MultiBinding Converter="{StaticResource Badge}">
+          <Binding/>
+          <Binding Path="ShowRecipients" RelativeSource="{RelativeSource AncestorType=local:MessageListView}"/>
+        </MultiBinding>
+      </Setter>
+    </Style>
     <!-- Toolbar-style buttons in the list header. -->
     <Style Selector="Button.bar Path.headerGlyph">
       <Setter Property="Width" Value="16"/>

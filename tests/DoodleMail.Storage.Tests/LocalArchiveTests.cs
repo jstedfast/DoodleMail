@@ -460,6 +460,7 @@ namespace DoodleMail.Storage.Tests {
 				CheckPages (store, MailSortField.Date, a, b, c);
 				CheckPages (store, MailSortField.Index, a, b, c);
 				CheckPages (store, MailSortField.From, c, a, b);
+				CheckPages (store, MailSortField.To, a, b, c);
 				CheckPages (store, MailSortField.Size, a, c, b);
 				CheckPages (store, MailSortField.Importance, b, c, a);
 				CheckPages (store, MailSortField.Subject, b, c, a);
@@ -472,11 +473,40 @@ namespace DoodleMail.Storage.Tests {
 
 		static ArchiveRow Import (LocalStore store, string subject, string sender, string priority, int bodySize, int year)
 		{
-			var raw = $"Subject: {subject}\r\nFrom: {sender}@example.org\r\nImportance: {priority}\r\n" +
+			var raw = $"Subject: {subject}\r\nFrom: {sender}@example.org\r\nTo: {priority}@example.org\r\nImportance: {priority}\r\n" +
 				$"Date: 1 Jan {year} 00:00:00 +0000\r\n\r\nneedle" + new string ('x', bodySize);
 			using var stream = new MemoryStream (Encoding.ASCII.GetBytes (raw));
 
 			return store.Import (stream);
+		}
+
+		[Test]
+		public void LegacyOutboxRecipientsAreIndexedAtFirstRecipientSort ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-recipients-");
+			try {
+				using (var store = new LocalStore (root.FullName)) {
+					using var input = new MemoryStream ("From: me@example.org\r\nTo: Recipient <you@example.org>\r\nBcc: other@example.org\r\n\r\nbody"u8.ToArray ());
+					store.Queue (Guid.NewGuid (), input);
+				}
+
+				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False")) {
+					db.Open ();
+					db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
+					using var cmd = db.CreateCommand ();
+					cmd.CommandText = "DROP INDEX memberships_recipient; ALTER TABLE memberships DROP COLUMN recipients; PRAGMA user_version=2";
+					cmd.ExecuteNonQuery ();
+				}
+
+				using var reopened = new LocalStore (root.FullName);
+				var row = reopened.ReadPage (mailbox: LocalMailbox.Outbox).Single ();
+				Assert.That ((row.Sender, row.To), Is.EqualTo (("me@example.org", "Recipient <you@example.org>")));
+				Assert.That (reopened.ReadSortedPage (LocalMailbox.Outbox, MailSortField.To, false, 0, 10).Single (), Is.EqualTo (row));
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (reopened.ReadSortedPage (LocalMailbox.Outbox, MailSortField.To, true, 0, 10).Single (), Is.EqualTo (row));
+			} finally {
+				root.Delete (true);
+			}
 		}
 
 		static void CheckPages (LocalStore store, MailSortField field, params ArchiveRow[] expected)
@@ -541,8 +571,9 @@ namespace DoodleMail.Storage.Tests {
 					cmd.CommandText = "PRAGMA application_id";
 					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (2));
-					cmd.CommandText = "ALTER TABLE emails DROP COLUMN list_id_headers; PRAGMA user_version=1";
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (3));
+					db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
+					cmd.CommandText = "DROP INDEX memberships_recipient; ALTER TABLE memberships DROP COLUMN recipients; ALTER TABLE emails DROP COLUMN list_id_headers; PRAGMA user_version=1";
 					cmd.ExecuteNonQuery ();
 				}
 
@@ -572,7 +603,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (1, 0x42524348, typeof (InvalidDataException))] // BRCH
 		[TestCase (1, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (2, 0x444D4C41, typeof (InvalidDataException))]
-		[TestCase (3, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (3, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (4, 0x444D4C41, typeof (NotSupportedException))]
 		[TestCase (5, 0, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]

@@ -14,6 +14,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\DeveloperMode.cs" Link="DeveloperMode.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ImapDiagnostics.cs" Link="ImapDiagnostics.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ImapSearchCriteria.cs" Link="ImapSearchCriteria.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ImapSortCache.cs" Link="ImapSortCache.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\CacheAgeSearch.cs" Link="CacheAgeSearch.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\FolderQuery.cs" Link="FolderQuery.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Views\ConversationLayout.cs" Link="ConversationLayout.cs" />

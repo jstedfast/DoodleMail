@@ -27,6 +27,11 @@ namespace DoodleMail.Storage {
 		DateTimeOffset? IMessageListItem.Received => Received;
 
 		/// <summary>
+		/// Gets the To addresses for display in an outgoing folder.
+		/// </summary>
+		public string To { get; internal init; } = string.Empty;
+
+		/// <summary>
 		/// Gets the internal receipt date in local time, independent of the MIME Date header.
 		/// </summary>
 		/// <remarks>

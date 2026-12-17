@@ -29,8 +29,7 @@ namespace DoodleMail.Desktop {
 
 	internal static partial class ImapInbox
 	{
-		static readonly string[] ImportanceHeaders = ["Importance", "X-Priority", "X-MSMail-Priority", "Priority"];
-		static readonly string[] CachedHeaders = [.. ImportanceHeaders, "List-Id"];
+		static readonly string[] CachedHeaders = [.. ImapSortCache.ImportanceHeaders, "List-Id"];
 		const int MetadataBatchSize = 256;
 
 		// Keep just the selected sort value, not every fetched envelope/header list.
@@ -49,25 +48,9 @@ namespace DoodleMail.Desktop {
 
 		static SortHit<T> SortValue<T> (T key, IMessageSummary summary, MailSortField field)
 		{
-			uint uid = summary.UniqueId.Id;
+			var value = ImapSortCache.Value (summary, field);
 
-			switch (field) {
-			case MailSortField.Index:
-				return new SortHit<T> (key, uid, uid, null);
-			case MailSortField.Date:
-				return new SortHit<T> (key, uid, summary.InternalDate?.UtcTicks ?? 0, null);
-			case MailSortField.From:
-				// RFC 5256 FROM uses the mailbox (local part) of the first address.
-				return new SortHit<T> (key, uid, 0, summary.Envelope?.From.Mailboxes.FirstOrDefault ()?.LocalPart ?? "");
-			case MailSortField.Subject:
-				return new SortHit<T> (key, uid, 0, summary.NormalizedSubject);
-			case MailSortField.Size:
-				return new SortHit<T> (key, uid, summary.Size ?? 0, null);
-			case MailSortField.Importance:
-				return new SortHit<T> (key, uid, MailImportance.Parse (summary.Headers), null);
-			default:
-				throw new ArgumentOutOfRangeException (nameof (field));
-			}
+			return new SortHit<T> (key, summary.UniqueId.Id, value.Number, value.Text);
 		}
 
 		static T[] SortedKeys<T> (List<SortHit<T>> hits, bool descending, CancellationToken cancellationToken)
@@ -147,6 +130,7 @@ namespace DoodleMail.Desktop {
 
 			OfflineImapSummaryOrder? summaryOrder = field switch {
 				MailSortField.From => OfflineImapSummaryOrder.From,
+				MailSortField.To => OfflineImapSummaryOrder.To,
 				MailSortField.Subject => OfflineImapSummaryOrder.Subject,
 				MailSortField.Size => OfflineImapSummaryOrder.Size,
 				MailSortField.Importance => OfflineImapSummaryOrder.Importance,
@@ -236,6 +220,7 @@ namespace DoodleMail.Desktop {
 			case MailSortField.Index: return descending ? OrderBy.ReverseIndex : OrderBy.Index;
 			case MailSortField.Date: return descending ? OrderBy.ReverseArrival : OrderBy.Arrival;
 			case MailSortField.From: return descending ? OrderBy.ReverseFrom : OrderBy.From;
+			case MailSortField.To: return descending ? OrderBy.ReverseTo : OrderBy.To;
 			case MailSortField.Subject: return descending ? OrderBy.ReverseSubject : OrderBy.Subject;
 			case MailSortField.Size: return descending ? OrderBy.ReverseSize : OrderBy.Size;
 			case MailSortField.Importance: return null;
@@ -709,28 +694,31 @@ namespace DoodleMail.Desktop {
 
 			CheckValidity (folder, validity);
 
-			FetchRequest request;
+			var hits = new List<SortHit<UniqueId>> (matches.Count);
+			IEnumerable<UniqueId> missing = matches;
 
-			switch (field) {
-			case MailSortField.Date:
-				request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate);
-				break;
-			case MailSortField.Size:
-				request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.Size);
-				break;
-			case MailSortField.Importance:
-				request = new FetchRequest (MessageSummaryItems.UniqueId, ImportanceHeaders);
-				break;
-			default:
-				request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.Envelope);
-				break;
+			// Small searches probe individual cached rows instead of scanning the whole arrival index.
+			if (field == MailSortField.Date && matches.Count > MetadataBatchSize) {
+				using var phase = ActionTiming.Measure ("cache.reuse-sort-dates", matches.Count);
+				using var lease = Open (account, cancellationToken: cancellationToken);
+				var dates = lease.Account.GetIndexedInternalDates (folderKey, validity, cancellationToken);
+				var remaining = new List<UniqueId> ();
+
+				foreach (var match in matches) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					if (dates.TryGetValue (match.Id, out var date))
+						hits.Add (new SortHit<UniqueId> (new UniqueId (validity, match.Id), match.Id, date.UtcTicks, null));
+					else
+						remaining.Add (match);
+				}
+
+				missing = remaining;
 			}
 
-			var required = request.Items | (request.Headers != null ? MessageSummaryItems.Headers : MessageSummaryItems.None);
-			var envelopes = field is MailSortField.From or MailSortField.Subject ? new List<IMessageSummary> (matches.Count) : null;
-			var hits = new List<SortHit<UniqueId>> (envelopes == null ? matches.Count : 0);
+			using var sortCache = new ImapSortCache (DirectoryFor (account), folderKey, validity);
 
-			foreach (var batch in matches.Chunk (MetadataBatchSize)) {
+			foreach (var batch in missing.Chunk (MetadataBatchSize)) {
 				// No IMAP command or cache owner is active here. Resume at the same batch after the read.
 				cancellationToken.ThrowIfCancellationRequested ();
 
@@ -738,30 +726,27 @@ namespace DoodleMail.Desktop {
 
 				CheckValidity (folder, validity);
 
-				var wanted = batch.ToHashSet ();
-				var summaries = await ActionTiming.MeasureAsync ("imap.fetch-sort-batch", () => folder.FetchAsync (batch, request, cancellationToken), folder.Count, batch.Length, rows => rows.Count).ConfigureAwait (false);
+				var values = await sortCache.ResolveAsync (batch, field, ids => {
+					using var lease = Open (account, cancellationToken: cancellationToken);
+					var snapshot = lease.Account.CreateQuerySnapshot (folderKey, validity, ids);
+
+					return snapshot.GetCachedPage (lease.Account, 0, ids.Length, cancellationToken).Rows
+						.Select (row => ((IMessageSummary) row.Summary, row.Summary.FetchedHeaders));
+				}, async (ids, request) => {
+					CheckValidity (folder, validity);
+
+					var rows = await ActionTiming.MeasureAsync ("imap.fetch-sort-batch", () => folder.FetchAsync (ids, request, cancellationToken),
+						folder.Count, ids.Length, result => result.Count).ConfigureAwait (false);
+
+					CheckValidity (folder, validity);
+
+					return rows;
+				}, cancellationToken).ConfigureAwait (false);
 
 				CheckValidity (folder, validity);
 
-				foreach (var summary in summaries) {
-					// Ignore unsolicited FETCH updates and UIDs expunged after SEARCH.
-					if (!wanted.Remove (summary.UniqueId))
-						continue;
-
-					if ((summary.Fields & required) != required) {
-						if (field == MailSortField.Importance)
-							continue;
-
-						throw new ImapProtocolException ("The server omitted a requested sort key.");
-					}
-
-					var uid = new UniqueId (validity, summary.UniqueId.Id);
-
-					if (envelopes != null)
-						envelopes.Add (summary);
-					else
-						hits.Add (SortValue (uid, summary, field));
-				}
+				foreach (var (uid, value) in values)
+					hits.Add (new SortHit<UniqueId> (new UniqueId (validity, uid.Id), uid.Id, value.Number, value.Text));
 			}
 
 			cancellationToken.ThrowIfCancellationRequested ();
@@ -769,12 +754,7 @@ namespace DoodleMail.Desktop {
 			UniqueId[] sorted;
 
 			using (ActionTiming.Measure ("sort.local")) {
-				if (envelopes != null) {
-					envelopes.Sort ([order!, OrderBy.Index]);
-					sorted = envelopes.Select (summary => new UniqueId (validity, summary.UniqueId.Id)).ToArray ();
-				} else {
-					sorted = SortedKeys (hits, descending, cancellationToken);
-				}
+				sorted = SortedKeys (hits, descending, cancellationToken);
 			}
 
 			using var reopenedLease = Open (account, baseOnly: true);

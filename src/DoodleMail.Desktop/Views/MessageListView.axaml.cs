@@ -1334,6 +1334,17 @@ namespace DoodleMail.Desktop {
 		/// <value>True for descending order; false for ascending order.</value>
 		internal bool Descending { get; private set; } = true;
 
+		/// <summary>
+		/// Identifies whether message rows show the To addresses instead of the sender.
+		/// </summary>
+		public static readonly StyledProperty<bool> ShowRecipientsProperty =
+			AvaloniaProperty.Register<MessageListView, bool> (nameof (ShowRecipients));
+
+		/// <summary>
+		/// Gets whether the active folder displays recipients.
+		/// </summary>
+		public bool ShowRecipients => GetValue (ShowRecipientsProperty);
+
 		static bool DefaultDescending (MailSortField field)
 		{
 			return field is MailSortField.Index or MailSortField.Date or MailSortField.Size or MailSortField.Importance;
@@ -1351,7 +1362,7 @@ namespace DoodleMail.Desktop {
 				field = MailSortField.Date;
 				break;
 			case "From":
-				field = MailSortField.From;
+				field = ShowRecipients ? MailSortField.To : MailSortField.From;
 				break;
 			case "Subject":
 				field = MailSortField.Subject;
@@ -1370,6 +1381,9 @@ namespace DoodleMail.Desktop {
 			menu.Items.Add (new MenuItem { Header = "Sort by", IsEnabled = false });
 
 			foreach (var field in Enum.GetValues<MailSortField> ()) {
+				if (field == (ShowRecipients ? MailSortField.From : MailSortField.To))
+					continue;
+
 				var item = new MenuItem { Header = field.ToString (), ToggleType = MenuItemToggleType.CheckBox, IsChecked = field == SortField };
 
 				item.Click += (_, _) => {
@@ -1461,15 +1475,23 @@ namespace DoodleMail.Desktop {
 		/// If no preference is saved, the folder's default field is selected in descending order.
 		/// </remarks>
 		/// <param name="folder">Preference identity and defaults for the selected folder.</param>
-		internal void SetSortFolder (FolderSortPreference folder)
+		/// <param name="showRecipients">Show and sort by To rather than From in outgoing folders.</param>
+		internal void SetSortFolder (FolderSortPreference folder, bool showRecipients = false)
 		{
 			sortFolder = folder;
+
+			SetValue (ShowRecipientsProperty, showRecipients);
 
 			var sort = folder.Read (Preferences.User);
 
 			hasExplicitSort = sort.HasValue;
 
-			ApplySort (sort?.Field ?? folder.DefaultField, sort?.Descending ?? true);
+			var field = sort?.Field ?? folder.DefaultField;
+
+			if (field is MailSortField.From or MailSortField.To)
+				field = showRecipients ? MailSortField.To : MailSortField.From;
+
+			ApplySort (field, sort?.Descending ?? true);
 		}
 
 		void ApplySort (MailSortField field, bool descending)
@@ -1495,7 +1517,7 @@ namespace DoodleMail.Desktop {
 			string sorted = SortField == MailSortField.Date ? "Received" : SortField.ToString ();
 
 			foreach (var column in new[] { FromHeader, SubjectHeader, ReceivedHeader }) {
-				var header = (string) column.Tag!;
+				var header = column == FromHeader && ShowRecipients ? "To" : (string) column.Tag!;
 
 				column.Content = header != sorted ? header : Descending ? header + " ▾" : header + " ▴";
 			}

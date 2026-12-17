@@ -64,7 +64,7 @@ namespace DoodleMail.Storage {
 
 			if (version == 0) {
 				CreateArchive (cmd);
-			} else if (version is not (1 or 2)) {
+			} else if (version is not (1 or 2 or 3)) {
 				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
@@ -81,6 +81,15 @@ namespace DoodleMail.Storage {
 				if (version == 1) {
 					// NULL marks headers not yet indexed. Never open every MIME file at startup.
 					cmd.CommandText = "ALTER TABLE emails ADD COLUMN list_id_headers TEXT; PRAGMA user_version=2";
+					cmd.ExecuteNonQuery ();
+				}
+
+				if (version < 3) {
+					cmd.CommandText = """
+						ALTER TABLE memberships ADD COLUMN recipients TEXT COLLATE BIRCH_NOCASE;
+						CREATE INDEX memberships_recipient ON memberships(mailbox,recipients,uid);
+						PRAGMA user_version=3;
+						""";
 					cmd.ExecuteNonQuery ();
 				}
 			}
@@ -108,7 +117,7 @@ namespace DoodleMail.Storage {
 				CREATE TABLE memberships (mailbox INTEGER NOT NULL REFERENCES mailboxes, uid INTEGER NOT NULL,
 					email TEXT NOT NULL REFERENCES emails, unread INTEGER NOT NULL DEFAULT 0,
 					deleted INTEGER NOT NULL DEFAULT 0, flagged INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0,
-					PRIMARY KEY(mailbox,uid));
+					recipients TEXT COLLATE BIRCH_NOCASE, PRIMARY KEY(mailbox,uid));
 				CREATE TABLE submissions (email TEXT PRIMARY KEY NOT NULL REFERENCES emails, account TEXT NOT NULL,
 					send_at INTEGER NOT NULL DEFAULT 0, error TEXT, claimed INTEGER NOT NULL DEFAULT 0);
 				CREATE INDEX submissions_due ON submissions(send_at,email) WHERE claimed=0 AND error IS NULL;
@@ -121,6 +130,7 @@ namespace DoodleMail.Storage {
 				CREATE TABLE folder_sequence (last_id INTEGER NOT NULL);
 				CREATE INDEX unread_members ON memberships(mailbox) WHERE unread=1;
 				CREATE INDEX memberships_email ON memberships(email);
+				CREATE INDEX memberships_recipient ON memberships(mailbox,recipients,uid);
 				CREATE INDEX folders_by_parent ON mailboxes(parent_id);
 				CREATE TRIGGER limit_local_uids BEFORE UPDATE OF next_uid ON mailboxes
 					WHEN NEW.next_uid > 4294967296 BEGIN SELECT RAISE(ABORT,'Local folder UID space exhausted'); END;
@@ -134,7 +144,7 @@ namespace DoodleMail.Storage {
 					(7,'{LocalMailbox.ArchiveName}',1,1+(random() & 2147483647));
 				INSERT INTO folder_sequence SELECT max(id) FROM mailboxes;
 				PRAGMA application_id={ArchiveApplicationId};
-				PRAGMA user_version=2;
+				PRAGMA user_version=3;
 				""";
 			cmd.ExecuteNonQuery ();
 			CreateReplySchema (cmd);
@@ -150,6 +160,7 @@ namespace DoodleMail.Storage {
 			try {
 				db.Open ();
 				db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
+				db.CreateFunction<string, string> ("archive_to", ReadArchivedRecipients);
 
 				using var cmd = db.CreateCommand ();
 				cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;";
@@ -209,6 +220,12 @@ namespace DoodleMail.Storage {
 		{
 			// A bracketed search token cannot span fields. Keep repeated fields just as IMAP HEADER does.
 			return string.Join ("\n", headers.Where (header => header.Id == HeaderId.ListId).Select (header => header.Value));
+		}
+
+		string ReadArchivedRecipients (string id)
+		{
+			using var file = OpenMessage (Guid.ParseExact (id, "N"));
+			return HeaderList.Load (file)[HeaderId.To] ?? "";
 		}
 
 		static object EncodeReferences (string[] chain)
@@ -526,8 +543,8 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$new", assigned);
 
 			cmd.CommandText = """
-				INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered)
-				SELECT $dest,$new,email,unread,deleted,flagged,answered FROM memberships WHERE mailbox=$src AND uid=$uid
+				INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered,recipients)
+				SELECT $dest,$new,email,unread,deleted,flagged,answered,recipients FROM memberships WHERE mailbox=$src AND uid=$uid
 				""";
 
 			if (cmd.ExecuteNonQuery () != 1)
@@ -921,7 +938,7 @@ namespace DoodleMail.Storage {
 
 			try {
 				(string? MessageId, string[] References) thread;
-				string subject, sender, listIdHeaders;
+				string subject, sender, recipients, listIdHeaders;
 				int importance;
 				long size;
 
@@ -930,6 +947,7 @@ namespace DoodleMail.Storage {
 
 					subject = headers[HeaderId.Subject] ?? "";
 					sender = headers[HeaderId.From] ?? "";
+					recipients = headers[HeaderId.To] ?? "";
 					listIdHeaders = ReadListIdHeaders (headers);
 					size = file.Length;
 					importance = MailImportance.Parse (headers);
@@ -963,11 +981,12 @@ namespace DoodleMail.Storage {
 				cmd.CommandText = """
 					INSERT INTO emails (id,subject,sender,message_id,thread_refs,size,importance,internal_ticks,list_id_headers)
 					VALUES ($id,$subject,$sender,$mid,$refs,$size,$importance,$ticks,$lists);
-					INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered) VALUES ($mailbox,$uid,$id,$unread,$deleted,$flagged,$answered);
+					INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered,recipients) VALUES ($mailbox,$uid,$id,$unread,$deleted,$flagged,$answered,$recipients);
 					""";
 				cmd.Parameters.AddWithValue ("$id", id.ToString ("N"));
 				cmd.Parameters.AddWithValue ("$subject", subject);
 				cmd.Parameters.AddWithValue ("$sender", sender);
+				cmd.Parameters.AddWithValue ("$recipients", recipients);
 				cmd.Parameters.AddWithValue ("$lists", listIdHeaders);
 				cmd.Parameters.AddWithValue ("$size", size);
 				cmd.Parameters.AddWithValue ("$importance", importance);
@@ -988,6 +1007,7 @@ namespace DoodleMail.Storage {
 				paths.Add (path);
 
 				return new ArchiveRow (uid, id, subject, sender) {
+					To = recipients,
 					Received = received.ToLocalTime (),
 					Unread = unread,
 					Flagged = flagged,
@@ -1002,7 +1022,8 @@ namespace DoodleMail.Storage {
 
 		static readonly string SelectRows = $"""
 			SELECT uid,id,subject,sender,unread,message_id,thread_refs,internal_ticks,
-				CASE WHEN mailbox={LocalMailbox.Outbox} THEN (SELECT error FROM submissions WHERE submissions.email=emails.id) END, flagged,answered
+				CASE WHEN mailbox={LocalMailbox.Outbox} THEN (SELECT error FROM submissions WHERE submissions.email=emails.id) END, flagged,answered,
+				COALESCE(recipients, CASE WHEN mailbox IN ({LocalMailbox.Sent},{LocalMailbox.Outbox},{LocalMailbox.Drafts}) THEN archive_to(id) ELSE '' END)
 			FROM memberships JOIN emails ON email=id
 			WHERE mailbox=$mailbox
 			""";
@@ -1010,6 +1031,7 @@ namespace DoodleMail.Storage {
 		static ArchiveRow ReadRow (SqliteDataReader reader)
 		{
 			return new ArchiveRow (reader.GetInt64 (0), Guid.ParseExact (reader.GetString (1), "N"), reader.GetString (2), reader.GetString (3)) {
+				To = reader.GetString (11),
 				Received = new DateTimeOffset (reader.GetInt64 (7), TimeSpan.Zero).ToLocalTime (),
 				DeliveryError = reader.IsDBNull (8) ? null : reader.GetString (8),
 				Unread = reader.GetBoolean (4),
@@ -1055,7 +1077,7 @@ namespace DoodleMail.Storage {
 			return -1;
 		}
 
-		static string OrderBy (MailSortField field, bool descending)
+		static string OrderBy (SqliteConnection db, long mailbox, MailSortField field, bool descending)
 		{
 			if (field == MailSortField.Index)
 				return descending ? " ORDER BY uid DESC" : " ORDER BY uid ASC";
@@ -1068,6 +1090,18 @@ namespace DoodleMail.Storage {
 				break;
 			case MailSortField.From:
 				key = "sender COLLATE BIRCH_NOCASE";
+				break;
+			case MailSortField.To:
+				using (var fill = db.CreateCommand ()) {
+					fill.CommandText = "SELECT 1 FROM memberships WHERE mailbox=$mailbox AND recipients IS NULL LIMIT 1";
+					fill.Parameters.AddWithValue ("$mailbox", mailbox);
+
+					if (fill.ExecuteScalar () != null) {
+						fill.CommandText = "UPDATE memberships SET recipients=archive_to(email) WHERE mailbox=$mailbox AND recipients IS NULL";
+						fill.ExecuteNonQuery ();
+					}
+				}
+				key = "recipients";
 				break;
 			case MailSortField.Size:
 				key = "size";
@@ -1142,7 +1176,7 @@ namespace DoodleMail.Storage {
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 
-			cmd.CommandText = SelectRows + OrderBy (field, descending) + " LIMIT $limit OFFSET $offset";
+			cmd.CommandText = SelectRows + OrderBy (db, mailbox, field, descending) + " LIMIT $limit OFFSET $offset";
 			cmd.Parameters.AddWithValue ("$offset", offset);
 
 			return ExecutePage (cmd, mailbox, limit);
@@ -1270,7 +1304,7 @@ namespace DoodleMail.Storage {
 			using var cmd = db.CreateCommand ();
 
 			cmd.CommandText = "SELECT uid FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
-				MembershipPredicate (filter) + OrderBy (field, descending);
+				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			using var reader = cmd.ExecuteReader ();
@@ -1340,7 +1374,7 @@ namespace DoodleMail.Storage {
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 
-			cmd.CommandText = SelectRows + MembershipPredicate (filter) + OrderBy (field, descending);
+			cmd.CommandText = SelectRows + MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			using var reader = cmd.ExecuteReader ();

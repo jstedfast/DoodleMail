@@ -213,7 +213,7 @@ namespace DoodleMail.Storage {
 			var usesHeaders = UsesMessageHeaders (plan.WithAttachments) || UsesMessageHeaders (plan.WithoutAttachments);
 
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,list_id_headers FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
-				MembershipPredicate (filter) + OrderBy (field, descending);
+				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			var uids = new List<long> ();

@@ -21,11 +21,37 @@ namespace DoodleMail.Desktop {
 	/// handles quoted display names and groups. The badge uses the first mailbox, preferring
 	/// its display name to its address; unparseable sender text is displayed as supplied.
 	/// </remarks>
-	public sealed class SenderBadge : IValueConverter
+	public sealed class SenderBadge : IValueConverter, IMultiValueConverter
 	{
 		static readonly IBrush[] Palette = [Brushes.Teal, Brushes.SteelBlue, Brushes.DarkSlateBlue, Brushes.DarkMagenta,
 			Brushes.Sienna, Brushes.DarkGreen, Brushes.Indigo, Brushes.Brown];
 		readonly ConditionalWeakTable<IFolderEntry, Display> displayed = new ConditionalWeakTable<IFolderEntry, Display> ();
+		readonly ConditionalWeakTable<IFolderEntry, Recipient> recipients = new ConditionalWeakTable<IFolderEntry, Recipient> ();
+
+		sealed record Recipient (string Header, string Label, Display Badge, Guid? AccountId);
+
+		static Recipient ParseRecipient (IFolderEntry entry)
+		{
+			var header = entry is InboxRow inbox ? inbox.Headers.To : ((ArchiveRow) entry).To;
+			var label = header;
+			var badge = new Display (header, null);
+
+			if (InternetAddressList.TryParse (header, out var addresses) && addresses.Count > 0) {
+				label = string.Join (", ", addresses.Select (a => a is MailboxAddress m ? NameOf (m) : a.Name));
+				if (addresses.Mailboxes.FirstOrDefault () is { } first)
+					badge = new Display (NameOf (first), first.Address);
+			}
+
+			return new Recipient (header, string.IsNullOrWhiteSpace (label) ? "(no recipients)" : label, badge, (entry as InboxRow)?.Headers.AccountId);
+		}
+
+		/// <summary>
+		/// Selects the participant shown by the message list without changing the message's sender.
+		/// </summary>
+		object? IMultiValueConverter.Convert (IList<object?> values, Type targetType, object? parameter, CultureInfo culture)
+		{
+			return values is [IFolderEntry entry, true] ? recipients.GetValue (entry, ParseRecipient) : values.FirstOrDefault ();
+		}
 
 		/// <summary>
 		/// Selects the sender label for a parsed MIME mailbox.
@@ -143,7 +169,18 @@ namespace DoodleMail.Desktop {
 
 			Display display;
 
-			if (value is IFolderEntry entry) {
+			if (value is Recipient recipient) {
+				if (parameter == null)
+					return recipient.Label;
+
+				if (Equals (parameter, "tooltip"))
+					return recipient.Header;
+
+				display = recipient.Badge;
+			} else if (value is IFolderEntry entry) {
+				if (Equals (parameter, "tooltip"))
+					return entry.Sender;
+
 				display = displayed.GetValue (entry, static row => row is InboxRow { Headers: { SenderName: { } name, SenderAddress: { } address } }
 					? new Display (name, address) : ParseSender (row.Sender));
 			} else if (value is MessageHeaders headers) {
@@ -156,9 +193,10 @@ namespace DoodleMail.Desktop {
 
 			if (Equals (parameter, "address")) {
 				if (value is CachedContact local && local.AccountId == Guid.Empty)
-					return "";
+					return string.Empty;
 
-				var id = (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId ?? (value as CachedContact)?.AccountId;
+				var id = (value as Recipient)?.AccountId ?? (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId ?? (value as CachedContact)?.AccountId;
+
 				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant ()) : "";
 			}
 
