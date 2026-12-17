@@ -2383,7 +2383,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="below">Whether the reader is positioned below the list.</param>
 		internal void SetLayout (bool below)
 		{
-			int? top = below != belowLayout && Messages.ItemCount > 0 ? TopIndex () : null;
+			var anchor = below != belowLayout ? CaptureLayoutAnchor () : null;
 			belowLayout = below;
 
 			Messages.ItemContainerTheme = (ControlTheme) Resources[below ? "TableRow" : "MessageRow"]!;
@@ -2400,8 +2400,71 @@ namespace DoodleMail.Desktop {
 			if (below)
 				Dispatcher.UIThread.Post (() => SizeColumns (FindScrollViewer ()?.Viewport.Width ?? 0));
 
-			if (top > 0)
-				QueueRestore (() => ScrollToIndex (top.Value));
+			if (anchor is { } top)
+				QueueAnchorRestore (top.Index, top.HiddenFraction);
+		}
+
+		(int Index, double HiddenFraction)? CaptureLayoutAnchor ()
+		{
+			if (!TryGetVisibleRows (out int index, out _) || Messages.ContainerFromIndex (index) is not { } row ||
+				row.FindAncestorOfType<ScrollContentPresenter> () is not { } viewport || row.TranslatePoint (default, viewport) is not Point origin)
+				return null;
+
+			return (index, Math.Clamp (-origin.Y / row.Bounds.Height, 0, 1));
+		}
+
+		void RestoreLayoutAnchor (int index, double hiddenFraction)
+		{
+			if ((uint) index >= (uint) Messages.ItemCount)
+				return;
+
+			// Cards and table rows have different heights. Let the panel realize the actual
+			// item in the new layout rather than multiplying its index by an estimated height.
+			Messages.UpdateLayout ();
+
+			if (Messages.ContainerFromIndex (index) == null) {
+				Messages.ScrollIntoView (index);
+				Messages.UpdateLayout ();
+			}
+
+			if (Messages.ContainerFromIndex (index) is { } row && row.FindAncestorOfType<ScrollContentPresenter> () is { } viewport &&
+				row.TranslatePoint (default, viewport) is Point origin && FindScrollViewer () is { } viewer) {
+				double delta = origin.Y + hiddenFraction * row.Bounds.Height;
+
+				if (Math.Abs (delta) >= 0.5)
+					viewer.Offset = new Vector (viewer.Offset.X, viewer.Offset.Y + delta);
+			}
+		}
+
+		void QueueAnchorRestore (int index, double hiddenFraction)
+		{
+			int generation = ++restoreGeneration;
+			var items = Messages.ItemsSource;
+
+			restorePending = true;
+			Dispatcher.UIThread.Post (async () => {
+				if (generation != restoreGeneration)
+					return;
+
+				try {
+					if (items != Messages.ItemsSource)
+						return;
+
+					RestoreLayoutAnchor (index, hiddenFraction);
+					Messages.UpdateLayout ();
+					await ViewportWork;
+
+					// Column sizing, date headers and placeholder replacement can change
+					// the panel's extent after the first apparently correct placement.
+					await Dispatcher.UIThread.InvokeAsync (() => {
+						if (generation == restoreGeneration && items == Messages.ItemsSource)
+							RestoreLayoutAnchor (index, hiddenFraction);
+					}, DispatcherPriority.Background);
+				} finally {
+					if (generation == restoreGeneration)
+						restorePending = false;
+				}
+			}, DispatcherPriority.Loaded);
 		}
 
 		/// <summary>
@@ -2583,6 +2646,57 @@ namespace DoodleMail.Desktop {
 		}
 
 		int TopIndex () => ViewportRows ().First;
+
+		/// <summary>
+		/// Captures the top visible row immediately before a same-query rebind, even if it is still a placeholder.
+		/// </summary>
+		internal (int Index, UniqueId Uid, double HiddenFraction)? CaptureSyncViewport ()
+		{
+			var measured = CaptureLayoutAnchor ();
+			int index = measured?.Index ?? TopIndex ();
+
+			if (index <= 0 || index >= Messages.ItemCount)
+				return null;
+
+			var item = Messages.Items[index];
+			var message = item is ConversationRow thread ? thread.Message : item;
+
+			return (index, message is InboxRow row ? row.Uid : default, measured?.HiddenFraction ?? 0);
+		}
+
+		/// <summary>
+		/// Keeps the same visible IMAP membership after sync, or the nearest available list position
+		/// when the row was removed or the replacement does not expose ordered UIDs.
+		/// </summary>
+		internal void RestoreSyncViewport ((int Index, UniqueId Uid, double HiddenFraction)? viewport, FolderResult result)
+		{
+			if (viewport is not { } top || Messages.ItemCount == 0)
+				return;
+
+			int index = Math.Min (top.Index, Messages.ItemCount - 1);
+
+			if (top.Uid.Validity != 0 && top.Uid.IsValid) {
+				if (IsThreaded && conversation == null) {
+					for (int i = 0; i < Messages.ItemCount; i++) {
+						if (Messages.Items[i] is ConversationRow { Message: InboxRow row } && row.Uid.Validity == top.Uid.Validity && row.Uid == top.Uid) {
+							index = i;
+							break;
+						}
+					}
+				} else {
+					int position = result.IndexOfUid (top.Uid);
+
+					if (position >= 0) {
+						int visible = conversation?.Index (position) ?? position;
+
+						if (visible >= 0)
+							index = visible;
+					}
+				}
+			}
+
+			QueueAnchorRestore (index, top.HiddenFraction);
+		}
 
 		/// <summary>
 		/// Captures the visible messages, or an empty page while any visible slot is still unloaded.

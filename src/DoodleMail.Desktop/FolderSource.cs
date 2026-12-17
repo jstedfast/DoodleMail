@@ -41,6 +41,21 @@ namespace DoodleMail.Desktop {
 		internal IReadOnlyList<UniqueId>? OrderedUids { get; init; }
 
 		/// <summary>
+		/// Locates a known server membership without fetching rows or matching a reused UID from a different generation.
+		/// </summary>
+		internal int IndexOfUid (UniqueId uid)
+		{
+			if (uid.Validity != 0 && uid.IsValid && OrderedUids is { } ids) {
+				for (int i = 0; i < ids.Count; i++) {
+					if (ids[i].Validity == uid.Validity && ids[i].Id == uid.Id)
+						return i;
+				}
+			}
+
+			return -1;
+		}
+
+		/// <summary>
 		/// Gets the archive membership UIDs in result order for a local query.
 		/// </summary>
 		/// <value>Local folder UIDs indexed by result position, or null for other result types.</value>

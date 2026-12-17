@@ -75,6 +75,11 @@ namespace DoodleMail.Desktop {
 			public bool ShowingSortPreview;
 
 			/// <summary>
+			/// Keeps the viewport when an automatic refresh replaces results for the same folder and query.
+			/// </summary>
+			public bool PreserveViewport;
+
+			/// <summary>
 			/// Index at which to start reading the next page of hits.
 			/// </summary>
 			public int Offset;
@@ -291,14 +296,15 @@ namespace DoodleMail.Desktop {
 				Messages.ClearMovedSelection ();
 				StartSortedList (original.Text, movePreview: movePreview, neighbor: neighbor);
 			} else if (IsRemote) {
-				StartSortedList (original!.Text, movePreview: movePreview);
+				StartSortedList (original!.Text, movePreview: movePreview, preserveViewport: movePreview == null);
 			} else {
 				OnRefreshFolder (this, new RoutedEventArgs ());
 			}
 		}
 
 		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, InboxRow[]? movePreview = null,
-			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null, object[]? sortPreview = null)
+			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null, object[]? sortPreview = null,
+			bool preserveViewport = false)
 		{
 			findingSimilar?.Cancel ();
 			jumping?.Cancel ();
@@ -350,10 +356,11 @@ namespace DoodleMail.Desktop {
 			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
 				FolderPreview = query.IsFiltered ? preview : null,
 				RetriedMailboxWindow = retryingMailboxWindow,
-				ShowingSortPreview = sortPreview is { Length: > 0 }
+				ShowingSortPreview = sortPreview is { Length: > 0 } || preserveViewport,
+				PreserveViewport = preserveViewport
 			};
 
-			if (movePreview != null || retainDraftRows) {
+			if (movePreview != null || retainDraftRows || preserveViewport) {
 				reading?.Cancel ();
 				Messages.SetSelectableResult (null);
 				UpdateFilingButtons ();
@@ -388,7 +395,8 @@ namespace DoodleMail.Desktop {
 			var timing = first ? state.Timing : ActionTiming.Start ("list.next-page");
 			var request = searchRequest = new CancellationTokenSource ();
 			var remote = first ? state.Folder as ImapFolderSource : null;
-			bool useCache = remote != null && state.Query.Plan is { RequiresFuzzy: false } && movePreview == null && !retainDraftRows;
+			bool useCache = remote != null && state.Query.Plan is { RequiresFuzzy: false } && movePreview == null && !retainDraftRows &&
+				!(state.PreserveViewport && state.Query.IsFiltered);
 			bool deferDraftCache = useCache && !state.Query.IsFiltered && IsDraftFolder (state.Target) &&
 				connection.For (state.Target.Account!.Id) != null;
 			bool progressive = useCache && state.Query.IsFiltered;
@@ -723,7 +731,9 @@ namespace DoodleMail.Desktop {
 				if (seed.Count == 0 && state.ShowingSortPreview && state.Folder is ImapFolderSource)
 					return;
 
+				var viewport = state.PreserveViewport ? Messages.CaptureSyncViewport () : null;
 				ShowVirtualResults (state, seed);
+				Messages.RestoreSyncViewport (viewport, state.Result);
 			}
 
 			if (state.Folder is not ImapFolderSource) {
@@ -768,7 +778,7 @@ namespace DoodleMail.Desktop {
 			var epoch = MailboxPositions.Epoch.Observe (folder);
 			state.Removals = (epoch, epoch.RemovalRevision);
 
-			bool cold = !state.Query.IsFiltered && state.Cached is { Count: 0 };
+			bool cold = !state.PreserveViewport && !state.Query.IsFiltered && state.Cached is { Count: 0 };
 
 			if (cold && (state.Query.Field != MailSortField.Index || hideDeleted)) {
 				// SORT can take much longer than a bounded mailbox-order FETCH. These
@@ -819,6 +829,7 @@ namespace DoodleMail.Desktop {
 
 					// Replacing the list may move the open message outside the new viewport.
 					keepReader = Messages.SelectedItem is InboxRow;
+					var viewport = state.CacheBound || state.PreserveViewport ? Messages.CaptureSyncViewport () : null;
 
 					try {
 						if (SelectedSearchAnchor (state) is { } anchor) {
@@ -829,6 +840,8 @@ namespace DoodleMail.Desktop {
 						} else {
 							ShowVirtualResults (state, seed);
 						}
+
+						Messages.RestoreSyncViewport (viewport, hits);
 					} finally {
 						keepReader = false;
 					}
@@ -880,7 +893,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			searchRequest?.Cancel ();
-			StartSortedList (state.Text, retryingMailboxWindow: true, retainDraftRows: IsDraftFolder (state.Target));
+			StartSortedList (state.Text, retryingMailboxWindow: true, retainDraftRows: IsDraftFolder (state.Target), preserveViewport: true);
 		}
 
 		/// <summary>
@@ -890,15 +903,11 @@ namespace DoodleMail.Desktop {
 		/// <returns>The selected membership and its zero-based position, or null if its UID and generation cannot be matched.</returns>
 		(InboxRow Row, int Index)? SelectedSearchAnchor (FolderSearch state)
 		{
-			if (Messages.SelectedItem is not InboxRow { Uid.IsValid: true, Uid.Validity: not 0 } selected ||
-				state.Server?.OrderedUids is not { } ids) {
-				return null;
-			}
+			if (Messages.SelectedItem is InboxRow selected && state.Server != null) {
+				int index = state.Server.IndexOfUid (selected.Uid);
 
-			// UniqueId equality compares only the number, not the mailbox generation.
-			for (int i = 0; i < ids.Count; i++) {
-				if (ids[i].Validity == selected.Uid.Validity && ids[i].Id == selected.Uid.Id)
-					return (selected, i);
+				if (index >= 0)
+					return (selected, index);
 			}
 
 			return null;
@@ -1111,6 +1120,8 @@ namespace DoodleMail.Desktop {
 					AppendThreadPage (state, local, page.Cast<ArchiveRow> ());
 				}
 			} else if (replace) {
+				var viewport = state.CacheBound || state.PreserveViewport ? Messages.CaptureSyncViewport () : null;
+
 				if (SelectedSearchAnchor (state) is { } anchor) {
 					var result = new ObservableCollection<InboxRow> (page.Cast<InboxRow> ());
 
@@ -1123,6 +1134,8 @@ namespace DoodleMail.Desktop {
 				} else {
 					SetRemotePage (page.Cast<InboxRow> ().ToArray ());
 				}
+
+				Messages.RestoreSyncViewport (viewport, snapshot);
 			} else if (Messages.ItemsSource is ObservableCollection<InboxRow> rows) {
 				AppendThreadPage (state, rows, page.Cast<InboxRow> ());
 			}

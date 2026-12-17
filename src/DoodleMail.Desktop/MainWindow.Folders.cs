@@ -375,6 +375,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			var timing = ActionTiming.Start ("folder.open");
+			bool refreshing = selected == location && search is { Text.Length: 0 } current && current.Target == selected;
 
 			ResetSearch ();
 			location = selected;
@@ -394,7 +395,7 @@ namespace DoodleMail.Desktop {
 			if (IsRemote) {
 				Import.IsEnabled = false;
 
-				StartSortedList ("", timing);
+				StartSortedList ("", timing, preserveViewport: refreshing);
 
 				try {
 					if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))

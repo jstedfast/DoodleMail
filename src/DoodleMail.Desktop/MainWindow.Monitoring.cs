@@ -500,7 +500,8 @@ namespace DoodleMail.Desktop {
 
 			if (IsDraftFolder (state.Target)) {
 				cancellationToken.ThrowIfCancellationRequested ();
-				StartSortedList (state.Text, retainDraftRows: true);
+
+				StartSortedList (state.Text, retainDraftRows: true, preserveViewport: true);
 				return true;
 			}
 
@@ -673,7 +674,8 @@ namespace DoodleMail.Desktop {
 				if ((hideDeleted && (flags.DeletionChanged || flags.RefreshList)) ||
 					(state.Query.Filter != FolderFilter.All && (flags.RefreshList || (flags.ChangedFilterFlags & filterFlag) != 0))) {
 					cancellationToken.ThrowIfCancellationRequested ();
-					StartSortedList (state.Text, retainDraftRows: IsDraftFolder (target));
+
+					StartSortedList (state.Text, retainDraftRows: IsDraftFolder (target), preserveViewport: true);
 					return;
 				}
 
