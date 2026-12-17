@@ -19,6 +19,38 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void NetworkLookaheadOnlyFetchesTheNearestRowsOnEitherSide ()
+		{
+			Assert.That (ViewportDemand.NetworkLookahead (510, 700, 500, 510), Is.EqualTo ((510, 520)));
+			Assert.That (ViewportDemand.NetworkLookahead (310, 500, 500, 510), Is.EqualTo ((490, 500)));
+			Assert.That (ViewportDemand.NetworkLookahead (550, 700, 500, 550), Is.EqualTo ((550, 566)));
+			Assert.That (ViewportDemand.NetworkLookahead (510, 513, 500, 510), Is.EqualTo ((510, 513)));
+		}
+
+		[Test]
+		public async Task ReconnectWakesAStationaryViewportWithoutWaitingForTheRetryDeadline ()
+		{
+			var online = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var retry = ViewportDemand.WaitForNetworkRetryAsync (online.Task, TimeSpan.FromMinutes (1),
+				() => throw new AssertionException ("Unexpected timeout"), CancellationToken.None);
+
+			Assert.That (retry.IsCompleted, Is.False);
+			online.SetResult ();
+			await retry.WaitAsync (TimeSpan.FromSeconds (2));
+		}
+
+		[Test]
+		public async Task RetryDeadlineSkipsOfflineAttemptsButRecoversWithoutANetworkEvent ()
+		{
+			var online = new TaskCompletionSource ();
+			int checks = 0;
+			await ViewportDemand.WaitForNetworkRetryAsync (online.Task, TimeSpan.FromMilliseconds (1),
+				() => ++checks == 2, CancellationToken.None).WaitAsync (TimeSpan.FromSeconds (2));
+
+			Assert.That (checks, Is.EqualTo (2));
+		}
+
+		[Test]
 		public async Task MovingDuringScrollPauseSkipsTheObsoleteNetworkRequest ()
 		{
 			var demand = new ViewportDemand ();

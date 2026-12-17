@@ -9,6 +9,22 @@ namespace DoodleMail.Desktop {
 		TaskCompletionSource? changed;
 
 		/// <summary>
+		/// Waits for a network-up notification or a retry deadline with an available interface.
+		/// A deadline also covers a missed notification and DNS recovering after the interface is up.
+		/// </summary>
+		internal static async Task WaitForNetworkRetryAsync (Task online, TimeSpan delay, Func<bool> isAvailable, CancellationToken cancellationToken)
+		{
+			do {
+				try {
+					await online.WaitAsync (delay, cancellationToken);
+					return;
+				} catch (TimeoutException) {
+					cancellationToken.ThrowIfCancellationRequested ();
+				}
+			} while (!isAvailable ());
+		}
+
+		/// <summary>
 		/// Sizes a window around the visible rows, spending the remaining budget in the scroll direction.
 		/// </summary>
 		internal static (int Start, int End) Window (int first, int after, int count, bool upwards)
@@ -17,6 +33,17 @@ namespace DoodleMail.Desktop {
 			int start = Math.Clamp (upwards ? after - size : first, 0, count - size);
 
 			return (start, start + size);
+		}
+
+		/// <summary>
+		/// Restricts speculative network reads to the nearest screenful on either side of the viewport.
+		/// Cache-only probes can still populate the entire prefetch window.
+		/// </summary>
+		internal static (int Start, int End) NetworkLookahead (int from, int to, int first, int after)
+		{
+			int budget = Math.Min (16, after - first);
+
+			return to <= first ? (Math.Max (from, to - budget), to) : (from, from + Math.Min (budget, to - from));
 		}
 
 		/// <summary>

@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using DoodleMail.Storage;
 using Avalonia.Threading;
 
@@ -103,6 +104,8 @@ namespace DoodleMail.Desktop {
 		readonly Func<HashSet<object>> selectedRows;
 		Action? firstPage;
 		CancellationTokenSource? active;
+		CancellationTokenSource? retryWait;
+		int retrySeconds = 2;
 		int start, end;
 		int visibleStart, visibleEnd;
 		int loadingStart, loadingEnd;
@@ -201,16 +204,49 @@ namespace DoodleMail.Desktop {
 				return;
 
 			(start, end) = (from, to);
-			pending = true;
 
 			if (offscreen && readCached == null)
 				active?.Cancel ();
+
+			QueueViewport ();
+		}
+
+		void QueueViewport ()
+		{
+			pending = true;
 
 			if (pumping)
 				return;
 
 			pumping = true;
 			ViewportWork = dispatcher.InvokeAsync (new Func<Task> (PumpAsync), DispatcherPriority.Background);
+		}
+
+		async Task RetryViewportAsync (TimeSpan delay)
+		{
+			using var stop = new CancellationTokenSource ();
+			var online = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+
+			NetworkAvailabilityChangedEventHandler changed = (_, e) => {
+				if (e.IsAvailable)
+					online.TrySetResult ();
+			};
+
+			retryWait = stop;
+			NetworkChange.NetworkAvailabilityChanged += changed;
+
+			try {
+				await ViewportDemand.WaitForNetworkRetryAsync (online.Task, delay, NetworkInterface.GetIsNetworkAvailable, stop.Token);
+
+				if (!stop.IsCancellationRequested && !disposed)
+					QueueViewport ();
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+			} finally {
+				NetworkChange.NetworkAvailabilityChanged -= changed;
+
+				if (retryWait == stop)
+					retryWait = null;
+			}
 		}
 
 		/// <summary>
@@ -264,6 +300,7 @@ namespace DoodleMail.Desktop {
 				// concurrent queries. After it returns, service only the latest demand.
 				while (!disposed && pending) {
 					pending = false;
+					retryWait?.Cancel ();
 
 					using var request = new CancellationTokenSource ();
 					active = request;
@@ -302,6 +339,9 @@ namespace DoodleMail.Desktop {
 
 						await LoadWindowAsync (first, last, timing, request.Token, visible: true);
 
+						if (!pending && !request.IsCancellationRequested)
+							retrySeconds = 2;
+
 						if (RowsShown != null && !disposed && !pending && !request.IsCancellationRequested &&
 							Enumerable.Range (visibleStart, visibleEnd - visibleStart).All (rows.ContainsKey)) {
 							RowsShown ();
@@ -317,8 +357,16 @@ namespace DoodleMail.Desktop {
 					} catch (Exception ex) {
 						timing.Mark (request.IsCancellationRequested ? "canceled" : "failed");
 
-						if (!request.IsCancellationRequested)
+						if (!request.IsCancellationRequested) {
 							reportError (ex);
+
+							if (!disposed && !pending && ImapWatchRecovery.IsTransportFailure (ex) &&
+								Enumerable.Range (visibleStart, visibleEnd - visibleStart).Any (i => !rows.ContainsKey (i))) {
+								timing.Mark ("waiting-for-network-retry");
+								_ = RetryViewportAsync (TimeSpan.FromSeconds (retrySeconds));
+								retrySeconds = Math.Min (retrySeconds * 2, 60);
+							}
+						}
 					} finally {
 						active = null;
 						loadingStart = loadingEnd = 0;
@@ -347,8 +395,12 @@ namespace DoodleMail.Desktop {
 
 				// Do not put a speculative remote page ahead of the next visible
 				// miss until the foreground connection has demonstrated low latency.
-				if (!visible && !fastFetch)
-					return;
+				if (!visible) {
+					if (!fastFetch || pending)
+						return;
+
+					(from, to) = ViewportDemand.NetworkLookahead (from, to, visibleStart, visibleEnd);
+				}
 			}
 
 			int pos = from;
@@ -453,6 +505,7 @@ namespace DoodleMail.Desktop {
 		public void Dispose ()
 		{
 			disposed = true;
+			retryWait?.Cancel ();
 			active?.Cancel ();
 			rows.Clear ();
 		}

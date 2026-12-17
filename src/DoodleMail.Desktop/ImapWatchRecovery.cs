@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.IO;
+using System.Net.Http;
 using System.Net.Sockets;
 using MailKit;
 using MailKit.Net.Imap;
@@ -14,26 +15,6 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class ImapWatchRecovery
 	{
-		/// <summary>
-		/// Re-enters a read-only page loader once if the mailbox closed during its first attempt.
-		/// </summary>
-		/// <remarks>
-		/// The caller retains the folder queue slot. Each attempt must obtain the current client
-		/// and verify its mailbox snapshot before trusting message positions.
-		/// </remarks>
-		internal static async Task<T> ReadPageAsync<T> (Func<Task<T>> read, CancellationToken cancellationToken, Action? retrying = null)
-		{
-			try {
-				return await read ().ConfigureAwait (false);
-			} catch (FolderNotOpenException ex) when (ex.FolderAccess == FolderAccess.ReadOnly) {
-				cancellationToken.ThrowIfCancellationRequested ();
-
-				retrying?.Invoke ();
-
-				return await read ().ConfigureAwait (false);
-			}
-		}
-
 		/// <summary>
 		/// Waits for mailbox changes and gives a canceled watch two seconds to release its connection gracefully.
 		/// </summary>
@@ -108,6 +89,7 @@ namespace DoodleMail.Desktop {
 		internal static bool IsTransportFailure (Exception error)
 		{
 			return error is ServiceNotConnectedException or SocketException or TimeoutException ||
+				error is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError } ||
 				error is ProtocolException { ErrorType: ProtocolErrorType.UnexpectedDisconnect or ProtocolErrorType.ServerDisconnected } ||
 				error is IOException io && (io.InnerException is SocketException || io.Message.StartsWith ("Failed to resolve host:", StringComparison.Ordinal));
 		}

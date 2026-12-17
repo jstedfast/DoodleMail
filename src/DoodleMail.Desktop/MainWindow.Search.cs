@@ -942,10 +942,7 @@ namespace DoodleMail.Desktop {
 							return;
 						}
 
-						loaded.TrySetResult (await ImapWatchRecovery.ReadPageAsync (() => result.ReadRangeAsync (start, count, cancellationToken), cancellationToken, () => {
-							if (state.Target.Account is { } account && connection.For (account.Id) is { } client)
-								ActionTiming.Connection (client).Mark ("reader.retry-folder-not-open", requested: count);
-						}));
+						loaded.TrySetResult (await result.ReadRangeAsync (start, count, cancellationToken));
 					} catch (OperationCanceledException) {
 						loaded.TrySetCanceled ();
 					} catch (Exception ex) {
