@@ -18,6 +18,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\CacheAgeSearch.cs" Link="CacheAgeSearch.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\FolderQuery.cs" Link="FolderQuery.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Views\ConversationLayout.cs" Link="ConversationLayout.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\AutoReadTarget.cs" Link="AutoReadTarget.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Views\ViewportDemand.cs" Link="ViewportDemand.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\FolderEmptying.cs" Link="FolderEmptying.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\FolderActions.cs" Link="FolderActions.cs" />

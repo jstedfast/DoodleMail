@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using Avalonia.Controls;
 using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
@@ -18,6 +19,7 @@ namespace DoodleMail.Desktop {
 			internal Task Build = Task.CompletedTask;
 			internal VirtualMessageList List = null!;
 			internal required FolderResult Result;
+			internal required ConversationLayout.StatusIndex Status;
 			internal ConversationLayout? Layout;
 			internal bool Indented;
 			internal required Action Shown;
@@ -43,7 +45,28 @@ namespace DoodleMail.Desktop {
 			internal ConversationRow Wrap (int index, object row)
 			{
 				var node = NodeAt (index);
-				return new ConversationRow (row, node.Depth, node.HasReplies, !Collapsed.Contains (node.Position));
+				var wrapped = new ConversationRow (row, node.Depth, node.HasReplies, !Collapsed.Contains (node.Position));
+
+				if (wrapped.Expanded || !node.HasReplies)
+					return wrapped;
+
+				var layout = Layout!;
+				var flags = Status;
+				bool indented = Indented;
+
+				return wrapped with { ReplyStatus = () => flags.Replies (layout, node.Position, indented) };
+			}
+
+			/// <summary>
+			/// Captures only the flags needed to display hidden replies when these rows leave the viewport.
+			/// </summary>
+			internal void Observe (IReadOnlyDictionary<int, object> rows)
+			{
+				foreach (var (position, row) in rows) {
+					var uid = row is InboxRow remote ? remote.Uid : new UniqueId (checked ((uint) ((ArchiveRow) row).Uid));
+
+					Status.Observe (position, uid, ConversationRow.StatusOf (row));
+				}
 			}
 
 			/// <summary>
@@ -66,6 +89,7 @@ namespace DoodleMail.Desktop {
 					var page = await read (pos, i - first, cancellationToken);
 
 					cancellationToken.ThrowIfCancellationRequested ();
+					Observe (page);
 
 					for (int j = first; j < i; j++) {
 						if (page.TryGetValue (pos + j - first, out var row))
@@ -114,6 +138,44 @@ namespace DoodleMail.Desktop {
 
 		Task conversationDrain = Task.CompletedTask;
 		ConversationView? conversation;
+		bool statusRefreshPending;
+
+		/// <summary>
+		/// Refreshes collapsed indicators after a membership edit without reopening the reader or rebuilding the tree.
+		/// Archive UIDs have validity zero here; IMAP updates retain their mailbox generation.
+		/// </summary>
+		internal void UpdateConversationStatus (UniqueId uid, bool? unread = null, bool? flagged = null, bool? answered = null, Guid? journalKey = null)
+		{
+			if (!threaded || !uid.IsValid)
+				return;
+
+			if (conversation != null) {
+				var mask = (unread.HasValue ? ConversationStatus.Unread : 0) | (flagged.HasValue ? ConversationStatus.Flagged : 0) |
+					(answered.HasValue ? ConversationStatus.Answered : 0);
+				var value = (unread == true ? ConversationStatus.Unread : 0) | (flagged == true ? ConversationStatus.Flagged : 0) |
+					(answered == true ? ConversationStatus.Answered : 0);
+
+				conversation.Status.Update (uid, mask, value, journalKey);
+			}
+
+			if (statusRefreshPending)
+				return;
+
+			statusRefreshPending = true;
+			Dispatcher.UIThread.Post (() => {
+				statusRefreshPending = false;
+
+				foreach (var container in Messages.GetRealizedContainers ()) {
+					if (container is ListBoxItem { Content: ConversationRow { Expanded: false } } row)
+						UpdateRowState (row);
+				}
+			});
+		}
+
+		/// <summary>
+		/// Gets journaled memberships tracked by this virtual result, including collapsed replies.
+		/// </summary>
+		internal IEnumerable<(Guid Key, UniqueId Uid)> JournaledConversationMembers => conversation?.Status.Journaled ?? [];
 
 		/// <summary>
 		/// Signals that a layout refresh restored or regrouped the selection without a user selection change.
@@ -202,8 +264,11 @@ namespace DoodleMail.Desktop {
 		{
 			ItemsSource = null;
 
-			var view = conversation = new ConversationView { Result = result, Error = error, Shown = shown, Indented = IndentConversations };
+			var view = conversation = new ConversationView { Result = result, Status = new ConversationLayout.StatusIndex (result.Count),
+				Error = error, Shown = shown, Indented = IndentConversations };
 			int prefix = 0;
+
+			view.Observe (seed);
 
 			while (seed.ContainsKey (prefix))
 				prefix++;
@@ -241,7 +306,10 @@ namespace DoodleMail.Desktop {
 
 					await view.List.ViewportWork.WaitAsync (cancellationToken);
 
-					return await view.ReadRawAsync (start, count, cancellationToken);
+					var page = await view.ReadRawAsync (start, count, cancellationToken);
+
+					view.Observe (page);
+					return page;
 				}, stop, NewestRepliesFirst, prefix => PublishLayoutAsync (view, prefix, stop), initial);
 
 				stop.ThrowIfCancellationRequested ();

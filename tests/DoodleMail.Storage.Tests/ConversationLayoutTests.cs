@@ -1,11 +1,59 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using DoodleMail.Desktop;
+using MailKit;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests {
 	public class ConversationLayoutTests
 	{
+		[Test]
+		public void TimedThreadReadIncludesUnreadRepliesEvenWhenTheOpenCardIsRead ()
+		{
+			var root = new ArchiveRow (1, Guid.Empty, "plans", "A");
+			var open = root with { Uid = 2 };
+			var reply = root with { Uid = 3, Unread = true };
+			var later = reply with { Uid = 4 };
+			var thread = new AutoReadTarget ((root.EmailId, root.Uid), true);
+			var single = new AutoReadTarget (thread.Key, false);
+
+			Assert.That (thread.UnreadMembers (open, [root, open, reply, later]), Is.EqualTo (new[] { reply, later }));
+			Assert.That (thread.UnreadMembers (open, [root, open, reply with { Unread = false }, later]), Is.EqualTo (new[] { later }));
+			Assert.That (single.UnreadMembers (root, [root, reply, later]), Is.Empty);
+			Assert.That (single, Is.Not.EqualTo (thread), "Expanding the same root must invalidate a pending thread timeout.");
+		}
+
+		[TestCase (true)]
+		[TestCase (false)]
+		public void FoldedIndicatorsIncludeHiddenRepliesButNotOtherThreads (bool indented)
+		{
+			var root = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "a@example.org" };
+			var child = root with { Uid = 2, MessageId = "b@example.org", ThreadReferences = ["a@example.org"] };
+			var grandchild = child with { Uid = 3, MessageId = "c@example.org", ThreadReferences = ["a@example.org", "b@example.org"] };
+			var other = root with { Uid = 4, Subject = "other", MessageId = "d@example.org" };
+			var rows = new[] { grandchild, other, root, child };
+			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary (row, i)), rows.Length, default, false);
+			var index = new ConversationLayout.StatusIndex (rows.Length);
+			var replyUid = new UniqueId (9, 3);
+
+			index.Observe (0, replyUid, ConversationStatus.Unread | ConversationStatus.Answered);
+			index.Observe (1, new UniqueId (9, 4), ConversationStatus.All);
+			index.Observe (2, new UniqueId (9, 1), ConversationStatus.All);
+			index.Observe (3, new UniqueId (9, 2), ConversationStatus.Flagged);
+
+			Assert.That (index.Replies (layout, 2, indented), Is.EqualTo (ConversationStatus.All));
+			Assert.That (index.Replies (layout, 3, indented), Is.EqualTo (indented ? ConversationStatus.Unread | ConversationStatus.Answered : ConversationStatus.None));
+
+			index.Update (replyUid, ConversationStatus.Unread, ConversationStatus.None);
+			index.Update (new UniqueId (10, 3), ConversationStatus.Answered, ConversationStatus.None);
+			index.Observe (0, replyUid, ConversationStatus.Unread | ConversationStatus.Answered);
+			Assert.That (index.Replies (layout, 2, indented), Is.EqualTo (ConversationStatus.Answered | ConversationStatus.Flagged));
+
+			index.Update (replyUid, ConversationStatus.Answered, ConversationStatus.None);
+			index.Update (new UniqueId (9, 2), ConversationStatus.Flagged, ConversationStatus.None);
+			Assert.That (index.Replies (layout, 2, indented), Is.EqualTo (ConversationStatus.None));
+		}
+
 		[TestCase (true)]
 		[TestCase (false)]
 		public void CollapsedThreadFollowsItsRootWhenAnEarlierAncestorArrives (bool indented)

@@ -16,7 +16,7 @@ namespace DoodleMail.Desktop {
 		readonly DispatcherTimer autoReadTimer = new DispatcherTimer ();
 		readonly ReaderConnection queryReader = new ReaderConnection ();
 		(Location Folder, IFolderEntry Row, ReadReceiptRequest Request)? pendingReceipt;
-		(Location Folder, (Guid Id, long Uid) Message) autoReadTarget;
+		(Location Folder, AutoReadTarget Selection) autoReadTarget;
 		AutoReadMode autoReadMode = Preferences.User.AutomaticRead;
 		int autoReadSeconds = Preferences.User.AutoReadSeconds;
 		bool keepUnreadInFilter = Preferences.User.KeepUnreadInFilter;
@@ -108,6 +108,9 @@ namespace DoodleMail.Desktop {
 					cards = [];
 					Body.ForgetExpandedCards ();
 					Body.SetConversation (null, null, null, single);
+
+					if (UsesReadTimer)
+						ScheduleAutoRead ();
 				} else {
 					OnSelect ();
 				}
@@ -126,8 +129,6 @@ namespace DoodleMail.Desktop {
 
 			using var stop = refreshingMembers = new CancellationTokenSource ();
 
-			cardRoot = branch;
-
 			try {
 				var members = await Messages.ReadConversationAsync (branch, stop.Token);
 
@@ -141,6 +142,10 @@ namespace DoodleMail.Desktop {
 					cards.Select (ConversationRow.Key).Except (members.Select (ConversationRow.Key)).Any ()))
 					return;
 
+				bool newTimedMembers = UsesReadTimer && (cardRoot == null || ConversationRow.Key (cardRoot.Message) != ConversationRow.Key (branch.Message) ||
+					members.ExceptBy (cards.Select (ConversationRow.Key), ConversationRow.Key).Any ());
+
+				cardRoot = branch;
 				cards = members;
 
 				if (selected == null) {
@@ -148,6 +153,9 @@ namespace DoodleMail.Desktop {
 				} else {
 					activeCard = selected;
 					ShowReaderCards ();
+
+					if (newTimedMembers && (!autoReadTimer.IsEnabled || autoReadTarget != (location, ReadTarget (selected))))
+						ScheduleAutoRead ();
 				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested || !ReferenceEquals (Messages.CollapsedSelection, branch)) {
 			} catch (Exception ex) when (IsConnectionError (ex)) {
@@ -163,6 +171,18 @@ namespace DoodleMail.Desktop {
 			ConversationRow.Key (current) == ConversationRow.Key (cardRoot.Message);
 
 		IFolderEntry? ReaderEntry => ReaderBranchSelected ? activeCard : Messages.SelectedItem as IFolderEntry;
+
+		bool UsesReadTimer => autoReadMode is AutoReadMode.AfterDelay or AutoReadMode.Immediately;
+
+		bool CanAutoRead => MailWorkspace.IsVisible && Body.IsDocumentVisible && !RequiresExplicitRead && autoReadMode != AutoReadMode.Never &&
+			!deliveryStop.IsCancellationRequested && FolderTree.SelectedLocation == location && Messages.SelectedResult == null;
+
+		AutoReadTarget ReadTarget (IFolderEntry displayed)
+		{
+			var branch = UsesReadTimer && ReaderBranchSelected && Preferences.User.ShowReaderConversation ? Messages.CollapsedSelection : null;
+
+			return new AutoReadTarget (ConversationRow.Key (branch?.Message ?? displayed), branch != null);
+		}
 
 		void UpdateReadProgress (object? sender, EventArgs e)
 		{
@@ -379,7 +399,7 @@ namespace DoodleMail.Desktop {
 			autoReadTimer.Stop ();
 			pendingReceipt = null;
 
-			if (readOnLeave != null && (selected is not IFolderEntry current || ConversationRow.Key (current) != autoReadTarget.Message))
+			if (readOnLeave != null && (selected is not IFolderEntry current || ConversationRow.Key (current) != autoReadTarget.Selection.Key))
 				MarkDisplayedOnLeave ();
 
 			reading?.Cancel ();
@@ -583,18 +603,22 @@ namespace DoodleMail.Desktop {
 
 			// Capture the old membership, never the incoming selection or its ranges.
 			if (previous is { Unread: true } && !RequiresExplicitRead && autoReadTarget.Folder == location && !deliveryStop.IsCancellationRequested)
-				MarkSelection (true, automatic: true, clicked: previous);
+				MarkSelection (true, automatic: true, explicitRows: [previous]);
 		}
 
 		void ScheduleAutoRead ()
 		{
 			CancelAutoRead ();
 
-			if (!MailWorkspace.IsVisible || !Body.IsDocumentVisible || RequiresExplicitRead || autoReadMode == AutoReadMode.Never || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location ||
-				Messages.SelectedResult != null || ReaderEntry is not { Unread: true } row)
+			if (!CanAutoRead || ReaderEntry is not { } row)
 				return;
 
-			autoReadTarget = (location, ConversationRow.Key (row));
+			var target = ReadTarget (row);
+
+			if (!target.UnreadMembers (row, cards).Any ())
+				return;
+
+			autoReadTarget = (location, target);
 
 			if (autoReadMode == AutoReadMode.OnSelectionChange) {
 				readOnLeave = row;
@@ -609,12 +633,18 @@ namespace DoodleMail.Desktop {
 		{
 			autoReadTimer.Stop ();
 
-			if (!Body.IsDocumentVisible || RequiresExplicitRead || deliveryStop.IsCancellationRequested || Messages.SelectedResult != null || ReaderEntry is not { Unread: true } row ||
-				FolderTree.SelectedLocation != location || autoReadTarget != (location, ConversationRow.Key (row)))
+			if (!CanAutoRead || !UsesReadTimer || !HasMarkableSelection || ReaderEntry is not { } row)
 				return;
 
-			if (HasMarkableSelection)
-				MarkSelection (true, automatic: true, clicked: row);
+			var target = ReadTarget (row);
+
+			if (autoReadTarget != (location, target))
+				return;
+
+			var unread = target.UnreadMembers (row, cards).ToArray ();
+
+			if (unread.Length > 0)
+				MarkSelection (true, automatic: true, explicitRows: unread);
 		}
 
 		/// <summary>

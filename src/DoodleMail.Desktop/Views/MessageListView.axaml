@@ -337,7 +337,7 @@
     <Style Selector="Button.read">
       <Setter Property="ToolTip.Tip" Value="Mark as unread"/>
     </Style>
-    <Style Selector="ListBoxItem.unread Button.read">
+    <Style Selector="ListBoxItem.messageUnread Button.read">
       <Setter Property="ToolTip.Tip" Value="Mark as read"/>
     </Style>
     <Style Selector="Button.read Path.envelope, Button.read Path.seam">
@@ -346,7 +346,7 @@
     <Style Selector="Button.read Path.envelope">
       <Setter Property="Data" Value="{StaticResource ClosedEnvelope}"/>
     </Style>
-    <Style Selector="ListBoxItem.unread Button.read Path.envelope">
+    <Style Selector="ListBoxItem.messageUnread Button.read Path.envelope">
       <Setter Property="Data" Value="{StaticResource OpenEnvelope}"/>
     </Style>
     <Style Selector="Button.read:pointerover Path.envelope">
@@ -423,7 +423,7 @@
       <Setter Property="Opacity" Value="1"/>
       <Setter Property="IsHitTestVisible" Value="True"/>
     </Style>
-    <Style Selector="ListBoxItem.flagged Button.flag">
+    <Style Selector="ListBoxItem.messageFlagged Button.flag">
       <Setter Property="ToolTip.Tip" Value="Clear flag"/>
     </Style>
     <Style Selector="ListBoxItem.flagged Button.flag:disabled">

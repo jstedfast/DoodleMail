@@ -28,6 +28,43 @@ namespace DoodleMail.Desktop {
 		internal IFolderEntry[]? Members { get; init; }
 
 		/// <summary>
+		/// Reads reply flags from a virtual result's in-memory summary index for this folded branch.
+		/// </summary>
+		internal Func<ConversationStatus>? ReplyStatus { get; init; }
+
+		/// <summary>
+		/// Gets the indicators for every membership represented by this row. Expanded rows represent only themselves.
+		/// </summary>
+		internal ConversationStatus DisplayStatus {
+			get {
+				var status = StatusOf (Message);
+
+				if (status == ConversationStatus.All || Expanded || !HasReplies)
+					return status;
+
+				if (ReplyStatus != null)
+					return status | ReplyStatus ();
+
+				if (Members != null) {
+					for (int i = 1; i < Members.Length && status != ConversationStatus.All; i++)
+						status |= StatusOf (Members[i]);
+				}
+
+				return status;
+			}
+		}
+
+		/// <summary>
+		/// Gets the indicators contributed by an individual local or IMAP membership.
+		/// </summary>
+		internal static ConversationStatus StatusOf (object? message)
+		{
+			return (message is IFolderEntry { Unread: true } ? ConversationStatus.Unread : 0) |
+				(message is InboxRow { Flagged: true } or ArchiveRow { Flagged: true } ? ConversationStatus.Flagged : 0) |
+				(message is InboxRow { Answered: true } or ArchiveRow { Answered: true } ? ConversationStatus.Answered : 0);
+		}
+
+		/// <summary>
 		/// Gets the horizontal offset of this message in the tree.
 		/// </summary>
 		/// <remarks>
@@ -108,15 +145,8 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the read state used to style this row.
 		/// </summary>
-		/// <remarks>
-		/// Collapsing a branch does not aggregate the unread state of its descendants.
-		/// </remarks>
-		/// <value>True if this message is unread, regardless of its replies.</value>
-		public bool Unread {
-			get {
-				return ((IFolderEntry) Message).Unread;
-			}
-		}
+		/// <value>True if this message or any reply hidden beneath it is unread.</value>
+		public bool Unread => (DisplayStatus & ConversationStatus.Unread) != 0;
 
 		/// <summary>
 		/// Gets the receipt timestamp used by the list's date column.
@@ -163,6 +193,7 @@ namespace DoodleMail.Desktop {
 			using var timing = ActionTiming.Measure ("conversation.build", requested: rows.Length);
 
 			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary ((IFolderEntry) row, i)), rows.Length, CancellationToken.None, newestFirst);
+
 			if (openRoots != null) {
 				var nodes = indented ? layout.Nodes : layout.FlatNodes;
 				var keepOpen = new HashSet<int> ();

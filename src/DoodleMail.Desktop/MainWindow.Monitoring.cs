@@ -677,13 +677,23 @@ namespace DoodleMail.Desktop {
 						var unread = await Task.Run (() => ImapInbox.RefreshSeenAsync (target.Account, client, folder, flags, validity, cancellationToken), cancellationToken);
 
 						if (search == state && location == target && folder.UidValidity == validity) {
+							foreach (var (uid, value) in unread)
+								Messages.UpdateConversationStatus (new UniqueId (validity, uid.Id), unread: value);
+
+							foreach (var (uid, current) in flags.UpdatedFlags)
+								Messages.UpdateConversationStatus (new UniqueId (validity, uid.Id), flagged: (current & MessageFlags.Flagged) != 0,
+									answered: (current & MessageFlags.Answered) != 0);
+
 							foreach (var row in Messages.CaptureLoadedInboxRows ()) {
-								if (row.Uid.Validity == validity && unread.TryGetValue (row.Uid, out bool value))
+								if (row.Uid.Validity == validity && unread.TryGetValue (row.Uid, out bool value)) {
 									ShowJournalUnread (row, value);
+									Messages.UpdateConversationStatus (row.Uid, unread: row.Unread);
+								}
 
 								if (row.Uid.Validity == validity && flags.UpdatedFlags.TryGetValue (row.Uid, out var current)) {
 									row.Deleted = (current & MessageFlags.Deleted) != 0;
 									row.Flagged = (current & MessageFlags.Flagged) != 0;
+									Messages.UpdateConversationStatus (row.Uid, flagged: row.Flagged);
 									row.Answered = (current & MessageFlags.Answered) != 0;
 								}
 							}

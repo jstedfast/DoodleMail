@@ -8,14 +8,89 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// Independent indicators a message contributes to a collapsed branch.
+	/// </summary>
+	[Flags]
+	internal enum ConversationStatus : byte
+	{
+		None = 0,
+		Unread = 1,
+		Flagged = 2,
+		Answered = 4,
+		All = Unread | Flagged | Answered
+	}
+
+	/// <summary>
 	/// Maps conversation positions to positions in one immutable folder result.
 	/// </summary>
 	/// <remarks>
-	/// Only indexes and depths survive the metadata pass. Rows and MIME bodies are
-	/// not retained. Missing memberships keep their slots rather than shifting later messages.
+	/// The layout retains positions and depths; its display status index retains only identities and flags.
+	/// Neither retains rows or MIME bodies. Missing memberships keep their slots rather than shifting later messages.
 	/// </remarks>
 	internal sealed class ConversationLayout
 	{
+		/// <summary>
+		/// Keeps only the UID and display flags of scanned memberships for one folder result.
+		/// Live changes use generation-qualified UIDs and take precedence over an in-flight summary scan.
+		/// </summary>
+		internal sealed class StatusIndex
+		{
+			readonly (UniqueId Uid, ConversationStatus Status)[] rows;
+			readonly Dictionary<(uint Validity, uint Id), (ConversationStatus Mask, ConversationStatus Value, Guid? JournalKey)> changes = [];
+
+			/// <summary>
+			/// Allocates one slot per backing result position, independent of expansion and sort projection.
+			/// </summary>
+			internal StatusIndex (int count)
+			{
+				rows = new (UniqueId, ConversationStatus)[count];
+			}
+
+			/// <summary>
+			/// Records a summary already read from this snapshot without retaining the display row.
+			/// </summary>
+			internal void Observe (int position, UniqueId uid, ConversationStatus status)
+			{
+				rows[position] = (uid, status);
+			}
+
+			/// <summary>
+			/// Updates only the supplied flag bits, even if the scan has not yet reached this UID.
+			/// </summary>
+			internal void Update (UniqueId uid, ConversationStatus mask, ConversationStatus value, Guid? journalKey = null)
+			{
+				var key = (uid.Validity, uid.Id);
+				var previous = changes.GetValueOrDefault (key);
+
+				changes[key] = (previous.Mask | mask, (previous.Value & ~mask) | (value & mask), journalKey ?? previous.JournalKey);
+			}
+
+			/// <summary>
+			/// Gets edited IMAP memberships whose cached flags may need reconciliation even when the row is hidden.
+			/// </summary>
+			internal IEnumerable<(Guid Key, UniqueId Uid)> Journaled => changes.Where (pair => pair.Value.JournalKey.HasValue)
+				.Select (pair => (pair.Value.JournalKey!.Value, new UniqueId (pair.Key.Validity, pair.Key.Id)));
+
+			/// <summary>
+			/// Combines the flags of hidden descendants without I/O. The root supplies its own live flags separately.
+			/// </summary>
+			internal ConversationStatus Replies (ConversationLayout layout, int root, bool indented)
+			{
+				var status = ConversationStatus.None;
+
+				foreach (int position in layout.Members (root, indented).Skip (1)) {
+					var row = rows[position];
+					var updated = changes.GetValueOrDefault ((row.Uid.Validity, row.Uid.Id));
+
+					status |= (row.Status & ~updated.Mask) | updated.Value;
+					if (status == ConversationStatus.All)
+						break;
+				}
+
+				return status;
+			}
+		}
+
 		internal readonly record struct Node (int Position, int Depth, bool HasReplies);
 		internal readonly Node[] FlatNodes;
 		internal readonly Node[] Nodes;

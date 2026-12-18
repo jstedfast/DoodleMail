@@ -121,6 +121,8 @@ namespace DoodleMail.Desktop {
 			if (!IsRemote && target.LocalMailboxId == (location.Kind == Destination.Outbox ? LocalMailbox.Outbox : location.LocalId)) {
 				Messages.SetArchiveRowAnswered (target.Uid);
 			} else if (IsRemote && target.AccountId == location.Account!.Id && target.Folder == location.Folder) {
+				Messages.UpdateConversationStatus (new UniqueId (target.UidValidity, target.Uid), answered: true);
+
 				foreach (var row in Messages.CaptureLoadedInboxRows ().Where (r => r.Uid.Id == target.Uid && r.Uid.Validity == target.UidValidity))
 					row.Answered = true;
 			}

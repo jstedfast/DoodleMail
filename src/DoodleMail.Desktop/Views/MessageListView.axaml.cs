@@ -298,11 +298,15 @@ namespace DoodleMail.Desktop {
 		static void UpdateRowState (ListBoxItem row)
 		{
 			var message = row.Tag;
+			var own = ConversationRow.StatusOf (message);
+			var display = row.Content is ConversationRow { Expanded: false } thread && message != null ? thread.DisplayStatus : own;
 
 			row.Classes.Set ("real", message is IFolderEntry);
-			row.Classes.Set ("unread", message is IFolderEntry { Unread: true });
-			row.Classes.Set ("flagged", message is InboxRow { Flagged: true } or ArchiveRow { Flagged: true });
-			row.Classes.Set ("answered", message is InboxRow { Answered: true } or ArchiveRow { Answered: true });
+			row.Classes.Set ("unread", (display & ConversationStatus.Unread) != 0);
+			row.Classes.Set ("flagged", (display & ConversationStatus.Flagged) != 0);
+			row.Classes.Set ("answered", (display & ConversationStatus.Answered) != 0);
+			row.Classes.Set ("messageUnread", (own & ConversationStatus.Unread) != 0);
+			row.Classes.Set ("messageFlagged", (own & ConversationStatus.Flagged) != 0);
 			row.Classes.Set ("struck", message is InboxRow { Deleted: true } or InboxRow { PendingMove: false });
 			row.IsVisible = message is not InboxRow { PendingMove: true };
 		}
@@ -2340,6 +2344,9 @@ namespace DoodleMail.Desktop {
 			var keys = ids.Select (uid => (long) uid.Id).ToHashSet ();
 			var loaded = source is VirtualMessageList list ? list.ResidentRows : source;
 
+			foreach (var id in ids)
+				UpdateConversationStatus (new UniqueId (id.Id), unread: unread);
+
 			if (loaded != null) {
 				foreach (var row in loaded.OfType<ArchiveRow> ().Where (row => keys.Contains (row.Uid)).ToArray ())
 					SetRowUnread (row, unread);
@@ -2373,6 +2380,9 @@ namespace DoodleMail.Desktop {
 			var keys = ids.Select (id => (long) id.Id).ToHashSet ();
 			var loaded = source is VirtualMessageList list ? list.ResidentRows : source;
 
+			foreach (var id in ids)
+				UpdateConversationStatus (new UniqueId (id.Id), flagged: flagged);
+
 			if (loaded != null) {
 				foreach (var row in loaded.OfType<ArchiveRow> ().Where (row => keys.Contains (row.Uid) && row.Flagged != flagged).ToArray ())
 					ReplaceArchiveRow (row, row with { Flagged = flagged });
@@ -2387,6 +2397,8 @@ namespace DoodleMail.Desktop {
 		{
 			var loaded = source is VirtualMessageList list ? list.ResidentRows : source;
 			var row = loaded?.OfType<ArchiveRow> ().FirstOrDefault (entry => entry.Uid == uid);
+
+			UpdateConversationStatus (new UniqueId (uid), answered: true);
 
 			if (row is { Answered: false })
 				ReplaceArchiveRow (row, row with { Answered = true });

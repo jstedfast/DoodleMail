@@ -407,6 +407,9 @@ matching messages, and becomes available once the results are complete.
 Uncheck it to clear the selection, or select a row to read one message.
 Bulk selection does not mark messages as read or run a filing action.
 A single unread message is marked as read after it stays selected for five seconds.
+If the reading pane shows the whole conversation, selecting a collapsed thread
+marks all its unread messages as read when that timer expires, even if the open
+message was already read.
 Under **Settings > Mail > Mark as read**, choose immediate marking, a delay, or no automatic marking.
 
 **Mark as read** and **Mark as unread** update the selected IMAP rows immediately,

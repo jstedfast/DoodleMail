@@ -62,6 +62,7 @@ namespace DoodleMail.Desktop {
 				ranges = [(0, result?.Count ?? rows.Length)];
 
 			var preview = clicked is InboxRow single ? [single] : remote ? Messages.CaptureDeletePreview () : Array.Empty<InboxRow> ();
+			var previewRows = preview.ToDictionary (row => row.Key);
 			int total = ranges.Sum (range => range.End - range.Start);
 
 			// A fully resident selection already names exact memberships, even if it was Shift-selected.
@@ -80,8 +81,10 @@ namespace DoodleMail.Desktop {
 
 			pendingFollowUps++;
 
-			foreach (var row in preview)
+			foreach (var row in preview) {
 				row.PreviewFollowUp (flagged, stop);
+				Messages.UpdateConversationStatus (row.Uid, flagged: row.Flagged);
+			}
 
 			timing.Mark ("preview-shown", requested: total, returned: preview.Length);
 
@@ -135,14 +138,23 @@ namespace DoodleMail.Desktop {
 
 								cache.QueueFlagDelta (members, flagged ? StoreAction.Add : StoreAction.Remove, MessageFlags.Flagged);
 
-								return members.ToHashSet ();
+								return members.Zip (ids).ToDictionary (pair => pair.First, pair => pair.Second);
 							}, stop);
 
 							removed?.UnionWith (ids);
 
 							if (location == target) {
-								foreach (var row in Messages.CaptureLoadedInboxRows ().Where (row => keys.Contains (row.Key)))
+								foreach (var (key, id) in keys) {
+									if (previewRows.TryGetValue (key, out var row))
+										row.Flagged = flagged;
+
+									Messages.UpdateConversationStatus (id, flagged: flagged, journalKey: key);
+								}
+
+								foreach (var row in Messages.CaptureLoadedInboxRows ().Where (row => keys.ContainsKey (row.Key))) {
 									row.Flagged = flagged;
+									Messages.UpdateConversationStatus (row.Uid, flagged: row.Flagged);
+								}
 							}
 						} else {
 							var folder = local!;
@@ -176,8 +188,12 @@ namespace DoodleMail.Desktop {
 					timing.Mark ("failed", returned: saved);
 					FinishMark ($"Could not finish changing flags. {saved:N0} processed. {ex.Message}", marking != request, false);
 				} finally {
-					foreach (var row in preview)
+					foreach (var row in preview) {
 						row.PreviewFollowUp (null, stop);
+
+						if (location == target)
+							Messages.UpdateConversationStatus (row.Uid, flagged: row.Flagged);
+					}
 
 					EndMark (request);
 					timing.Dispose ();
@@ -329,15 +345,15 @@ namespace DoodleMail.Desktop {
 			if (Messages.SelectedItem is IFolderEntry selected && ConversationRow.Key (selected) == ConversationRow.Key (row))
 				CancelAutoRead ();
 
-			MarkSelection (row.Unread, automatic: false, clicked: row);
+			MarkSelection (row.Unread, automatic: false, explicitRows: [row]);
 		}
 
-		void MarkSelection (bool read, bool automatic, IFolderEntry? clicked = null)
+		void MarkSelection (bool read, bool automatic, IFolderEntry[]? explicitRows = null)
 		{
 			var target = location;
-			var result = clicked == null ? Messages.SelectedResult : null;
-			IFolderEntry[] items = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
-			var ranges = clicked == null ? Messages.SelectedRanges : [];
+			var result = explicitRows == null ? Messages.SelectedResult : null;
+			IFolderEntry[] items = explicitRows ?? (result == null ? Messages.CaptureSelectedMessages () : []);
+			var ranges = explicitRows == null ? Messages.SelectedRanges : [];
 
 			if (ranges.Length > 0)
 				result = Messages.SelectableResult;
@@ -351,7 +367,7 @@ namespace DoodleMail.Desktop {
 			var shutdown = deliveryStop.Token;
 			var request = CancellationTokenSource.CreateLinkedTokenSource (shutdown);
 
-			if (!automatic && clicked == null) {
+			if (!automatic && explicitRows == null) {
 				manualMarks.Add (request);
 				UpdateFilingButtons ();
 				marking = request;
@@ -364,11 +380,12 @@ namespace DoodleMail.Desktop {
 			if (remote) {
 				var loaded = Messages.CaptureLoadedInboxRows ();
 				var current = loaded.ToDictionary (row => (row.Key, row.Uid.Validity, row.Uid.Id));
-				var rows = clicked != null || Messages.SelectedResult == null ? items.Cast<InboxRow> ().Select (row => current.GetValueOrDefault ((row.Key, row.Uid.Validity, row.Uid.Id), row)).ToArray () : loaded;
+				var rows = explicitRows != null || Messages.SelectedResult == null ? items.Cast<InboxRow> ().Select (row => current.GetValueOrDefault ((row.Key, row.Uid.Validity, row.Uid.Id), row)).ToArray () : loaded;
 
 				foreach (var row in rows) {
 					queuedMarks.Preview (row.Key, request.Token, !read, row.Unread);
 					row.SetUnread (!read);
+					Messages.UpdateConversationStatus (row.Uid, unread: !read);
 				}
 
 				UpdateMarkMenu ();
@@ -509,6 +526,9 @@ namespace DoodleMail.Desktop {
 							saved += keys.Count;
 
 							if (location == target && FolderTree.SelectedLocation == target) {
+								for (int i = 0; i < ids.Count; i++)
+									Messages.UpdateConversationStatus (ids[i], unread: updated[keys[i]], journalKey: keys[i]);
+
 								foreach (var row in Messages.CaptureLoadedInboxRows ()) {
 									if (updated.TryGetValue (row.Key, out bool unread))
 										row.SetUnread (unread);
@@ -537,6 +557,9 @@ namespace DoodleMail.Desktop {
 				foreach (var entry in rows) {
 					if (queuedMarks.Complete (entry.Key, stop) is bool unread) {
 						entry.SetUnread (unread);
+
+						if (loaded != null)
+							Messages.UpdateConversationStatus (entry.Uid, unread: unread);
 
 						if (loaded != null && loaded.TryGetValue (entry.Key, out var row) && row.Uid.Validity == entry.Uid.Validity && row.Uid == entry.Uid)
 							row.SetUnread (unread);
@@ -605,18 +628,29 @@ namespace DoodleMail.Desktop {
 				// rejected, interrupted or blocked edits may require a correction on screen.
 				if ((rejected != 0 || cache.HasJournalEntries) && !deliveryStop.IsCancellationRequested && location.Account?.Id == target.Account!.Id) {
 					var shown = location;
-					var rows = Messages.CaptureLoadedInboxRows ();
-					var states = await Task.Run (() => rows.Select (row => cache.GetCachedMembership (row.Key)).ToArray ());
+					var members = Messages.CaptureLoadedInboxRows ().Select (row => (row.Key, row.Uid))
+						.Concat (Messages.JournaledConversationMembers).DistinctBy (member => member.Key).ToArray ();
+					var states = await Task.Run (() => members.Select (member => cache.GetCachedMembership (member.Key)).ToArray ());
 
 					if (location == shown) {
 						var loaded = Messages.CaptureLoadedInboxRows ().ToDictionary (row => row.Key);
 
-						for (int i = 0; i < rows.Length; i++) {
-							if (states[i] is { } item && loaded.TryGetValue (item.Key, out var row) &&
-								row.Uid.Id == item.Uid && row.Uid.Validity == rows[i].Uid.Validity) {
-								ShowJournalUnread (row, item.IsSeen == false);
-								row.Flagged = (item.Flags & MessageFlags.Flagged) == MessageFlags.Flagged;
+						for (int i = 0; i < members.Length; i++) {
+							var uid = members[i].Uid;
+
+							if (states[i] is not { } item || uid.Id != item.Uid)
+								continue;
+
+							bool unread = queuedMarks.Observe (item.Key, item.IsSeen == false);
+							bool flagged = (item.Flags & MessageFlags.Flagged) == MessageFlags.Flagged;
+
+							if (loaded.TryGetValue (item.Key, out var row) && row.Uid == uid && row.Uid.Validity == uid.Validity) {
+								row.SetUnread (unread);
+								row.Flagged = flagged;
+								flagged = row.Flagged;
 							}
+
+							Messages.UpdateConversationStatus (uid, unread, flagged);
 						}
 
 						UpdateMarkMenu ();
