@@ -13,7 +13,8 @@
     <sys:Boolean x:Key="CanQuickMove">True</sys:Boolean>
     <sys:Boolean x:Key="CanQuickDelete">True</sys:Boolean>
     <sys:Boolean x:Key="CanQuickArchive">True</sys:Boolean>
-    <StreamGeometry x:Key="FilledFlag">M2,1 L13,1 10,5 13,9 3.5,9 3.5,15 2,15 Z</StreamGeometry>
+    <!-- Outer contour of the outlined Flag glyph, without its cutout. -->
+    <StreamGeometry x:Key="FilledFlag">M4 10H13C13.4067 10 13.6432 9.54032 13.4069 9.20938L11.1145 6L13.4069 2.79062C13.6432 2.45968 13.4067 2 13 2H3.5C3.22386 2 3 2.22386 3 2.5V13.5C3 13.7761 3.22386 14 3.5 14C3.77614 14 4 13.7761 4 13.5V10Z</StreamGeometry>
     <StreamGeometry x:Key="OpenEnvelope">M1,6 L8,1.5 15,6 V12.5 Q15,14 13.5,14 H2.5 Q1,14 1,12.5 Z</StreamGeometry>
     <StreamGeometry x:Key="ChevronRight">M 0,0 L 4,4 L 0,8</StreamGeometry>
     <StreamGeometry x:Key="ChevronDown">M 0,0 L 4,4 L 8,0</StreamGeometry>
@@ -136,7 +137,6 @@
                           Content="{Binding}" ContentTemplate="{StaticResource LeadingVisual}"/>
           <Grid Grid.Column="1" RowDefinitions="Auto,Auto,Auto">
             <DockPanel Classes="senderLine">
-              <ContentControl DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource QuickActions}"/>
               <TextBlock DockPanel.Dock="Right" FontSize="{DynamicResource ListSecondarySize}" Margin="6,0,0,0" Opacity=".8" VerticalAlignment="Center">
                 <TextBlock.Text>
                   <MultiBinding Converter="{StaticResource ReceivedDate}">
@@ -146,6 +146,7 @@
                   </MultiBinding>
                 </TextBlock.Text>
               </TextBlock>
+              <ContentControl DockPanel.Dock="Right" Content="{Binding}" ContentTemplate="{StaticResource QuickActions}"/>
               <ContentControl Classes="listParty" ContentTemplate="{StaticResource PartyName}" VerticalAlignment="Center"/>
             </DockPanel>
             <ContentControl Classes="subjectLine" Content="{Binding}" ContentTemplate="{StaticResource SubjectWithPreview}"/>
@@ -397,11 +398,16 @@
     <Style Selector="ListBoxItem.real:pointerover Button.move">
       <Setter Property="IsVisible" Value="{DynamicResource MoveQuickActionVisible}"/>
     </Style>
-    <Style Selector="ListBoxItem.real:pointerover Button.archive">
+    <!-- The strip is right-aligned: only actions after the flag need to keep their slots on flagged rows. -->
+    <Style Selector="ListBoxItem.real:pointerover Button.archive, ListBoxItem.flagged Button.archive">
       <Setter Property="IsVisible" Value="{DynamicResource ArchiveQuickActionVisible}"/>
     </Style>
-    <Style Selector="ListBoxItem.real:pointerover Button.delete">
+    <Style Selector="ListBoxItem.real:pointerover Button.delete, ListBoxItem.flagged Button.delete">
       <Setter Property="IsVisible" Value="{DynamicResource DeleteQuickActionVisible}"/>
+    </Style>
+    <Style Selector="ListBoxItem.flagged:not(:pointerover) Button.archive, ListBoxItem.flagged:not(:pointerover) Button.delete">
+      <Setter Property="Opacity" Value="0"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
     </Style>
 
     <!-- Follow-up flag: keeps its space; shown on hover when the preference allows, and always on flagged rows. -->
