@@ -1014,6 +1014,17 @@ namespace DoodleMail.Desktop {
 			MessageListNav.IsChecked = true;
 		}
 
+		async void OnOpenMessageGrouping (object? sender, RoutedEventArgs e)
+		{
+			if (!await CanLeavePage ())
+				return;
+
+			ShowMessageListSettings ();
+			UpdateLayout ();
+			GroupConversations.Focus ();
+			GroupConversations.BringIntoView ();
+		}
+
 		/// <summary>
 		/// Opens the View page for the People workspace.
 		/// </summary>
