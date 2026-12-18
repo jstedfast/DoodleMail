@@ -182,6 +182,7 @@ namespace DoodleMail.Desktop {
 
 		Task folderWork = Task.CompletedTask;
 		CancellationTokenSource? watching;
+		CancellationTokenSource? activeWatchCommand;
 		Task summaryWork = Task.CompletedTask;
 		CancellationTokenSource? summaryStop;
 		const int FirstSummaryWindow = 200;
@@ -378,6 +379,11 @@ namespace DoodleMail.Desktop {
 			return cached.Value;
 		}
 
+		void StopWatching (bool optional = false)
+		{
+			ImapWatchRecovery.RequestHandoff (watching, activeWatchCommand, optional);
+		}
+
 		/// <summary>
 		/// Interrupts background monitoring and queues work on the shared folder connection.
 		/// </summary>
@@ -390,11 +396,10 @@ namespace DoodleMail.Desktop {
 				prefetchStop?.Cancel ();
 				foregroundRequests++;
 				DeferPreviews ();
+				statusPoll?.Cancel ();
 			}
 
-			statusPoll?.Cancel ();
-			watching?.Cancel ();
-
+			StopWatching (optional: preview);
 			var next = watching = new CancellationTokenSource ();
 
 			folderWork = WorkThenWatchAsync (folderWork, work, location, next, preview);
@@ -425,12 +430,18 @@ namespace DoodleMail.Desktop {
 					!await Task.Run (() => ImapInbox.HasPendingChanges (target.Account), stop))
 					return;
 
-				await ImapWatchRecovery.RunAsync (() => WatchFolderAsync (state, target, stop), (ex, delay) => {
-					connection.Dispose ();
+				using var command = activeWatchCommand = new CancellationTokenSource ();
 
-					if (!stop.IsCancellationRequested)
-						Status.Text = $"Lost connection to {target.Folder}. Retrying in {delay.TotalSeconds:0}s: {ex.Message}";
-				}, stop);
+				try {
+					await ImapWatchRecovery.RunAsync (() => WatchFolderAsync (state, target, stop, command.Token), (ex, delay) => {
+						connection.Dispose ();
+
+						if (!stop.IsCancellationRequested)
+							Status.Text = $"Lost connection to {target.Folder}. Retrying in {delay.TotalSeconds:0}s: {ex.Message}";
+					}, stop);
+				} finally {
+					activeWatchCommand = null;
+				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 			} catch (Exception ex) when (IsConnectionError (ex)) {
 				if (!stop.IsCancellationRequested)
@@ -529,14 +540,15 @@ namespace DoodleMail.Desktop {
 			return true;
 		}
 
-		async Task WatchFolderAsync (FolderSearch state, Location target, CancellationToken cancellationToken)
+		async Task WatchFolderAsync (FolderSearch state, Location target, CancellationToken yieldToken, CancellationToken cancellationToken)
 		{
 			using var timing = ActionTiming.Begin ("folder.watch");
+
 			// A viewport cache miss queues foreground IMAP work and cancels this wait,
 			// so the page never has to wait for the watcher that is waiting for it.
-			await Messages.ViewportWork.WaitAsync (cancellationToken);
+			await Messages.ViewportWork.WaitAsync (yieldToken);
 
-			cancellationToken.ThrowIfCancellationRequested ();
+			yieldToken.ThrowIfCancellationRequested ();
 
 			var client = connection.For (target.Account!.Id);
 
@@ -591,7 +603,7 @@ namespace DoodleMail.Desktop {
 			// identities now, independently of IDLE support or the slower envelope backfill.
 			if (!state.FillingNewFolder && !state.Query.IsFiltered && state.Query.Field == MailSortField.Index) {
 				while (folder.Count == checkedCount && state.Backfill.NeedsPage (folder) && state.Backfill.SeedOffset < folder.Count) {
-					cancellationToken.ThrowIfCancellationRequested ();
+					yieldToken.ThrowIfCancellationRequested ();
 
 					await Task.Run (() => ImapInbox.BackfillPageAsync (target.Account, client, folder, state.Backfill, cancellationToken, identitiesOnly: true), cancellationToken);
 				}
@@ -601,12 +613,13 @@ namespace DoodleMail.Desktop {
 			var session = client.CreateIdleSession ();
 			var epoch = MailboxPositions.Epoch.Observe (folder);
 
-			while (!cancellationToken.IsCancellationRequested) {
+			while (!yieldToken.IsCancellationRequested) {
 				if (await RefreshAfterRemovalAsync (state, client, folder, cancellationToken))
 					return;
 
 				if (folder.Count != checkedCount) {
 					checkedCount = folder.Count;
+
 					if (allowBackfill && !state.FillingNewFolder && checkedCount > 0 && state.DownloadWindow != (folder.UidValidity, checkedCount, folder.UidNext))
 						StartSummaryDownload (state, folder);
 
@@ -617,7 +630,7 @@ namespace DoodleMail.Desktop {
 					cancellationToken.ThrowIfCancellationRequested ();
 				}
 
-				using var idle = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+				using var idle = CancellationTokenSource.CreateLinkedTokenSource (yieldToken);
 				uint validity = folder.UidValidity;
 				long revision = epoch.Revision;
 				ImapIdleChanges changes;
@@ -629,10 +642,13 @@ namespace DoodleMail.Desktop {
 					changes = await ImapWatchRecovery.WaitForChangesAsync (client, session, idle.Token, cancellationToken,
 						() => ActionTiming.Connection (client).Mark ("watch.force-disconnect.idle-grace-expired"));
 				} catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && idle.IsCancellationRequested) {
+					if (yieldToken.IsCancellationRequested)
+						return;
+
 					try {
 						// Pay the idle grace period once per burst, not once per page.
 						// Check for foreground work between FETCHes and revisit IDLE periodically.
-						for (int batch = 0; batch < 8 && !cancellationToken.IsCancellationRequested && folder.Count == checkedCount &&
+						for (int batch = 0; batch < 8 && !yieldToken.IsCancellationRequested && folder.Count == checkedCount &&
 							state.Backfill.NeedsPage (folder); batch++) {
 
 							int cached = await Task.Run (() => ImapInbox.BackfillPageAsync (target.Account, client, folder, state.Backfill, cancellationToken), cancellationToken);

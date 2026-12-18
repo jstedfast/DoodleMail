@@ -363,7 +363,7 @@ namespace DoodleMail.Desktop {
 			if (archive == null)
 				return;
 
-			watching?.Cancel ();
+			StopWatching ();
 			reading?.Cancel ();
 
 			if (selected == null) {

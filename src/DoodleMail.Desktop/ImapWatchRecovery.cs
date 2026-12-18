@@ -16,10 +16,25 @@ namespace DoodleMail.Desktop {
 	internal static class ImapWatchRecovery
 	{
 		/// <summary>
+		/// Ends the queue tail's watch gracefully and interrupts active commands only for non-optional work.
+		/// </summary>
+		/// <remarks>
+		/// A preview may already be waiting behind IDLE. A later foreground request must still reach
+		/// the command on the active connection, not just the watch queued after the preview.
+		/// </remarks>
+		internal static void RequestHandoff (CancellationTokenSource? queueTail, CancellationTokenSource? activeCommand, bool optional)
+		{
+			queueTail?.Cancel ();
+
+			if (!optional)
+				activeCommand?.Cancel ();
+		}
+
+		/// <summary>
 		/// Waits for mailbox changes and gives a canceled watch two seconds to release its connection gracefully.
 		/// </summary>
 		/// <remarks>
-		/// The idle token also wakes the watch for backfill. Only foreground work or shutdown cancels
+		/// The idle token also wakes the watch for previews and backfill. Only foreground work or shutdown cancels
 		/// the stop token. If the server then ignores DONE or NOOP, disconnect without sending LOGOUT
 		/// and drain the outstanding wait before handing off the folder queue.
 		/// </remarks>

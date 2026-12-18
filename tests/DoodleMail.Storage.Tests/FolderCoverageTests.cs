@@ -1024,6 +1024,8 @@ namespace DoodleMail.Storage.Tests
 		{
 			using var deadline = new CancellationTokenSource (TimeSpan.FromSeconds (12));
 			using var stop = new CancellationTokenSource ();
+			using var active = new CancellationTokenSource ();
+			using var queued = new CancellationTokenSource ();
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
 			var waiting = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1034,13 +1036,49 @@ namespace DoodleMail.Storage.Tests
 				using var client = new ImapClient ();
 				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, deadline.Token);
 				await client.Inbox.OpenAsync (FolderAccess.ReadOnly, deadline.Token);
-				var wait = ImapWatchRecovery.WaitForChangesAsync (client, client.CreateIdleSession (), stop.Token, stop.Token);
+				var wait = ImapWatchRecovery.WaitForChangesAsync (client, client.CreateIdleSession (), stop.Token, active.Token);
 
 				await waiting.Task.WaitAsync (deadline.Token);
-				stop.Cancel ();
+				ImapWatchRecovery.RequestHandoff (stop, active, optional: true);
+				ImapWatchRecovery.RequestHandoff (queued, active, optional: false);
 				Assert.CatchAsync<OperationCanceledException> (async () => await wait.WaitAsync (TimeSpan.FromSeconds (6)));
 				Assert.That (client.IsConnected, Is.False);
 			} finally {
+				await peer;
+			}
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
+		public async Task OptionalPreviewWaitsForSlowWatchReplyAndReusesConnection (bool idle)
+		{
+			using var deadline = new CancellationTokenSource (TimeSpan.FromSeconds (12));
+			using var watch = new CancellationTokenSource ();
+			using var active = new CancellationTokenSource ();
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var waiting = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var reply = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, deadline.Token, stalled: waiting, idle: idle, release: reply.Task);
+
+			try {
+				using var client = new ImapClient ();
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, deadline.Token);
+				await client.Inbox.OpenAsync (FolderAccess.ReadOnly, deadline.Token);
+				var wait = ImapWatchRecovery.WaitForChangesAsync (client, client.CreateIdleSession (), watch.Token, active.Token);
+
+				await waiting.Task.WaitAsync (deadline.Token);
+				ImapWatchRecovery.RequestHandoff (watch, active, optional: true);
+				await Task.Delay (TimeSpan.FromMilliseconds (2500), deadline.Token);
+				Assert.That (wait.IsCompleted, Is.False);
+
+				reply.SetResult ();
+				Assert.CatchAsync<OperationCanceledException> (async () => await wait.WaitAsync (deadline.Token));
+				await client.NoOpAsync (deadline.Token);
+				await client.DisconnectAsync (true, deadline.Token);
+			} finally {
+				reply.TrySetResult ();
 				await peer;
 			}
 		}
@@ -1072,6 +1110,13 @@ namespace DoodleMail.Storage.Tests
 					if (command == "IDLE")
 						await writer.WriteLineAsync ("+ idling");
 					stalled.SetResult ();
+					if (release != null) {
+						if (command == "IDLE")
+							Assert.That (await reader.ReadLineAsync (cancellationToken), Is.EqualTo ("DONE"));
+						await release.WaitAsync (cancellationToken);
+						await writer.WriteLineAsync ($"{parts[0]} OK completed");
+						stalled = null;
+					}
 					continue;
 				}
 

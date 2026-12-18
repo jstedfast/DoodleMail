@@ -178,7 +178,7 @@ namespace DoodleMail.Desktop {
 				statusTimer.Stop ();
 				statusPoll?.Cancel ();
 				searchRequest?.Cancel ();
-				watching?.Cancel ();
+				StopWatching ();
 				reading?.Cancel ();
 				HideReadProgress ();
 
@@ -468,7 +468,7 @@ namespace DoodleMail.Desktop {
 			owner.IsEnabled = false;
 
 			try {
-				watching?.Cancel ();
+				StopWatching ();
 				reading?.Cancel ();
 				await Task.WhenAll (folderWork, summaryWork, queryReaderWork);
 				queryReader.Dispose ();
@@ -722,7 +722,7 @@ namespace DoodleMail.Desktop {
 
 			statusTimer.Stop ();
 			statusPoll?.Cancel ();
-			watching?.Cancel ();
+			StopWatching ();
 
 			try {
 				var viewportWork = Task.CompletedTask;
@@ -800,7 +800,7 @@ namespace DoodleMail.Desktop {
 		{
 			statusTimer.Stop ();
 			statusPoll?.Cancel ();
-			watching?.Cancel ();
+			StopWatching ();
 			searchRequest?.Cancel ();
 			reading?.Cancel ();
 			summaryStop?.Cancel ();
