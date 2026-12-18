@@ -718,6 +718,46 @@ namespace DoodleMail.Storage {
 			return SearchMailboxes (id, query, true);
 		}
 
+		/// <summary>
+		/// Finds the full contact for an exact mailbox address, ignoring case. Prefers the selected
+		/// account's cached contact to a device-local contact and never contacts the provider.
+		/// </summary>
+		/// <param name="id">Message account, or an empty ID to search only the local address book.</param>
+		/// <param name="address">The email address, without a display name.</param>
+		/// <returns>The matching contact with all of its addresses, or null if not found.</returns>
+		public CachedContact? FindRecipientContact (Guid id, string address)
+		{
+			var key = address.Trim ().ToUpperInvariant ();
+
+			if (id != Guid.Empty) {
+				using var db = OpenWithContacts ();
+				using var cmd = db.CreateCommand ();
+
+				cmd.CommandText = $"""
+					SELECT {ContactColumns},NULL FROM contacts.details JOIN contacts.addresses USING (id,contact)
+					WHERE id=$id AND contact=(SELECT contact FROM contacts.addresses WHERE id=$id AND address_key=$key ORDER BY contact LIMIT 1)
+					ORDER BY address_key
+					""";
+				cmd.Parameters.AddWithValue ("$id", id);
+				cmd.Parameters.AddWithValue ("$key", key);
+
+				if (ReadPeople (cmd, id).FirstOrDefault () is { } person)
+					return person;
+			}
+
+			using var local = OpenLocalContacts ();
+			using var query = local.CreateCommand ();
+
+			query.CommandText = $"""
+				SELECT {ContactColumns},revision FROM people JOIN addresses USING (contact)
+				WHERE contact=(SELECT contact FROM addresses WHERE address_key=$key ORDER BY contact LIMIT 1)
+				ORDER BY position
+				""";
+			query.Parameters.AddWithValue ("$key", key);
+
+			return ReadPeople (query, Guid.Empty).FirstOrDefault ();
+		}
+
 		IReadOnlyList<ContactAddress> SearchMailboxes (Guid id, string query, bool includeLocal)
 		{
 			if (string.IsNullOrWhiteSpace (query))

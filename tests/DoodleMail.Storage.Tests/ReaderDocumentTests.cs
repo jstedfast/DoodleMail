@@ -2,6 +2,7 @@
 
 using AngleSharp.Html.Parser;
 using DoodleMail.Desktop;
+using MimeKit;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests {
@@ -33,7 +34,7 @@ namespace DoodleMail.Storage.Tests {
 			foreach (var id in new[] { "first", "second", "third" }) {
 				ReaderDocument.BuildWithFrame ($"<p>{id}</p>", images, false, false, true, out var frame);
 				bool open = id != "second";
-				conversation += ReaderDocument.Card (id, sender, "J", "#008080", "", preview, open ? "To: Team" : null, open ? frame : null);
+				conversation += ReaderDocument.Card (id, sender, "J", "#008080", "", preview, open ? new HeaderAddresses ([], [], []) : null, open ? frame : null);
 			}
 
 			using var shell = parser.ParseDocument (conversation);
@@ -46,6 +47,64 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (shell.QuerySelector ("button[data-card=second] .snippet")!.TextContent, Is.EqualTo (preview));
 			Assert.That (shell.QuerySelectorAll (".actions").Select (b => b.GetAttribute ("data-owner")), Is.EqualTo (new[] { "first", "third" }));
 			Assert.That (shell.QuerySelector ("[data-response]"), Is.Null);
+		}
+
+		[Test]
+		public void UnsavedRecipientUsesOnlyAnEnabledMessageAccountForCreation ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-recipient-editor-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Microsoft365, "one", "imap.example", 993);
+				var mailbox = new MailboxAddress ("Ada", "ada@example.test");
+
+				book.Save (account, []);
+				Assert.That (RecipientContact.Find (book, account.Id, mailbox).Account, Is.Null);
+				book.ApplyContactSync (account.Id, null, [], new ContactSyncBatch (true, [], "cursor"), default);
+
+				var recipient = RecipientContact.Find (book, account.Id, mailbox);
+				Assert.That (recipient.Account?.Id, Is.EqualTo (account.Id));
+				Assert.That (recipient.Contact, Is.Null);
+				Assert.That (recipient.Mailbox, Is.SameAs (mailbox));
+				Assert.That (RecipientContact.Find (book, null, mailbox).Account, Is.Null);
+
+				book.SaveLocalContact (new ContactChange ("", [new ContactAddress ("Local Ada", mailbox.Address)]), null);
+				recipient = RecipientContact.Find (book, account.Id, mailbox);
+				Assert.That (recipient.Account, Is.Null);
+				Assert.That (recipient.Contact?.Name, Is.EqualTo ("Local Ada"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void ExpandedHeaderRoutesFromToAndCcByMailboxNotDisplayName ()
+		{
+			var ada = new MailboxAddress ("Lovelace, Ada <Research>", "ada@example.test");
+			var author = new MailboxAddress (ada.Name, "author@example.test");
+			var coauthor = new MailboxAddress ("", "coauthor@example.test");
+			var copy = new MailboxAddress ("", "copy@example.test");
+			var addresses = new HeaderAddresses ([author, coauthor], [new GroupAddress ("Team & Co", [ada]), new GroupAddress ("Undisclosed")], [copy]);
+			var parser = new HtmlParser ();
+			using var shell = parser.ParseDocument (ReaderDocument.Card ("one", "Sender", "S", "#123456", "", "preview", addresses, "<iframe></iframe>"));
+			var buttons = shell.QuerySelectorAll ("button[data-recipient]");
+
+			Assert.That (shell.QuerySelectorAll (".recipients > div").Select (row => row.TextContent),
+				Is.EqualTo (new[] { $"To: Team & Co: {ada.Name};, Undisclosed:;", "Cc: " + copy.Address }));
+			Assert.That (shell.QuerySelector ("button.card button, .header-addresses research"), Is.Null);
+			Assert.That (shell.QuerySelector (".senders")!.TextContent, Is.EqualTo ($"{author.Name}, {coauthor.Address}"));
+			Assert.That (buttons.Select (b => b.TextContent), Is.EqualTo (new[] { author.Name, coauthor.Address, ada.Name, copy.Address }));
+			Assert.That (buttons.Select (b => b.GetAttribute ("aria-description")), Is.EqualTo (new[] { author.Address, coauthor.Address, ada.Address, copy.Address }));
+			foreach (var button in buttons) {
+				var index = int.Parse (button.GetAttribute ("data-recipient")!);
+				var address = addresses.MailboxAt (index)!.Address;
+
+				Assert.That (button.GetAttribute ("aria-description"), Is.EqualTo (address));
+				if (!OperatingSystem.IsLinux ())
+					Assert.That (button.GetAttribute ("title"), Is.EqualTo (address));
+			}
+			Assert.That (addresses.MailboxAt (4), Is.Null);
 		}
 
 		[Test]

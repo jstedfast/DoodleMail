@@ -107,6 +107,11 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal string? SavedContactId { get; private set; }
 
+		/// <summary>
+		/// Supplies editable initial name and email fields when creating a contact from a message.
+		/// </summary>
+		internal MailboxAddress? InitialRecipient { get; init; }
+
 		async void OnOpened (object? sender, EventArgs e)
 		{
 			if (account == null || contact == null) {
@@ -170,7 +175,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			Given.Text = original?.GivenName ?? baseline.GivenName;
+			Given.Text = original?.GivenName ?? InitialRecipient?.Name ?? baseline.GivenName;
 			Family.Text = original?.FamilyName ?? baseline.FamilyName;
 			Company.Text = baseline.Company;
 			JobTitle.Text = baseline.JobTitle;
@@ -208,7 +213,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (addresses.Count == 0) {
-				AddEmail ("");
+				AddEmail (InitialRecipient?.Address ?? "");
 			} else {
 				foreach (string address in addresses)
 					AddEmail (address);

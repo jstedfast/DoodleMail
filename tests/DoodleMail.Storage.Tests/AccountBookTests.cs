@@ -173,6 +173,35 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void RecipientDetailsPreferTheMessageAccountThenLocalAndReturnAllAddresses ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-recipient-details-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "one", "imap.example", 993);
+				var other = account with { Id = Guid.NewGuid (), Login = "two" };
+				var address = new ContactAddress ("Ada", "ada@example.org");
+				var alias = new ContactAddress ("Ada", "alias@example.org");
+				var change = new ContactChange ("provider", [address, alias]) { Company = "Engine" };
+				var local = book.SaveLocalContact (change, null);
+
+				book.Save (account, []);
+				book.Save (other, []);
+				book.ApplyContactSync (account.Id, null, [], new ContactSyncBatch (true, [change], "cursor"), default);
+
+				var person = book.FindRecipientContact (account.Id, " ALIAS@EXAMPLE.ORG ")!;
+				Assert.That ((person.Id, person.AccountId, person.Company), Is.EqualTo ((change.Id, account.Id, change.Company)));
+				Assert.That (person.Addresses, Is.EquivalentTo (new[] { address.Address, alias.Address }));
+				Assert.That (book.FindRecipientContact (account.Id, "ada"), Is.Null);
+				Assert.That (book.FindRecipientContact (other.Id, alias.Address)?.Id, Is.EqualTo (local));
+				Assert.That (book.FindRecipientContact (Guid.Empty, address.Address)?.AccountId, Is.EqualTo (Guid.Empty));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void RecipientSearchRanksAndLimitsAfterCombiningLocalAndSelectedAccount ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-local-ranking-");

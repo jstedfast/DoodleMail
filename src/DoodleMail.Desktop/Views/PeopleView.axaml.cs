@@ -2,7 +2,6 @@
 
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -45,6 +44,10 @@ namespace DoodleMail.Desktop {
 		public PeopleView ()
 		{
 			InitializeComponent ();
+
+			Card.EditContact.Click += OnEdit;
+			Card.AddressRequested += ComposeContactAddress;
+			Card.Notice += ShowNotice;
 
 			if (Preferences.User.Get<ContactSort> ("contactSort") is { } saved && Enum.IsDefined (saved.Field))
 				sort = saved;
@@ -298,7 +301,7 @@ namespace DoodleMail.Desktop {
 
 			ContactActions.DataContext = target;
 			ToolbarNew.IsEnabled = Search.IsEnabled;
-			ToolbarEdit.IsEnabled = target != null;
+			Card.EditContact.IsEnabled = ToolbarEdit.IsEnabled = target != null;
 			ToolbarShare.IsEnabled = ToolbarFavorite.IsEnabled = selection.Count > 0;
 			ToolbarEmail.IsEnabled = multiple ? selection.SelectedItems.All (p => p is CachedContact { HasEmailAddress: true }) : target?.HasEmailAddress == true;
 			PeopleSync.IsEnabled = source != null && loading == null;
@@ -360,8 +363,14 @@ namespace DoodleMail.Desktop {
 			if (sender is HyperlinkButton { DataContext: ContactField { Value: var address }, Tag: CachedContact person } &&
 				source?.Id == person.AccountId && person.Addresses.Contains (address)) {
 				e.Handled = true;
-				ComposeRequested?.Invoke (source.Account, [new ContactAddress (person.Name, address)]);
+				ComposeContactAddress (person, address);
 			}
+		}
+
+		void ComposeContactAddress (CachedContact person, string address)
+		{
+			if (source?.Id == person.AccountId)
+				ComposeRequested?.Invoke (source.Account, [new ContactAddress (person.Name, address)]);
 		}
 
 		void OnActionTapped (object? sender, TappedEventArgs e)
@@ -506,66 +515,13 @@ namespace DoodleMail.Desktop {
 			menu.Open (SortButton);
 		}
 
-		void OnContactWebsite (object? sender, RoutedEventArgs e)
-		{
-			if (sender is not HyperlinkButton { DataContext: ContactField field })
-				return;
-
-			e.Handled = true;
-
-			var value = field.Value.Trim ();
-
-			if (!Uri.TryCreate (value, UriKind.Absolute, out _) && value.Length > 0 && char.IsLetterOrDigit (value[0]))
-				value = "https://" + value;
-
-			if (ReaderLink.Destination (value) is not { } target || target.StartsWith ("mailto:", StringComparison.OrdinalIgnoreCase))
-				ShowNotice ("This contact's website is not a valid web address.");
-			else if (!DesktopLauncher.Open (target))
-				ShowNotice ("Cannot open this website in the default browser.");
-		}
-
-		static string FormatBirthday (string birthday)
-		{
-			bool timed = DateTimeOffset.TryParseExact (birthday, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var timestamp);
-			var culture = CultureInfo.CurrentCulture;
-			var calendar = culture.DateTimeFormat.Calendar;
-			DateTime date = default;
-
-			if (timed || DateTime.TryParseExact (birthday, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date)) {
-				if (timed)
-					date = timestamp.DateTime;
-
-				if (date < calendar.MinSupportedDateTime || date > calendar.MaxSupportedDateTime)
-					return birthday;
-
-				var formatted = date.ToString ("D", culture);
-				var weekday = date.ToString ("dddd", culture);
-
-				if (!formatted.Contains (weekday, StringComparison.CurrentCultureIgnoreCase))
-					formatted = weekday + ", " + formatted;
-
-				return timed ? formatted + " " + date.ToString ("t", culture) : formatted;
-			}
-
-			// A leap year lets February 29 be displayed without inventing a birth year.
-			if (calendar is GregorianCalendar && birthday.StartsWith ("--", StringComparison.Ordinal) && DateOnly.TryParseExact ("2000" + birthday[1..],
-				"yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateOnly))
-				return dateOnly.ToString ("M", culture);
-
-			return birthday;
-		}
-
 		void OnContactSelected (object? sender, SelectionChangedEventArgs e)
 		{
 			var person = Contacts.Selection.Count == 1 ? Contacts.SelectedItem as CachedContact : null;
 
 			UpdateContactActions ();
 
-			Card.DataContext = person;
-			BirthdayText.Text = FormatBirthday (person?.Birthday ?? "");
-			AnniversaryText.Text = FormatBirthday (person?.Anniversary ?? "");
-			WorkSection.IsVisible = person is { Company.Length: > 0 } or { JobTitle.Length: > 0 } or { Department.Length: > 0 } or
-				{ WorkLocation.Length: > 0 } or { CompanyNamePronunciation.Length: > 0 };
+			Card.ShowContact (person);
 			Card.IsVisible = person != null;
 			DetailHint.IsVisible = person == null;
 			compactCard &= person != null;

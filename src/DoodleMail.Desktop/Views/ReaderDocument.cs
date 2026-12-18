@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Net;
+using System.Text;
 using AngleSharp.Html.Parser;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -14,15 +16,63 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Formats a summary button for the trusted outer document. Only its generated token routes an action.
 		/// </summary>
-		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, string? details, string? frame)
+		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, HeaderAddresses? addresses, string? frame)
 		{
 			var id = WebUtility.HtmlEncode (token);
-			string fold = details == null ? "aria-expanded=\"false\"" : $"aria-expanded=\"true\" data-fold=\"{id}\"";
+			string fold = addresses == null ? "aria-expanded=\"false\"" : $"aria-expanded=\"true\" data-fold=\"{id}\"";
 			string button = $"<button class=\"card\" data-card=\"{id}\" {fold}><span class=\"avatar\" style=\"background:{WebUtility.HtmlEncode (color)}\">" +
 				$"{WebUtility.HtmlEncode (initials)}</span><strong>{WebUtility.HtmlEncode (sender)}</strong><time>{WebUtility.HtmlEncode (date)}</time>" +
-				$"<span class=\"snippet\" data-preview=\"{WebUtility.HtmlEncode (preview)}\">{WebUtility.HtmlEncode (details ?? preview)}</span></button>";
+				$"<span class=\"snippet\" data-preview=\"{WebUtility.HtmlEncode (preview)}\">{WebUtility.HtmlEncode (preview)}</span></button>";
+
+			if (addresses != null)
+				button += AddressButtons (addresses);
 
 			return frame == null ? button : $"<article><header>{button}<div class=\"actions\" data-owner=\"{id}\"></div></header>{frame}</article>";
+		}
+
+		static string AddressButtons (HeaderAddresses addresses)
+		{
+			var html = new StringBuilder ();
+			int index = 0;
+
+			if (addresses.From.Count > 0) {
+				html.Append ("<strong class=\"senders header-addresses\">");
+				AppendMailboxes (html, addresses.From, ref index);
+				html.Append ("</strong>");
+			}
+
+			html.Append ("<div class=\"recipients header-addresses\">");
+
+			foreach (var (label, list) in new[] { ("To", addresses.To), ("Cc", addresses.Cc) }) {
+				if (list.Count == 0)
+					continue;
+
+				html.Append ("<div>").Append (label).Append (": ");
+
+				AppendMailboxes (html, list, ref index);
+				html.Append ("</div>");
+			}
+
+			return html.Append ("</div>").ToString ();
+		}
+
+		static void AppendMailboxes (StringBuilder html, InternetAddressList list, ref int index)
+		{
+			foreach (var (text, mailbox) in HeaderAddresses.Parts (list)) {
+				if (mailbox == null) {
+					html.Append (WebUtility.HtmlEncode (text));
+					continue;
+				}
+
+				var address = WebUtility.HtmlEncode (mailbox.Address);
+
+				html.Append ($"<button type=\"button\" data-recipient=\"{index++}\" aria-description=\"{address}\"");
+
+				if (!OperatingSystem.IsLinux ())
+					html.Append ($" title=\"{address}\"");
+
+				html.Append ('>').Append (WebUtility.HtmlEncode (text)).Append ("</button>");
+			}
 		}
 
 		/// <summary>
@@ -49,7 +99,14 @@ namespace DoodleMail.Desktop {
 					.card[aria-expanded=false] strong {grid-column:2/4}
 					.card time {grid-area:2/3;place-self:start end}
 					.snippet {grid-area:2/2;align-self:start;opacity:.8}
-					.card[aria-expanded=true] .snippet {white-space:pre-wrap;overflow-wrap:anywhere}
+					.card[aria-expanded=true] .snippet,.card[aria-expanded=false] ~ .header-addresses {display:none}
+					.card[aria-expanded=true]:has(+ .senders) strong {opacity:0}
+					.senders {grid-area:1/2;align-self:center}
+					.recipients {grid-area:2/2;align-self:start}
+					.header-addresses {z-index:1;min-width:0;pointer-events:none;overflow-wrap:anywhere}
+					.header-addresses button {pointer-events:auto;font:inherit;color:inherit;background:transparent;
+						border:0;padding:0;cursor:pointer;max-width:100%;text-align:start;overflow-wrap:anywhere}
+					.header-addresses button:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:.15em}
 					article:has(iframe) {margin:6px 0;border:1px solid color-mix(in srgb,CanvasText 18%,Canvas);border-radius:8px}
 					article:has(iframe:not([hidden])) {padding-bottom:8px}
 					article:has(iframe) .card {border:0;margin:0;border-radius:7px}
@@ -206,6 +263,8 @@ namespace DoodleMail.Desktop {
 						menu.style.maxHeight = Math.max(0,(menu.style.top === 'auto' ? rect.top : window.innerHeight - rect.bottom) - 12) + 'px';
 					}
 					return;
+				} else if (button.hasAttribute('data-recipient')) {
+					value = 'recipient:' + button.closest('header').querySelector('.card').dataset.card + ':' + button.dataset.recipient;
 				} else if (button.dataset.pictures) {
 					if (!button.dataset.host) button.closest('.picture-banner').hidden = true;
 					value = 'pictures:' + button.dataset.pictures + ':' + (button.dataset.host ? 'host:' + button.dataset.host : 'once');
@@ -214,8 +273,6 @@ namespace DoodleMail.Desktop {
 					const top = header.getBoundingClientRect().top;
 					frame.hidden = responses.hidden = !frame.hidden;
 					toggle.setAttribute('aria-expanded', String(!frame.hidden));
-					const snippet = toggle.querySelector('.snippet');
-					snippet.textContent = frame.hidden ? snippet.dataset.preview : toggle.dataset.details;
 					value = frame.hidden ? 'fold' : 'unfold';
 					if (!frame.hidden) resize();
 					keepAt(header,top);
@@ -223,7 +280,8 @@ namespace DoodleMail.Desktop {
 					const cardHeader = button.closest('header'), top = cardHeader.getBoundingClientRect().top;
 					button.closest('article').querySelector('.picture-banner')?.remove();
 					button.closest('article').querySelector('iframe').remove();
-					button.nextElementSibling.remove();
+					cardHeader.querySelector('.actions').remove();
+					for (const addresses of cardHeader.querySelectorAll('.header-addresses')) addresses.remove();
 					button.setAttribute('aria-expanded','false');
 					const snippet = button.querySelector('.snippet');
 					snippet.textContent = snippet.dataset.preview;
@@ -295,11 +353,8 @@ namespace DoodleMail.Desktop {
 					header.innerHTML = active;
 					header.append(responses);
 					toggle = header.querySelector('button');
-					toggle.dataset.details = toggle.querySelector('.snippet').textContent;
 				}
 				toggle.disabled = !collapsible;
-				const snippet = toggle.querySelector('.snippet');
-				snippet.textContent = expanded ? toggle.dataset.details : snippet.dataset.preview;
 				frame.hidden = responses.hidden = !expanded;
 				toggle.setAttribute('aria-expanded',String(expanded));
 				for (const bar of document.querySelectorAll('.actions')) {
@@ -460,6 +515,14 @@ namespace DoodleMail.Desktop {
 					const target = kind === 'enter' ? document.activeElement : document.elementFromPoint(u*innerWidth,v*innerHeight);
 					const previous = window.lastInputFrame;
 					if (previous && previous !== target) previous.doodleReaderInput?.('move',-1,-1);
+					if (kind === 'move') {
+						const recipient = target?.closest('[data-recipient]');
+						if (recipient !== window.hoveredRecipient) {
+							if (recipient) post('recipient-tip:' + recipient.closest('header').querySelector('.card').dataset.card + ':' + recipient.dataset.recipient);
+							else if (window.hoveredRecipient) post('link-leave');
+							window.hoveredRecipient = recipient;
+						}
+					}
 					window.lastInputFrame = target?.tagName === 'IFRAME' ? target : null;
 					window.lastInputFrame?.doodleReaderInput?.(kind,u,v);
 				};

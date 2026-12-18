@@ -17,12 +17,20 @@ namespace DoodleMail.Desktop {
 	/// An IMAP envelope supplies display headers before the body is downloaded. These formatted strings are intended for presentation, not reconstruction of the original MIME headers.
 	/// </remarks>
 	/// <param name="Subject">Display subject, including any fallback for a missing header.</param>
-	/// <param name="From">Formatted From address list.</param>
-	/// <param name="To">Formatted primary recipient list.</param>
-	/// <param name="Cc">Formatted copy recipient list.</param>
+	/// <param name="Addresses">Structured From, To and Cc address lists from the envelope or MIME message.</param>
 	/// <param name="Date">Message date with its offset, or null if unavailable.</param>
-	internal sealed record MessageHeaders (string Subject, string From, string To, string Cc, DateTimeOffset? Date)
+	internal sealed record MessageHeaders (string Subject, HeaderAddresses Addresses, DateTimeOffset? Date)
 	{
+		/// <summary>
+		/// Gets the formatted sender list for display and printing.
+		/// </summary>
+		internal string From { get; } = Addresses.From.ToString ();
+
+		/// <summary>
+		/// Gets the formatted primary recipient list for the message list and print header.
+		/// </summary>
+		internal string To { get; } = Addresses.To.ToString ();
+
 		/// <summary>
 		/// Identifies the mailbox that supplied these headers; local mail has no provider photo context.
 		/// </summary>
@@ -59,7 +67,7 @@ namespace DoodleMail.Desktop {
 			var mailbox = from is { Count: > 0 } ? from[0] as MailboxAddress ?? from.Mailboxes.FirstOrDefault () : null;
 
 			return new MessageHeaders (envelope?.Subject ?? "(no subject)",
-				from?.ToString () ?? "", envelope?.To.ToString () ?? "", envelope?.Cc.ToString () ?? "", envelope?.Date) {
+				new HeaderAddresses (from ?? [], envelope?.To ?? [], envelope?.Cc ?? []), envelope?.Date) {
 				SenderName = mailbox == null ? null : SenderBadge.NameOf (mailbox),
 				SenderAddress = mailbox?.Address
 			};
@@ -71,11 +79,20 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Dates are converted to local time for display. Omitted headers produce no empty detail rows.
 		/// </remarks>
-		/// <value>Label/value pairs for From, To, Cc, and the locally formatted Date; the subject is shown separately.</value>
-		public IEnumerable<(string Label, string Value)> Details {
+		/// <value>Each label and printable value, with its structured address list when applicable.</value>
+		public IEnumerable<(string Label, string Value, InternetAddressList? Mailboxes)> Details {
 			get {
-				return new[] { ("From", From), ("To", To), ("Cc", Cc), ("Date", Date?.ToLocalTime ().ToString ("f") ?? "") }
-					.Where (pair => pair.Item2.Length > 0);
+				if (Addresses.From.Count > 0)
+					yield return ("From", From, Addresses.From);
+
+				if (Addresses.To.Count > 0)
+					yield return ("To", To, Addresses.To);
+
+				if (Addresses.Cc.Count > 0)
+					yield return ("Cc", Addresses.Cc.ToString (), Addresses.Cc);
+
+				if (Date is { } date)
+					yield return ("Date", date.ToLocalTime ().ToString ("f"), null);
 			}
 		}
 	}
@@ -192,7 +209,7 @@ namespace DoodleMail.Desktop {
 
 		static MessageContent Prepare (MimeMessage message, OpenPgpKeyStore keys, CancellationToken cancellationToken, string? embeddedSignature = null)
 		{
-			var headers = new MessageHeaders (message.Subject ?? "(no subject)", message.From.ToString (), message.To.ToString (), message.Cc.ToString (),
+			var headers = new MessageHeaders (message.Subject ?? "(no subject)", new HeaderAddresses (message.From, message.To, message.Cc),
 				message.Date == DateTimeOffset.MinValue ? null : message.Date);
 
 			if (message.Body is MultipartEncrypted encrypted && encrypted.ContentType.Parameters["protocol"]?.Trim () is { } protocol &&

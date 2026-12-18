@@ -1,0 +1,30 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ContactDetailsWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:DoodleMail.Desktop"
+        Title="Contact details" Width="480" SizeToContent="Height" MaxHeight="620" MinWidth="340"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <Grid RowDefinitions="*,Auto" Background="{DynamicResource MailSurfaceBackground}">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" Padding="20">
+      <local:ContactCardView x:Name="Card"/>
+    </ScrollViewer>
+    <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
+            Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" Padding="16,12">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <TextBlock x:Name="SourceLabel" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+          <SplitButton x:Name="AddWithChoice" Content="Add to contacts" IsVisible="False">
+            <SplitButton.Flyout>
+              <MenuFlyout>
+                <MenuItem x:Name="AddToAccount"/>
+                <MenuItem x:Name="AddToLocal" Header="Local Contacts"/>
+              </MenuFlyout>
+            </SplitButton.Flyout>
+          </SplitButton>
+          <Button x:Name="AddLocalOnly" Content="Add to contacts" ToolTip.Tip="Add to Local Contacts" IsVisible="False"/>
+          <Button x:Name="Dismiss" Content="Close" IsCancel="True"/>
+        </StackPanel>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

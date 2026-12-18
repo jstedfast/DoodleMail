@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
@@ -83,7 +84,7 @@ namespace DoodleMail.Desktop {
 		string? loadedAddress;
 		readonly SenderBadge badge = new SenderBadge ();
 		readonly Dictionary<string, IFolderEntry> cardEntries = new Dictionary<string, IFolderEntry> ();
-		sealed record ExpandedCard (string Frame, string Details, Func<Task<Stream>> Source);
+		sealed record ExpandedCard (string Frame, MessageHeaders Headers, Func<Task<Stream>> Source);
 		readonly Dictionary<(Guid, long), ExpandedCard> expandedFrames = new Dictionary<(Guid, long), ExpandedCard> ();
 		IFolderEntry? currentCard;
 		string? currentFrame;
@@ -110,6 +111,11 @@ namespace DoodleMail.Desktop {
 		/// Requests a response to the message currently open in the reader.
 		/// </summary>
 		internal event Action<ResponseKind, IFolderEntry?>? CardResponse;
+
+		/// <summary>
+		/// Requests contact details for the selected header mailbox in its message's account context.
+		/// </summary>
+		internal event Action<Guid?, MailboxAddress>? RecipientSelected;
 
 		/// <summary>
 		/// Enables response commands only while the host can use the active message's original source.
@@ -186,9 +192,6 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal Func<Task<Stream>>? CardSource (IFolderEntry entry) => expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Source;
 
-		static string CardDetails (MessageHeaders fields) =>
-			string.Join ("\n", fields.Details.Where (field => field.Label != "From" && field.Label != "Date").Select (field => $"{field.Label}: {field.Value}"));
-
 		/// <summary>
 		/// Gets the message whose body can be retained when a folder refresh changes only its grouping.
 		/// </summary>
@@ -197,10 +200,10 @@ namespace DoodleMail.Desktop {
 		void RememberCard ()
 		{
 			if (ConversationSubject.IsVisible && currentCard != null && currentFrame != null && originalSource != null && ReaderAvatar.Content is MessageHeaders fields)
-				expandedFrames[ConversationRow.Key (currentCard)] = new ExpandedCard (currentFrame, CardDetails (fields), originalSource);
+				expandedFrames[ConversationRow.Key (currentCard)] = new ExpandedCard (currentFrame, fields, originalSource);
 		}
 
-		string FormatCard (IFolderEntry entry, string token, string? details, string? frame)
+		string FormatCard (IFolderEntry entry, string token, HeaderAddresses? addresses, string? frame)
 		{
 			var item = (IMessageListItem) entry;
 			var culture = CultureInfo.CurrentCulture;
@@ -211,7 +214,7 @@ namespace DoodleMail.Desktop {
 			cardEntries.Add (token, entry);
 
 			return ReaderDocument.Card (token, name, initials, $"#{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}",
-				item.Received?.ToString ("g", culture) ?? "", item.Preview, details, frame);
+				item.Received?.ToString ("g", culture) ?? "", item.Preview, addresses, frame);
 		}
 
 		string FormatCards (ItemsControl strip)
@@ -220,7 +223,7 @@ namespace DoodleMail.Desktop {
 
 			foreach (IFolderEntry entry in strip.Items.OfType<IFolderEntry> ()) {
 				var expanded = expandedFrames.GetValueOrDefault (ConversationRow.Key (entry));
-				markup.Append (FormatCard (entry, CardToken (entry), expanded?.Details, expanded?.Frame));
+				markup.Append (FormatCard (entry, CardToken (entry), expanded?.Headers.Addresses, expanded?.Frame));
 			}
 
 			return markup.ToString ();
@@ -246,7 +249,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			string before = FormatCards (PrecedingCards), after = FormatCards (ConversationCards);
-			string active = FormatCard (currentCard, "active", ReaderAvatar.Content is MessageHeaders fields ? CardDetails (fields) : "", null);
+			string active = FormatCard (currentCard, "active", (ReaderAvatar.Content as MessageHeaders)?.Addresses, null);
 			bool dark = Background is ISolidColorBrush { Color.R: < 128 };
 			int top = 0;
 
@@ -435,6 +438,8 @@ namespace DoodleMail.Desktop {
 					CardOpened?.Invoke (entry);
 				} else if (value?.StartsWith ("badge:", StringComparison.Ordinal) == true && cardEntries.TryGetValue (value[6..], out var participant)) {
 					ShowCardPhoto (value[6..], participant);
+				} else if (sharedDocument && value?.Split (':', 3) is [var action, var cardId, var recipientIndex] && action is "recipient" or "recipient-tip") {
+					HandleRecipientAction (cardId, recipientIndex, action == "recipient-tip");
 				} else if (sharedDocument && CardResponses.IsEnabled && value?.Split (':', 3) is ["response", var command, var owner] && command is "reply" or "reply-all" or "forward" or "forward-attachment") {
 					if (owner.Length == 0 || cardEntries.ContainsKey (owner))
 						CardResponse?.Invoke (command switch {
@@ -465,6 +470,27 @@ namespace DoodleMail.Desktop {
 				AttachOffscreenInput (view);
 
 			return view;
+		}
+
+		void HandleRecipientAction (string cardId, string recipientIndex, bool tooltip)
+		{
+			if (!cardEntries.TryGetValue (cardId, out var entry) ||
+				!int.TryParse (recipientIndex, NumberStyles.None, CultureInfo.InvariantCulture, out int index))
+				return;
+
+			var fields = cardId == "active" ? (currentExpanded ? ReaderAvatar.Content as MessageHeaders : null) :
+				expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Headers;
+
+			if (fields?.Addresses.MailboxAt (index) is not { } mailbox)
+				return;
+
+			if (tooltip) {
+				browser!.Cursor = linkCursor;
+				ShowLinkTip (mailbox.Address);
+			} else {
+				ShowLinkTip (null);
+				RecipientSelected?.Invoke (fields.AccountId, mailbox);
+			}
 		}
 
 		void AttachOffscreenInput (HtmlView view)
@@ -650,12 +676,33 @@ namespace DoodleMail.Desktop {
 			ReaderAvatar.Content = fields;
 			ReaderAvatar.IsVisible = !string.IsNullOrWhiteSpace (fields.From);
 
-			foreach (var (label, value) in fields.Details) {
+			foreach (var (label, value, addresses) in fields.Details) {
 				if (inlines.Count != 0)
 					inlines.Add (new LineBreak ());
 
 				inlines.Add (new Bold { Inlines = { new Run (label + ":") } });
-				inlines.Add (new Run (" " + value));
+
+				if (addresses != null) {
+					inlines.Add (new Run (" "));
+
+					foreach (var (text, mailbox) in HeaderAddresses.Parts (addresses)) {
+						if (mailbox == null) {
+							inlines.Add (new Run (text));
+							continue;
+						}
+
+						var button = new Button { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap } };
+
+						button.Classes.Add ("recipient");
+						ToolTip.SetTip (button, mailbox.Address);
+						AutomationProperties.SetName (button, text);
+						AutomationProperties.SetHelpText (button, mailbox.Address);
+						button.Click += (_, _) => RecipientSelected?.Invoke (fields.AccountId, mailbox);
+						inlines.Add (new InlineUIContainer { Child = button });
+					}
+				} else {
+					inlines.Add (new Run (" " + value));
+				}
 			}
 
 			Headers.Text = null;

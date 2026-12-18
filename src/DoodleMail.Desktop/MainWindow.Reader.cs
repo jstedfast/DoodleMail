@@ -28,6 +28,7 @@ namespace DoodleMail.Desktop {
 		bool keepReader;
 		IFolderEntry[] cards = [];
 		IFolderEntry? activeCard;
+		bool showingRecipient;
 		ConversationRow? cardRoot;
 		CancellationTokenSource? refreshingMembers;
 		CancellationTokenSource? prefetchStop;
@@ -346,6 +347,30 @@ namespace DoodleMail.Desktop {
 
 			if (changed)
 				ShowReaderCards ();
+		}
+
+		async void OnRecipientSelected (Guid? accountId, MailboxAddress mailbox)
+		{
+			if (showingRecipient)
+				return;
+
+			showingRecipient = true;
+			try {
+				var recipient = await Task.Run (() => RecipientContact.Find (book, accountId, mailbox));
+
+				if (!IsVisible)
+					return;
+
+				var dialog = new ContactDetailsWindow (book, recipient);
+
+				if (await dialog.ShowDialog<ContactAddress?> (this) is { } address)
+					ComposeToContact (recipient.Account, [address]);
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex) || ex is NotSupportedException) {
+				if (IsVisible)
+					await MessageBox.ShowAsync (this, "Cannot open contact details: " + ex.Message, "Contact details");
+			} finally {
+				showingRecipient = false;
+			}
 		}
 
 		void ReadEntry (object? selected)
