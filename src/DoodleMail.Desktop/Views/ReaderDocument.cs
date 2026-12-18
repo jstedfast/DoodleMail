@@ -73,7 +73,12 @@ namespace DoodleMail.Desktop {
 						border:0;border-radius:4px;padding:2px 5px;cursor:pointer}
 					.actions button:hover,.actions button:focus-visible {background:color-mix(in srgb,CanvasText 12%,Canvas)}
 					.actions button:disabled {opacity:.5;cursor:default}
-					.actions i {width:18px;height:18px;background:currentColor;mask:var(--glyph) center/contain no-repeat}
+					.actions i {width:18px;height:18px;color:var(--reply-icon);background:currentColor;mask:var(--glyph) center/contain no-repeat}
+					.actions .forward-icon {color:var(--forward-icon)}
+					@media (forced-colors:active) {
+						.actions button i {forced-color-adjust:none;background:ButtonText}
+						.actions button:disabled i {background:GrayText}
+					}
 					.chevron {width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
 					:is(.actions,.picture-split) [popover] {position:fixed;inset:auto;margin:0;padding:4px;color:CanvasText;background:Canvas;
 						border:1px solid GrayText;border-radius:5px}
@@ -302,6 +307,7 @@ namespace DoodleMail.Desktop {
 					for (const [label, command] of [['Reply','reply'],['Reply all','reply-all'],['Forward','forward']]) {
 						const button = document.createElement('button');
 						const icon = document.createElement('i'), text = document.createElement('span');
+						if (command === 'forward') icon.className = 'forward-icon';
 						icon.style.setProperty('--glyph',`url(${responseIcons[command]})`);
 						text.textContent = label; button.setAttribute('aria-label',label); button.title = label;
 						button.append(icon,text); bar.append(button);

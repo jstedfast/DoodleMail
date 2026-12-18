@@ -226,11 +226,11 @@
       <Button x:Name="JunkButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Junk}"
               Content="Junk" IsEnabled="False" Click="OnFileSelected" ToolTip.Tip="Move to local Junk Mail"/>
       <Border Classes="ActionDivider"/>
-      <Button x:Name="ReplyButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Reply}"
+      <Button x:Name="ReplyButton" Classes="MailAction ReplyAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Reply}"
               Content="Reply" IsEnabled="False" Click="OnReply"/>
-      <Button x:Name="ReplyAllButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ReplyAll}"
+      <Button x:Name="ReplyAllButton" Classes="MailAction ReplyAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ReplyAll}"
               Content="Reply All" IsEnabled="False" Click="OnReply"/>
-      <Button x:Name="ForwardButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}"
+      <Button x:Name="ForwardButton" Classes="MailAction ForwardAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}"
               Content="Forward" IsEnabled="False" Click="OnForwardMenu">
         <Button.ContextMenu>
           <ContextMenu Placement="BottomEdgeAlignedLeft">

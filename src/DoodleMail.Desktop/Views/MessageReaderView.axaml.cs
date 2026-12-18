@@ -257,7 +257,9 @@ namespace DoodleMail.Desktop {
 				expansionAnchor = null;
 			}
 
-			browser!.ExecuteScript ($"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)}," +
+			browser!.ExecuteScript ($"document.documentElement.style.setProperty('--reply-icon','{ResponseIconColor ("ReplyIconBrush")}');" +
+				$"document.documentElement.style.setProperty('--forward-icon','{ResponseIconColor ("ForwardIconBrush")}');" +
+				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)}," +
 				$"{ScriptJson.Value (dark)},{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation)},{ScriptJson.Value (top)});window.enableResponses({ScriptJson.Value (CardResponses.IsEnabled)});");
 
 			foreach (var token in cardEntries.Keys) {
@@ -707,6 +709,13 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		static string ResponseIconColor (string key)
+		{
+			var color = ((ISolidColorBrush) App.Current.Resource (key)!).Color;
+
+			return $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+		}
+
 		static string ToolbarIconMask (string key)
 		{
 			var geometry = (Geometry) App.Current.Resource (key)!;
@@ -776,8 +785,12 @@ namespace DoodleMail.Desktop {
 		{
 			base.OnPropertyChanged (change);
 
-			if (change.Property == BackgroundProperty && plainText && address != null && browser != null)
-				Navigate ();
+			if (change.Property == BackgroundProperty && address != null && browser != null) {
+				if (plainText)
+					Navigate ();
+				else if (sharedDocument)
+					UpdateConversationSurface (false);
+			}
 		}
 
 		bool IsDark ()

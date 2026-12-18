@@ -181,7 +181,8 @@ namespace DoodleMail.Desktop {
 				palette[key] = window;
 
 			foreach (var key in new[] { "TextFillColorPrimaryBrush", "ControlStrokeColorDefaultBrush", "ControlStrongStrokeColorDefaultBrush",
-				"SystemFillColorAttentionBrush", "SystemFillColorCautionBrush", "SurfaceStrokeColorDefaultBrush", "AccentTextFillColorPrimaryBrush" })
+				"SystemFillColorAttentionBrush", "SystemFillColorCautionBrush", "SurfaceStrokeColorDefaultBrush", "AccentTextFillColorPrimaryBrush",
+				"ReplyIconBrush", "ForwardIconBrush" })
 				palette[key] = text;
 
 			palette["TextFillColorSecondaryBrush"] = gray;

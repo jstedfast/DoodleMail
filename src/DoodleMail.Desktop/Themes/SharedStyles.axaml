@@ -78,14 +78,23 @@
     <Setter Property="ContentTemplate">
       <DataTemplate>
         <StackPanel Orientation="Horizontal">
-          <PathIcon Width="16" Height="16" Margin="0,0,6,0" Focusable="False"
-                    Data="{Binding $parent[Button].Tag}" Foreground="{Binding $parent[Button].Foreground}"/>
+          <PathIcon Classes="MailActionGlyph" Width="16" Height="16" Margin="0,0,6,0" Focusable="False"
+                    Data="{Binding $parent[Button].Tag}"/>
           <AccessText Text="{Binding}" VerticalAlignment="Center"/>
           <Path Theme="{StaticResource ToolbarMenuChevron}"
                 IsVisible="{Binding $parent[Button].ContextMenu, Converter={x:Static ObjectConverters.IsNotNull}}"/>
         </StackPanel>
       </DataTemplate>
     </Setter>
+  </Style>
+  <Style Selector="PathIcon.MailActionGlyph">
+    <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}"/>
+  </Style>
+  <Style Selector="Button.ReplyAction PathIcon.MailActionGlyph">
+    <Setter Property="Foreground" Value="{DynamicResource ReplyIconBrush}"/>
+  </Style>
+  <Style Selector="Button.ForwardAction PathIcon.MailActionGlyph">
+    <Setter Property="Foreground" Value="{DynamicResource ForwardIconBrush}"/>
   </Style>
   <!-- Rounded strip behind toolbars. -->
   <Style Selector="Border.EditorToolbarSurface">

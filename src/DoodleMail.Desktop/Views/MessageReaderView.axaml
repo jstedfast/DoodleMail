@@ -36,9 +36,9 @@
     </ScrollViewer>
     <DockPanel x:Name="ConversationFooter" DockPanel.Dock="Bottom" IsVisible="False" Margin="0,6,0,0">
       <StackPanel x:Name="CardResponses" DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,4">
-        <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Reply}" Content="Reply" Click="OnCardReply"/>
-        <Button x:Name="CardReplyAll" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ReplyAll}" Content="Reply all" Click="OnCardReply"/>
-        <Button x:Name="CardForward" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}" Content="Forward" Click="OnCardForwardMenu">
+        <Button Classes="MailAction ReplyAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Reply}" Content="Reply" Click="OnCardReply"/>
+        <Button x:Name="CardReplyAll" Classes="MailAction ReplyAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ReplyAll}" Content="Reply all" Click="OnCardReply"/>
+        <Button x:Name="CardForward" Classes="MailAction ForwardAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}" Content="Forward" Click="OnCardForwardMenu">
           <Button.ContextMenu>
             <ContextMenu Placement="BottomEdgeAlignedLeft">
               <MenuItem x:Name="CardForwardInline" Header="_Forward" Click="OnCardReply"/>
