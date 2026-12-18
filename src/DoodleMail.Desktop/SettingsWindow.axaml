@@ -9,6 +9,22 @@
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Icon="/Assets/Icons/DoodleMail.ico">
   <Window.Resources>
     <Thickness x:Key="PageInset">20,20,16,12</Thickness>
+    <ControlTheme x:Key="SettingsPage" TargetType="HeaderedContentControl">
+      <Setter Property="Padding" Value="{StaticResource PageInset}"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <DockPanel>
+            <Border DockPanel.Dock="Top" Classes="PageHeader">
+              <TextBlock Classes="PageTitle" Text="{TemplateBinding Header}"/>
+            </Border>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <ContentPresenter Name="PART_ContentPresenter" Margin="{TemplateBinding Padding}"
+                                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
+            </ScrollViewer>
+          </DockPanel>
+        </ControlTemplate>
+      </Setter>
+    </ControlTheme>
     <StreamGeometry x:Key="PeopleOutlineGlyph">
       F0 M9,4.25 A2.75,2.75 0 1 1 3.5,4.25 A2.75,2.75 0 1 1 9,4.25 Z
       M8,4.25 A1.75,1.75 0 1 1 4.5,4.25 A1.75,1.75 0 1 1 8,4.25 Z
@@ -243,6 +259,33 @@
     <StreamGeometry x:Key="EditGlyph">M13.24,2.76 C12.46,1.98 11.19,1.98 10.41,2.76 L2.85,10.32 C2.6,10.57 2.42,10.89 2.34,11.24 L1.76,13.64 C1.68,13.98 1.98,14.29 2.32,14.2 L4.72,13.62 C5.07,13.54 5.39,13.36 5.64,13.11 L13.24,5.59 C14.02,4.81 14.02,3.54 13.24,2.76 Z M11.12,3.47 C11.5,3.08 12.14,3.08 12.53,3.47 C12.92,3.86 12.92,4.5 12.53,4.88 L12,5.41 L10.59,4 Z M9.88,4.71 L11.29,6.12 L4.93,12.4 C4.81,12.52 4.65,12.61 4.48,12.65 L2.88,13.04 L3.27,11.44 C3.31,11.27 3.4,11.11 3.52,10.99 Z</StreamGeometry>
   </Window.Resources>
   <Window.Styles>
+    <Style Selector="Border.PageHeader">
+      <Setter Property="Padding" Value="20,18"/>
+      <Setter Property="BorderThickness" Value="0,0,0,1"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource SettingsPageDivider}"/>
+    </Style>
+    <Style Selector="TextBlock.PageTitle">
+      <Setter Property="FontSize" Value="20"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="AutomationProperties.HeadingLevel" Value="1"/>
+    </Style>
+    <Style Selector="TextBlock.SectionTitle">
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Margin" Value="0,18,0,8"/>
+      <Setter Property="AutomationProperties.HeadingLevel" Value="2"/>
+    </Style>
+    <Style Selector="Border.SectionDivider">
+      <Setter Property="BorderThickness" Value="0,1,0,0"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+      <Setter Property="Margin" Value="0,24,0,0"/>
+      <Setter Property="Padding" Value="0,16,0,0"/>
+      <Style Selector="^ > TextBlock.SectionTitle">
+        <Setter Property="Margin" Value="0,0,0,8"/>
+      </Style>
+    </Style>
     <Style Selector="Border.NavigationPane">
       <Setter Property="Background" Value="{DynamicResource SettingsRailBackground}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource SettingsRailDivider}"/>
@@ -292,13 +335,12 @@
               <RadioButton Theme="{StaticResource SettingsSubpage}" x:Name="SignaturesNav" Content="Signatures"/>
             </StackPanel>
           </Border>
-          <Grid Grid.Column="1" Margin="{StaticResource PageInset}" IsVisible="{Binding !#SignaturesNav.IsChecked}">
+          <Grid Grid.Column="1" IsVisible="{Binding !#SignaturesNav.IsChecked}">
         <DockPanel x:Name="AccountListPage">
-          <Border DockPanel.Dock="Top" BorderThickness="0,0,0,1" Padding="0,4,0,12" Margin="0,0,0,12"
-                  BorderBrush="{DynamicResource SettingsPageDivider}">
-            <TextBlock Text="Your accounts" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
+          <Border DockPanel.Dock="Top" Classes="PageHeader">
+            <TextBlock Text="Your accounts" Classes="PageTitle"/>
           </Border>
-          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+          <DockPanel DockPanel.Dock="Top" Margin="20,20,16,10">
             <Button x:Name="AddAccountButton" DockPanel.Dock="Right" Click="OnAddAccount" AutomationProperties.Name="Add account"
                     Classes="AddAction" Theme="{StaticResource AccentActionButton}">
               <StackPanel Orientation="Horizontal">
@@ -311,9 +353,9 @@
                 <AccessText Text="_Add account" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
-            <TextBlock Text="Email accounts" FontSize="18" VerticalAlignment="Center"/>
+            <TextBlock Classes="SectionTitle" Text="Email accounts" VerticalAlignment="Center" Margin="0"/>
           </DockPanel>
-          <Grid>
+          <Grid Margin="20,0,16,12">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="AccountsList" AutomationProperties.Name="Configured accounts">
                 <ItemsControl.ItemTemplate>
@@ -338,11 +380,13 @@
           </Grid>
         </DockPanel>
           <DockPanel x:Name="ManagePage" IsVisible="False" x:DataType="local:SettingsWindow+AccountRow">
-            <DockPanel DockPanel.Dock="Top" Margin="2,0,0,6">
-              <Image Width="36" Height="36" Margin="0,0,12,0" Source="{Binding Icon}"/>
-              <TextBlock x:Name="EmailAddress" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/>
-            </DockPanel>
-            <DockPanel x:Name="ManageActions" DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <Border DockPanel.Dock="Top" Classes="PageHeader">
+              <DockPanel>
+                <Image Width="36" Height="36" Margin="0,0,12,0" Source="{Binding Icon}"/>
+                <TextBlock x:Name="EmailAddress" Classes="PageTitle" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <DockPanel x:Name="ManageActions" DockPanel.Dock="Bottom" Margin="20,8,16,12">
               <Button DockPanel.Dock="Left" Content="_Delete" Click="OnDeleteAccount" Padding="10,4"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Click="OnBackToList" Padding="8,4" Margin="0,0,8,0" ToolTip.Tip="Return to the account list without saving changes">
@@ -355,9 +399,9 @@
               <Button Content="_Save" Click="OnSaveAccount" Padding="10,4"/>
             </StackPanel>
             </DockPanel>
-            <TextBlock DockPanel.Dock="Bottom" x:Name="DeleteStatus" IsVisible="False" TextWrapping="Wrap"/>
-            <TextBlock DockPanel.Dock="Bottom" x:Name="EditError" Foreground="Red" TextWrapping="Wrap"/>
-            <ScrollViewer x:Name="EditScroll" VerticalScrollBarVisibility="Auto">
+            <TextBlock DockPanel.Dock="Bottom" x:Name="DeleteStatus" IsVisible="False" TextWrapping="Wrap" Margin="20,0,16,0"/>
+            <TextBlock DockPanel.Dock="Bottom" x:Name="EditError" Foreground="Red" TextWrapping="Wrap" Margin="20,0,16,0"/>
+            <ScrollViewer x:Name="EditScroll" VerticalScrollBarVisibility="Auto" Margin="20,12,16,0">
               <StackPanel Margin="2,6,12,4">
                 <StackPanel.Styles>
                   <Style Selector="Label"><Setter Property="Padding" Value="0,5,0,3"/></Style>
@@ -370,82 +414,85 @@
                 <Expander x:Name="ServerSection" Header="Advanced settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                   <local:ServerSettingsForm x:Name="Servers"/>
                 </Expander>
-                <StackPanel x:Name="FilingSection" Margin="0,10,0,2" Spacing="6">
-                  <TextBlock Text="Filing folders" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+                <StackPanel x:Name="FilingSection">
+                  <Border Classes="SectionDivider">
+                    <TextBlock Classes="SectionTitle" Text="Filing folders"/>
+                  </Border>
                   <local:FilingFoldersForm x:Name="FilingFolders"/>
                 </StackPanel>
               </StackPanel>
             </ScrollViewer>
           </DockPanel>
           </Grid>
-          <StackPanel Grid.Column="1" Margin="{StaticResource PageInset}" IsVisible="{Binding !#YourAccounts.IsChecked}">
-            <TextBlock Text="Signatures" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-            <DockPanel Margin="0,8">
-              <Button DockPanel.Dock="Right" Click="OnEditSignature" AutomationProperties.Name="Add signature"
-                      Classes="AddAction" Theme="{StaticResource AccentActionButton}" Margin="8,0,0,0" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal">
-                  <PathIcon Data="{StaticResource PlusGlyph}" Width="16" Height="16" Margin="0,0,6,0" VerticalAlignment="Center"
-                            Foreground="{Binding $parent[Button].Foreground}"/>
-                  <AccessText Text="_Add signature" VerticalAlignment="Center"/>
-                </StackPanel>
-              </Button>
-              <TextBlock Text="These signatures are shared across your accounts." TextWrapping="Wrap" VerticalAlignment="Center"/>
-            </DockPanel>
-            <Grid Margin="0,8,0,14" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
-              <Label Target="{Binding #NewSignatureDefault}" Padding="0" VerticalAlignment="Center">
-                <AccessText Text="Default for _new messages" TextWrapping="Wrap"/>
-              </Label>
-              <ComboBox Grid.Column="1" x:Name="NewSignatureDefault" Margin="8,0,0,0" HorizontalAlignment="Stretch" AutomationProperties.Name="Default for new messages"/>
-              <Label Grid.Row="1" Target="{Binding #ResponseSignatureDefault}" Padding="0" Margin="0,8,0,0" VerticalAlignment="Center">
-                <AccessText Text="Default for _replies and forwards" TextWrapping="Wrap"/>
-              </Label>
-              <ComboBox Grid.Row="1" Grid.Column="1" x:Name="ResponseSignatureDefault" Margin="8,8,0,0" HorizontalAlignment="Stretch" AutomationProperties.Name="Default for replies and forwards"/>
-            </Grid>
-            <ListBox x:Name="SignatureList" AutomationProperties.Name="Email signatures" BorderThickness="0"
-                     Background="Transparent"
-                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" MaxHeight="200">
-              <ListBox.Styles>
-                <Style Selector="ListBoxItem">
-                  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                </Style>
-                <Style Selector="Button.SignatureAction">
-                  <Setter Property="Width" Value="32"/>
-                  <Setter Property="Height" Value="32"/>
-                  <Setter Property="Padding" Value="0"/>
-                  <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                  <Setter Property="VerticalContentAlignment" Value="Center"/>
-                  <Setter Property="Foreground" Value="{Binding $parent[ListBoxItem].Foreground}"/>
-                  <Setter Property="Background" Value="Transparent"/>
-                  <Setter Property="BorderThickness" Value="0"/>
-                </Style>
-                <Style Selector="Border.SignatureRow">
-                  <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
-                </Style>
-                <Style Selector="ListBoxItem:selected Border.SignatureRow">
-                  <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
-                </Style>
-              </ListBox.Styles>
-              <ListBox.ItemTemplate>
-                <DataTemplate x:DataType="local:MailSignature">
-                  <Border Classes="SignatureRow" Padding="8,5" Margin="0,1" CornerRadius="4" BorderThickness="1">
-                    <DockPanel>
-                      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
-                        <Button Classes="SignatureAction" Click="OnEditSignature" ToolTip.Tip="Edit signature"
-                                AutomationProperties.Name="{Binding Name, StringFormat='Edit signature: {0}'}">
-                          <PathIcon Data="{StaticResource EditGlyph}" Width="16" Height="16"/>
-                        </Button>
-                        <Button Classes="SignatureAction" Click="OnDeleteSignature" ToolTip.Tip="Delete signature"
-                                AutomationProperties.Name="{Binding Name, StringFormat='Delete signature: {0}'}">
-                          <PathIcon Data="{StaticResource Delete}" Width="16" Height="16"/>
-                        </Button>
-                      </StackPanel>
-                      <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                    </DockPanel>
-                  </Border>
-                </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
-          </StackPanel>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Signatures" IsVisible="{Binding !#YourAccounts.IsChecked}">
+            <StackPanel>
+              <DockPanel Margin="0,8">
+                <Button DockPanel.Dock="Right" Click="OnEditSignature" AutomationProperties.Name="Add signature"
+                        Classes="AddAction" Theme="{StaticResource AccentActionButton}" Margin="8,0,0,0" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal">
+                    <PathIcon Data="{StaticResource PlusGlyph}" Width="16" Height="16" Margin="0,0,6,0" VerticalAlignment="Center"
+                              Foreground="{Binding $parent[Button].Foreground}"/>
+                    <AccessText Text="_Add signature" VerticalAlignment="Center"/>
+                  </StackPanel>
+                </Button>
+                <TextBlock Text="These signatures are shared across your accounts." TextWrapping="Wrap" VerticalAlignment="Center"/>
+              </DockPanel>
+              <Grid Margin="0,8,0,14" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+                <Label Target="{Binding #NewSignatureDefault}" Padding="0" VerticalAlignment="Center">
+                  <AccessText Text="Default for _new messages" TextWrapping="Wrap"/>
+                </Label>
+                <ComboBox Grid.Column="1" x:Name="NewSignatureDefault" Margin="8,0,0,0" HorizontalAlignment="Stretch" AutomationProperties.Name="Default for new messages"/>
+                <Label Grid.Row="1" Target="{Binding #ResponseSignatureDefault}" Padding="0" Margin="0,8,0,0" VerticalAlignment="Center">
+                  <AccessText Text="Default for _replies and forwards" TextWrapping="Wrap"/>
+                </Label>
+                <ComboBox Grid.Row="1" Grid.Column="1" x:Name="ResponseSignatureDefault" Margin="8,8,0,0" HorizontalAlignment="Stretch" AutomationProperties.Name="Default for replies and forwards"/>
+              </Grid>
+              <ListBox x:Name="SignatureList" AutomationProperties.Name="Email signatures" BorderThickness="0"
+                       Background="Transparent"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" MaxHeight="200">
+                <ListBox.Styles>
+                  <Style Selector="ListBoxItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                  </Style>
+                  <Style Selector="Button.SignatureAction">
+                    <Setter Property="Width" Value="32"/>
+                    <Setter Property="Height" Value="32"/>
+                    <Setter Property="Padding" Value="0"/>
+                    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                    <Setter Property="VerticalContentAlignment" Value="Center"/>
+                    <Setter Property="Foreground" Value="{Binding $parent[ListBoxItem].Foreground}"/>
+                    <Setter Property="Background" Value="Transparent"/>
+                    <Setter Property="BorderThickness" Value="0"/>
+                  </Style>
+                  <Style Selector="Border.SignatureRow">
+                    <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+                  </Style>
+                  <Style Selector="ListBoxItem:selected Border.SignatureRow">
+                    <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
+                  </Style>
+                </ListBox.Styles>
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="local:MailSignature">
+                    <Border Classes="SignatureRow" Padding="8,5" Margin="0,1" CornerRadius="4" BorderThickness="1">
+                      <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                          <Button Classes="SignatureAction" Click="OnEditSignature" ToolTip.Tip="Edit signature"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Edit signature: {0}'}">
+                            <PathIcon Data="{StaticResource EditGlyph}" Width="16" Height="16"/>
+                          </Button>
+                          <Button Classes="SignatureAction" Click="OnDeleteSignature" ToolTip.Tip="Delete signature"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='Delete signature: {0}'}">
+                            <PathIcon Data="{StaticResource Delete}" Width="16" Height="16"/>
+                          </Button>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                      </DockPanel>
+                    </Border>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </StackPanel>
+          </HeaderedContentControl>
         </Grid>
       </TabItem>
       <TabItem x:Name="GeneralTab" Header="_General" Tag="{StaticResource Settings}">
@@ -460,10 +507,8 @@
               <RadioButton x:Name="AboutNav" Theme="{StaticResource SettingsSubpage}" Content="About DoodleMail" IsCheckedChanged="OnAboutSelected"/>
             </StackPanel>
           </Border>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #LanguageNav.IsChecked}">
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Language and time" IsVisible="{Binding #LanguageNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Language and time" FontSize="18" AutomationProperties.HeadingLevel="1"/>
               <Label x:Name="LanguageLabel" Target="{Binding #DisplayLanguage}" Content="Display language" Padding="0" Margin="0,16,0,4"/>
               <TextBox x:Name="DisplayLanguage" Text="English" IsEnabled="False" MinWidth="160" HorizontalAlignment="Left"
                        Padding="8,5" AutomationProperties.LabeledBy="{Binding #LanguageLabel}"/>
@@ -481,37 +526,31 @@
                                  VerticalAlignment="Center" ToolTip.Tip="Open Windows Date &amp; time settings"/>
               </WrapPanel>
             </StackPanel>
-          </ScrollViewer>
-          <DockPanel Grid.Column="1" IsVisible="{Binding #AppearanceNav.IsChecked}">
-            <Border DockPanel.Dock="Top" Padding="20,18" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
-              <TextBlock Text="Appearance" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-            </Border>
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-              <StackPanel Margin="20,32,20,12">
-                <TextBlock Text="Choose your mode" Margin="0,0,0,16" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
-                <WrapPanel>
-                  <RadioButton x:Name="LightMode" Content="Light" Background="#FAFAFA" Theme="{StaticResource ModeTile}" Click="OnModeClick"/>
-                  <RadioButton x:Name="DarkMode" Content="Dark" Background="#202020" Theme="{StaticResource ModeTile}" Click="OnModeClick"/>
-                  <RadioButton x:Name="SystemMode" Content="Use system settings" Theme="{StaticResource ModeTile}" Click="OnModeClick">
-                    <RadioButton.Background>
-                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                        <GradientStop Color="#FAFAFA" Offset="0.5"/><GradientStop Color="#202020" Offset="0.5"/>
-                      </LinearGradientBrush>
-                    </RadioButton.Background>
-                  </RadioButton>
-                </WrapPanel>
-                <Border Margin="0,16,0,0" Padding="0,18,0,8" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource SettingsPageDivider}">
-                  <TextBlock Text="Color" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
-                </Border>
-                <WrapPanel x:Name="AccentSwatches" AutomationProperties.Name="Accent color"/>
-              </StackPanel>
-            </ScrollViewer>
-          </DockPanel>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #NotificationsNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Appearance" IsVisible="{Binding #AppearanceNav.IsChecked}"
+                                  Padding="20,32,20,12">
             <StackPanel>
-              <TextBlock Text="Notifications" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="New email" Margin="0,16,0,8" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Choose your mode" Margin="0,0,0,8"/>
+              <WrapPanel>
+                <RadioButton x:Name="LightMode" Content="Light" Background="#FAFAFA" Theme="{StaticResource ModeTile}" Click="OnModeClick"/>
+                <RadioButton x:Name="DarkMode" Content="Dark" Background="#202020" Theme="{StaticResource ModeTile}" Click="OnModeClick"/>
+                <RadioButton x:Name="SystemMode" Content="Use system settings" Theme="{StaticResource ModeTile}" Click="OnModeClick">
+                  <RadioButton.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                      <GradientStop Color="#FAFAFA" Offset="0.5"/><GradientStop Color="#202020" Offset="0.5"/>
+                    </LinearGradientBrush>
+                  </RadioButton.Background>
+                </RadioButton>
+              </WrapPanel>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Color"/>
+              </Border>
+              <WrapPanel x:Name="AccentSwatches" AutomationProperties.Name="Accent color"/>
+            </StackPanel>
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Notifications" IsVisible="{Binding #NotificationsNav.IsChecked}">
+            <StackPanel>
+              <TextBlock Classes="SectionTitle" Text="New email"/>
               <TextBlock Text="Notification style" Margin="0,0,0,8"/>
               <WrapPanel AutomationProperties.Name="New email notification style">
                 <RadioButton x:Name="DesktopNotification" Content="Desktop" Theme="{StaticResource ModeTile}" Tag="DesktopPreview"
@@ -529,12 +568,10 @@
                 <Button Content="Test" MinWidth="60" IsEnabled="{Binding #WindowsMailSound.IsSelected}" Click="OnTestMailSound"/>
               </WrapPanel>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #AccessibilityNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Accessibility" IsVisible="{Binding #AccessibilityNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Accessibility" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Keyboard shortcuts" Margin="0,16,0,4" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Keyboard shortcuts"/>
               <Expander Header="View supported shortcuts" HorizontalContentAlignment="Stretch">
                 <StackPanel>
                   <TextBlock Text="Mail and search" FontWeight="SemiBold" AutomationProperties.HeadingLevel="3"/>
@@ -546,12 +583,10 @@
                 </StackPanel>
               </Expander>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #AboutNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="About DoodleMail" IsVisible="{Binding #AboutNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="About DoodleMail" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Version" Margin="0,16,0,8" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Version"/>
               <Border BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="8">
                 <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -580,7 +615,7 @@
               <Button Content="Copy all" Click="OnCopyVersionDetails" HorizontalAlignment="Left" Margin="0,8,0,0"
                       ToolTip.Tip="Copy version details, including the NativeWebView binding version"/>
             </StackPanel>
-          </ScrollViewer>
+          </HeaderedContentControl>
         </Grid>
       </TabItem>
       <TabItem x:Name="MailTab" Header="_Mail" Tag="{StaticResource Mail}">
@@ -602,21 +637,23 @@
               </StackPanel>
             </ScrollViewer>
           </Border>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #MessageListNav.IsChecked}">
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Message List" IsVisible="{Binding #MessageListNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Message List" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Text size and spacing" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Text size and spacing"/>
               <TextBlock Text="Applies to the message list and folder tree." TextWrapping="Wrap" Margin="0,0,0,5"/>
               <RadioButton GroupName="ListDensity" x:Name="SmallDensity" Content="_Small" Margin="0,3" Click="OnListDensity"/>
               <RadioButton GroupName="ListDensity" x:Name="MediumDensity" Content="_Medium" Margin="0,3" Click="OnListDensity"/>
               <RadioButton GroupName="ListDensity" x:Name="LargeDensity" Content="_Large" Margin="0,3" Click="OnListDensity"/>
-              <TextBlock Text="Message organization" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Message organization"/>
+              </Border>
               <TextBlock Text="How do you want the message list organized?" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <RadioButton GroupName="ConversationGrouping" x:Name="GroupConversations" Content="Group messages by conversation" Margin="0,3" Click="OnConversationGrouping"/>
               <RadioButton GroupName="ConversationGrouping" x:Name="GroupThreads" Content="Group messages by thread" Margin="0,3" Click="OnConversationGrouping"/>
               <RadioButton GroupName="ConversationGrouping" x:Name="UngroupMessages" Content="Do not group messages" Margin="0,3" Click="OnConversationGrouping"/>
-              <TextBlock Text="Layout" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Layout"/>
+              </Border>
               <TextBlock Text="How do you want messages to appear in the message list?" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <WrapPanel>
                 <RadioButton x:Name="SenderImages" GroupName="SenderDisplay" Content="Sender images" Theme="{StaticResource LayoutTile}" Tag="Avatars" Click="OnSenderDisplay"/>
@@ -634,16 +671,16 @@
               <TextBlock Text="How do you want your messages to be displayed?" TextWrapping="Wrap" Margin="0,12,0,4"/>
               <RadioButton x:Name="SenderFirstChoice" GroupName="MessageDisplayOrder" Content="Sender name first" Margin="0,3" Click="OnMessageDisplayOrder"/>
               <RadioButton x:Name="SubjectFirstChoice" GroupName="MessageDisplayOrder" Content="Subject first" Margin="0,3" Click="OnMessageDisplayOrder"/>
-              <TextBlock Text="Personalize your message list layout" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Personalize your message list layout"/>
+              </Border>
               <CheckBox x:Name="DateHeaders" Content="Show date headers" Margin="0,3" Click="OnDateHeaders"
                         ToolTip.Tip="Show day headings when messages are sorted by date and not grouped by conversation."/>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #ReadingPaneNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Reading Pane" IsVisible="{Binding #ReadingPaneNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Reading Pane" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Message organization" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Message organization"/>
               <Border IsVisible="{Binding #UngroupMessages.IsChecked}" Margin="0,4,0,12" Padding="12,10" CornerRadius="6" BorderThickness="1"
                       Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}">
                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
@@ -676,17 +713,23 @@
                 <RadioButton x:Name="ReaderNewestBottom" Content="Newest on bottom" GroupName="ReaderOrder" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Tag="NewestBottom"
                              IsEnabled="{Binding #ReaderShowAll.IsChecked}" Click="OnReaderOrder"/>
               </WrapPanel>
-              <TextBlock Text="Layout" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Layout"/>
+              </Border>
               <TextBlock Text="Where do you want the reading pane?" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <WrapPanel>
                 <RadioButton GroupName="ReadingPane" x:Name="RightPane" Content="_Right" Tag="Right" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Click="OnLayout"/>
                 <RadioButton GroupName="ReadingPane" x:Name="BelowPane" Content="_Bottom" Tag="Bottom" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Click="OnLayout"/>
               </WrapPanel>
-              <TextBlock Text="After moving or deleting the message you're reading" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="After moving or deleting the message you're reading"/>
+              </Border>
               <RadioButton GroupName="AfterMove" x:Name="OpenNext" Content="Open the next item" Margin="0,3" Click="OnAfterMove"/>
               <RadioButton GroupName="AfterMove" x:Name="OpenPrevious" Content="Open the previous item" Margin="0,3" Click="OnAfterMove"/>
               <RadioButton GroupName="AfterMove" x:Name="OpenNeither" Content="Don't open another item" Margin="0,3" Click="OnAfterMove"/>
-              <TextBlock Text="Plain-text reading font" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Plain-text reading font"/>
+              </Border>
               <WrapPanel>
                 <ComboBox Name="ReadingFamily" Width="{StaticResource FontFamilyPickerWidth}" AutomationProperties.Name="Reading font" ItemContainerTheme="{StaticResource FontPreviewItem}"/>
                 <ComboBox Name="ReadingPoints" MinWidth="84" Margin="6,0" AutomationProperties.Name="Reading font size in points"/>
@@ -695,23 +738,21 @@
               <CheckBox Name="HtmlFamily" Content="Use this font for HTML messages" Margin="0,8,0,0" Click="OnTypography"/>
               <CheckBox Name="HtmlSize" Content="Use this size for HTML messages" Margin="0,4,0,0" Click="OnTypography"/>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #FolderPaneNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Folder Pane" IsVisible="{Binding #FolderPaneNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Folder Pane" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Layout" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Layout"/>
               <CheckBox x:Name="ShowFavorites" Content="Show favorites" Margin="0,3" Click="OnShowFavorites"/>
-              <TextBlock Text="Sort folders" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Sort folders"/>
+              </Border>
               <RadioButton x:Name="AlphabeticalFolders" GroupName="FolderSort" Content="Sort folders A to Z" Margin="0,3" Click="OnFolderSort"/>
               <RadioButton x:Name="CustomFolders" GroupName="FolderSort" Content="Use custom order" Margin="0,3" Click="OnFolderSort"/>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #ComposeNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Compose" IsVisible="{Binding #ComposeNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Compose" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Message format" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Message format"/>
               <CheckBox x:Name="AlwaysShowBcc" Content="Always show Bcc" Margin="0,3" Click="OnAlwaysShowBcc"/>
               <CheckBox x:Name="AlwaysShowFrom" Content="Always show From" Margin="0,3" Click="OnAlwaysShowFrom"/>
               <TextBlock Text="Default composition format" Margin="0,12,0,4"/>
@@ -724,28 +765,29 @@
                 <TextBlock Text="pt" VerticalAlignment="Center"/>
               </WrapPanel>
               <TextBlock x:Name="ComposeFontPreview" Text="This is how your text will look as you compose a message." TextWrapping="Wrap" Margin="0,8,0,0"/>
-              <TextBlock Text="Cut, copy, and paste" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Cut, copy, and paste"/>
+              </Border>
               <Label x:Name="PasteLabel" Content="Default paste in HTML messages" Target="{Binding #HtmlPasteChoice}" Padding="0" Margin="0,0,0,4"/>
               <ComboBox x:Name="HtmlPasteChoice" SelectedValueBinding="{Binding Tag, DataType=ComboBoxItem}" HorizontalAlignment="Left" AutomationProperties.LabeledBy="{Binding #PasteLabel}">
                 <ComboBoxItem Content="Text only" Tag="{x:Static local:HtmlPasteMode.TextOnly}"/>
                 <ComboBoxItem Content="Merge formatting" Tag="{x:Static local:HtmlPasteMode.MergeFormatting}"/>
                 <ComboBoxItem Content="Keep source formatting" Tag="{x:Static local:HtmlPasteMode.KeepSourceFormatting}"/>
               </ComboBox>
-              <TextBlock Text="Recipient separators" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Recipient separators"/>
+              </Border>
               <CheckBox x:Name="CommaRecipientSeparator" Content="Also use commas as recipient separators" Margin="0,3" Click="OnCommaRecipientSeparator"
                         ToolTip.Tip="Typing a comma, like a semicolon, finishes a complete recipient in To, Cc, or Bcc."/>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #AttachmentsNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Attachments" IsVisible="{Binding #AttachmentsNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="Attachments" FontSize="18" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Sharing preferences" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Sharing preferences"/>
               <CheckBox x:Name="WarnMissingAttachment" Content="Warn me when a message may be missing an attachment" Margin="0,3" Click="OnWarnMissingAttachment"/>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #CustomizeActionsNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Customize actions" IsVisible="{Binding #CustomizeActionsNav.IsChecked}">
             <StackPanel>
               <StackPanel.Resources>
                 <StreamGeometry x:Key="ArchiveTray">F0 M1.5,2 H14.5 Q15.5,2 15.5,3 V5 Q15.5,6 14.5,6 V13 Q14.5,14.5 13,14.5 H3 Q1.5,14.5 1.5,13 V6 Q0.5,6 0.5,5 V3 Q0.5,2 1.5,2 Z M1.5,3 H14.5 V5 H1.5 Z M2.5,6 H13.5 V13 Q13.5,13.5 13,13.5 H3 Q2.5,13.5 2.5,13 Z M6,8 H10 A0.5,0.5 0 0 1 10,9 H6 A0.5,0.5 0 0 1 6,8 Z</StreamGeometry>
@@ -767,10 +809,7 @@
                   <Setter Property="VerticalContentAlignment" Value="Center"/>
                 </Style>
               </StackPanel.Styles>
-              <Border Padding="0,0,0,16" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
-                <TextBlock Text="Customize actions" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-              </Border>
-              <TextBlock Text="Quick actions" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Quick actions"/>
               <TextBlock Text="Choose up to four actions to show when you hover over a message. To choose another, clear one first." TextWrapping="Wrap"/>
               <Grid Margin="0,12,0,24">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="625"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -822,14 +861,10 @@
                 </StackPanel>
               </WrapPanel>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #MessageHandlingNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Message handling" IsVisible="{Binding #MessageHandlingNav.IsChecked}">
             <StackPanel>
-              <Border Padding="0,0,0,16" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
-                <TextBlock Text="Message handling" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-              </Border>
-              <TextBlock Text="Mark as read" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Classes="SectionTitle" Text="Mark as read"/>
               <RadioButton GroupName="AutoRead" x:Name="ImmediateRead" Content="Mark displayed items as read as soon as they're selected" Click="OnAutoReadMode" Margin="0,3"/>
               <WrapPanel Margin="0,3">
                 <RadioButton GroupName="AutoRead" x:Name="DelayedRead" Content="Mark displayed items as read after" Click="OnAutoReadMode" VerticalAlignment="Center"/>
@@ -843,47 +878,42 @@
               <CheckBox x:Name="KeepUnreadInFilter" Click="OnKeepUnreadInFilter">
                 <TextBlock Text="Always keep items unread unless I explicitly mark them as read" TextWrapping="Wrap"/>
               </CheckBox>
-              <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" Margin="0,24,0,0" Padding="0,16,0,0">
-                <TextBlock Text="Read receipts" FontSize="16" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Read receipts"/>
               </Border>
-              <TextBlock Text="Choose how to respond to requests for read receipts." TextWrapping="Wrap" Margin="0,8"/>
+              <TextBlock Text="Choose how to respond to requests for read receipts." TextWrapping="Wrap" Margin="0,0,0,8"/>
               <RadioButton x:Name="AskReceipt" GroupName="ReadReceipts" Content="Ask me before sending a response" Click="OnReadReceipts"/>
               <RadioButton x:Name="AlwaysReceipt" GroupName="ReadReceipts" Content="Always send a response" Click="OnReadReceipts"/>
               <RadioButton x:Name="NeverReceipt" GroupName="ReadReceipts" Content="Never send a response" Click="OnReadReceipts"/>
-              <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" Margin="0,24,0,0" Padding="0,16,0,0">
-                <TextBlock Text="Action confirmations" FontSize="16" FontWeight="SemiBold" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Action confirmations"/>
               </Border>
-              <CheckBox x:Name="ActionConfirmations" Click="OnActionConfirmations" Margin="0,8,0,0">
+              <CheckBox x:Name="ActionConfirmations" Click="OnActionConfirmations">
                 <TextBlock Text="Show a confirmation after I move, delete, or archive a message" TextWrapping="Wrap"/>
               </CheckBox>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #OpenPgpKeysNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="OpenPGP" IsVisible="{Binding #OpenPgpKeysNav.IsChecked}">
             <StackPanel Spacing="8">
-              <Border Padding="0,0,0,16" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
-                <TextBlock Text="OpenPGP" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-              </Border>
               <CheckBox x:Name="AutoEncryptOpenPgp" Content="Automatically encrypt when Autocrypt recommends it" Click="OnAutoEncryptOpenPgp"/>
               <TextBlock Text="Requires usable keys for you and all recipients. An advertised key is not a verified identity. Automatic mode alone does not encrypt new drafts." TextWrapping="Wrap"/>
-              <TextBlock x:Name="KeysHeading" Text="Keys" FontSize="16" FontWeight="SemiBold" Margin="0,12,0,0"
-                         Focusable="True" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" x:Name="KeysHeading" Text="Keys" Focusable="True" Margin="0"/>
+              </Border>
               <Decorator x:Name="KeyPageHost"/>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #SecureMailNav.IsChecked}">
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="S/MIME" IsVisible="{Binding #SecureMailNav.IsChecked}">
             <StackPanel>
-              <Border Padding="0,0,0,16" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource SettingsPageDivider}">
-                <TextBlock Text="S/MIME" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-              </Border>
               <StackPanel x:Name="SecurityOverview" Margin="0,16,0,0">
               <CheckBox x:Name="EncryptByDefault" Content="Encrypt new messages and their attachments by default" Margin="0,0,0,8" Click="OnEncryptByDefault"/>
               <TextBlock TextWrapping="Wrap" Text="Change this for an individual message under Security. Sending and scheduling require a trusted email encryption certificate for you and each recipient. Send to blind recipients separately."/>
               <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="Required encryption protects draft bodies and attachments for your sending account. Subjects and address headers remain visible. Reopened encrypted drafts stay encrypted when saved or exported."/>
               <CheckBox x:Name="SignByDefault" Content="Digitally sign new messages by default" Margin="0,16,0,8" Click="OnSignByDefault"/>
               <TextBlock TextWrapping="Wrap" Text="DoodleMail automatically selects a signing certificate from your personal certificate store. It must be trusted, match your From address, and have a private key. If signing fails, the message stays open and is not queued. When encryption is also selected, DoodleMail signs first, then encrypts."/>
-              <TextBlock Text="Digital IDs (Certificates)" FontWeight="SemiBold" Margin="0,16,0,8" AutomationProperties.HeadingLevel="2"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Digital IDs (Certificates)"/>
+              </Border>
               <WrapPanel>
                 <Button x:Name="OpenDigitalIdImport" Content="Import..." ContentTemplate="{StaticResource ImportButtonContent}" Padding="16,4" Click="OnOpenDigitalIdImport"/>
                 <Button x:Name="OpenDigitalIdExport" AutomationProperties.Name="Export..." Padding="16,4" Margin="8,0,0,0" Click="OnOpenDigitalIdExport">
@@ -896,7 +926,7 @@
               <TextBlock x:Name="DigitalIdConfirmation" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
               <StackPanel x:Name="DigitalIdPage" IsVisible="False">
-                <TextBlock Text="Import Digital ID" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="2"/>
+                <TextBlock Classes="SectionTitle" Text="Import Digital ID"/>
                 <TextBlock TextWrapping="Wrap" Text="Choose a .pfx or .p12 file containing your certificate and private key. Enter its export password, or leave it blank if it has none. Import adds it to your personal certificate store."/>
                 <Label Target="{Binding #DigitalIdPath}" Content="_Import file" Padding="0" Margin="0,16,0,4"/>
                 <DockPanel MaxWidth="520" HorizontalAlignment="Left">
@@ -912,19 +942,20 @@
                 <TextBlock x:Name="DigitalIdStatus" Margin="0,8,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
             </StackPanel>
-          </ScrollViewer>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" VerticalScrollBarVisibility="Auto"
-                        IsVisible="{Binding #OtherMailNav.IsChecked}">
-        <StackPanel>
-          <TextBlock Text="Sender photos" FontSize="18" Margin="0,0,0,8"/>
-          <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnGravatar"/>
-          <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Sends a hash of each displayed sender's email address to Gravatar. Colored initials are shown when no photo is available."/>
-          <TextBlock Text="Search syntax" FontSize="18" Margin="0,20,0,8"/>
-          <TextBlock TextWrapping="Wrap" Text="Choose how to write searches in any folder, regardless of the account." Margin="0,0,0,6"/>
-          <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
-          <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>
-        </StackPanel>
-          </ScrollViewer>
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Other mail settings" IsVisible="{Binding #OtherMailNav.IsChecked}">
+            <StackPanel>
+              <TextBlock Classes="SectionTitle" Text="Sender photos"/>
+              <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnGravatar"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Sends a hash of each displayed sender's email address to Gravatar. Colored initials are shown when no photo is available."/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Search syntax"/>
+              </Border>
+              <TextBlock TextWrapping="Wrap" Text="Choose how to write searches in any folder, regardless of the account." Margin="0,0,0,6"/>
+              <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
+              <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>
+            </StackPanel>
+          </HeaderedContentControl>
         </Grid>
       </TabItem>
       <TabItem x:Name="PeopleTab" Header="_People" Tag="{StaticResource PeopleOutlineGlyph}">
@@ -938,14 +969,13 @@
               <RadioButton x:Name="PeopleViewNav" Theme="{StaticResource SettingsSubpage}" Content="View" IsChecked="True"/>
             </StackPanel>
           </Border>
-          <ScrollViewer Grid.Column="1" Margin="{StaticResource PageInset}" HorizontalScrollBarVisibility="Disabled" IsVisible="{Binding #PeopleViewNav.IsChecked}">
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="View" IsVisible="{Binding #PeopleViewNav.IsChecked}">
             <StackPanel>
-              <TextBlock Text="View" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="1"/>
-              <TextBlock Text="Display contacts as" FontWeight="SemiBold" Margin="0,20,0,8"/>
+              <TextBlock Classes="SectionTitle" Text="Display contacts as"/>
               <RadioButton x:Name="ContactFirstName" GroupName="ContactNameOrder" Content="First name first (First Last)" Margin="0,3" Click="OnContactNameOrder"/>
               <RadioButton x:Name="ContactLastName" GroupName="ContactNameOrder" Content="Last name first (Last, First)" Margin="0,3" Click="OnContactNameOrder"/>
             </StackPanel>
-          </ScrollViewer>
+          </HeaderedContentControl>
         </Grid>
       </TabItem>
     </TabControl>
