@@ -21,6 +21,11 @@ namespace DoodleMail.Desktop {
 	internal enum SenderDisplay { SenderImages, Checkboxes, NameOnly }
 
 	/// <summary>
+	/// Selects an ungrouped list, flat conversations, or indented reply threads.
+	/// </summary>
+	internal enum MessageGrouping { None, Conversation, Thread }
+
+	/// <summary>
 	/// Controls where the message list shows an available preview and how many lines it uses.
 	/// </summary>
 	internal enum PreviewLayout { PaneBased, Off, Inline, OneLine, TwoLines }
@@ -536,11 +541,27 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets or saves whether the message list groups messages by conversation.
+		/// Gets or saves the message-list grouping mode. The default is an ungrouped list.
 		/// </summary>
-		internal bool GroupByConversation {
-			get => Get<bool> ("threaded");
-			set => Set ("threaded", value);
+		internal MessageGrouping ListGrouping {
+			get {
+				var name = Get<string> ("messageGrouping");
+
+				if (name == null)
+					return MessageGrouping.None;
+
+				if (Enum.TryParse<MessageGrouping> (name, out var grouping) && Enum.IsDefined (grouping))
+					return grouping;
+
+				Trace.TraceWarning ("Unknown message grouping; using an ungrouped list.");
+				return MessageGrouping.None;
+			}
+			set {
+				if (!Enum.IsDefined (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("messageGrouping", value.ToString ());
+			}
 		}
 
 		/// <summary>
@@ -773,14 +794,6 @@ namespace DoodleMail.Desktop {
 
 				Set ("listSenderDisplay", value.ToString ());
 			}
-		}
-
-		/// <summary>
-		/// Gets or saves whether to show the classic reply tree instead of a root with chronological replies. The default is on.
-		/// </summary>
-		internal bool IndentConversations {
-			get => Get<bool?> ("indentConversations") ?? true;
-			set => Set ("indentConversations", value);
 		}
 
 		/// <summary>
@@ -1117,6 +1130,8 @@ namespace DoodleMail.Desktop {
 			var edit = new Preferences (path) { batch = settings, DefaultTypography = DefaultTypography };
 
 			change (edit);
+			settings.Remove ("threaded");
+			settings.Remove ("indentConversations");
 
 			var directory = Path.GetDirectoryName (path)!;
 

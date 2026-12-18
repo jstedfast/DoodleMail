@@ -144,7 +144,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → OpenPGP → Keys", "key manager personal public private import export backup fingerprint verification trust publish keyserver", MailTab, KeysHeading),
 				new SearchEntry ("Mail → Message List → Text size and spacing", "density small medium large folder tree", MailTab, MediumDensity),
 				new SearchEntry ("Mail → Message List → Message organization", "message list threaded group messages by conversation do not group", MailTab, GroupConversations),
-				new SearchEntry ("Mail → Message List → Classic indented view", "indentation replies depth conversation", MailTab, ClassicIndent),
+				new SearchEntry ("Mail → Message List → Group messages by thread", "classic indented view indentation replies depth conversation", MailTab, GroupThreads),
 				new SearchEntry ("Mail → Reading Pane → Conversation display", "reader show all messages only selected message", MailTab, ReaderShowAll),
 				new SearchEntry ("Mail → Reading Pane → Message order", "conversation reader newest on top bottom", MailTab, ReaderNewestTop),
 				new SearchEntry ("Mail → Message List → Layout", "sender images initials checkboxes name only", MailTab, SenderImages),
@@ -213,8 +213,7 @@ namespace DoodleMail.Desktop {
 			RightPane.IsChecked = !below;
 			ShowAfterMove ();
 			ShowListDensity (Preferences.User.Density);
-			(Preferences.User.GroupByConversation ? GroupConversations : UngroupMessages).IsChecked = true;
-			ClassicIndent.IsChecked = Preferences.User.IndentConversations;
+			ShowMessageGrouping (Preferences.User.ListGrouping);
 			(Preferences.User.ShowReaderConversation ? ReaderShowAll : ReaderSelectedOnly).IsChecked = true;
 			(Preferences.User.ReaderNewestOnTop ? ReaderNewestTop : ReaderNewestBottom).IsChecked = true;
 			ShowSenderDisplay (Preferences.User.ListSenderDisplay);
@@ -420,7 +419,7 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == AlwaysShowBcc || entry.Target == AlwaysShowFrom || entry.Target == HtmlFormat ||
 					entry.Target == ComposeFamily || entry.Target == HtmlPasteChoice || entry.Target == CommaRecipientSeparator)
 					page = ComposeNav;
-				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == ClassicIndent || entry.Target == SenderImages ||
+				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
 					page = MessageListNav;
 				else
@@ -457,7 +456,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Notifies the main window when a change to conversation grouping has been saved.
 		/// </summary>
-		internal event Action<bool>? ConversationGroupingChanged;
+		internal event Action<MessageGrouping>? ConversationGroupingChanged;
 
 		/// <summary>
 		/// Notifies the host when a reading-pane conversation preference has been saved.
@@ -563,10 +562,21 @@ namespace DoodleMail.Desktop {
 				v => ShowFavorites.IsChecked = v, v => FavoritesVisibilityChanged?.Invoke (v));
 		}
 
+		void ShowMessageGrouping (MessageGrouping grouping)
+		{
+			(grouping switch {
+				MessageGrouping.Conversation => GroupConversations,
+				MessageGrouping.Thread => GroupThreads,
+				_ => UngroupMessages
+			}).IsChecked = true;
+		}
+
 		void OnConversationGrouping (object? sender, RoutedEventArgs e)
 		{
-			Edit (Preferences.User.GroupByConversation, sender == GroupConversations, (p, v) => p.GroupByConversation = v,
-				v => (v ? GroupConversations : UngroupMessages).IsChecked = true, v => ConversationGroupingChanged?.Invoke (v));
+			var grouping = sender == GroupConversations ? MessageGrouping.Conversation : sender == GroupThreads ? MessageGrouping.Thread : MessageGrouping.None;
+
+			Edit (Preferences.User.ListGrouping, grouping, (p, v) => p.ListGrouping = v,
+				ShowMessageGrouping, v => ConversationGroupingChanged?.Invoke (v));
 		}
 
 		void OnReaderOrder (object? sender, RoutedEventArgs e)
@@ -647,12 +657,6 @@ namespace DoodleMail.Desktop {
 		{
 			Edit (Preferences.User.ListSenderDisplay, sender == SenderNameOnly ? SenderDisplay.NameOnly : sender == SenderCheckboxes ? SenderDisplay.Checkboxes : SenderDisplay.SenderImages, (p, v) => p.ListSenderDisplay = v,
 				ShowSenderDisplay, v => App.Current.Resources["ListSenderDisplay"] = v);
-		}
-
-		void OnClassicIndent (object? sender, RoutedEventArgs e)
-		{
-			Edit (Preferences.User.IndentConversations, ClassicIndent.IsChecked == true, (p, v) => p.IndentConversations = v,
-				v => ClassicIndent.IsChecked = v, v => App.Current.Resources["IndentConversations"] = v);
 		}
 
 		void OnNotificationStyleClick (object? sender, RoutedEventArgs e)

@@ -255,9 +255,9 @@
         <Button.ContextMenu>
           <ContextMenu Placement="BottomEdgeAlignedLeft" Opened="OnMessagesMenuOpened">
             <MenuItem Header="Conversations" FontWeight="SemiBold" IsEnabled="False"/>
-            <MenuItem x:Name="Threaded" Header="_Group messages by conversation" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnThreaded"/>
-            <MenuItem x:Name="Ungrouped" Header="_Do not group messages" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnThreaded"/>
-            <MenuItem x:Name="ClassicIndent" Header="Use classic _indented view" ToggleType="CheckBox" Click="OnClassicIndent"/>
+            <MenuItem x:Name="GroupConversations" Header="_Group messages by conversation" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnMessageGrouping"/>
+            <MenuItem x:Name="GroupThreads" Header="Group messages by _thread" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnMessageGrouping"/>
+            <MenuItem x:Name="Ungrouped" Header="_Do not group messages" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnMessageGrouping"/>
             <Separator/>
             <MenuItem Header="Reading pane" FontWeight="SemiBold" IsEnabled="False"/>
             <MenuItem x:Name="ReaderShowAll" Header="Show all messages from selected conversation" ToggleType="Radio" GroupName="ReaderOrganization" Click="OnReaderConversation"/>

@@ -291,7 +291,7 @@ namespace DoodleMail.Desktop {
 			Resources["ArchiveQuickActionVisible"] = Preferences.User.ShowArchiveQuickAction;
 			Resources["ReceivedDatePattern"] = Preferences.User.ReceivedDatePattern;
 			Resources["ReceivedTimePattern"] = Preferences.User.ReceivedTimePattern;
-			Resources["IndentConversations"] = Preferences.User.IndentConversations;
+			Resources["IndentConversations"] = Preferences.User.ListGrouping == MessageGrouping.Thread;
 			Resources["ListSenderDisplay"] = Preferences.User.ListSenderDisplay;
 			SetGravatar (Preferences.User.Get<bool> ("gravatarPhotos"));
 			parserErrors = new ParserErrorLog (Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Logs"));

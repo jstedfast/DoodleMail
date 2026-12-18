@@ -362,30 +362,45 @@ namespace DoodleMail.Desktop {
 			hideDeleted = enabled && Preferences.User.Get<bool> ("hideDeleted");
 		}
 
-		void OnThreaded (object sender, RoutedEventArgs e)
+		void ShowMessageGrouping (MessageGrouping grouping)
+		{
+			GroupConversations.IsChecked = grouping == MessageGrouping.Conversation;
+			GroupThreads.IsChecked = grouping == MessageGrouping.Thread;
+			Ungrouped.IsChecked = grouping == MessageGrouping.None;
+		}
+
+		void OnMessageGrouping (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.Threaded");
-			bool threaded = sender == Threaded;
+			var saved = Preferences.User.ListGrouping;
+			var grouping = sender == GroupConversations ? MessageGrouping.Conversation : sender == GroupThreads ? MessageGrouping.Thread : MessageGrouping.None;
 
-			if (threaded == Preferences.User.GroupByConversation)
+			if (grouping == saved)
 				return;
 
 			try {
-				Preferences.User.GroupByConversation = threaded;
+				Preferences.User.ListGrouping = grouping;
 			} catch (Exception ex) when (IsMailError (ex)) {
-				Threaded.IsChecked = Preferences.User.GroupByConversation;
-				Status.Text = $"Cannot save threading preference: {ex.Message}";
+				ShowMessageGrouping (saved);
+				Status.Text = $"Cannot save message grouping: {ex.Message}";
 				return;
 			}
 
-			ApplyConversationGrouping (threaded);
+			ApplyConversationGrouping (grouping);
 		}
 
-		void ApplyConversationGrouping (bool threaded)
+		void ApplyConversationGrouping (MessageGrouping grouping)
 		{
-			Threaded.IsChecked = threaded;
-			Messages.SetThreaded (threaded);
-			OnRefreshFolder (this, new RoutedEventArgs ());
+			bool grouped = grouping != MessageGrouping.None;
+
+			ShowMessageGrouping (grouping);
+			if (grouped)
+				App.Current.Resources["IndentConversations"] = grouping == MessageGrouping.Thread;
+
+			if (grouped != Messages.IsThreaded) {
+				Messages.SetThreaded (grouped);
+				OnRefreshFolder (this, new RoutedEventArgs ());
+			}
 		}
 
 		void SaveLayout (bool below)
@@ -422,10 +437,12 @@ namespace DoodleMail.Desktop {
 				ZoomButton.IsEnabled = Body.SupportsZoom;
 				hideDeleted = Preferences.User.Get<bool> ("hideDeleted");
 
-				if (Preferences.User.GroupByConversation) {
-					Threaded.IsChecked = true;
+				var grouping = Preferences.User.ListGrouping;
+
+				ShowMessageGrouping (grouping);
+
+				if (grouping != MessageGrouping.None)
 					Messages.SetThreaded (true);
-				}
 
 				var profiles = book.List ();
 

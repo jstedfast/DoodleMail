@@ -58,6 +58,38 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void GroupingChoicesPersistAsOneSetting ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.ListGrouping, Is.EqualTo (MessageGrouping.None));
+			foreach (var grouping in new[] { MessageGrouping.Thread, MessageGrouping.None, MessageGrouping.Conversation }) {
+				preferences.ListGrouping = grouping;
+				var settings = JsonNode.Parse (File.ReadAllText (path))!.AsObject ();
+
+				Assert.That (settings.Count, Is.EqualTo (1));
+				Assert.That ((string?) settings["messageGrouping"], Is.EqualTo (grouping.ToString ()));
+				Assert.That (new Preferences (path).ListGrouping, Is.EqualTo (grouping));
+			}
+		}
+
+		[Test]
+		public void ObsoleteGroupingFlagsAreIgnoredAndRemovedOnSave ()
+		{
+			var preferences = new Preferences (path);
+
+			File.WriteAllText (path, """{"threaded":true,"indentConversations":true,"playMailSound":true}""");
+			Assert.That (preferences.ListGrouping, Is.EqualTo (MessageGrouping.None));
+			preferences.ListGrouping = MessageGrouping.Conversation;
+
+			var settings = JsonNode.Parse (File.ReadAllText (path))!.AsObject ();
+
+			Assert.That (settings.ContainsKey ("threaded") || settings.ContainsKey ("indentConversations"), Is.False);
+			Assert.That ((string?) settings["messageGrouping"], Is.EqualTo ("Conversation"));
+			Assert.That ((bool?) settings["playMailSound"], Is.True);
+		}
+
+		[Test]
 		public void FolderSearchSyntaxDefaultsToGmailAndPersistsTheSavedChoice ()
 		{
 			var preferences = new Preferences (path);
@@ -394,12 +426,12 @@ namespace DoodleMail.Storage.Tests {
 			var store = new Preferences (path);
 			Assert.That (store.Get<string[]> ("trustedImageHosts"), Is.Null);
 			store.Set ("trustedImageHosts", new[] { "images.example" });
-			store.Set ("threaded", true);
+			store.ListGrouping = MessageGrouping.Thread;
 			store.Set ("messageColumnWidths", new MessageColumnWidths (0.3, 0.2));
 			store.Set<object?> ("messageColumnWidths", null);
 
 			var reopened = new Preferences (path);
-			Assert.That (reopened.Get<bool> ("threaded"), Is.True);
+			Assert.That (reopened.ListGrouping, Is.EqualTo (MessageGrouping.Thread));
 			Assert.That (reopened.Get<string[]> ("trustedImageHosts"), Is.EqualTo (new[] { "images.example" }));
 			Assert.That (reopened.Get<object> ("messageColumnWidths"), Is.Null);
 			Assert.That (reopened.Get<object> ("messageSort"), Is.Null);
@@ -413,7 +445,7 @@ namespace DoodleMail.Storage.Tests {
 			File.WriteAllText (path, json);
 			var store = new Preferences (path);
 			Assert.That (store.Get<string[]> ("trustedImageHosts"), Is.Null);
-			Assert.Throws<IOException> (() => store.Set ("threaded", true));
+			Assert.Throws<IOException> (() => store.ListGrouping = MessageGrouping.Thread);
 			Assert.That (File.ReadAllText (path), Is.EqualTo (json));
 		}
 
