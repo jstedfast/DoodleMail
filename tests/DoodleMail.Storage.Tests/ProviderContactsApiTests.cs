@@ -227,10 +227,37 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Graph returns continuation links with the folder in OData key form, and those links also serve as the persisted cursor.
+		/// </summary>
+		[Test]
+		public async Task GraphAcceptsKeySegmentContinuationLinks ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			const string keyed = "https://graph.microsoft.com/v1.0/me/contactFolders('book')/contacts/delta";
+			const string next = keyed + "?$skiptoken=more";
+			const string cursor = keyed + "?$deltatoken=first";
+
+			transport.Expect (FirstGraph, """{"value":[{"parentFolderId":"book"}]}""");
+			transport.Expect (FirstDelta, $$"""{"value":[{"id":"one","displayName":"Ada"}],"@odata.nextLink":"{{next}}"}""");
+			transport.Expect (next, $$"""{"value":[{"id":"two","displayName":"Lee"}],"@odata.deltaLink":"{{cursor}}"}""");
+			transport.Expect (cursor, $$$"""{"value":[{"id":"one","@removed":{"reason":"deleted"}}],"@odata.deltaLink":"{{{keyed}}}?$deltatoken=again"}""");
+
+			var full = await ProviderContactsApi.FetchAsync (http, MailHost.Microsoft365, "test", null, default);
+			var delta = await ProviderContactsApi.FetchAsync (http, MailHost.Microsoft365, "test", full.Cursor, default);
+
+			Assert.That (full.Changes.Select (change => change.Id), Is.EqualTo (new[] { "one", "two" }));
+			Assert.That (full.Cursor, Is.EqualTo (cursor));
+			Assert.That (delta.Changes.Single ().IsDeleted, Is.True);
+			Assert.That (delta.Cursor, Is.EqualTo (keyed + "?$deltatoken=again"));
+		}
+
+		/// <summary>
 		/// An untrusted next or delta link cannot receive a token, escape the folder, or become the committed cursor.
 		/// </summary>
 		[TestCase ("@odata.nextLink", "https://graph.microsoft.com.example.test/v1.0/me/contactFolders/book/contacts/delta?$skiptoken=x")]
 		[TestCase ("@odata.nextLink", "https://graph.microsoft.com/v1.0/me/contactFolders/other/contacts/delta?$skiptoken=x")]
+		[TestCase ("@odata.nextLink", "https://graph.microsoft.com/v1.0/me/contactFolders('other')/contacts/delta?$skiptoken=x")]
 		[TestCase ("@odata.deltaLink", "https://graph.microsoft.com/v1.0/users?$deltatoken=x")]
 		public void GraphRejectsUnsafeLinks (string property, string link)
 		{

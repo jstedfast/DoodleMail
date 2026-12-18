@@ -320,19 +320,39 @@ namespace DoodleMail.Desktop {
 			return id.Length > 0 && id.All (c => char.IsAsciiLetterOrDigit (c) || c is '+' or '/' or '=' or '-' or '_');
 		}
 
+		/// <summary>
+		/// Reads the contact folder ID from a Graph delta link in either path form Graph returns:
+		/// <c>contactFolders/{id}/contacts/delta</c> or the OData key form <c>contactFolders('{id}')/contacts/delta</c>.
+		/// </summary>
+		static string? GraphLinkFolder (Uri uri)
+		{
+			var parts = uri.AbsolutePath.Split ('/');
+			var key = parts.Length == 6 ? Uri.UnescapeDataString (parts[3]) : string.Empty;
+			string folder;
+
+			if (parts.Length == 7 && parts[3].Equals ("contactFolders", StringComparison.OrdinalIgnoreCase))
+				folder = parts[4];
+			else if (key.StartsWith ("contactFolders('", StringComparison.OrdinalIgnoreCase) && key.EndsWith ("')", StringComparison.Ordinal))
+				folder = key["contactFolders('".Length..^2];
+			else
+				return null;
+
+			if (parts[1] != "v1.0" || parts[2] != "me" || parts[^2] != "contacts" || parts[^1] is not ("delta" or "microsoft.graph.delta"))
+				return null;
+
+			var id = Uri.UnescapeDataString (folder);
+
+			return IsFolderId (id) ? id : null;
+		}
+
 		static bool IsGraphLink (string link, string? folderId, string parameter)
 		{
 			if (!Uri.TryCreate (link, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
 				uri.IdnHost != "graph.microsoft.com" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
 				return false;
 
-			var parts = uri.AbsolutePath.Split ('/');
-			if (parts.Length != 7 || parts[1] != "v1.0" || parts[2] != "me" || !parts[3].Equals ("contactFolders", StringComparison.OrdinalIgnoreCase) ||
-				parts[5] != "contacts" || parts[6] is not ("delta" or "microsoft.graph.delta"))
-				return false;
-
-			var id = Uri.UnescapeDataString (parts[4]);
-			if (!IsFolderId (id) || (folderId != null && id != folderId))
+			var id = GraphLinkFolder (uri);
+			if (id == null || (folderId != null && id != folderId))
 				return false;
 
 			foreach (var pair in uri.Query.TrimStart ('?').Split ('&')) {
@@ -444,7 +464,7 @@ namespace DoodleMail.Desktop {
 
 				url = Graph + "contactFolders/" + Uri.EscapeDataString (folderId) + "/contacts/delta?$select=" + GraphContactFields;
 			} else {
-				folderId = Uri.UnescapeDataString (new Uri (cursor).AbsolutePath.Split ('/')[4]);
+				folderId = GraphLinkFolder (new Uri (cursor))!;
 				url = cursor;
 			}
 
