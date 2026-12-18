@@ -22,6 +22,12 @@ namespace DoodleMail.Desktop {
 	internal sealed record ConversationRow (object Message, int Depth, bool HasReplies, bool Expanded)
 	{
 		/// <summary>
+		/// Gets the member summaries for a collapsed branch in a materialized folder result.
+		/// Virtual results resolve positions against their own snapshot instead.
+		/// </summary>
+		internal IFolderEntry[]? Members { get; init; }
+
+		/// <summary>
 		/// Gets the horizontal offset of this message in the tree.
 		/// </summary>
 		/// <remarks>
@@ -148,15 +154,44 @@ namespace DoodleMail.Desktop {
 		/// <param name="collapsed">Message keys whose replies should be hidden.</param>
 		/// <param name="indented">Show the reply tree rather than chronological children of a single root.</param>
 		/// <param name="newestFirst">Show newer replies first in flat conversations.</param>
+		/// <param name="previousRoots">Previously collapsed conversation roots to follow if new rows reveal an ancestor.</param>
+		/// <param name="openRoots">Roots the user opened. New conversations start collapsed unless building a fully expanded lookup.</param>
 		/// <returns>The visible rows in conversation order with depth and disclosure state.</returns>
-		internal static List<ConversationRow> Build (object[] rows, HashSet<(Guid Id, long Uid)> collapsed, bool indented, bool newestFirst)
+		internal static List<ConversationRow> Build (object[] rows, HashSet<(Guid Id, long Uid)> collapsed, bool indented, bool newestFirst,
+			HashSet<(Guid Id, long Uid)>? previousRoots = null, HashSet<(Guid Id, long Uid)>? openRoots = null)
 		{
 			using var timing = ActionTiming.Measure ("conversation.build", requested: rows.Length);
 
 			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary ((IFolderEntry) row, i)), rows.Length, CancellationToken.None, newestFirst);
+			if (openRoots != null) {
+				var nodes = indented ? layout.Nodes : layout.FlatNodes;
+				var keepOpen = new HashSet<int> ();
+				int root = 0;
+
+				foreach (var node in nodes) {
+					if (node.Depth == 0)
+						root = node.Position;
+
+					var key = Key (rows[node.Position]);
+
+					if (previousRoots?.Contains (key) == true && collapsed.Remove (key))
+						collapsed.Add (Key (rows[root]));
+
+					if (openRoots.Contains (key))
+						keepOpen.Add (root);
+				}
+
+				foreach (var node in nodes) {
+					if (node.Depth == 0 && node.HasReplies && !keepOpen.Contains (node.Position))
+						collapsed.Add (Key (rows[node.Position]));
+				}
+			}
+
 			var hidden = layout.Nodes.Where (n => collapsed.Contains (Key (rows[n.Position]))).Select (n => n.Position).ToHashSet ();
 
-			return layout.Visible (hidden, indented).Select (n => new ConversationRow (rows[n.Position], n.Depth, n.HasReplies, !hidden.Contains (n.Position))).ToList ();
+			return layout.Visible (hidden, indented).Select (n => new ConversationRow (rows[n.Position], n.Depth, n.HasReplies, !hidden.Contains (n.Position)) {
+				Members = n.HasReplies && hidden.Contains (n.Position) ? layout.Members (n.Position, indented).Select (i => (IFolderEntry) rows[i]).ToArray () : null
+			}).ToList ();
 		}
 	}
 }

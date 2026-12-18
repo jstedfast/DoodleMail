@@ -12,6 +12,353 @@ namespace DoodleMail.Desktop {
 		const string Policy = "default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
 		/// <summary>
+		/// Formats a summary button for the trusted outer document. Only its generated token routes an action.
+		/// </summary>
+		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, string? details, string? frame)
+		{
+			var id = WebUtility.HtmlEncode (token);
+			string fold = details == null ? "aria-expanded=\"false\"" : $"aria-expanded=\"true\" data-fold=\"{id}\"";
+			string button = $"<button class=\"card\" data-card=\"{id}\" {fold}><span class=\"avatar\" style=\"background:{WebUtility.HtmlEncode (color)}\">" +
+				$"{WebUtility.HtmlEncode (initials)}</span><strong>{WebUtility.HtmlEncode (sender)}</strong><time>{WebUtility.HtmlEncode (date)}</time>" +
+				$"<span class=\"snippet\" data-preview=\"{WebUtility.HtmlEncode (preview)}\">{WebUtility.HtmlEncode (details ?? preview)}</span></button>";
+
+			return frame == null ? button : $"<article><header>{button}<div class=\"actions\" data-owner=\"{id}\"></div></header>{frame}</article>";
+		}
+
+		/// <summary>
+		/// Places summary cards around the existing isolated frame and lets the outer document own vertical scrolling.
+		/// </summary>
+		internal const string InstallConversation = """
+			let frame = document.getElementById('message');
+			const doc = frame.contentDocument;
+			if (!doc?.body || doc.URL !== 'about:srcdoc') return false;
+			const style = document.createElement('style');
+			style.textContent = `
+				@media screen {
+					html,body {height:auto;font:14px system-ui;color:CanvasText;background:Canvas}
+					iframe {height:var(--body-height,1px)}
+					.card,article header:has(.card[aria-expanded=true]) {display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+						grid-template-rows:minmax(max(22px,calc(1lh + 4px)),auto) auto;gap:2px 8px;padding:10px 12px}
+					.card {box-sizing:border-box;width:100%;margin:6px 0;align-items:center;text-align:start;
+						color:inherit;background:Canvas;border:1px solid color-mix(in srgb,CanvasText 18%,Canvas);border-radius:8px;font:inherit;cursor:pointer}
+					.card[aria-expanded=false]:hover {background:ButtonFace}
+					.avatar {grid-area:1/1/3/2;position:relative;display:grid;place-items:center;width:36px;height:36px;border-radius:50%;color:white}
+					.avatar img {position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;object-fit:cover}
+					.card strong,.snippet {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+					.card strong {grid-area:1/2}
+					.card[aria-expanded=false] strong {grid-column:2/4}
+					.card time {grid-area:2/3;place-self:start end}
+					.snippet {grid-area:2/2;align-self:start;opacity:.8}
+					.card[aria-expanded=true] .snippet {white-space:pre-wrap;overflow-wrap:anywhere}
+					article:has(iframe) {margin:6px 0;border:1px solid color-mix(in srgb,CanvasText 18%,Canvas);border-radius:8px}
+					article:has(iframe:not([hidden])) {padding-bottom:8px}
+					article:has(iframe) .card {border:0;margin:0;border-radius:7px}
+					article header:has(.card[aria-expanded=true]) {background:Canvas;border-radius:7px 7px 0 0}
+					article header .card[aria-expanded=true] {grid-area:1/1/3/4;grid-template:subgrid/subgrid;padding:0;background:transparent}
+					.card:disabled {color:inherit;opacity:1;cursor:default}
+					.picture-banner:not([hidden]) {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;
+						padding:4px 12px;background:color-mix(in srgb,#d99324 10%,Canvas);color:CanvasText;
+						border-block:1px solid color-mix(in srgb,#d99324 45%,Canvas);overflow-wrap:anywhere}
+					@media (forced-colors:active) {
+						.picture-banner:not([hidden]) {background:Canvas;border-block-color:CanvasText}
+					}
+					.picture-split {display:inline-flex;margin-inline-start:auto;border:1px solid GrayText;border-radius:4px;background:Canvas}
+					.picture-split button {border:0;background:transparent;color:inherit;font:inherit;padding:4px 8px;cursor:pointer}
+					.picture-split button:is(:hover,:focus-visible) {background:ButtonFace}
+					.picture-split > button + button {border-inline-start:1px solid GrayText}
+					.picture-split .chevron {display:inline-block}
+					article:has(.card[aria-expanded=false]) > .picture-banner {display:none}
+					.actions {grid-area:1/3;z-index:1;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+					.actions button {display:inline-flex;align-items:center;gap:4px;font:inherit;color:inherit;background:transparent;
+						border:0;border-radius:4px;padding:2px 5px;cursor:pointer}
+					.actions button:hover,.actions button:focus-visible {background:color-mix(in srgb,CanvasText 12%,Canvas)}
+					.actions button:disabled {opacity:.5;cursor:default}
+					.actions i {width:18px;height:18px;background:currentColor;mask:var(--glyph) center/contain no-repeat}
+					.chevron {width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+					:is(.actions,.picture-split) [popover] {position:fixed;inset:auto;margin:0;padding:4px;color:CanvasText;background:Canvas;
+						border:1px solid GrayText;border-radius:5px}
+					:is(.actions,.picture-split) [popover] button {display:block;text-align:start;width:100%}
+					.picture-split [popover] {max-width:calc(100vw - 16px);overflow-wrap:anywhere;overflow:auto}
+					@media(max-width:600px) {.actions button span {display:none}}
+					iframe[hidden],#responses[hidden] {display:none}
+				}
+				@media print {.conversation-ui {display:none!important}}`;
+			document.head.append(style);
+			const section = (id, before) => {
+				const el = document.createElement(id === 'active-header' ? 'header' : 'section');
+				el.className = 'conversation-ui'; el.id = id;
+				if (before) frame.before(el); else document.body.append(el);
+				return el;
+			};
+			let header = section('active-header', true), responses = section('responses', true);
+			responses.classList.add('actions');
+			let staged;
+			window.stageCard = (token,previous,markup,id) => {
+				staged?.article.remove();
+				const button = document.querySelector(`.card[data-card="${token}"]`);
+				if (!button) throw Error('The conversation card is no longer available.');
+				const article = document.createElement('article');
+				article.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;box-sizing:border-box;width:100%';
+				article.innerHTML = markup;
+				const body = article.querySelector('iframe');
+				staged = {article,button,previous,body};
+				const report = kind => window.invokeCSharpAction(JSON.stringify({id:window.doodleMailDocument,value:kind+':'+id}));
+				const timeout = setTimeout(() => { if (staged?.body === body) report('card-failed'); },30000);
+				body.addEventListener('load',() => {
+					if (staged?.body !== body || body.contentDocument?.URL !== 'about:srcdoc') return;
+					clearTimeout(timeout);
+					try {
+						window.secureReaderFrame(body.contentDocument);
+						staged.resize = fit(body);
+						body.dataset.observed = 'true';
+						report('card-ready');
+					} catch { report('card-failed'); }
+				},{once:true});
+				(button.closest('article') ?? button).after(article);
+			};
+			const pictureFrame = token => token === 'active' ? frame :
+				document.querySelector(`.actions[data-owner="${token}"]`)?.closest('article').querySelector('iframe');
+			window.showPicture = (token,key,src) => {
+				const target = pictureFrame(token);
+				if (!target) return;
+				const apply = () => {
+					for (const image of target.contentDocument.querySelectorAll('img[data-picture-key]'))
+						if (image.dataset.pictureKey === key) image.src = src;
+				};
+				if (target.contentDocument?.URL === 'about:srcdoc') apply();
+				else target.addEventListener('load',apply,{once:true});
+			};
+			window.pictureBanner = (token,pending,status,hosts) => {
+				const target = pictureFrame(token);
+				if (!target) return;
+				target.parentNode.querySelector('.picture-banner')?.remove();
+				if (!pending && !status) return;
+				const banner = document.createElement('div');
+				banner.className = 'picture-banner conversation-ui';
+				banner.append(document.createTextNode(status || 'Remote images were blocked to protect your privacy.'));
+				if (pending) {
+					const split = document.createElement('span'), download = document.createElement('button');
+					split.className = 'picture-split';
+					download.textContent = 'Download images'; download.dataset.pictures = token;
+					download.title = 'Download for this message only. Image hosts may learn that you opened it.';
+					const arrow = document.createElement('button'), icon = document.createElement('i'), menu = document.createElement('div');
+					icon.className = 'chevron'; arrow.append(icon);
+					arrow.title = 'Image permissions by site'; arrow.setAttribute('aria-label',arrow.title);
+					menu.id = 'picture-permissions-' + token; menu.popover = 'auto'; arrow.popoverTargetElement = menu;
+					for (const [host,allowed] of hosts) {
+						const option = document.createElement('button');
+						option.textContent = (allowed ? 'Stop allowing ' : 'Always allow ') + host;
+						option.dataset.pictures = token; option.dataset.host = host; menu.append(option);
+					}
+					split.append(download,arrow,menu); banner.append(split);
+				}
+				target.before(banner);
+			};
+			const badges = new IntersectionObserver(entries => {
+				for (const {target,isIntersecting} of entries) if (isIntersecting) {
+					badges.unobserve(target);
+					window.invokeCSharpAction(JSON.stringify({id:window.doodleMailDocument,value:'badge:' + target.dataset.card}));
+				}
+			});
+			window.observeBadges = (reset = true) => {
+				badges.disconnect();
+				for (const b of document.querySelectorAll('button.card')) {
+					if (reset) b.querySelector('.avatar img')?.remove();
+					if (!b.querySelector('.avatar img')) badges.observe(b);
+				}
+			};
+			window.showBadge = (token,src,title) => {
+				const avatar = document.querySelector(`button[data-card="${token}"] .avatar`);
+				if (!avatar) return;
+				const img = document.createElement('img'); img.src = src; img.title = title; img.alt = '';
+				avatar.append(img);
+			};
+			let toggle;
+			window.markCardLoading = token => {
+				const button = document.querySelector(`.card[data-card="${token}"]`);
+				if (!button) return;
+				button.setAttribute('aria-busy','true');
+				button.querySelector('.snippet').textContent = 'Loading message...';
+			};
+			const awaitingReveal = new Set();
+			const keepAt = (element,top) => window.scrollBy(0,element.getBoundingClientRect().top - top);
+			for (const type of ['pointerdown','wheel','keydown','touchstart'])
+				window.addEventListener(type,() => awaitingReveal.clear(),{capture:true,passive:true});
+			document.addEventListener('click', event => {
+				const button = event.target.closest('button');
+				if (!event.isTrusted || !button) return;
+				let value;
+				if (button.popoverTargetElement) {
+					const menu = button.popoverTargetElement;
+					const rect = button.getBoundingClientRect();
+					menu.style.right = Math.max(0,document.documentElement.clientWidth - rect.right) + 'px';
+					menu.style.top = rect.bottom + 'px';
+					menu.style.bottom = 'auto';
+					if (window.innerHeight - rect.bottom < 80 && rect.top > 80) {
+						menu.style.top = 'auto'; menu.style.bottom = (window.innerHeight - rect.top) + 'px';
+					}
+					if (button.closest('.picture-split')) {
+						menu.style.maxHeight = Math.max(0,(menu.style.top === 'auto' ? rect.top : window.innerHeight - rect.bottom) - 12) + 'px';
+					}
+					return;
+				} else if (button.dataset.pictures) {
+					if (!button.dataset.host) button.closest('.picture-banner').hidden = true;
+					value = 'pictures:' + button.dataset.pictures + ':' + (button.dataset.host ? 'host:' + button.dataset.host : 'once');
+				} else if (button === toggle) {
+					if (toggle.disabled) return;
+					const top = header.getBoundingClientRect().top;
+					frame.hidden = responses.hidden = !frame.hidden;
+					toggle.setAttribute('aria-expanded', String(!frame.hidden));
+					const snippet = toggle.querySelector('.snippet');
+					snippet.textContent = frame.hidden ? snippet.dataset.preview : toggle.dataset.details;
+					value = frame.hidden ? 'fold' : 'unfold';
+					if (!frame.hidden) resize();
+					keepAt(header,top);
+				} else if (button.dataset.fold) {
+					const cardHeader = button.closest('header'), top = cardHeader.getBoundingClientRect().top;
+					button.closest('article').querySelector('.picture-banner')?.remove();
+					button.closest('article').querySelector('iframe').remove();
+					button.nextElementSibling.remove();
+					button.setAttribute('aria-expanded','false');
+					const snippet = button.querySelector('.snippet');
+					snippet.textContent = snippet.dataset.preview;
+					value = 'fold:' + button.dataset.fold;
+					delete button.dataset.fold;
+					keepAt(cardHeader,top);
+				} else if (button.dataset.card) {
+					const top = Math.round(button.getBoundingClientRect().top);
+					value = 'card:' + button.dataset.card + ':' + top;
+				} else value = 'response:' + button.dataset.response + ':' + (button.closest('.actions').dataset.owner ?? '');
+				button.closest('[popover]')?.hidePopover();
+				window.invokeCSharpAction(JSON.stringify({id:window.doodleMailDocument,value}));
+			});
+			const syncStrip = (nodes,end,markup) => {
+				const template = document.createElement('template');
+				template.innerHTML = markup;
+				const key = node => (node.matches('.card') ? node : node.querySelector('.card')).dataset.card;
+				const existing = new Map(nodes.map(node => [key(node),node]));
+				const incoming = new Set(Array.from(template.content.children,key));
+				for (const [id,node] of existing) if (!incoming.has(id)) node.remove();
+				let next = nodes.find(node => node.isConnected) ?? end;
+				for (let node of Array.from(template.content.children)) {
+					const old = existing.get(key(node));
+					if (old && old.tagName === node.tagName && old.querySelector('iframe')) node = old;
+					else if (old?.matches('button.card') && node.matches('button.card')) {
+						const snippet = old.querySelector('.snippet'), updated = node.querySelector('.snippet');
+						if (snippet.dataset.preview !== updated.dataset.preview) {
+							snippet.dataset.preview = updated.dataset.preview;
+							if (!old.hasAttribute('aria-busy')) snippet.textContent = updated.textContent;
+						}
+						for (const selector of ['strong','time']) {
+							const text = node.querySelector(selector).textContent, label = old.querySelector(selector);
+							if (label.textContent !== text) label.textContent = text;
+						}
+						node = old;
+					}
+					else if (old) { if (next === old) next = old.nextElementSibling; old.remove(); }
+					node.classList.add('conversation-ui');
+					if (node !== next) {
+						if (node.parentNode === document.body && document.body.moveBefore) document.body.moveBefore(node,next);
+						else document.body.insertBefore(node,next);
+					}
+					next = node.nextElementSibling;
+				}
+			};
+			let lastHeader;
+			window.setConversation = (before, after, active, dark, focus, expanded, collapsible, headerTop = 0) => {
+				document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+				if (staged) {
+					const old = frame.closest('article'), s = staged;
+					headerTop = (s.button.closest('header') ?? s.button).getBoundingClientRect().top;
+					(s.button.closest('article') ?? s.button).remove();
+					frame.removeAttribute('id');
+					header.removeAttribute('id'); responses.removeAttribute('id');
+					toggle.dataset.card = toggle.dataset.fold = responses.dataset.owner = s.previous;
+					responses.replaceChildren();
+					old.classList.add('conversation-ui');
+					frame = s.body; frame.id = 'message'; resize = s.resize;
+					header = section('active-header',true); responses = section('responses',true);
+					responses.classList.add('actions');
+					s.article.removeAttribute('style');
+					lastHeader = null; staged = null;
+				}
+				const primary = frame.closest('article'), rows = Array.from(document.body.children);
+				const pivot = rows.indexOf(primary);
+				syncStrip(rows.slice(0,pivot),primary,before); syncStrip(rows.slice(pivot+1),null,after);
+				if (lastHeader !== active) {
+					lastHeader = active;
+					header.innerHTML = active;
+					header.append(responses);
+					toggle = header.querySelector('button');
+					toggle.dataset.details = toggle.querySelector('.snippet').textContent;
+				}
+				toggle.disabled = !collapsible;
+				const snippet = toggle.querySelector('.snippet');
+				snippet.textContent = expanded ? toggle.dataset.details : snippet.dataset.preview;
+				frame.hidden = responses.hidden = !expanded;
+				toggle.setAttribute('aria-expanded',String(expanded));
+				for (const bar of document.querySelectorAll('.actions')) {
+					if (bar.childElementCount) continue;
+					for (const [label, command] of [['Reply','reply'],['Reply all','reply-all'],['Forward','forward']]) {
+						const button = document.createElement('button');
+						const icon = document.createElement('i'), text = document.createElement('span');
+						icon.style.setProperty('--glyph',`url(${responseIcons[command]})`);
+						text.textContent = label; button.setAttribute('aria-label',label); button.title = label;
+						button.append(icon,text); bar.append(button);
+						if (command !== 'forward') {
+							button.dataset.response = command;
+							continue;
+						}
+						const arrow = document.createElement('b'), menu = document.createElement('div');
+						arrow.className = 'chevron'; button.append(arrow);
+						menu.id = 'forward-' + (bar.dataset.owner ?? 'active'); menu.popover = 'auto';
+						bar.append(menu); button.popoverTargetElement = menu;
+						for (const [caption, kind] of [['Forward','forward'],['Forward as attachment','forward-attachment']]) {
+							const option = document.createElement('button');
+							option.textContent = caption; option.dataset.response = kind; menu.append(option);
+						}
+					}
+				}
+				for (const other of document.querySelectorAll('article.conversation-ui iframe')) {
+					if (other.dataset.observed) continue;
+					other.dataset.observed = 'true';
+					if (focus && (other.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING)) awaitingReveal.add(other);
+					const setup = () => {
+						if (other.contentDocument?.URL !== 'about:srcdoc') return;
+						window.secureReaderFrame(other.contentDocument);
+						fit(other);
+						if (awaitingReveal.delete(other)) keepAt(header,headerTop);
+					};
+					other.addEventListener('load',setup,{once:true});
+				}
+				if (focus) keepAt(header,headerTop);
+				window.observeBadges(false);
+			};
+			window.enableResponses = enabled => { for (const b of document.querySelectorAll('.actions button')) b.disabled = !enabled; };
+			const fit = element => {
+				const inner = element.contentDocument;
+				element.setAttribute('scrolling','no');
+				inner.documentElement.style.setProperty('overflow-y','hidden','important');
+				const measure = () => {
+					if (!element.isConnected || element.hidden || matchMedia('print').matches) return;
+					const y = window.scrollY;
+					const bottom = element.getBoundingClientRect().bottom;
+					element.style.setProperty('--body-height','1px');
+					element.style.setProperty('--body-height', Math.max(inner.documentElement.scrollHeight, inner.body.scrollHeight) + 'px');
+					if (bottom <= 0) window.scrollBy(0,element.getBoundingClientRect().bottom - bottom);
+					else window.scrollTo(0,y);
+				};
+				const observer = new ResizeObserver(measure);
+				observer.observe(inner.body);
+				inner.addEventListener('load',measure,true);
+				measure();
+				return measure;
+			};
+			let resize = fit(frame);
+			frame.dataset.observed = 'true';
+			""";
+
+		/// <summary>
 		/// Suppresses browser menus, drag-out, drop navigation and default link actions before exposing the reader.
 		/// </summary>
 		/// <remarks>
@@ -21,30 +368,10 @@ namespace DoodleMail.Desktop {
 		internal const string RestrictInteraction = """
 			const inner = document.getElementById('message')?.contentDocument;
 			if (!inner?.body || inner.URL !== 'about:srcdoc') return false;
-			for (const link of inner.querySelectorAll('a[data-reader-link]')) {
-				link.setAttribute('role', 'link');
-				link.tabIndex = 0;
-				link.title = link.dataset.readerLink;
-			}
 			const readerLink = node => (node?.nodeType === 3 ? node.parentElement : node)?.closest?.('a[data-reader-link]');
 			const post = value => window.invokeCSharpAction(JSON.stringify({id: window.doodleMailDocument, value}));
 			const hostInput = typeof installHostInput === 'function';
-			if (hostInput)
-				installHostInput(inner, readerLink, post);
-			// Offscreen WebKitGTK paints the document but Avalonia owns the desktop cursor.
-			for (const type of ['pointerover','pointerout']) {
-				inner.addEventListener(type, event => {
-					if (hostInput || !readerLink(event.target) || readerLink(event.relatedTarget)) return;
-					post(type === 'pointerover' ? 'link-enter' : 'link-leave');
-				}, true);
-			}
-			inner.addEventListener('keydown', event => {
-				const link = readerLink(event.target);
-				if (!link || event.key !== 'Enter') return;
-				event.preventDefault();
-				if (!hostInput && event.isTrusted && !event.repeat) post(link.dataset.readerLink);
-			}, true);
-			for (const target of [document, inner]) {
+			const restrict = target => {
 				const cancel = event => event.preventDefault();
 				for (const type of ['contextmenu','dragstart','dragenter','dragover','drop','submit'])
 					target.addEventListener(type, cancel, true);
@@ -57,7 +384,32 @@ namespace DoodleMail.Desktop {
 				};
 				target.addEventListener('click', cancelLink, true);
 				target.addEventListener('auxclick', cancelLink, true);
-			}
+			};
+			window.secureReaderFrame = inner => {
+				for (const link of inner.querySelectorAll('a[data-reader-link]')) {
+					link.setAttribute('role','link');
+					link.tabIndex = 0;
+					link.title = link.dataset.readerLink;
+				}
+				if (hostInput)
+					installHostInput(inner, readerLink, post);
+				// Offscreen WebKitGTK paints the document but Avalonia owns the desktop cursor.
+				for (const type of ['pointerover','pointerout']) {
+					inner.addEventListener(type, event => {
+						if (hostInput || !readerLink(event.target) || readerLink(event.relatedTarget)) return;
+						post(type === 'pointerover' ? 'link-enter' : 'link-leave');
+					}, true);
+				}
+				inner.addEventListener('keydown', event => {
+					const link = readerLink(event.target);
+					if (!link || event.key !== 'Enter') return;
+					event.preventDefault();
+					if (!hostInput && event.isTrusted && !event.repeat) post(link.dataset.readerLink);
+				}, true);
+				restrict(inner);
+			};
+			restrict(document);
+			window.secureReaderFrame(inner);
 			return true;
 			""";
 
@@ -67,13 +419,13 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal const string OffscreenInteraction = """
 			const installHostInput = (inner, readerLink, post) => {
-				const frame = document.getElementById('message');
+				const frame = inner.defaultView.frameElement;
 				// WebKitGTK cannot place its tooltip popup beside an offscreen window (Gdk-CRITICAL in move_to_rect);
 				// the host shows the destination in its own tooltip instead.
 				for (const link of inner.querySelectorAll('a[data-reader-link]'))
 					link.removeAttribute('title');
 				let pressed, startX, startY, hovering = null;
-				window.doodleReaderInput = (kind, u, v) => {
+				frame.doodleReaderInput = (kind, u, v) => {
 					if (kind === 'enter') {
 						const link = document.activeElement === frame && readerLink(inner.activeElement);
 						if (link) post(link.dataset.readerLink);
@@ -97,6 +449,13 @@ namespace DoodleMail.Desktop {
 					} else if (!link || link !== pressed || Math.hypot(x - startX, y - startY) >= 5) {
 						pressed = null;
 					}
+				};
+				window.doodleReaderInput = (kind,u,v) => {
+					const target = kind === 'enter' ? document.activeElement : document.elementFromPoint(u*innerWidth,v*innerHeight);
+					const previous = window.lastInputFrame;
+					if (previous && previous !== target) previous.doodleReaderInput?.('move',-1,-1);
+					window.lastInputFrame = target?.tagName === 'IFRAME' ? target : null;
+					window.lastInputFrame?.doodleReaderInput?.(kind,u,v);
 				};
 			};
 
@@ -135,12 +494,24 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		internal static string Build (string html, IReadOnlyDictionary<string, ReaderImage> images, bool plainText, bool dark, bool interactive = false)
 		{
+			return BuildWithFrame (html, images, plainText, dark, interactive, out _);
+		}
+
+		/// <summary>
+		/// Builds the document and returns its isolated frame markup for reuse while this conversation remains open.
+		/// </summary>
+		internal static string BuildWithFrame (string html, IReadOnlyDictionary<string, ReaderImage> images, bool plainText, bool dark, bool interactive, out string frameMarkup, bool conversation = false)
+		{
 			using var document = new HtmlParser ().ParseDocument (html);
 
 			foreach (var element in document.QuerySelectorAll ("img")) {
 				string? key = element.GetAttribute ("src");
 
 				element.RemoveAttribute ("srcset");
+				element.RemoveAttribute ("data-picture-key");
+
+				if (interactive && Guid.TryParseExact (key, "N", out _))
+					element.SetAttribute ("data-picture-key", key!);
 
 				if (key != null && (Guid.TryParseExact (key, "N", out _) || key.StartsWith ("cid:", StringComparison.OrdinalIgnoreCase)) &&
 					images.TryGetValue (key, out var image) &&
@@ -174,13 +545,17 @@ namespace DoodleMail.Desktop {
 				document.Body!.InnerHtml + "</body></html>";
 
 			// A fixed print measure lets the host calculate the complete wrapped height independently of the reader window.
+			string frameAttributes = "title=\"Message content\" sandbox=\"allow-same-origin\" referrerpolicy=\"no-referrer\" srcdoc=\"" +
+				WebUtility.HtmlEncode (inner) + "\"></iframe>";
+			frameMarkup = "<iframe " + frameAttributes;
+			string primary = "<iframe id=\"message\" " + frameAttributes;
+
 			return "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; " +
 				"frame-src about: 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">" +
 				"<style>:root{--print-width:170mm}html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}" +
 				"@page{margin:0;padding:12mm}" +
 				"@media print{html,body{height:auto}html{zoom:1!important}iframe{width:var(--print-width);height:var(--print-height)}}</style></head><body>" +
-				"<iframe id=\"message\" title=\"Message content\" sandbox=\"allow-same-origin\" referrerpolicy=\"no-referrer\" srcdoc=\"" +
-				WebUtility.HtmlEncode (inner) + "\"></iframe></body></html>";
+				(conversation ? "<article>" + primary + "</article>" : primary) + "</body></html>";
 		}
 	}
 }

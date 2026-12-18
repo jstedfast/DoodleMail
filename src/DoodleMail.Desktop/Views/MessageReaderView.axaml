@@ -3,7 +3,22 @@
 <UserControl x:Class="DoodleMail.Desktop.MessageReaderView"
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:DoodleMail.Desktop">
+    xmlns:local="clr-namespace:DoodleMail.Desktop"
+    xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage">
+  <UserControl.Resources>
+    <DataTemplate x:Key="ConversationCard" x:DataType="storage:IMessageListItem">
+      <Button Margin="0,2" Padding="8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+              Background="{DynamicResource MailSurfaceBackground}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+              BorderThickness="1" CornerRadius="5" Click="OnOpenCard">
+        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
+          <ContentControl Grid.RowSpan="2" Width="32" Height="32" Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
+          <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Converter={StaticResource Badge}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Preview}" Opacity=".75" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding Received, StringFormat='{}{0:g}'}"/>
+        </Grid>
+      </Button>
+    </DataTemplate>
+  </UserControl.Resources>
   <UserControl.Template>
     <ControlTemplate TargetType="UserControl">
       <Border CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{TemplateBinding Background}" ClipToBounds="True"
@@ -14,9 +29,32 @@
   </UserControl.Template>
   <Grid>
   <DockPanel Margin="10">
-    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+    <TextBlock x:Name="ConversationSubject" DockPanel.Dock="Top" IsVisible="False" FontSize="18" FontWeight="Bold"
+               TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding $self.Text}"/>
+    <ScrollViewer x:Name="PrecedingScroll" DockPanel.Dock="Top" HorizontalScrollBarVisibility="Disabled">
+      <ItemsControl x:Name="PrecedingCards" ItemTemplate="{StaticResource ConversationCard}" AutomationProperties.Name="Messages before the open message"/>
+    </ScrollViewer>
+    <DockPanel x:Name="ConversationFooter" DockPanel.Dock="Bottom" IsVisible="False" Margin="0,6,0,0">
+      <StackPanel x:Name="CardResponses" DockPanel.Dock="Top" Orientation="Horizontal" Spacing="6" Margin="0,0,0,4">
+        <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Reply}" Content="Reply" Click="OnCardReply"/>
+        <Button x:Name="CardReplyAll" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource ReplyAll}" Content="Reply all" Click="OnCardReply"/>
+        <Button x:Name="CardForward" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Forward}" Content="Forward" Click="OnCardForwardMenu">
+          <Button.ContextMenu>
+            <ContextMenu Placement="BottomEdgeAlignedLeft">
+              <MenuItem x:Name="CardForwardInline" Header="_Forward" Click="OnCardReply"/>
+              <MenuItem x:Name="CardForwardAttachment" Header="Forward as _attachment" Click="OnCardReply"/>
+            </ContextMenu>
+          </Button.ContextMenu>
+        </Button>
+      </StackPanel>
+      <ScrollViewer x:Name="FollowingScroll" HorizontalScrollBarVisibility="Disabled">
+        <ItemsControl x:Name="ConversationCards" ItemTemplate="{StaticResource ConversationCard}" AutomationProperties.Name="Messages after the open message"/>
+      </ScrollViewer>
+    </DockPanel>
+    <ScrollViewer x:Name="HeaderScroll" DockPanel.Dock="Top" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8">
+    <StackPanel>
       <TextBlock Name="Subject" FontWeight="Bold" FontSize="18" TextWrapping="Wrap"/>
-      <DockPanel>
+      <DockPanel x:Name="HeaderDetails">
         <ContentControl x:Name="ReaderAvatar" Width="44" Height="44" Margin="0,4,10,0" VerticalAlignment="Top"
                         IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>
         <TextBlock Name="Headers" TextWrapping="Wrap"/>
@@ -53,17 +91,8 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
-      <Grid x:Name="ImageActions" IsVisible="False" Margin="0,6,0,0" HorizontalAlignment="Left" ColumnDefinitions="Auto,Auto">
-        <Button Content="Download images" Click="OnDownloadImages" Padding="8,3" VerticalAlignment="Stretch" CornerRadius="4,0,0,4"
-                ToolTip.Tip="Load images for this message only. Image hosts may learn that you opened it."/>
-        <Button Grid.Column="1" Click="OnImageMenu" Width="26" Padding="0" VerticalAlignment="Stretch" CornerRadius="0,4,4,0"
-                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Image permissions by host">
-          <Path Width="10" Height="6" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.2"
-                StrokeLineCap="Round" StrokeJoin="Round" Data="M2,5 L8,11 L14,5"/>
-        </Button>
-      </Grid>
-      <TextBlock x:Name="ImageStatus" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
+    </ScrollViewer>
     <Grid>
       <!-- Hide the native child itself; Avalonia opacity cannot hide a platform window. -->
       <Decorator x:Name="BrowserHost" IsVisible="False" AutomationProperties.Name="Message content"/>

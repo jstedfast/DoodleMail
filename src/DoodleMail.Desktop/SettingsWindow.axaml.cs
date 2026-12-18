@@ -143,8 +143,10 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → OpenPGP → Automatic encryption", "email security autocrypt automatic encrypt pgp signing encryption", MailTab, AutoEncryptOpenPgp),
 				new SearchEntry ("Mail → OpenPGP → Keys", "key manager personal public private import export backup fingerprint verification trust publish keyserver", MailTab, KeysHeading),
 				new SearchEntry ("Mail → Message List → Text size and spacing", "density small medium large folder tree", MailTab, MediumDensity),
-				new SearchEntry ("Mail → Message List → Message organization", "threaded group messages by conversation do not group", MailTab, GroupConversations),
+				new SearchEntry ("Mail → Message List → Message organization", "message list threaded group messages by conversation do not group", MailTab, GroupConversations),
 				new SearchEntry ("Mail → Message List → Classic indented view", "indentation replies depth conversation", MailTab, ClassicIndent),
+				new SearchEntry ("Mail → Reading Pane → Conversation display", "reader show all messages only selected message", MailTab, ReaderShowAll),
+				new SearchEntry ("Mail → Reading Pane → Message order", "conversation reader newest on top bottom", MailTab, ReaderNewestTop),
 				new SearchEntry ("Mail → Message List → Layout", "sender images initials checkboxes name only", MailTab, SenderImages),
 				new SearchEntry ("Mail → Message List → Preview text", "layout snippet off inline one two lines", MailTab, PreviewChoice),
 				new SearchEntry ("Mail → Message List → Display order", "layout sender name first subject first", MailTab, SenderFirstChoice),
@@ -213,6 +215,8 @@ namespace DoodleMail.Desktop {
 			ShowListDensity (Preferences.User.Density);
 			(Preferences.User.GroupByConversation ? GroupConversations : UngroupMessages).IsChecked = true;
 			ClassicIndent.IsChecked = Preferences.User.IndentConversations;
+			(Preferences.User.ShowReaderConversation ? ReaderShowAll : ReaderSelectedOnly).IsChecked = true;
+			(Preferences.User.ReaderNewestOnTop ? ReaderNewestTop : ReaderNewestBottom).IsChecked = true;
 			ShowSenderDisplay (Preferences.User.ListSenderDisplay);
 			(Preferences.User.SubjectFirst ? SubjectFirstChoice : SenderFirstChoice).IsChecked = true;
 			(Preferences.User.ContactLastNameFirst ? ContactLastName : ContactFirstName).IsChecked = true;
@@ -396,7 +400,8 @@ namespace DoodleMail.Desktop {
 				else
 					page = LanguageNav;
 			} else {
-				if (entry.Target == RightPane || entry.Target == OpenNeither || entry.Target == ReadingFamily)
+				if (entry.Target == RightPane || entry.Target == OpenNeither || entry.Target == ReadingFamily ||
+					entry.Target == ReaderShowAll || entry.Target == ReaderNewestTop)
 					page = ReadingPaneNav;
 				else if (entry.Target == ShowFavorites || entry.Target == AlphabeticalFolders)
 					page = FolderPaneNav;
@@ -453,6 +458,11 @@ namespace DoodleMail.Desktop {
 		/// Notifies the main window when a change to conversation grouping has been saved.
 		/// </summary>
 		internal event Action<bool>? ConversationGroupingChanged;
+
+		/// <summary>
+		/// Notifies the host when a reading-pane conversation preference has been saved.
+		/// </summary>
+		internal event Action? ReaderConversationChanged;
 
 		/// <summary>
 		/// Notifies the folder tree when the visibility preference for favorite shortcuts has been saved.
@@ -557,6 +567,18 @@ namespace DoodleMail.Desktop {
 		{
 			Edit (Preferences.User.GroupByConversation, sender == GroupConversations, (p, v) => p.GroupByConversation = v,
 				v => (v ? GroupConversations : UngroupMessages).IsChecked = true, v => ConversationGroupingChanged?.Invoke (v));
+		}
+
+		void OnReaderOrder (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ReaderNewestOnTop, sender == ReaderNewestTop, (p, v) => p.ReaderNewestOnTop = v,
+				v => (v ? ReaderNewestTop : ReaderNewestBottom).IsChecked = true, _ => ReaderConversationChanged?.Invoke ());
+		}
+
+		void OnReaderConversation (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ShowReaderConversation, sender == ReaderShowAll, (p, v) => p.ShowReaderConversation = v,
+				v => (v ? ReaderShowAll : ReaderSelectedOnly).IsChecked = true, _ => ReaderConversationChanged?.Invoke ());
 		}
 
 		void ShowAfterMove ()

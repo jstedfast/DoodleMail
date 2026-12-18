@@ -18,6 +18,19 @@ namespace DoodleMail.Desktop {
 	internal sealed class MailboxPositions
 	{
 		/// <summary>
+		/// Checks whether an open mailbox still has the membership of a captured sequence window.
+		/// </summary>
+		/// <remarks>
+		/// UIDNEXT rules out arrivals, including an arrival offset by an expunge. With no arrivals,
+		/// an unchanged count rules out removals. This does not establish that flags are unchanged.
+		/// </remarks>
+		internal static bool MatchesWindow (IMailFolder folder, uint validity, int total, UniqueId? next)
+		{
+			return validity != 0 && next is { IsValid: true } && folder.IsOpen && folder.UidValidity == validity &&
+				folder.Count == total && folder.UidNext == next && Epoch.Observe (folder).CanReuse;
+		}
+
+		/// <summary>
 		/// Tracks membership changes even when an expunge and arrival leave the count unchanged.
 		/// </summary>
 		internal sealed class Epoch

@@ -2,6 +2,7 @@
 
 using Avalonia.Threading;
 using DoodleMail.Storage;
+using MailKit;
 
 namespace DoodleMail.Desktop {
 	public partial class MessageListView
@@ -9,7 +10,7 @@ namespace DoodleMail.Desktop {
 		sealed class ConversationView
 		{
 			internal readonly CancellationTokenSource Stop = new CancellationTokenSource ();
-			internal readonly HashSet<int> Collapsed = [];
+			internal HashSet<int> Collapsed = [];
 
 			internal Task PreviousViewport = Task.CompletedTask;
 			internal ConversationLayout.Node[]? Visible;
@@ -24,20 +25,24 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// Resolves a visible slot to the backing result position.
 			/// </summary>
-			internal int Position (int index) => Visible == null ? index : Visible[index].Position;
+			internal int Position (int index) => NodeAt (index).Position;
+
+			/// <summary>
+			/// Resolves a row in either the threaded portion or the still-unscanned tail.
+			/// </summary>
+			internal ConversationLayout.Node NodeAt (int index) => Visible == null ? new ConversationLayout.Node (index, 0, false) : Layout!.NodeAt (Visible, index);
 
 			/// <summary>
 			/// Locates a result position, or returns -1 when hidden under a collapsed ancestor.
 			/// </summary>
-			internal int Index (int position) => Visible == null ? position : Visible.Length == Result.Count ?
-				Layout!.Index (position, Indented) : Array.FindIndex (Visible, n => n.Position == position);
+			internal int Index (int position) => Visible == null ? position : Layout!.VisibleIndex (Visible, position, Indented);
 
 			/// <summary>
 			/// Adds the current indentation and disclosure state to a loaded message.
 			/// </summary>
 			internal ConversationRow Wrap (int index, object row)
 			{
-				var node = Visible == null ? new ConversationLayout.Node (index, 0, false) : Visible[index];
+				var node = NodeAt (index);
 				return new ConversationRow (row, node.Depth, node.HasReplies, !Collapsed.Contains (node.Position));
 			}
 
@@ -111,6 +116,56 @@ namespace DoodleMail.Desktop {
 		ConversationView? conversation;
 
 		/// <summary>
+		/// Signals that a layout refresh restored or regrouped the selection without a user selection change.
+		/// </summary>
+		internal event Action? ConversationMembersChanged;
+
+		/// <summary>
+		/// Gets whether more summaries can still change the selected message's conversation.
+		/// </summary>
+		internal bool ConversationIncomplete => conversation is { } view && (view.Layout?.Nodes.Length ?? 0) < view.Result.Count;
+
+		/// <summary>
+		/// Gets the selected collapsed branch, without walking ancestors of an explicitly selected reply.
+		/// </summary>
+		internal ConversationRow? CollapsedSelection => SelectedCount == 1 && Messages.SelectedItem is ConversationRow { Expanded: false, HasReplies: true } row ? row : null;
+
+		/// <summary>
+		/// Resolves only this branch's summaries, newest first, without requesting any message bodies.
+		/// </summary>
+		internal async Task<IFolderEntry[]> ReadConversationAsync (ConversationRow row, CancellationToken cancellationToken)
+		{
+			IEnumerable<IFolderEntry> members;
+
+			if (row.Members != null) {
+				members = row.Members;
+			} else {
+				var view = conversation!;
+				using var stop = CancellationTokenSource.CreateLinkedTokenSource (view.Stop.Token, cancellationToken);
+				var finished = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+
+				// Folder shutdown must drain card summary reads before disposing the same backing store.
+				view.PreviousViewport = view.PreviousViewport.IsCompletedSuccessfully ? finished.Task : Task.WhenAll (view.PreviousViewport, finished.Task);
+
+				try {
+					var rows = await view.Layout!.ReadMembersAsync (view.Position (Messages.SelectedIndex), view.Indented, view.ReadRawAsync, stop.Token);
+					var root = (IFolderEntry) row.Message;
+					int index = rows.FindIndex (member => ConversationRow.Key (member) == ConversationRow.Key (root));
+
+					if (index < 0)
+						throw new InvalidOperationException ("The conversation changed. Refresh the folder to read it.");
+
+					rows[index] = root;
+					members = rows;
+				} finally {
+					finished.SetResult ();
+				}
+			}
+
+			return members.OrderByDescending (entry => ((IMessageListItem) entry).Received).ToArray ();
+		}
+
+		/// <summary>
 		/// Gets the current foreground page request in either display mode, independent of the thread metadata scan.
 		/// </summary>
 		internal Task ViewportWork => (conversation?.List ?? source as VirtualMessageList)?.ViewportWork ?? Task.CompletedTask;
@@ -147,13 +202,27 @@ namespace DoodleMail.Desktop {
 		{
 			ItemsSource = null;
 
-			var view = conversation = new ConversationView { Result = result, Error = error, Shown = shown };
+			var view = conversation = new ConversationView { Result = result, Error = error, Shown = shown, Indented = IndentConversations };
+			int prefix = 0;
+
+			while (seed.ContainsKey (prefix))
+				prefix++;
+
+			var summaries = Enumerable.Range (0, prefix).Select (i => ConversationLayout.Summary ((IFolderEntry) seed[i], i)).ToArray ();
+
+			if (prefix > 0) {
+				view.Layout = ConversationLayout.Build (summaries, prefix, CancellationToken.None, NewestRepliesFirst);
+				view.Collapsed = view.Layout.UpdatedFolds (null, view.Collapsed, view.Indented);
+				view.Visible = view.Layout.Visible (view.Collapsed, view.Indented);
+			}
 
 			BindConversation (view, seed, [], Filter == FolderFilter.All ? (int?) unfilteredOffset : null);
-			view.Build = BuildConversationsAsync (view, backfill);
+
+			if (prefix < result.Count)
+				view.Build = BuildConversationsAsync (view, backfill, summaries);
 		}
 
-		async Task BuildConversationsAsync (ConversationView view, Task? backfill)
+		async Task BuildConversationsAsync (ConversationView view, Task? backfill, MessageSummary[] initial)
 		{
 			var stop = view.Stop.Token;
 
@@ -173,17 +242,46 @@ namespace DoodleMail.Desktop {
 					await view.List.ViewportWork.WaitAsync (cancellationToken);
 
 					return await view.ReadRawAsync (start, count, cancellationToken);
-				}, stop, NewestRepliesFirst);
+				}, stop, NewestRepliesFirst, prefix => PublishLayoutAsync (view, prefix, stop), initial);
 
 				stop.ThrowIfCancellationRequested ();
 
-				view.Layout = layout;
-				ReprojectConversation (view);
+				await PublishLayoutAsync (view, layout, stop);
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// The folder, sort, or result snapshot was replaced.
 			} catch (Exception ex) {
 				if (!stop.IsCancellationRequested)
 					view.Error (ex);
+			}
+
+			async Task PublishLayoutAsync (ConversationView view, ConversationLayout layout, CancellationToken stop)
+			{
+				var roots = new Dictionary<int, object> ();
+
+				// A newly discovered root can be outside the viewport. Load its summary before
+				// rebinding so restoring the selection never depends on selecting a placeholder.
+				HashSet<int> folds;
+
+				while (true) {
+					folds = layout.UpdatedFolds (view.Layout, view.Collapsed, view.Indented);
+
+					var missing = Messages.Selection.SelectedIndexes.Select (view.Position)
+						.Select (pos => layout.VisibleRepresentative (folds, pos, view.Indented)).Where (pos => !roots.ContainsKey (pos) &&
+							!view.List.ResidentPositions.ContainsKey (view.Index (pos))).Distinct ().ToArray ();
+
+					if (missing.Length == 0)
+						break;
+
+					foreach (int pos in missing) {
+						var page = await view.ReadRawAsync (pos, 1, stop);
+
+						stop.ThrowIfCancellationRequested ();
+
+						roots.Add (pos, page[pos]);
+					}
+				}
+
+				ReprojectConversation (view, replacement: layout, roots: roots, folds: folds);
 			}
 		}
 
@@ -194,36 +292,53 @@ namespace DoodleMail.Desktop {
 			if (index >= 0 || view.Layout == null)
 				return index;
 
-			var full = view.Indented ? view.Layout.Nodes : view.Layout.FlatNodes;
-			int at = view.Layout.Index (position, view.Indented);
-			int depth = full[at].Depth;
-
-			for (int i = at - 1; depth > 0 && i >= 0; i--) {
-				if (full[i].Depth < depth) {
-					view.Collapsed.Remove (full[i].Position);
-					depth = full[i].Depth;
-				}
-			}
-
+			view.Layout.Reveal (view.Collapsed, position, view.Indented);
 			ReprojectConversation (view);
 
 			return view.Index (position);
 		}
 
-		void ReprojectConversation (ConversationView view, int? select = null)
+		void ReprojectConversation (ConversationView view, int? select = null, ConversationLayout? replacement = null, Dictionary<int, object>? roots = null,
+			HashSet<int>? folds = null)
 		{
 			var seed = view.List.ResidentPositions.ToDictionary (p => view.Position (p.Key), p => ((ConversationRow) p.Value).Message);
 			var selected = Messages.Selection.SelectedIndexes.Select (view.Position).ToArray ();
 			int index = Math.Clamp (TopIndex (), 0, Math.Max (0, view.List.Count - 1));
 			int? top = index == 0 ? null : view.Position (index);
+			bool readingThread = replacement != null && CollapsedSelection != null;
+			bool membersChanged = false;
+
+			if (replacement != null) {
+				view.Collapsed = folds!;
+
+				int previous = readingThread ? selected[0] : -1;
+
+				for (int i = 0; i < selected.Length; i++)
+					selected[i] = replacement.VisibleRepresentative (view.Collapsed, selected[i], view.Indented);
+
+				if (readingThread)
+					membersChanged = previous != selected[0] || !view.Layout!.Members (previous, view.Indented).SequenceEqual (replacement.Members (selected[0], view.Indented));
+
+				foreach (var pair in roots!)
+					seed[pair.Key] = pair.Value;
+			}
 
 			view.List.CollectionChanged -= OnVirtualRowChanged;
 			view.List.Dispose ();
 
 			view.PreviousViewport = view.PreviousViewport.IsCompleted ? view.List.ViewportWork : Task.WhenAll (view.PreviousViewport, view.List.ViewportWork);
+			view.Layout = replacement ?? view.Layout;
 			view.Indented = IndentConversations;
+
 			view.Visible = view.Layout!.Visible (view.Collapsed, view.Indented);
 			BindConversation (view, seed, select.HasValue ? [select.Value] : selected, top);
+
+			if (replacement != null) {
+				if (selected.Length != Messages.Selection.SelectedIndexes.Count)
+					MessageSelected?.Invoke ();
+				else if (selected.Length == 1 && (membersChanged || readingThread != (CollapsedSelection != null) || !ConversationIncomplete))
+					ConversationMembersChanged?.Invoke ();
+			}
 		}
 
 		void BindConversation (ConversationView view, IReadOnlyDictionary<int, object> seed, int[] selected, int? top)
@@ -233,19 +348,33 @@ namespace DoodleMail.Desktop {
 			int topIndex = 0;
 
 			// Remap resident rows in one pass, not one whole-folder search per row.
-			if (view.Visible is { } visible && view.Collapsed.Count > 0) {
+			if (view.Visible is { } visible && visible.Length != view.Layout!.Nodes.Length) {
+				int anchor = top is >= 0 && top < view.Layout.Nodes.Length ? view.Layout.Index (top.Value, view.Indented) : -1;
+
 				for (int i = 0; i < visible.Length; i++) {
 					int pos = visible[i].Position;
 
 					if (seed.TryGetValue (pos, out var row))
 						initial.Add (i, view.Wrap (i, row));
 
-					if (pos == top)
+					if (anchor >= 0 && view.Layout.Index (pos, view.Indented) <= anchor)
 						topIndex = i;
 				}
+
+				foreach (var pair in seed) {
+					if (pair.Key >= view.Layout.Nodes.Length) {
+						int index = view.Index (pair.Key);
+
+						initial.Add (index, view.Wrap (index, pair.Value));
+					}
+				}
+
+				if (top >= view.Layout.Nodes.Length)
+					topIndex = view.Index (top.Value);
 			} else {
 				foreach (var pair in seed) {
 					int index = view.Index (pair.Key);
+
 					initial.Add (index, view.Wrap (index, pair.Value));
 				}
 
@@ -254,7 +383,8 @@ namespace DoodleMail.Desktop {
 			}
 
 			var cached = view.Result.ReadCachedRangeAsync;
-			var list = view.List = new VirtualMessageList (Dispatcher.UIThread, view.Visible?.Length ?? view.Result.Count,
+			int hidden = (view.Layout?.Nodes.Length ?? 0) - (view.Visible?.Length ?? 0);
+			var list = view.List = new VirtualMessageList (Dispatcher.UIThread, view.Result.Count - hidden,
 				(start, count, cancellationToken) => view.ReadAsync (start, count, cancellationToken, view.Result.ReadRangeAsync),
 				view.Error, () => Messages.Selection.SelectedItems.OfType<object> ().ToHashSet (ReferenceEqualityComparer.Instance), null, initial,
 				cached == null ? null : (start, count, cancellationToken) => view.ReadAsync (start, count, cancellationToken, cached));

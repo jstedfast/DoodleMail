@@ -87,6 +87,7 @@ namespace DoodleMail.Desktop {
 			FolderTree.FolderCountsRequested += GetFolderCountsAsync;
 			FolderTree.ExpansionChanged += SaveExpansion;
 			Messages.MessageSelected += OnSelect;
+			Messages.ConversationMembersChanged += OnConversationMembersChanged;
 			Messages.MessageActivated += OnEditDraft;
 			Messages.JumpRequested += JumpToDate;
 			Messages.JumpCanceled += () => {
@@ -105,7 +106,10 @@ namespace DoodleMail.Desktop {
 			autoReadTimer.Tick += OnAutoRead;
 			Body.DocumentShown += ScheduleAutoRead;
 			Body.DocumentShown += OnReceiptDocumentShown;
+			Body.DocumentShown += PrefetchConversation;
 			Body.LinkActivated += OnReaderLink;
+			Body.CardOpened += OpenConversationCard;
+			Body.CardResponse += async (kind, card) => await ComposeResponseAsync (kind, card);
 			Messages.FavoriteRequested += OnFavoriteRequested;
 			Messages.DeleteRequested += () => OnTrashSelection (this, new RoutedEventArgs ());
 			Body.OriginalChanged += UpdateResponseButtons;
@@ -671,6 +675,7 @@ namespace DoodleMail.Desktop {
 
 				settings.TaskbarEnvelopeChanged += UpdateNotificationStyle;
 				settings.ConversationGroupingChanged += ApplyConversationGrouping;
+				settings.ReaderConversationChanged += ApplyReaderConversation;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
 				settings.SearchSyntaxChanged += UpdateSearchHint;

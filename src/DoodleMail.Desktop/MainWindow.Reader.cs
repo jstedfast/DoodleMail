@@ -26,6 +26,142 @@ namespace DoodleMail.Desktop {
 		Func<Task>? pendingRead;
 		Task queryReaderWork = Task.CompletedTask;
 		bool keepReader;
+		IFolderEntry[] cards = [];
+		IFolderEntry? activeCard;
+		ConversationRow? cardRoot;
+		CancellationTokenSource? refreshingMembers;
+		CancellationTokenSource? prefetchStop;
+
+		void PrefetchConversation ()
+		{
+			if (!IsRemote || activeCard == null || cardRoot == null || cards.Length < 2 || deliveryStop.IsCancellationRequested)
+				return;
+
+			prefetchStop?.Cancel ();
+
+			var stop = prefetchStop = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
+			var target = location;
+			var members = cards;
+			int index = Array.IndexOf (members, activeCard);
+
+			QueueFolderWork (previous => PrepareNeighborsAsync (previous, target, members, index, stop), preview: true);
+		}
+
+		async Task PrepareNeighborsAsync (Task previous, Location target, IFolderEntry[] members, int index, CancellationTokenSource stop)
+		{
+			using var timing = ActionTiming.Begin ("conversation.body-prefetch");
+			const int sizeLimit = 4 * 1024 * 1024;
+			int remaining = 4;
+
+			try {
+				await previous;
+
+				if (index < 0 || target.Account == null || connection.For (target.Account.Id) is not { IsAuthenticated: true } client)
+					return;
+
+				for (int distance = 1; distance <= 4; distance++) {
+					foreach (int i in new[] { index + distance, index - distance }) {
+						if (stop.IsCancellationRequested || location != target || !Body.IsDocumentVisible || remaining == 0)
+							return;
+
+						if ((uint) i >= members.Length || members[i] is not InboxRow { Size: <= sizeLimit } row || Body.CardSource (row) != null)
+							continue;
+
+						await Task.Run (() => ImapInbox.DownloadAsync (target.Account, client, target.Folder, row.Key, stop.Token, null), stop.Token);
+						remaining--;
+					}
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				System.Diagnostics.Trace.TraceWarning ("Conversation prefetch stopped ({0}); opening a card will retry.", ex.GetType ().Name);
+			} finally {
+				if (prefetchStop == stop)
+					prefetchStop = null;
+
+				stop.Dispose ();
+			}
+		}
+
+		async void OnConversationMembersChanged ()
+		{
+			if (!Preferences.User.ShowReaderConversation) {
+				if (Body.VisibleCard is { } shown && Messages.SelectedItem is IFolderEntry restored &&
+					ConversationRow.Key (shown) != ConversationRow.Key (restored))
+					OnSelect ();
+				return;
+			}
+
+			if (Messages.CollapsedSelection is not { } branch) {
+				if (cardRoot == null)
+					return;
+
+				refreshingMembers?.Cancel ();
+
+				if (Messages.ConversationIncomplete && ReaderBranchSelected)
+					return;
+
+				if (Body.VisibleCard is { } visible && Messages.SelectedItem is IFolderEntry single &&
+					ConversationRow.Key (visible) == ConversationRow.Key (single)) {
+					cardRoot = null;
+					activeCard = null;
+					cards = [];
+					Body.ForgetExpandedCards ();
+					Body.SetConversation (null, null, null, single);
+				} else {
+					OnSelect ();
+				}
+
+				return;
+			}
+
+			activeCard ??= Body.VisibleCard;
+
+			if (activeCard == null) {
+				OnSelect ();
+				return;
+			}
+
+			refreshingMembers?.Cancel ();
+
+			using var stop = refreshingMembers = new CancellationTokenSource ();
+
+			cardRoot = branch;
+
+			try {
+				var members = await Messages.ReadConversationAsync (branch, stop.Token);
+
+				if (stop.IsCancellationRequested || Messages.CollapsedSelection is not { } current ||
+					ConversationRow.Key (current.Message) != ConversationRow.Key (branch.Message) || activeCard == null)
+					return;
+
+				var selected = Array.Find (members, m => ConversationRow.Key (m) == ConversationRow.Key (activeCard));
+
+				if (Messages.ConversationIncomplete && (selected == null ||
+					cards.Select (ConversationRow.Key).Except (members.Select (ConversationRow.Key)).Any ()))
+					return;
+
+				cards = members;
+
+				if (selected == null) {
+					OpenConversationCard (cards[0]);
+				} else {
+					activeCard = selected;
+					ShowReaderCards ();
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested || !ReferenceEquals (Messages.CollapsedSelection, branch)) {
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				if (!stop.IsCancellationRequested)
+					Status.Text = $"Cannot update conversation: {ex.Message}";
+			} finally {
+				if (refreshingMembers == stop)
+					refreshingMembers = null;
+			}
+		}
+
+		bool ReaderBranchSelected => cardRoot != null && Messages.SelectedItem is IFolderEntry current &&
+			ConversationRow.Key (current) == ConversationRow.Key (cardRoot.Message);
+
+		IFolderEntry? ReaderEntry => ReaderBranchSelected ? activeCard : Messages.SelectedItem as IFolderEntry;
 
 		void UpdateReadProgress (object? sender, EventArgs e)
 		{
@@ -63,10 +199,18 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnSelect ()
+		async void OnSelect ()
 		{
 			if (deliveryStop.IsCancellationRequested)
 				return;
+
+			var branch = Preferences.User.ShowReaderConversation ? Messages.CollapsedSelection : null;
+			bool sameBranch = branch != null && cardRoot != null && ConversationRow.Key (cardRoot.Message) == ConversationRow.Key (branch.Message);
+
+			if (sameBranch && activeCard != null && Body.IsDocumentVisible) {
+				OnConversationMembersChanged ();
+				return;
+			}
 
 			DeferPreviews ();
 			autoReadTimer.Stop ();
@@ -81,15 +225,141 @@ namespace DoodleMail.Desktop {
 			if (keepReader && Messages.SelectedItem == null)
 				return;
 
+			var previousCard = activeCard;
+			refreshingMembers?.Cancel ();
+			cardRoot = branch;
+			activeCard = null;
+			cards = [];
+
+			if (!sameBranch) {
+				prefetchStop?.Cancel ();
+				Body.ForgetExpandedCards ();
+			}
+
+			Body.SetConversation (null, null, null, branch == null ? Messages.SelectedItem as IFolderEntry : null);
+
+			if (branch != null) {
+				using var load = new CancellationTokenSource ();
+
+				if (!sameBranch && readOnLeave != null && ConversationRow.Key (readOnLeave) != ConversationRow.Key (branch.Message))
+					MarkDisplayedOnLeave ();
+
+				pendingReceipt = null;
+				reading?.Cancel ();
+				HideReadProgress ();
+				reading = load;
+
+				Body.ShowNotice ("Loading conversation...");
+
+				try {
+					var members = await Messages.ReadConversationAsync (branch, load.Token);
+
+					if (load.IsCancellationRequested || Messages.CollapsedSelection is not { } current || ConversationRow.Key (current.Message) != ConversationRow.Key (branch.Message))
+						return;
+
+					cards = members;
+
+					var selectedCard = sameBranch && previousCard != null ? Array.Find (cards, m => ConversationRow.Key (m) == ConversationRow.Key (previousCard)) : null;
+
+					OpenConversationCard (selectedCard ?? cards[0]);
+				} catch (OperationCanceledException) {
+					if (!load.IsCancellationRequested && ReferenceEquals (Messages.CollapsedSelection, branch))
+						Body.ShowNotice ("Conversation loading was canceled.");
+				} catch (Exception ex) when (IsConnectionError (ex)) {
+					if (!load.IsCancellationRequested)
+						Body.ShowNotice ($"Cannot read conversation: {ex.Message}");
+				} finally {
+					if (reading == load)
+						reading = null;
+				}
+
+				return;
+			}
+
+			ReadEntry (Messages.SelectedItem);
+		}
+
+		void OpenConversationCard (IFolderEntry entry)
+		{
+			if (!ReaderBranchSelected)
+				return;
+
+			var key = ConversationRow.Key (entry);
+			var member = Array.Find (cards, card => ConversationRow.Key (card) == key);
+
+			if (member == null)
+				return;
+
+			activeCard = member;
+
+			if (!Body.IsDocumentVisible)
+				Body.ShowNotice ("Loading message...");
+
+			ShowReaderCards ();
+			ReadEntry (member);
+		}
+
+		void ShowReaderCards ()
+		{
+			int index = Array.IndexOf (cards, activeCard);
+			var before = cards.Take (index);
+			var after = cards.Skip (index + 1);
+			string subject = ((IFolderEntry) cardRoot!.Message).Subject;
+
+			if (Preferences.User.ReaderNewestOnTop)
+				Body.SetConversation (subject, before, after, activeCard);
+			else
+				Body.SetConversation (subject, after.Reverse (), before.Reverse (), activeCard);
+		}
+
+		void ApplyReaderConversation ()
+		{
+			if (Messages.CollapsedSelection == null)
+				return;
+
+			if (Preferences.User.ShowReaderConversation && activeCard != null)
+				ShowReaderCards ();
+			else
+				OnSelect ();
+		}
+
+		void UpdateLocalCardReadState (HashSet<long> uids, bool unread)
+		{
+			if (cardRoot == null || activeCard == null)
+				return;
+
+			bool changed = false;
+
+			for (int i = 0; i < cards.Length; i++) {
+				if (cards[i] is not ArchiveRow row || row.Unread == unread || !uids.Contains (row.Uid))
+					continue;
+
+				var replacement = row with { Unread = unread };
+
+				cards[i] = replacement;
+
+				if (ReferenceEquals (row, activeCard))
+					activeCard = replacement;
+
+				changed = true;
+			}
+
+			if (changed)
+				ShowReaderCards ();
+		}
+
+		void ReadEntry (object? selected)
+		{
+			prefetchStop?.Cancel ();
+			autoReadTimer.Stop ();
 			pendingReceipt = null;
 
-			if (readOnLeave != null && (Messages.SelectedItem is not IFolderEntry current || ConversationRow.Key (current) != autoReadTarget.Message))
+			if (readOnLeave != null && (selected is not IFolderEntry current || ConversationRow.Key (current) != autoReadTarget.Message))
 				MarkDisplayedOnLeave ();
 
 			reading?.Cancel ();
 			HideReadProgress ();
 
-			var selected = Messages.SelectedItem;
 			var timing = selected is IFolderEntry ? ActionTiming.Start ("message.open") : null;
 
 			if (selected is InboxRow summary) {
@@ -118,6 +388,7 @@ namespace DoodleMail.Desktop {
 			readTimer.Start ();
 
 			var target = location;
+
 			if (IsRemote && search is { Busy: true } active && active.Target == target) {
 				var previous = queryReaderWork;
 				var independent = ReadSelectedAsync (target, entry, request, timing!, progress, previous, queryReader);
@@ -167,8 +438,7 @@ namespace DoodleMail.Desktop {
 
 				stop.ThrowIfCancellationRequested ();
 
-				if (!ReferenceEquals (Messages.SelectedItem, selected) &&
-					!(selected is InboxRow original && Messages.SelectedItem is InboxRow current && original.Key == current.Key)) {
+				if (ReaderEntry is not { } current || ConversationRow.Key (current) != ConversationRow.Key (selected)) {
 					timing.Mark ("superseded");
 					return;
 				}
@@ -217,7 +487,7 @@ namespace DoodleMail.Desktop {
 		async void ProcessReadReceipt ((Location Folder, IFolderEntry Row, ReadReceiptRequest Request) item)
 		{
 			if (archive == null || !Body.IsVisible || !Body.IsDocumentVisible || deliveryStop.IsCancellationRequested ||
-				location != item.Folder || FolderTree.SelectedLocation != location || Messages.SelectedItem is not IFolderEntry current ||
+				location != item.Folder || FolderTree.SelectedLocation != location || ReaderEntry is not { } current ||
 				ConversationRow.Key (current) != ConversationRow.Key (item.Row))
 				return;
 
@@ -296,7 +566,7 @@ namespace DoodleMail.Desktop {
 			CancelAutoRead ();
 
 			if (!MailWorkspace.IsVisible || !Body.IsDocumentVisible || RequiresExplicitRead || autoReadMode == AutoReadMode.Never || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location ||
-				Messages.SelectedResult != null || Messages.SelectedItem is not IFolderEntry { Unread: true } row)
+				Messages.SelectedResult != null || ReaderEntry is not { Unread: true } row)
 				return;
 
 			autoReadTarget = (location, ConversationRow.Key (row));
@@ -314,12 +584,12 @@ namespace DoodleMail.Desktop {
 		{
 			autoReadTimer.Stop ();
 
-			if (!Body.IsDocumentVisible || RequiresExplicitRead || deliveryStop.IsCancellationRequested || Messages.SelectedResult != null || Messages.SelectedItem is not IFolderEntry { Unread: true } row ||
+			if (!Body.IsDocumentVisible || RequiresExplicitRead || deliveryStop.IsCancellationRequested || Messages.SelectedResult != null || ReaderEntry is not { Unread: true } row ||
 				FolderTree.SelectedLocation != location || autoReadTarget != (location, ConversationRow.Key (row)))
 				return;
 
 			if (HasMarkableSelection)
-				MarkSelection (true, automatic: true);
+				MarkSelection (true, automatic: true, clicked: row);
 		}
 
 		/// <summary>

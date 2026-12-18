@@ -538,6 +538,44 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
+		[Test]
+		public async Task ReconnectedMailboxPreservesOnlyAVerifiedMembershipWindow ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			listener.Start ();
+
+			UniqueId? next = null;
+			uint validity = 0;
+			int count = 0;
+
+			for (int session = 0; session < 2; session++) {
+				var peer = ServeAsync (listener, stop.Token, inboxArrivals: true);
+				try {
+					using var client = new ImapClient ();
+					await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+					var folder = client.Inbox;
+					await folder.OpenAsync (FolderAccess.ReadOnly, stop.Token);
+
+					if (session == 0) {
+						next = folder.UidNext;
+						validity = folder.UidValidity;
+						count = folder.Count;
+					} else {
+						Assert.That (MailboxPositions.MatchesWindow (folder, validity, count, next), Is.True);
+						Assert.That (MailboxPositions.MatchesWindow (folder, validity, count, null), Is.False);
+						Assert.That (MailboxPositions.MatchesWindow (folder, validity, count, new UniqueId (next!.Value.Id + 1)), Is.False);
+						Assert.That (MailboxPositions.MatchesWindow (folder, validity + 1, count, next), Is.False);
+						Assert.That (MailboxPositions.MatchesWindow (folder, validity, count + 1, next), Is.False);
+					}
+
+					await client.DisconnectAsync (false, stop.Token);
+				} finally {
+					await peer;
+				}
+			}
+		}
+
 		[TestCase (false)]
 		[TestCase (true)]
 		public async Task DisconnectedViewportCanReuseOnlyAnUnchangedMailboxWindow (bool arrival)

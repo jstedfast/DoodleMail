@@ -9,6 +9,46 @@ namespace DoodleMail.Storage.Tests {
 	public class ReaderDocumentTests
 	{
 		[Test]
+		public void OnlyPreparedPictureKeysCanReceiveDownloadedBytes ()
+		{
+			string key = Guid.NewGuid ().ToString ("N");
+			var html = $"<img src='{key}'><img src='https://example.test/unapproved' data-picture-key='{key}'>";
+			var parser = new HtmlParser ();
+			using var shell = parser.ParseDocument (ReaderDocument.Build (html, new Dictionary<string, ReaderImage> (), false, false, true));
+			using var message = parser.ParseDocument (shell.QuerySelector ("iframe")!.GetAttribute ("srcdoc")!);
+
+			Assert.That (message.QuerySelectorAll ("img").Select (img => img.GetAttribute ("data-picture-key")), Is.EqualTo (new string?[] { key, null }));
+			Assert.That (message.QuerySelector ("img[src]"), Is.Null);
+		}
+
+		[Test]
+		public void ExpandedCardsKeepSeparateSandboxedBodiesAndTreatSummaryFieldsAsText ()
+		{
+			var parser = new HtmlParser ();
+			var images = new Dictionary<string, ReaderImage> ();
+			const string sender = "Jane <jane@example.test>";
+			const string preview = "<button data-response='forward'>Not a command</button>";
+			string conversation = "";
+
+			foreach (var id in new[] { "first", "second", "third" }) {
+				ReaderDocument.BuildWithFrame ($"<p>{id}</p>", images, false, false, true, out var frame);
+				bool open = id != "second";
+				conversation += ReaderDocument.Card (id, sender, "J", "#008080", "", preview, open ? "To: Team" : null, open ? frame : null);
+			}
+
+			using var shell = parser.ParseDocument (conversation);
+			var frames = shell.QuerySelectorAll ("iframe");
+
+			Assert.That (frames, Has.Length.EqualTo (2));
+			Assert.That (frames.Select (f => f.GetAttribute ("sandbox")), Is.All.EqualTo ("allow-same-origin"));
+			Assert.That (frames.Select (f => parser.ParseDocument (f.GetAttribute ("srcdoc")!).Body!.TextContent), Is.EqualTo (new[] { "first", "third" }));
+			Assert.That (shell.QuerySelectorAll (".card strong").Select (s => s.TextContent), Is.All.EqualTo (sender));
+			Assert.That (shell.QuerySelector ("button[data-card=second] .snippet")!.TextContent, Is.EqualTo (preview));
+			Assert.That (shell.QuerySelectorAll (".actions").Select (b => b.GetAttribute ("data-owner")), Is.EqualTo (new[] { "first", "third" }));
+			Assert.That (shell.QuerySelector ("[data-response]"), Is.Null);
+		}
+
+		[Test]
 		public void OnlyApprovedLinksCanBeActivatedAndOnlyInTheReader ()
 		{
 			var parser = new HtmlParser ();

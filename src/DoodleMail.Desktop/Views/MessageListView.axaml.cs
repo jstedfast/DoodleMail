@@ -1574,7 +1574,7 @@ namespace DoodleMail.Desktop {
 					if (!IsVirtual && source is INotifyCollectionChanged current)
 						current.CollectionChanged += OnRowsChanged;
 
-					Messages.ItemsSource = threaded && source != null && !IsVirtual ? ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst) : source;
+					Messages.ItemsSource = threaded && source != null && !IsVirtual ? ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst, openRoots: []) : source;
 
 					if (source is VirtualMessageList list)
 						list.CollectionChanged += OnVirtualRowChanged;
@@ -1606,13 +1606,30 @@ namespace DoodleMail.Desktop {
 		internal void ReplaceSelectedSearchResults (InboxRow selected, Action bind, int? index = null)
 		{
 			bool previous = updatingReadRow;
+			var oldBranch = CollapsedSelection;
 			updatingReadRow = true;
 
 			try {
+				object? item;
+
 				bind ();
 
-				var item = index is int position ? Messages.Items[position] :
-					Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => row.Message is InboxRow hit && hit.Key == selected.Key);
+				if (index is int position && conversation is { } view) {
+					int representative = view.Layout?.VisibleRepresentative (view.Collapsed, position, view.Indented) ?? position;
+
+					item = view.List.ResidentPositions.GetValueOrDefault (view.Index (representative));
+
+					if (representative != position && item is ConversationRow { Expanded: false, Message: InboxRow root })
+						selected = root;
+				} else {
+					item = index is int slot ? Messages.Items[slot] :
+						Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => row.Message is InboxRow hit &&
+							(hit.Key == selected.Key || row.Members?.OfType<InboxRow> ().Any (member => member.Key == selected.Key) == true));
+
+					if (item is ConversationRow { Members: not null, Message: InboxRow parent })
+						selected = parent;
+				}
+
 				var message = item is ConversationRow thread ? thread.Message : item;
 
 				if (message is not InboxRow match || match.Key != selected.Key) {
@@ -1624,6 +1641,9 @@ namespace DoodleMail.Desktop {
 				Messages.SelectedItem = item;
 				anchor = Messages.SelectedIndex;
 				var bound = source;
+
+				if (!previous && (oldBranch != null || CollapsedSelection != null))
+					ConversationMembersChanged?.Invoke ();
 
 				QueueRestore (() => {
 					if (source == bound && SelectedItem is InboxRow current && current.Key == selected.Key && Messages.SelectedItem is { } row)
@@ -1887,17 +1907,18 @@ namespace DoodleMail.Desktop {
 				rebuildPending = false;
 
 				if (threaded)
-					Rebuild (SelectedItem);
+					Rebuild (SelectedItem, summariesChanged: true);
 			});
 		}
 
-		void Rebuild (object? selected)
+		void Rebuild (object? selected, bool summariesChanged = false)
 		{
 			if (conversation != null)
 				return;
 
 			double estimate = RowEstimate ();
 			int top = TopIndex ();
+			var previousBranch = summariesChanged ? CollapsedSelection : null;
 
 			(Guid Id, long Uid)? anchor = top > 0 && top < Messages.ItemCount && Messages.Items[top] is ConversationRow first ? ConversationRow.Key (first.Message) : null;
 
@@ -1906,13 +1927,19 @@ namespace DoodleMail.Desktop {
 			try {
 				if (threaded && source != null) {
 					var selectedKeys = CaptureSelectedMessages ().Select (item => ConversationRow.Key (item)).ToHashSet ();
-					var visible = ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst);
+					var roots = summariesChanged && collapsed.Count > 0 ? Messages.Items.OfType<ConversationRow> ()
+						.Where (row => row.Depth == 0 && !row.Expanded).Select (row => ConversationRow.Key (row.Message)).ToHashSet () : null;
+					var openRoots = Messages.Items.OfType<ConversationRow> ().Where (row => row.Depth == 0 && row.HasReplies &&
+						!collapsed.Contains (ConversationRow.Key (row.Message))).Select (row => ConversationRow.Key (row.Message)).ToHashSet ();
+					var visible = ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst, roots, openRoots);
 
 					Messages.ItemsSource = visible;
 
 					if (selected != null) {
 						var key = ConversationRow.Key (selected);
-						Messages.SelectedItem = visible.Find (row => ConversationRow.Key (row.Message) == key);
+
+						Messages.SelectedItem = visible.Find (row => ConversationRow.Key (row.Message) == key) ??
+							(!summariesChanged ? null : visible.Find (row => row.Members?.Any (m => ConversationRow.Key (m) == key) == true));
 					}
 
 					if (Messages.SelectionMode != SelectionMode.Single && selectedKeys.Count > 1) {
@@ -1933,6 +1960,12 @@ namespace DoodleMail.Desktop {
 			} finally {
 				updatingReadRow = false;
 			}
+
+			if (previousBranch?.Members is { } before && CollapsedSelection?.Members is { } after &&
+				!before.Select (ConversationRow.Key).SequenceEqual (after.Select (ConversationRow.Key)))
+				ConversationMembersChanged?.Invoke ();
+			else if (summariesChanged && previousBranch == null && CollapsedSelection != null)
+				ConversationMembersChanged?.Invoke ();
 		}
 
 		/// <summary>
@@ -2013,7 +2046,7 @@ namespace DoodleMail.Desktop {
 					if (selectedIndex > index) {
 						int i = index + 1;
 
-						while (i <= selectedIndex && view.Visible![i].Depth > row.Depth)
+						while (i <= selectedIndex && view.NodeAt (i).Depth > row.Depth)
 							i++;
 
 						hidesSelected = i > selectedIndex;
@@ -2022,7 +2055,7 @@ namespace DoodleMail.Desktop {
 
 				ReprojectConversation (view, hidesSelected ? position : null);
 
-				if (hidesSelected)
+				if (hidesSelected || SelectedItem is IFolderEntry selectedRow && ConversationRow.Key (selectedRow) == ConversationRow.Key (row.Message))
 					MessageSelected?.Invoke ();
 
 				return;
@@ -2038,6 +2071,8 @@ namespace DoodleMail.Desktop {
 
 			if (selected != null && SelectedItem == null)
 				Messages.SelectedItem = Messages.Items.Cast<ConversationRow> ().First (r => ConversationRow.Key (r.Message) == key);
+			else if (selected is IFolderEntry entry && ConversationRow.Key (entry) == key)
+				MessageSelected?.Invoke ();
 		}
 
 		void OnMessageKeyDown (object? sender, KeyEventArgs e)

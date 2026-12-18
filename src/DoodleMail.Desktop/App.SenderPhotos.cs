@@ -30,7 +30,7 @@ namespace DoodleMail.Desktop
 		/// </summary>
 		/// <param name="Source">Decoded photo, or null to keep the initials badge.</param>
 		/// <param name="Status">Identifies the photo source or explains why no image was displayed.</param>
-		sealed record PhotoResult (Bitmap? Source, string Status);
+		internal sealed record PhotoResult (Bitmap? Source, string Status);
 
 		/// <summary>
 		/// Caches access tokens for a mailbox's contact and directory photo lookups.
@@ -82,6 +82,11 @@ namespace DoodleMail.Desktop
 		bool useGravatar;
 
 		/// <summary>
+		/// Requests that HTML conversation badges discard photos and reapply current permissions.
+		/// </summary>
+		internal event Action? PhotoPermissionsChanged;
+
+		/// <summary>
 		/// Enables or disables Gravatar for realized message badges.
 		/// </summary>
 		/// <remarks>
@@ -123,6 +128,8 @@ namespace DoodleMail.Desktop
 
 			foreach (var image in badges)
 				UpdatePhoto (image);
+
+			PhotoPermissionsChanged?.Invoke ();
 		}
 
 		/// <summary>
@@ -158,27 +165,39 @@ namespace DoodleMail.Desktop
 			if (image.Key is not { } address || address.Address.IndexOf ('@') <= 0)
 				return;
 
+			ToolTip.SetTip (image, "Looking up sender photo...");
+
+			var result = await ReadBadgeAsync (address, () => image.IsEffectivelyVisible && Equals (image.Key, address));
+
+			if (result != null && Equals (image.Key, address)) {
+				image.Source = result.Source;
+				ToolTip.SetTip (image, result.Status);
+			}
+		}
+
+		/// <summary>
+		/// Looks up a visible sender using the mailbox's permissions and shared cache.
+		/// Returns null if the badge or permission changes while waiting.
+		/// </summary>
+		internal async Task<PhotoResult?> ReadBadgeAsync (SenderPhotoKey address, Func<bool> current)
+		{
 			var grant = address.AccountId.HasValue ? grants.GetValueOrDefault (address.AccountId.Value) : null;
 
-			if (photoSession == null || !useGravatar && grant == null) {
-				ToolTip.SetTip (image, "Sender photos are off for this mailbox.");
-				return;
-			}
+			if (photoSession == null || !useGravatar && grant == null)
+				return new PhotoResult (null, "Sender photos are off for this mailbox.");
 
-			if (!image.IsEffectivelyVisible)
-				return;
+			if (!current ())
+				return null;
 
 			var stop = photoSession.Token;
-
-			ToolTip.SetTip (image, "Looking up sender photo...");
 
 			try {
 				if (!photos.TryGetValue (address, out var entry) || entry.Expires <= DateTime.UtcNow) {
 					await photoSlots.WaitAsync (stop);
 
 					try {
-						if (stop.IsCancellationRequested || !image.IsEffectivelyVisible || !Equals (image.Key, address))
-							return;
+						if (stop.IsCancellationRequested || !current ())
+							return null;
 
 						if (!photos.TryGetValue (address, out entry) || entry.Expires <= DateTime.UtcNow) {
 							// Keep active requests shared even when the completed cache is full.
@@ -196,12 +215,9 @@ namespace DoodleMail.Desktop
 
 				var result = await entry.Photo;
 
-				if (!stop.IsCancellationRequested && image.IsEffectivelyVisible && Equals (image.Key, address)) {
-					image.Source = result.Source;
-					ToolTip.SetTip (image, result.Status);
-				}
+				return !stop.IsCancellationRequested && current () ? result : null;
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
-				// The user changed the photo permissions while this badge was waiting.
+				return null;
 			}
 		}
 

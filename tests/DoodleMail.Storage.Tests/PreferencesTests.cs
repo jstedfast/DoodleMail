@@ -123,6 +123,22 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void ReadingOnlyTheSelectedMessagePreservesConversationOrder ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.ShowReaderConversation && preferences.ReaderNewestOnTop, Is.True);
+			preferences.ReaderNewestOnTop = false;
+			preferences.ShowReaderConversation = false;
+
+			var saved = new Preferences (path);
+
+			Assert.That (saved.ShowReaderConversation, Is.False);
+			saved.ShowReaderConversation = true;
+			Assert.That (new Preferences (path).ReaderNewestOnTop, Is.False);
+		}
+
+		[Test]
 		public void MovingAMessageLeavesTheReaderEmptyUnlessANeighborIsRequested ()
 		{
 			var preferences = new Preferences (path);

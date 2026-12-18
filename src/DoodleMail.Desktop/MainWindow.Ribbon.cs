@@ -59,6 +59,12 @@ namespace DoodleMail.Desktop {
 			Ungrouped.IsChecked = !preferences.GroupByConversation;
 			ClassicIndent.IsEnabled = preferences.GroupByConversation;
 			ClassicIndent.IsChecked = preferences.IndentConversations;
+			ReaderShowAll.IsEnabled = ReaderSelectedOnly.IsEnabled = preferences.GroupByConversation;
+			ReaderNewestTop.IsEnabled = ReaderNewestBottom.IsEnabled = preferences.GroupByConversation && preferences.ShowReaderConversation;
+			ReaderShowAll.IsChecked = preferences.ShowReaderConversation;
+			ReaderSelectedOnly.IsChecked = !ReaderShowAll.IsChecked;
+			ReaderNewestTop.IsChecked = preferences.ReaderNewestOnTop;
+			ReaderNewestBottom.IsChecked = !ReaderNewestTop.IsChecked;
 
 			var activeLayout = App.Current.Resources[BelowLayout.IsChecked ? "TablePreviewLayout" : "CardPreviewLayout"];
 
@@ -89,6 +95,21 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (IsMailError (ex)) {
 				ClassicIndent.IsChecked = Preferences.User.IndentConversations;
 				Status.Text = $"Cannot change conversation indentation: {ex.Message}";
+			}
+
+		}
+
+		void OnReaderConversation (object sender, RoutedEventArgs e)
+		{
+			try {
+				if (sender == ReaderShowAll || sender == ReaderSelectedOnly)
+					Preferences.User.ShowReaderConversation = sender == ReaderShowAll;
+				else
+					Preferences.User.ReaderNewestOnTop = sender == ReaderNewestTop;
+
+				ApplyReaderConversation ();
+			} catch (Exception ex) when (IsMailError (ex)) {
+				Status.Text = $"Cannot change conversation reader: {ex.Message}";
 			}
 		}
 

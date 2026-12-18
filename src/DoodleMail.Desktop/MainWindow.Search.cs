@@ -195,6 +195,7 @@ namespace DoodleMail.Desktop {
 
 		void ResetSearch ()
 		{
+			prefetchStop?.Cancel ();
 			summaryStop?.Cancel ();
 			findingSimilar?.Cancel ();
 			jumping?.Cancel ();
@@ -375,7 +376,9 @@ namespace DoodleMail.Desktop {
 				Messages.ItemsSource = !query.IsFiltered && preview is { Length: > 0 } ? new ObservableCollection<object> (preview) : null;
 			}
 
-			Body.ShowEmpty ();
+			if (!preserveViewport || !Body.IsDocumentVisible)
+				Body.ShowEmpty ();
+
 			Status.Text = state.ShowingSortPreview ? $"Sorting by {query.Field}; showing messages in their previous order..." :
 				flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
 			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor);
@@ -717,6 +720,11 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
+			// A partial cache page cannot tell us whether the open message left the folder.
+			// Keep the existing selection until the server can reconcile its membership.
+			if (state.PreserveViewport && state.Folder is ImapFolderSource && Body.IsDocumentVisible && Messages.SelectedItem is InboxRow)
+				return;
+
 			if (Messages.IsThreaded && state.Count <= PageSize) {
 				await ShowHitPageAsync (state, true, cancellationToken);
 			} else if (!Messages.IsThreaded && state.Folder is LocalFolderSource && Messages.ItemsSource == null) {
@@ -827,12 +835,15 @@ namespace DoodleMail.Desktop {
 					if (partiallyCached && folder.Count > FirstSummaryWindow)
 						StartSummaryDownload (state, folder);
 
+					var selection = await ResolveRefreshAnchorAsync (state, folder, seed, cancellationToken);
+					cancellationToken.ThrowIfCancellationRequested ();
+
 					// Replacing the list may move the open message outside the new viewport.
-					keepReader = Messages.SelectedItem is InboxRow;
+					keepReader = Messages.SelectedItem is InboxRow && Messages.CollapsedSelection == null;
 					var viewport = state.CacheBound || state.PreserveViewport ? Messages.CaptureSyncViewport () : null;
 
 					try {
-						if (SelectedSearchAnchor (state) is { } anchor) {
+						if (selection is { } anchor) {
 							var anchored = new Dictionary<int, object> (seed);
 
 							anchored.TryAdd (anchor.Index, anchor.Row);
@@ -900,14 +911,54 @@ namespace DoodleMail.Desktop {
 		/// Locates the selected search hit in the completed result without loading additional summaries.
 		/// </summary>
 		/// <param name="state">Search whose ordered UID snapshot will replace the preview.</param>
+		/// <param name="seed">Known positions in the new snapshot, including for mailbox-order results without an ordered UID list.</param>
 		/// <returns>The selected membership and its zero-based position, or null if its UID and generation cannot be matched.</returns>
-		(InboxRow Row, int Index)? SelectedSearchAnchor (FolderSearch state)
+		(InboxRow Row, int Index)? SelectedSearchAnchor (FolderSearch state, IReadOnlyDictionary<int, object>? seed = null)
 		{
 			if (Messages.SelectedItem is InboxRow selected && state.Server != null) {
+				if (seed != null) {
+					foreach (var pair in seed) {
+						if (pair.Value is InboxRow row && row.Key == selected.Key)
+							return (row, pair.Key);
+					}
+				}
+
 				int index = state.Server.IndexOfUid (selected.Uid);
 
 				if (index >= 0)
 					return (selected, index);
+			}
+
+			return null;
+		}
+
+		async Task<(InboxRow Row, int Index)?> ResolveRefreshAnchorAsync (FolderSearch state, IMailFolder folder,
+			IReadOnlyDictionary<int, object> seed, CancellationToken cancellationToken)
+		{
+			var result = state.Result;
+
+			while (Messages.SelectedItem is InboxRow selected) {
+				if (SelectedSearchAnchor (state, seed) is { } anchor)
+					return anchor;
+
+				if (result.MailboxOrder is not { } order || folder.UidValidity != selected.Uid.Validity ||
+					order.Next.Validity != selected.Uid.Validity || !folder.IsOpen)
+					return null;
+
+				var rows = await folder.FetchAsync (new[] { selected.Uid }, MessageSummaryItems.UniqueId, cancellationToken);
+				var match = rows.FirstOrDefault (row => row.UniqueId == selected.Uid);
+				int index = match == null ? -1 : order.Descending ? result.Count - 1 - match.Index : match.Index;
+				InboxRow? verified = null;
+
+				if ((uint) index < (uint) result.Count) {
+					var page = await result.ReadRangeAsync (index, 1, cancellationToken);
+					verified = page.GetValueOrDefault (index) as InboxRow;
+				}
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (Messages.SelectedItem is InboxRow current && current.Key == selected.Key)
+					return verified?.Key == selected.Key ? (verified, index) : null;
 			}
 
 			return null;
@@ -1122,7 +1173,9 @@ namespace DoodleMail.Desktop {
 			} else if (replace) {
 				var viewport = state.CacheBound || state.PreserveViewport ? Messages.CaptureSyncViewport () : null;
 
-				if (SelectedSearchAnchor (state) is { } anchor) {
+				if (Messages.SelectedItem is InboxRow selected && page.OfType<InboxRow> ().Any (row => row.Key == selected.Key)) {
+					Messages.ReplaceSelectedSearchResults (selected, () => Messages.ItemsSource = new ObservableCollection<InboxRow> (page.Cast<InboxRow> ()));
+				} else if (SelectedSearchAnchor (state) is { } anchor) {
 					var result = new ObservableCollection<InboxRow> (page.Cast<InboxRow> ());
 
 					if (anchor.Index >= offset) {

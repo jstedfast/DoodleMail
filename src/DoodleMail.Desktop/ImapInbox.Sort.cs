@@ -567,7 +567,7 @@ namespace DoodleMail.Desktop {
 					map.Read (start, count, descending).OrderBy (entry => entry.Index).Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
 
 				return ResolveSnapshotUids (account, name, local.Key, validity, captured,
-					CanSeedWindow (folder, validity, total, next) || offlineWindow (), operationCancellationToken);
+					MailboxPositions.MatchesWindow (folder, validity, total, next) || offlineWindow (), operationCancellationToken);
 			}, operationCancellationToken)) {
 				MailboxOrder = next.HasValue ? (new UniqueId (validity, next.Value.Id), descending) : null,
 				AppendAsync = next.HasValue && name.Equals ("INBOX", StringComparison.OrdinalIgnoreCase) ? async (remote, operationCancellationToken) => {
@@ -577,12 +577,6 @@ namespace DoodleMail.Desktop {
 						next.Value.Id, descending, original, operationCancellationToken).ConfigureAwait (false);
 				} : null
 			};
-		}
-
-		static bool CanSeedWindow (IMailFolder folder, uint validity, int total, UniqueId? next)
-		{
-			return folder.IsOpen && folder.UidValidity == validity && folder.Count == total && next.HasValue &&
-				folder.UidNext == next && MailboxPositions.Epoch.Observe (folder).CanReuse;
 		}
 
 		/// <summary>
@@ -775,7 +769,7 @@ namespace DoodleMail.Desktop {
 			int total = folder.Count;
 			var next = folder.UidNext;
 
-			return () => (folder.IsOpen && folder.UidValidity == validity && (epoch.Revision == revision || CanSeedWindow (folder, validity, total, next))) ||
+			return () => (folder.IsOpen && folder.UidValidity == validity && (epoch.Revision == revision || MailboxPositions.MatchesWindow (folder, validity, total, next))) ||
 				(!client.IsConnected && epoch.MembershipRevision == membershipRevision);
 		}
 

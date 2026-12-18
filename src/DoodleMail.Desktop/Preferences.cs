@@ -544,6 +544,22 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets or saves the reading-pane presentation independently of message-list order.
+		/// </summary>
+		internal bool ShowReaderConversation {
+			get => Get<bool?> ("showReaderConversation") ?? true;
+			set => Set ("showReaderConversation", value);
+		}
+
+		/// <summary>
+		/// Gets or saves whether the newest message appears first in the conversation reader.
+		/// </summary>
+		internal bool ReaderNewestOnTop {
+			get => Get<bool?> ("readerNewestOnTop") ?? true;
+			set => Set ("readerNewestOnTop", value);
+		}
+
+		/// <summary>
 		/// Gets or saves whether the ungrouped, date-sorted message list shows day headings.
 		/// </summary>
 		internal bool ShowDateHeaders {

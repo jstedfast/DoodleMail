@@ -387,6 +387,7 @@ namespace DoodleMail.Desktop {
 		void QueueFolderWork (Func<Task, Task> work, bool preview = false)
 		{
 			if (!preview) {
+				prefetchStop?.Cancel ();
 				foregroundRequests++;
 				DeferPreviews ();
 			}
@@ -490,13 +491,24 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Reconciles the cache when the selected mailbox has seen removals not covered by the displayed query.
 		/// </summary>
-		/// <returns>True if the old snapshot must no longer be watched; false if its removal revision still matches.</returns>
+		/// <returns>True if a replacement was requested; false if the watcher can keep the current result.</returns>
 		async Task<bool> RefreshAfterRemovalAsync (FolderSearch state, ImapClient client, IMailFolder folder, CancellationToken cancellationToken)
 		{
 			var epoch = MailboxPositions.Epoch.Observe (folder);
+			var checkpoint = (epoch, epoch.RemovalRevision);
 
-			if (state.Removals == (epoch, epoch.RemovalRevision))
+			if (state.Removals == checkpoint)
 				return false;
+
+			if (!IsDraftFolder (state.Target) && state.Removals.Epoch is { } previous && previous != epoch &&
+				previous.RemovalRevision == state.Removals.Revision && state.Server is { MailboxOrder: { } order } snapshot &&
+				MailboxPositions.MatchesWindow (folder, order.Next.Validity, snapshot.Count, order.Next)) {
+				state.Removals = checkpoint;
+				ActionTiming.Connection (client).Mark ("watch.reused-mailbox-window", snapshot.Count);
+				acknowledgedFolders.Add (state.Target);
+				await RefreshMarkedCountsAsync (state.Target, client, cancellationToken);
+				return false;
+			}
 
 			if (IsDraftFolder (state.Target)) {
 				cancellationToken.ThrowIfCancellationRequested ();
@@ -519,6 +531,7 @@ namespace DoodleMail.Desktop {
 
 		async Task WatchFolderAsync (FolderSearch state, Location target, CancellationToken cancellationToken)
 		{
+			using var timing = ActionTiming.Begin ("folder.watch");
 			// A viewport cache miss queues foreground IMAP work and cancels this wait,
 			// so the page never has to wait for the watcher that is waiting for it.
 			await Messages.ViewportWork.WaitAsync (cancellationToken);

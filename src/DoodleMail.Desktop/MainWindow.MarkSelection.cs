@@ -400,8 +400,12 @@ namespace DoodleMail.Desktop {
 
 						changed += await Task.Run (() => archive!.SetSelectionUnread (folder.Id, ids, !read), shutdown);
 
-						if (FolderTree.SelectedLocation == target && location == target)
+						if (FolderTree.SelectedLocation == target && location == target) {
 							Messages.SetArchiveRowsUnread (ids, !read);
+
+							if (cards.Length > 0)
+								UpdateLocalCardReadState (ids.Select (id => (long) id.Id).ToHashSet (), !read);
+						}
 
 						processed += length;
 
@@ -531,9 +535,12 @@ namespace DoodleMail.Desktop {
 				var loaded = location == target && FolderTree.SelectedLocation == target ? Messages.CaptureLoadedInboxRows ().ToDictionary (row => row.Key) : null;
 
 				foreach (var entry in rows) {
-					if (queuedMarks.Complete (entry.Key, stop) is bool unread && loaded != null && loaded.TryGetValue (entry.Key, out var row) &&
-						row.Uid.Validity == entry.Uid.Validity && row.Uid == entry.Uid)
-						row.SetUnread (unread);
+					if (queuedMarks.Complete (entry.Key, stop) is bool unread) {
+						entry.SetUnread (unread);
+
+						if (loaded != null && loaded.TryGetValue (entry.Key, out var row) && row.Uid.Validity == entry.Uid.Validity && row.Uid == entry.Uid)
+							row.SetUnread (unread);
+					}
 				}
 
 				background = marking != request;

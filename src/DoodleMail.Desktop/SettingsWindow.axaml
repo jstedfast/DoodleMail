@@ -143,15 +143,37 @@
           <Setter Property="Data" Value="M5,20 h33 M5,52 h33 M70,9 h12 M70,41 h12"/>
         </Style>
       </Style>
+      <Style Selector="^.readerDiagram">
+        <Setter Property="Width" Value="120"/>
+        <Style Selector="^ /template/ Path#Rules">
+          <Setter Property="Data" Value="M0,0 H90 V9 H0 Z M4,12 H86 V17 H4 Z"/>
+          <Setter Property="Fill" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+          <Setter Property="Opacity" Value=".35"/>
+        </Style>
+        <Style Selector="^ /template/ Path#Rows">
+          <Setter Property="Fill" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+          <Setter Property="StrokeThickness" Value="1.5"/>
+          <Setter Property="StrokeJoin" Value="Round"/>
+          <Setter Property="Opacity" Value=".22"/>
+        </Style>
+        <Style Selector="^:disabled"><Setter Property="Opacity" Value=".5"/></Style>
+      </Style>
       <Style Selector="^[Tag=Right]">
-        <Style Selector="^ /template/ Path#Rules"><Setter Property="IsVisible" Value="False"/></Style>
-        <Style Selector="^ /template/ Path#Rows"><Setter Property="Data" Value="M6,8 H84 M8,18 V58 M22,18 h18 M22,27 h18 M22,36 h18"/></Style>
-        <Style Selector="^ /template/ Path#Highlight"><Setter Property="Data" Value="M48,17 H84 V58 H48 Z"/></Style>
+        <Style Selector="^ /template/ Path#Rows"><Setter Property="Data" Value="M4,21 H24 V60 H4 Z M28,21 H53 V60 H28 Z"/></Style>
+        <Style Selector="^ /template/ Path#Highlight"><Setter Property="Data" Value="M57,21 H86 V60 H57 Z"/></Style>
       </Style>
       <Style Selector="^[Tag=Bottom]">
-        <Style Selector="^ /template/ Path#Rules"><Setter Property="IsVisible" Value="False"/></Style>
-        <Style Selector="^ /template/ Path#Rows"><Setter Property="Data" Value="M6,8 H84 M8,18 V58 M22,18 H82 M22,26 H82"/></Style>
-        <Style Selector="^ /template/ Path#Highlight"><Setter Property="Data" Value="M21,33 H84 V58 H21 Z"/></Style>
+        <Style Selector="^ /template/ Path#Rows"><Setter Property="Data" Value="M4,21 H24 V60 H4 Z M28,21 H86 V35 H28 Z"/></Style>
+        <Style Selector="^ /template/ Path#Highlight"><Setter Property="Data" Value="M28,39 H86 V60 H28 Z"/></Style>
+      </Style>
+      <Style Selector="^[Tag=NewestTop], ^[Tag=NewestBottom]">
+        <Style Selector="^ /template/ Path#Rows"><Setter Property="Data" Value="M4,21 H21 V60 H4 Z M25,21 H45 V60 H25 Z M49,21 H86 V31 H49 Z M49,35 H86 V45 H49 Z M49,49 H86 V60 H49 Z"/></Style>
+      </Style>
+      <Style Selector="^[Tag=NewestTop] /template/ Path#Highlight">
+        <Setter Property="Data" Value="M49,21 H86 V31 H49 Z"/>
+      </Style>
+      <Style Selector="^[Tag=NewestBottom] /template/ Path#Highlight">
+        <Setter Property="Data" Value="M49,49 H86 V60 H49 Z"/>
       </Style>
       <Style Selector="^:pointerover /template/ Border#Frame">
         <Setter Property="BorderBrush" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
@@ -590,6 +612,7 @@
               <RadioButton GroupName="ListDensity" x:Name="MediumDensity" Content="_Medium" Margin="0,3" Click="OnListDensity"/>
               <RadioButton GroupName="ListDensity" x:Name="LargeDensity" Content="_Large" Margin="0,3" Click="OnListDensity"/>
               <TextBlock Text="Message organization" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Text="How do you want the message list organized?" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <RadioButton GroupName="ConversationGrouping" x:Name="GroupConversations" Content="Group messages by conversation" Margin="0,3" Click="OnConversationGrouping"/>
               <RadioButton GroupName="ConversationGrouping" x:Name="UngroupMessages" Content="Do not group messages" Margin="0,3" Click="OnConversationGrouping"/>
               <CheckBox x:Name="ClassicIndent" Content="Use classic indented view" Margin="0,3"
@@ -621,10 +644,25 @@
                         IsVisible="{Binding #ReadingPaneNav.IsChecked}">
             <StackPanel>
               <TextBlock Text="Reading Pane" FontSize="18" AutomationProperties.HeadingLevel="1"/>
+              <TextBlock Text="Message organization" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <StackPanel IsEnabled="{Binding #GroupConversations.IsChecked}">
+                <TextBlock Text="How do you want the reading pane organized?" Margin="0,0,0,5" TextWrapping="Wrap"/>
+                <RadioButton x:Name="ReaderShowAll" Content="Show all messages from selected conversation" GroupName="ReaderOrganization" Margin="0,3" Click="OnReaderConversation"/>
+                <RadioButton x:Name="ReaderSelectedOnly" Content="Show only selected message" GroupName="ReaderOrganization" Margin="0,3" Click="OnReaderConversation"/>
+              </StackPanel>
               <TextBlock Text="Layout" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
+              <TextBlock Text="Where do you want the reading pane?" TextWrapping="Wrap" Margin="0,0,0,5"/>
               <WrapPanel>
-                <RadioButton GroupName="ReadingPane" x:Name="RightPane" Content="_Right" Tag="Right" Theme="{StaticResource LayoutTile}" Click="OnLayout"/>
-                <RadioButton GroupName="ReadingPane" x:Name="BelowPane" Content="_Bottom" Tag="Bottom" Theme="{StaticResource LayoutTile}" Click="OnLayout"/>
+                <RadioButton GroupName="ReadingPane" x:Name="RightPane" Content="_Right" Tag="Right" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Click="OnLayout"/>
+                <RadioButton GroupName="ReadingPane" x:Name="BelowPane" Content="_Bottom" Tag="Bottom" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Click="OnLayout"/>
+              </WrapPanel>
+              <TextBlock Text="How do you want your messages to be ordered?" TextWrapping="Wrap" Margin="0,10,0,5"/>
+              <TextBlock Text="Message order is available when the reading pane shows a conversation." TextWrapping="Wrap" Margin="0,0,0,5"/>
+              <WrapPanel IsEnabled="{Binding #GroupConversations.IsChecked}">
+                <RadioButton x:Name="ReaderNewestTop" Content="Newest on top" GroupName="ReaderOrder" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Tag="NewestTop"
+                             IsEnabled="{Binding #ReaderShowAll.IsChecked}" Click="OnReaderOrder"/>
+                <RadioButton x:Name="ReaderNewestBottom" Content="Newest on bottom" GroupName="ReaderOrder" Classes="readerDiagram" Theme="{StaticResource LayoutTile}" Tag="NewestBottom"
+                             IsEnabled="{Binding #ReaderShowAll.IsChecked}" Click="OnReaderOrder"/>
               </WrapPanel>
               <TextBlock Text="After moving or deleting the message you're reading" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,16,0,4" AutomationProperties.HeadingLevel="2"/>
               <RadioButton GroupName="AfterMove" x:Name="OpenNext" Content="Open the next item" Margin="0,3" Click="OnAfterMove"/>

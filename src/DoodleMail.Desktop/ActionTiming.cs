@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -20,6 +21,7 @@ namespace DoodleMail.Desktop {
 		static readonly Task writer = Task.Run (WriteAsync);
 		static readonly AsyncLocal<ActionTiming?> current = new AsyncLocal<ActionTiming?> ();
 		static readonly ConditionalWeakTable<ImapClient, ActionTiming> connections = new ConditionalWeakTable<ImapClient, ActionTiming> ();
+		static readonly MeterListener imapTransport = new MeterListener ();
 		static readonly ActivityListener uidPages = new ActivityListener {
 			ShouldListenTo = source => source.Name == "MailKit.Net.Imap.Offline.UidPage",
 			Sample = (ref ActivityCreationOptions<ActivityContext> _) => current.Value?.action == "imap.connection" ?
@@ -35,6 +37,27 @@ namespace DoodleMail.Desktop {
 		static ActionTiming ()
 		{
 			ActivitySource.AddActivityListener (uidPages);
+
+			imapTransport.InstrumentPublished = static (instrument, listener) => {
+				if (instrument.Meter.Name == MailKit.Telemetry.ImapClient.MeterName &&
+					instrument.Name == "mailkit.net.imap.client.connection.duration")
+					listener.EnableMeasurementEvents (instrument);
+			};
+
+			imapTransport.SetMeasurementEventCallback<double> (static (_, _, tags, _) => {
+				foreach (var tag in tags) {
+					if (tag.Key != "error.type" || tag.Value is not string reason)
+						continue;
+
+					using var fallback = current.Value == null ? Start ("imap.transport") : null;
+
+					(current.Value ?? fallback!).Mark ($"transport.thread-{Environment.CurrentManagedThreadId}.{reason}");
+				}
+			});
+
+			imapTransport.Start ();
+
+			MailKit.Telemetry.ImapClient.Configure ();
 		}
 
 		ActionTiming (string action)
@@ -73,7 +96,16 @@ namespace DoodleMail.Desktop {
 			var timing = Connection (client);
 
 			timing.Mark (role);
-			client.Disconnected += (_, e) => timing.Mark (e.IsRequested ? "disconnect.requested" : "disconnect.unexpected");
+			client.Disconnected += (_, e) => {
+				timing.Mark (e.IsRequested ? "disconnect.requested" : "disconnect.unexpected");
+
+				if (!e.IsRequested) {
+					// MailKit records the transport metric immediately before raising this event on the same thread.
+					var scope = current.Value;
+
+					timing.Mark ($"disconnect.thread-{Environment.CurrentManagedThreadId}.{scope?.action ?? "unscoped"}.{scope?.id}");
+				}
+			};
 		}
 
 		/// <summary>
@@ -299,6 +331,7 @@ namespace DoodleMail.Desktop {
 		internal static void Shutdown ()
 		{
 			uidPages.Dispose ();
+			imapTransport.Dispose ();
 			lines.Writer.TryComplete ();
 			writer.Wait (TimeSpan.FromSeconds (2));
 		}

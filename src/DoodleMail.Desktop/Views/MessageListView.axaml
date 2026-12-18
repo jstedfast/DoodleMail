@@ -16,8 +16,8 @@
     <!-- Outer contour of the outlined Flag glyph, without its cutout. -->
     <StreamGeometry x:Key="FilledFlag">M4 10H13C13.4067 10 13.6432 9.54032 13.4069 9.20938L11.1145 6L13.4069 2.79062C13.6432 2.45968 13.4067 2 13 2H3.5C3.22386 2 3 2.22386 3 2.5V13.5C3 13.7761 3.22386 14 3.5 14C3.77614 14 4 13.7761 4 13.5V10Z</StreamGeometry>
     <StreamGeometry x:Key="OpenEnvelope">M1,6 L8,1.5 15,6 V12.5 Q15,14 13.5,14 H2.5 Q1,14 1,12.5 Z</StreamGeometry>
-    <StreamGeometry x:Key="ChevronRight">M 0,0 L 4,4 L 0,8</StreamGeometry>
-    <StreamGeometry x:Key="ChevronDown">M 0,0 L 4,4 L 8,0</StreamGeometry>
+    <StreamGeometry x:Key="ChevronRight">M4,2 L8,6 L4,10</StreamGeometry>
+    <StreamGeometry x:Key="ChevronDown">M2,4 L6,8 L10,4</StreamGeometry>
 
     <!-- Table column header: a flat face that sorts on click. -->
     <ControlTheme x:Key="ColumnHeaderButton" TargetType="Button">
@@ -162,7 +162,8 @@
       <Button Classes="disclosure" Classes.expanded="{Binding Expanded}" Classes.leaf="{Binding !Disclosure}"
               Theme="{StaticResource RowGlyphButton}" Padding="0" Width="20" Height="24"
               ToolTip.Tip="{Binding Action}" AutomationProperties.Name="{Binding Action}">
-        <Path Classes="chevron" Data="{StaticResource ChevronRight}" Stroke="{DynamicResource TextFillColorSecondaryBrush}" StrokeJoin="Round"/>
+        <Path Classes="chevron" Width="12" Height="12" Stroke="{DynamicResource TextFillColorSecondaryBrush}"
+              StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"/>
       </Button>
     </DataTemplate>
 
@@ -450,6 +451,9 @@
     <Style Selector="Button.disclosure.leaf">
       <Setter Property="Opacity" Value="0"/>
       <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style Selector="Button.disclosure Path.chevron">
+      <Setter Property="Data" Value="{StaticResource ChevronRight}"/>
     </Style>
     <Style Selector="Button.disclosure.expanded Path.chevron">
       <Setter Property="Data" Value="{StaticResource ChevronDown}"/>
