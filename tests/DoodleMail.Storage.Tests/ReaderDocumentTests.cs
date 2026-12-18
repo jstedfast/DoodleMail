@@ -9,6 +9,22 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class ReaderDocumentTests
 	{
+		[TestCase ("From <em>Ada</em> & team\nhttps://example.test/")]
+		[TestCase (" ")]
+		public void LoadingSummaryUsesTheReadingFontAndTreatsTheSnippetAsText (string snippet)
+		{
+			var font = new MailFont ("Example Sans", 14);
+			var typography = new MailTypography (font, font, false, false);
+			var parser = new HtmlParser ();
+			var html = ReaderDocument.SummaryBody (snippet, typography);
+			using var shell = parser.ParseDocument (ReaderDocument.BuildWithFrame (html, new Dictionary<string, ReaderImage> (), true, true, false, out _, true));
+			using var body = parser.ParseDocument (shell.QuerySelector ("article > iframe#message")!.GetAttribute ("srcdoc")!);
+
+			Assert.That (body.QuerySelector (".mail-body")!.TextContent, Is.EqualTo (string.IsNullOrWhiteSpace (snippet) ? "Loading message..." : snippet));
+			Assert.That (body.QuerySelectorAll ("style").Any (style => style.TextContent.Contains (typography.ReaderCss (false))), Is.True);
+			Assert.That (body.QuerySelector ("em, a, #doodlemail-print-headers"), Is.Null);
+		}
+
 		[Test]
 		public void OnlyPreparedPictureKeysCanReceiveDownloadedBytes ()
 		{

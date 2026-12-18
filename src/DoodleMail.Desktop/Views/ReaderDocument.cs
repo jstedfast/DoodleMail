@@ -14,6 +14,32 @@ namespace DoodleMail.Desktop {
 		const string Policy = "default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
 		/// <summary>
+		/// Wraps prepared message markup in the body styles shared by summary previews and full messages.
+		/// </summary>
+		internal static string Body (string markup, bool plainText, string? printHeaders = null)
+		{
+			// Chromium has no per-browser preferred color scheme, so dark plain text uses a root class.
+			var screenColors = plainText ? "@media screen and (forced-colors:none){" +
+				":root.doodlemail-dark{color-scheme:dark;background:#292929;color:#fff}.doodlemail-dark a:any-link{color:#db97ff}}" : "";
+
+			return "<!doctype html><meta charset=utf-8><style>body{font:1rem 'Segoe UI',sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}" +
+				"blockquote{margin:.25em 0;padding-inline-start:.65em;border-inline-start:3px solid #637b96}" +
+				screenColors + "@media screen{#doodlemail-print-headers{display:none}}</style>" +
+				(printHeaders == null ? "" : "<header id=\"doodlemail-print-headers\">" + printHeaders + "</header>") + markup;
+		}
+
+		/// <summary>
+		/// Displays an envelope snippet as plain text in the reading font, never as message HTML or active links.
+		/// </summary>
+		internal static string SummaryBody (string? preview, MailTypography typography)
+		{
+			var text = string.IsNullOrWhiteSpace (preview) ? "Loading message..." : preview;
+
+			return Body ("<style>.mail-body{white-space:pre-wrap;" + typography.ReaderCss (false) + "}</style>" +
+				"<article class=\"mail-body\" aria-label=\"Message preview\" aria-busy=\"true\">" + WebUtility.HtmlEncode (text) + "</article>", true);
+		}
+
+		/// <summary>
 		/// Formats a summary button for the trusted outer document. Only its generated token routes an action.
 		/// </summary>
 		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, HeaderAddresses? addresses, string? frame)

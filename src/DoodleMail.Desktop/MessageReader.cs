@@ -225,10 +225,6 @@ namespace DoodleMail.Desktop {
 			using (ActionTiming.Measure ("reader.render-body"))
 				html = preview.Render (message, out plainText);
 
-			// Chromium has no per-browser preferred color scheme, so the reader marks the root element of a dark document instead.
-			var screenColors = plainText ? "@media screen and (forced-colors:none){" +
-				":root.doodlemail-dark{color-scheme:dark;background:#292929;color:#fff}.doodlemail-dark a:any-link{color:#db97ff}}" : "";
-
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
@@ -249,11 +245,8 @@ namespace DoodleMail.Desktop {
 			using (ActionTiming.Measure ("reader.attachments"))
 				attachments = ReaderAttachment.List (message, cancellationToken);
 
-			return new MessageContent (headers,
-				"<!doctype html><meta charset=utf-8><style>body{font:1rem 'Segoe UI',sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}" +
-				"blockquote{margin:.25em 0;padding-inline-start:.65em;border-inline-start:3px solid #637b96}" +
-				screenColors + "@media screen{#doodlemail-print-headers{display:none}}</style><header id=\"doodlemail-print-headers\">" + printHeaders + "</header>" +
-				(html ?? "(No displayable message body.)"), preview.Images, preview.RemoteImages, attachments) {
+			return new MessageContent (headers, ReaderDocument.Body (html ?? "(No displayable message body.)", plainText, printHeaders),
+				preview.Images, preview.RemoteImages, attachments) {
 				Receipt = ReadReceiptRequest.FromMessage (message),
 				SignatureStatus = signature,
 				IsPlainText = plainText

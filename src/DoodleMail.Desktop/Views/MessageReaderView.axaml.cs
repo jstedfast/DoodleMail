@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -79,6 +80,7 @@ namespace DoodleMail.Desktop {
 		string? html;
 		bool plainText;
 		bool documentVisible;
+		bool fullMessageOnScreen;
 		int zoomPercent = 100;
 		string? address;
 		string? loadedAddress;
@@ -168,7 +170,7 @@ namespace DoodleMail.Desktop {
 			PrecedingCards.ItemsSource = before?.ToArray ();
 			ConversationCards.ItemsSource = after?.ToArray ();
 
-			if (!changed || selected == null || !IsDocumentVisible)
+			if (!changed || selected == null || !PageVisible)
 				UpdateConversationSurface (false);
 		}
 
@@ -239,10 +241,11 @@ namespace DoodleMail.Desktop {
 		void UpdateConversationSurface (bool focus)
 		{
 			bool conversation = ConversationSubject.IsVisible;
-			bool inPage = sharedDocument && IsDocumentVisible && currentCard != null;
+			bool inPage = sharedDocument && PageVisible && currentCard != null;
+			bool previewCard = currentCard != null && html != null && pictures == null;
 
-			ConversationFooter.IsVisible = PrecedingScroll.IsVisible = conversation && !inPage;
-			HeaderDetails.IsVisible = !inPage;
+			ConversationFooter.IsVisible = PrecedingScroll.IsVisible = conversation && !inPage && !previewCard;
+			HeaderDetails.IsVisible = !inPage && !previewCard;
 			cardEntries.Clear ();
 
 			if (!inPage || currentCard == null)
@@ -263,7 +266,8 @@ namespace DoodleMail.Desktop {
 			browser!.ExecuteScript ($"document.documentElement.style.setProperty('--reply-icon','{ResponseIconColor ("ReplyIconBrush")}');" +
 				$"document.documentElement.style.setProperty('--forward-icon','{ResponseIconColor ("ForwardIconBrush")}');" +
 				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)}," +
-				$"{ScriptJson.Value (dark)},{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation)},{ScriptJson.Value (top)});window.enableResponses({ScriptJson.Value (CardResponses.IsEnabled)});");
+				$"{ScriptJson.Value (dark)},{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation && IsDocumentVisible)},{ScriptJson.Value (top)});" +
+				$"window.enableResponses({ScriptJson.Value (IsDocumentVisible && CardResponses.IsEnabled)});");
 
 			foreach (var token in cardEntries.Keys) {
 				if (PicturesFor (token) is { } state)
@@ -296,7 +300,7 @@ namespace DoodleMail.Desktop {
 
 		void RefreshConversationPhotos ()
 		{
-			if (sharedDocument && IsDocumentVisible)
+			if (sharedDocument && PageVisible)
 				browser!.ExecuteScript ("window.observeBadges();");
 		}
 
@@ -306,7 +310,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var page = address;
-			Func<bool> current = () => IsDocumentVisible && page == address && cardEntries.GetValueOrDefault (token) == entry;
+			Func<bool> current = () => PageVisible && page == address && cardEntries.GetValueOrDefault (token) == entry;
 			var photo = await App.Current.ReadBadgeAsync (key, current);
 
 			if (photo?.Source == null || !current ())
@@ -356,11 +360,9 @@ namespace DoodleMail.Desktop {
 		/// Gets whether the reader is displaying the document rather than loading it or showing a notice.
 		/// </summary>
 		/// <value>True when the current message document is shown; a header preview alone does not qualify.</value>
-		internal bool IsDocumentVisible {
-			get {
-				return documentVisible && address != null;
-			}
-		}
+		internal bool IsDocumentVisible => PageVisible && pictures != null;
+
+		bool PageVisible => documentVisible && address != null;
 
 		/// <summary>
 		/// Creates the reading pane and its locked-down embedded browser.
@@ -413,7 +415,7 @@ namespace DoodleMail.Desktop {
 					return;
 				}
 
-				if (!IsDocumentVisible || loadedAddress != address)
+				if (!PageVisible || loadedAddress != address)
 					return;
 
 				if (value?.Split (':', 3) is ["pictures", var target, var operation] && PicturesFor (target) is { } state) {
@@ -440,7 +442,7 @@ namespace DoodleMail.Desktop {
 					ShowCardPhoto (value[6..], participant);
 				} else if (sharedDocument && value?.Split (':', 3) is [var action, var cardId, var recipientIndex] && action is "recipient" or "recipient-tip") {
 					HandleRecipientAction (cardId, recipientIndex, action == "recipient-tip");
-				} else if (sharedDocument && CardResponses.IsEnabled && value?.Split (':', 3) is ["response", var command, var owner] && command is "reply" or "reply-all" or "forward" or "forward-attachment") {
+				} else if (IsDocumentVisible && sharedDocument && CardResponses.IsEnabled && value?.Split (':', 3) is ["response", var command, var owner] && command is "reply" or "reply-all" or "forward" or "forward-attachment") {
 					if (owner.Length == 0 || cardEntries.ContainsKey (owner))
 						CardResponse?.Invoke (command switch {
 							"reply" => ResponseKind.Reply,
@@ -537,13 +539,13 @@ namespace DoodleMail.Desktop {
 		{
 			pendingHover = null;
 
-			if (IsDocumentVisible)
+			if (PageVisible)
 				browser!.ExecuteScript (LinkInputScript (kind, position));
 		}
 
 		async void UpdateLinkHover (Point position)
 		{
-			if (!IsDocumentVisible)
+			if (!PageVisible)
 				return;
 
 			pendingHover = position;
@@ -554,7 +556,7 @@ namespace DoodleMail.Desktop {
 			readingHover = true;
 
 			try {
-				while (pendingHover is { } point && IsDocumentVisible) {
+				while (pendingHover is { } point && PageVisible) {
 					pendingHover = null;
 					await browser!.ExecuteScriptAsync (LinkInputScript ("move", point));
 				}
@@ -587,6 +589,7 @@ namespace DoodleMail.Desktop {
 				ShowLinkTip (null);
 
 			if (!retainDisplay) {
+				fullMessageOnScreen = IsDocumentVisible;
 				BrowserHost.IsVisible = visible && browser == BrowserHost.Child;
 				AlternateBrowserHost.IsVisible = visible && browser == AlternateBrowserHost.Child;
 				UpdateConversationSurface (visible);
@@ -713,12 +716,13 @@ namespace DoodleMail.Desktop {
 		/// Invalidates actions for the previous selection without flashing a placeholder over a rendered message.
 		/// </summary>
 		/// <remarks>
-		/// With no rendered message to retain, shows the new summary while waiting for the body.
+		/// With no full message to retain, shows the summary in the same card as the eventual body.
+		/// The preview has no original source and does not signal that a message has been read.
 		/// </remarks>
 		/// <param name="summary">Inbox summary with headers and optional preview text.</param>
 		internal void BeginMessageLoad (InboxRow? summary)
 		{
-			bool retain = BrowserHost.IsVisible || AlternateBrowserHost.IsVisible;
+			bool retain = fullMessageOnScreen;
 
 			if (retain && sharedDocument && currentCard != null && expansionAnchor?.Key == ConversationRow.Key (currentCard))
 				browser!.ExecuteScript ($"window.markCardLoading({ScriptJson.Quote (CardToken (currentCard))});");
@@ -728,14 +732,24 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			if (!retain) {
-				Attachments.ItemsSource = null;
-				ShowHeaders (summary!.Headers);
-			}
-
 			Attachments.IsEnabled = false;
 			originalSource = attachmentSource = null;
-			Reset (retain ? "" : summary?.Preview ?? "Loading message...", retain);
+			Reset ("", retain);
+
+			if (!retain && summary != null) {
+				Attachments.ItemsSource = null;
+				ShowHeaders (summary.Headers);
+
+				if (browser != null) {
+					plainText = true;
+					html = ReaderDocument.SummaryBody (summary.Preview, Preferences.User.Typography);
+					UpdateConversationSurface (false);
+					Navigate ();
+				} else {
+					Notice.Text = string.IsNullOrWhiteSpace (summary.Preview) ? "Loading message..." : summary.Preview;
+				}
+			}
+
 			OriginalChanged?.Invoke ();
 		}
 
@@ -751,7 +765,8 @@ namespace DoodleMail.Desktop {
 			get => zoomPercent;
 			set {
 				zoomPercent = value;
-				if (browser != null && CanPrint)
+
+				if (browser != null && PageVisible)
 					browser.ZoomLevel = Math.Log (value / 100d, 1.2);
 			}
 		}
@@ -857,15 +872,16 @@ namespace DoodleMail.Desktop {
 
 			loadedAddress = null;
 
-			var document = ReaderDocument.BuildWithFrame (html!, pictures!.Images, plainText, IsDark (), true, out var frame, currentCard != null);
+			IReadOnlyDictionary<string, ReaderImage> images = pictures != null ? pictures.Images : ReadOnlyDictionary<string, ReaderImage>.Empty;
+			var document = ReaderDocument.BuildWithFrame (html!, images, plainText, IsDark (), pictures != null, out var frame, currentCard != null);
 
-			currentFrame = currentCard == null ? null : frame;
+			currentFrame = currentCard != null && pictures != null ? frame : null;
 
 			var previous = previousCardToken;
 
 			previousCardToken = null;
 
-			if (previous != null && sharedDocument && currentCard != null && expansionAnchor?.Key == ConversationRow.Key (currentCard) &&
+			if (currentFrame != null && previous != null && sharedDocument && currentCard != null && expansionAnchor?.Key == ConversationRow.Key (currentCard) &&
 				(BrowserHost.IsVisible || AlternateBrowserHost.IsVisible)) {
 				stagedAddress = current;
 				browser!.ExecuteScript ($"window.stageCard({ScriptJson.Quote (CardToken (currentCard))},{ScriptJson.Quote (previous)},{ScriptJson.Quote (frame)},{ScriptJson.Quote (current)});");
@@ -1159,7 +1175,7 @@ namespace DoodleMail.Desktop {
 		/// <value>True when the visible browser has finished loading the current message address.</value>
 		internal bool CanPrint {
 			get {
-				return browser != null && documentVisible && address != null && loadedAddress == address;
+				return browser != null && IsDocumentVisible && loadedAddress == address;
 			}
 		}
 
