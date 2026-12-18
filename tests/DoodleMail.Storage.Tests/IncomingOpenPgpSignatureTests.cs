@@ -72,28 +72,67 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void BannerHighlightsTheMostSeriousFindingAcrossSigners ()
+		{
+			var valid = new SignatureFinding (SignatureMark.Passed, "Valid signature.");
+			var match = new SignatureFinding (SignatureMark.Passed, "Address matches.");
+			var verified = new ReaderSignature (valid, "fingerprint", match, new SignatureFinding (SignatureMark.Passed, "Key verified."));
+			var unverified = verified with { LocalVerification = new SignatureFinding (SignatureMark.Warning, "Key not verified.") };
+			var distrusted = verified with { LocalVerification = new SignatureFinding (SignatureMark.Failed, "Key distrusted.") };
+			var invalid = new ReaderSignature (SignatureMark.Failed, "Bad signature.");
+
+			Assert.That (ReaderSignature.Banner ([]), Is.Null);
+			Assert.That (ReaderSignature.Banner ([verified])?.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (ReaderSignature.Banner ([verified with { FromHeader = null }])?.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (ReaderSignature.Banner ([verified with { LocalVerification = null }])?.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (ReaderSignature.Banner ([verified with { FromHeader = new SignatureFinding (SignatureMark.Warning, "Mismatch.") }])?.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (ReaderSignature.Banner ([verified, unverified]), Is.EqualTo (new SignatureFinding (SignatureMark.Warning, "OpenPGP (2 signatures): Valid signature. Key not verified.")));
+			Assert.That (ReaderSignature.Banner ([distrusted, unverified])?.Mark, Is.EqualTo (SignatureMark.Failed));
+			Assert.That (ReaderSignature.Banner ([verified, invalid]), Is.EqualTo (new SignatureFinding (SignatureMark.Failed, "OpenPGP (2 signatures): Bad signature.")));
+		}
+
+		[Test]
 		public void SigningSubkeyUsesLocalDecisionForItsPrimaryFingerprintAndSingleFrom ()
 		{
 			var certificate = Certificate ();
 			var secret = certificate.GenerateSecretKeyRing ().GetSecretKey (subkey.KeyId);
 			using var message = Signed (secret);
 
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.StartWith ("Unknown signer"));
+			var unknown = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (unknown.Body.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (unknown.Body.Text, Does.StartWith ("Unknown signer"));
+			Assert.That (unknown.LocalVerification, Is.Null);
 			var fingerprint = store.Import (certificate.GeneratePublicKeyRing ().GetEncoded ()).Single ();
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain ("not verified"));
+			var unverified = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (unverified.Body.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (unverified.FromHeader?.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (unverified.LocalVerification?.Mark, Is.EqualTo (SignatureMark.Warning));
 			var identity = store.List ().Single ();
 			store.SetVerification (identity, KeyVerification.Verified);
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain ("verified From mailbox").And.Contain (fingerprint));
+			message.Sender = MailboxAddress.Parse ("different@example.invalid");
+			var verified = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (verified.Body.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (verified.FromHeader?.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (verified.FromHeader!.Text, Is.EqualTo ($"The signing key matches {Address} in the From header."));
+			Assert.That (verified.LocalVerification?.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (verified.PrimaryFingerprint, Is.EqualTo (fingerprint));
 
 			message.From.Add (MailboxAddress.Parse ("other@example.invalid"));
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain ("not verified"));
+			var ambiguous = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (ambiguous.FromHeader?.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (ambiguous.LocalVerification, Is.Null);
 			message.From.Clear ();
 			message.From.Add (MailboxAddress.Parse ("reader@example.invalid"));
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain ("not verified"));
+			var different = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (different.FromHeader?.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (different.LocalVerification?.Mark, Is.EqualTo (SignatureMark.Warning));
 			message.From.Clear ();
 			message.From.Add (MailboxAddress.Parse ("Reader@EXAMPLE.INVALID"));
 			store.SetVerification (identity, KeyVerification.Distrusted);
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain ("distrusted"));
+			var distrusted = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (distrusted.FromHeader?.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (distrusted.LocalVerification?.Mark, Is.EqualTo (SignatureMark.Failed));
+			Assert.That (distrusted.LocalVerification!.Text, Does.Contain ("distrusted"));
 		}
 
 		[Test]
@@ -109,7 +148,10 @@ namespace DoodleMail.Storage.Tests {
 			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
 			using var message = Signed (cert.GenerateSecretKeyRing ().GetSecretKey (subkey.KeyId));
 
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain ("not authenticated").And.Not.Contain ("verified From"));
+			var result = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (result.Body.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (result.Body.Text, Does.Contain ("not authenticated"));
+			Assert.That (result.LocalVerification, Is.Null);
 		}
 
 		[TestCase (true)]
@@ -129,7 +171,10 @@ namespace DoodleMail.Storage.Tests {
 			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
 			using var message = Signed (cert.GenerateSecretKeyRing ().GetSecretKey ());
 
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.Contain (expired ? "expired" : "revoked").And.Not.Contain ("verified From"));
+			var result = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (result.Body.Mark, Is.EqualTo (expired ? SignatureMark.Warning : SignatureMark.Failed));
+			Assert.That (result.Body.Text, Does.Contain (expired ? "expired" : "revoked"));
+			Assert.That (result.LocalVerification, Is.Null);
 		}
 
 		[Test]
@@ -143,15 +188,19 @@ namespace DoodleMail.Storage.Tests {
 			var original = text.Text;
 
 			message.Body = new Multipart ("mixed") { new TextPart ("plain") { Text = "Not signed" }, signed };
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Is.Null);
+			Assert.That (IncomingOpenPgpSignature.Check (message, store), Is.Empty);
 			Assert.That (message.TextBody, Is.EqualTo ("Not signed"));
 			message.Body = signed;
 			signed.Add (new TextPart ("plain") { Text = "Unsigned extra" });
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.StartWith ("Cannot verify"));
+			var malformed = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (malformed.Body.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (malformed.LocalVerification, Is.Null);
 			Assert.That (message.TextBody, Is.EqualTo (original));
 			signed.RemoveAt (2);
 			text.Text = "Altered.";
-			Assert.That (IncomingOpenPgpSignature.Check (message, store), Does.StartWith ("Bad signature"));
+			var tampered = IncomingOpenPgpSignature.Check (message, store).Single ();
+			Assert.That (tampered.Body.Mark, Is.EqualTo (SignatureMark.Failed));
+			Assert.That (tampered.LocalVerification, Is.Null);
 			Assert.That (message.TextBody, Is.EqualTo ("Altered."));
 		}
 	}

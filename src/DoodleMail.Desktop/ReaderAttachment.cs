@@ -22,7 +22,8 @@ namespace DoodleMail.Desktop {
 		/// Enumerates saveable attachments in MIME traversal order.
 		/// </summary>
 		/// <remarks>
-		/// Inline dispositions and non-root multipart/related resources are excluded. Attached messages are listed as units, not traversed for nested attachments.
+		/// Inline parts, non-root multipart/related resources, and the detached signature of a multipart/signed are excluded.
+		/// Attachments in the signed content keep their original part paths. Attached messages are listed as units, not traversed for nested attachments.
 		/// </remarks>
 		/// <param name="message">The parsed message to inspect.</param>
 		/// <param name="cancellationToken">Cancellation token for traversing the parts.</param>
@@ -40,6 +41,11 @@ namespace DoodleMail.Desktop {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				var part = iter.Current;
+
+				if (iter.Index == 1 && iter.Parent?.ContentType.IsMimeType ("multipart", "signed") == true) {
+					iter.SkipChildren ();
+					continue;
+				}
 
 				if (iter.Parent is MultipartRelated parent && part != roots[parent]) {
 					// Related resources belong to the body, even if labeled "attachment".

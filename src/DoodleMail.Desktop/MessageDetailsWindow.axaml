@@ -1,0 +1,39 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.MessageDetailsWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:DoodleMail.Desktop"
+        Title="Message details" Width="470" MinWidth="320" SizeToContent="Height"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <Grid RowDefinitions="*,Auto">
+    <ScrollViewer MaxHeight="460" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="20" Spacing="8">
+        <TextBlock x:Name="Encryption" TextWrapping="Wrap" IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+        <TextBlock Text="OpenPGP signature" FontSize="17" FontWeight="SemiBold"/>
+        <TextBlock x:Name="NoSignature" TextWrapping="Wrap" IsVisible="False"/>
+        <ItemsControl x:Name="Signatures">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="local:ReaderSignature">
+              <Border BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
+                      Padding="12" Margin="0,0,0,4" Background="{DynamicResource ControlAltFillColorTertiaryBrush}">
+                <StackPanel Spacing="8">
+                  <ContentControl Content="{Binding Body}"/>
+                  <ContentControl Content="{Binding FromHeader}" IsVisible="{Binding FromHeader, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                  <ContentControl Content="{Binding LocalVerification}" IsVisible="{Binding LocalVerification, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+                  <TextBlock Text="Key verification: Not checked for this signature." TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                             IsVisible="{Binding LocalVerification, Converter={x:Static ObjectConverters.IsNull}}"/>
+                  <StackPanel Spacing="3" Margin="0,4,0,0" IsVisible="{Binding PrimaryFingerprint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="Primary fingerprint" FontWeight="SemiBold"/>
+                    <SelectableTextBlock Text="{Binding PrimaryFingerprint}" FontFamily="Consolas, DejaVu Sans Mono, monospace" TextWrapping="Wrap"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" Padding="16,10">
+      <Button HorizontalAlignment="Right" MinWidth="80" Content="_Close" IsDefault="True" IsCancel="True" Click="OnDismiss"/>
+    </Border>
+  </Grid>
+</Window>

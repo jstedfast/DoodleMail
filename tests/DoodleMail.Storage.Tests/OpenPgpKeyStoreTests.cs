@@ -367,9 +367,10 @@ namespace DoodleMail.Storage.Tests {
 				CryptographyModule.Initialize ();
 				using var stream = new MemoryStream (Encoding.ASCII.GetBytes (wire));
 				using var received = MimeMessage.Load (stream);
-				var status = IncomingOpenPgpSignature.Check (received, store);
-				Assert.That (status, Does.Contain (fp));
-				Assert.That (status, Does.Contain ("verified").IgnoreCase);
+				var signatureResult = IncomingOpenPgpSignature.Check (received, store).Single ();
+				Assert.That (signatureResult.PrimaryFingerprint, Is.EqualTo (fp));
+				Assert.That (signatureResult.Body.Mark, Is.EqualTo (SignatureMark.Passed));
+				Assert.That (signatureResult.LocalVerification?.Mark, Is.EqualTo (SignatureMark.Passed));
 			} finally {
 				StopTestGpgAgent ();
 			}

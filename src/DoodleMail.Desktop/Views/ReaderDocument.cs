@@ -42,7 +42,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Formats a summary button for the trusted outer document. Only its generated token routes an action.
 		/// </summary>
-		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, HeaderAddresses? addresses, string? frame)
+		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, HeaderAddresses? addresses, string? frame, string? details = null, string? detailsOwner = null)
 		{
 			var id = WebUtility.HtmlEncode (token);
 			string fold = addresses == null ? "aria-expanded=\"false\"" : $"aria-expanded=\"true\" data-fold=\"{id}\"";
@@ -51,19 +51,82 @@ namespace DoodleMail.Desktop {
 				$"<span class=\"snippet\" data-preview=\"{WebUtility.HtmlEncode (preview)}\">{WebUtility.HtmlEncode (preview)}</span></button>";
 
 			if (addresses != null)
-				button += AddressButtons (addresses);
+				button += AddressButtons (addresses, sender, frame != null ? token : detailsOwner);
 
-			return frame == null ? button : $"<article><header>{button}<div class=\"actions\" data-owner=\"{id}\"></div></header>{frame}</article>";
+			return frame == null ? button : $"<article><header>{button}<div class=\"actions\" data-owner=\"{id}\"></div></header>{ReaderControls (details)}{frame}</article>";
 		}
 
-		static string AddressButtons (HeaderAddresses addresses)
+		// All reader banners, including ones added after load, belong above the sender-content boundary.
+		static string ReaderControls (string? details) => $"<section class=\"reader-controls conversation-ui\" aria-label=\"DoodleMail message controls\">{details}</section>";
+
+		/// <summary>
+		/// Formats security notices and attachment menus for the trusted shell, outside the message body.
+		/// </summary>
+		/// <remarks>
+		/// Attachment commands carry only an index into the owning message's list, never a filename or MIME path.
+		/// </remarks>
+		internal static string MessageDetails (string owner, IReadOnlyList<ReaderAttachment> attachments, SignatureFinding? signature, string? encryption, bool locked)
+		{
+			if (attachments.Count == 0 && signature == null && encryption == null)
+				return "";
+
+			var html = new StringBuilder ("<div class=\"message-details\" data-message=\"");
+			html.Append (WebUtility.HtmlEncode (owner)).Append ("\">");
+
+			if (encryption != null) {
+				html.Append ("<div class=\"security-notice encrypted\"><span>").Append (WebUtility.HtmlEncode (encryption)).Append ("</span>");
+
+				if (locked)
+					html.Append (" <button type=\"button\" data-unlock>Unlock message</button>");
+
+				html.Append ("</div>");
+			}
+
+			if (signature != null) {
+				html.Append ("<div class=\"security-notice signed ").Append (signature.Mark).Append ("\">")
+					.Append ("<svg aria-hidden=\"true\" viewBox=\"0 0 20 20\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"")
+					.Append (signature.IconPath).Append ("\"/></svg><span>").Append (WebUtility.HtmlEncode (signature.Text)).Append ("</span></div>");
+			}
+
+			if (attachments.Count > 0) {
+				html.Append ("<div class=\"attachments\" role=\"group\" aria-label=\"Attachments\">");
+
+				for (int i = 0; i < attachments.Count; i++) {
+					var name = WebUtility.HtmlEncode (attachments[i].Name);
+
+					html.Append ("<span class=\"attachment\"><button type=\"button\" aria-haspopup=\"dialog\" title=\"").Append (name)
+						.Append ("\"><svg aria-hidden=\"true\" viewBox=\"0 0 16 16\" width=\"14\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\">" +
+							"<path d=\"M11,4 V11 A3,3 0 0 1 5,11 V3.5 A2,2 0 0 1 9,3.5 V10.5 A1,1 0 0 1 7,10.5 V5\"/></svg><span>")
+						.Append (name).Append ("</span><small>").Append (WebUtility.HtmlEncode (attachments[i].MimeType))
+						.Append ("</small><i class=\"chevron\"></i></button><span popover=\"auto\" role=\"dialog\" aria-label=\"Attachment actions\"><button type=\"button\" data-save-attachment=\"")
+						.Append (i).Append ("\">Save as...</button></span></span>");
+				}
+
+				html.Append ("</div>");
+			}
+
+			return html.Append ("</div>").ToString ();
+		}
+
+		static string AddressButtons (HeaderAddresses addresses, string sender, string? detailsOwner)
 		{
 			var html = new StringBuilder ();
 			int index = 0;
 
-			if (addresses.From.Count > 0) {
+			if (addresses.From.Count > 0 || detailsOwner != null) {
 				html.Append ("<strong class=\"senders header-addresses\">");
-				AppendMailboxes (html, addresses.From, ref index);
+
+				if (addresses.From.Count > 0)
+					AppendMailboxes (html, addresses.From, ref index);
+				else
+					html.Append (WebUtility.HtmlEncode (sender));
+
+				if (detailsOwner != null) {
+					html.Append ("<button type=\"button\" class=\"info-button\" aria-label=\"Message details\" title=\"Message details\" data-details=\"")
+						.Append (WebUtility.HtmlEncode (detailsOwner)).Append ("\"><svg aria-hidden=\"true\" viewBox=\"0 0 20 20\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\">" +
+							"<circle cx=\"10\" cy=\"10\" r=\"8\"/><path d=\"M10 9v5\"/><circle cx=\"10\" cy=\"6\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/></svg></button>");
+				}
+
 				html.Append ("</strong>");
 			}
 
@@ -112,6 +175,7 @@ namespace DoodleMail.Desktop {
 			style.textContent = `
 				@media screen {
 					html,body {height:auto;font:14px system-ui;color:CanvasText;background:Canvas}
+					:root {--header-surface:color-mix(in srgb,CanvasText 5%,Canvas);--header-rule:color-mix(in srgb,CanvasText 20%,Canvas)}
 					iframe {height:var(--body-height,1px)}
 					.card,article header:has(.card[aria-expanded=true]) {display:grid;grid-template-columns:auto minmax(0,1fr) auto;
 						grid-template-rows:minmax(max(22px,calc(1lh + 4px)),auto) auto;gap:2px 8px;padding:10px 12px}
@@ -133,10 +197,15 @@ namespace DoodleMail.Desktop {
 					.header-addresses button {pointer-events:auto;font:inherit;color:inherit;background:transparent;
 						border:0;padding:0;cursor:pointer;max-width:100%;text-align:start;overflow-wrap:anywhere}
 					.header-addresses button:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:.15em}
+					.header-addresses .info-button {display:inline-grid;place-items:center;vertical-align:middle;width:22px;height:22px;margin-inline-start:4px;border-radius:50%}
+					.info-button:is(:hover,:focus-visible) {background:color-mix(in srgb,CanvasText 12%,Canvas)}
 					article:has(iframe) {margin:6px 0;border:1px solid color-mix(in srgb,CanvasText 18%,Canvas);border-radius:8px}
 					article:has(iframe:not([hidden])) {padding-bottom:8px}
 					article:has(iframe) .card {border:0;margin:0;border-radius:7px}
-					article header:has(.card[aria-expanded=true]) {background:Canvas;border-radius:7px 7px 0 0}
+					article header:has(.card[aria-expanded=true]),.reader-controls {background:var(--header-surface)}
+					article header:has(.card[aria-expanded=true]) {border-radius:7px 7px 0 0}
+					article > .message-body:has(iframe:not([hidden])) {border-top:1px solid var(--header-rule)}
+					@media (forced-colors:active) {article > .message-body {border-color:CanvasText}}
 					article header .card[aria-expanded=true] {grid-area:1/1/3/4;grid-template:subgrid/subgrid;padding:0;background:transparent}
 					.card:disabled {color:inherit;opacity:1;cursor:default}
 					.picture-banner:not([hidden]) {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;
@@ -150,7 +219,32 @@ namespace DoodleMail.Desktop {
 					.picture-split button:is(:hover,:focus-visible) {background:ButtonFace}
 					.picture-split > button + button {border-inline-start:1px solid GrayText}
 					.picture-split .chevron {display:inline-block}
-					article:has(.card[aria-expanded=false]) > .picture-banner {display:none}
+					.reader-controls:not(:has(> :not([hidden]))),article:has(.card[aria-expanded=false]) > .reader-controls {display:none}
+					.message-details {padding:0 12px 8px;overflow-wrap:anywhere}
+					.security-notice {display:flex;padding:4px 8px;color:CanvasText;font-weight:600;white-space:pre-line;border-radius:3px;
+						border:1px solid var(--notice-color);border-inline-start-width:3px;background:color-mix(in srgb,var(--notice-color) 8%,Canvas)}
+					.security-notice + .security-notice {margin-block-start:6px}
+					.security-notice.encrypted {--notice-color:#3788d8;align-items:center;flex-wrap:wrap;gap:4px 12px}
+					.security-notice [data-unlock] {margin-inline-start:auto}
+					.security-notice.signed {align-items:start;gap:6px}
+					.signed.Passed {--notice-color:var(--signature-passed)}
+					.signed.Warning {--notice-color:var(--signature-warning)}
+					.signed.Failed {--notice-color:var(--signature-failed)}
+					.security-notice.signed svg {flex:none;color:var(--notice-color)}
+					.security-notice.encrypted > span::before {content:'';display:inline-block;width:16px;height:16px;vertical-align:text-bottom;
+						margin-inline-end:6px;background:var(--notice-color);mask:url(${readerIcons.encrypted}) center/contain no-repeat}
+					@media (forced-colors:active) {
+						.security-notice:is(.signed,.encrypted) {--notice-color:CanvasText;background:Canvas}
+						.security-notice.encrypted > span::before {forced-color-adjust:none}
+					}
+					.message-details button {font:inherit;color:ButtonText;background:ButtonFace;border:1px solid GrayText;border-radius:4px;padding:4px 8px;cursor:pointer}
+					.attachments {display:flex;flex-wrap:wrap;gap:6px;max-height:8em;overflow:auto;padding:2px}
+					.attachment {max-width:100%}
+					.attachment > button {display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:8px;align-items:center;text-align:start;max-width:min(100%,18em)}
+					.attachment > button :is(span,small) {grid-column:2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+					.attachment svg,.attachment .chevron {grid-row:1/3}
+					.attachment svg {grid-column:1}
+					.attachment .chevron {grid-column:3}
 					.actions {grid-area:1/3;z-index:1;display:flex;align-items:center;justify-content:flex-end;gap:2px}
 					.actions button {display:inline-flex;align-items:center;gap:4px;font:inherit;color:inherit;background:transparent;
 						border:0;border-radius:4px;padding:2px 5px;cursor:pointer}
@@ -163,7 +257,7 @@ namespace DoodleMail.Desktop {
 						.actions button:disabled i {background:GrayText}
 					}
 					.chevron {width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
-					:is(.actions,.picture-split) [popover] {position:fixed;inset:auto;margin:0;padding:4px;color:CanvasText;background:Canvas;
+					:is(.actions,.picture-split,.attachment) [popover] {position:fixed;inset:auto;margin:0;padding:4px;color:CanvasText;background:Canvas;
 						border:1px solid GrayText;border-radius:5px}
 					:is(.actions,.picture-split) [popover] button {display:block;text-align:start;width:100%}
 					.picture-split [popover] {max-width:calc(100vw - 16px);overflow-wrap:anywhere;overflow:auto}
@@ -172,13 +266,14 @@ namespace DoodleMail.Desktop {
 				}
 				@media print {.conversation-ui {display:none!important}}`;
 			document.head.append(style);
-			const section = (id, before) => {
+			const controlsFor = target => target.closest('article').querySelector('.reader-controls');
+			const section = id => {
 				const el = document.createElement(id === 'active-header' ? 'header' : 'section');
 				el.className = 'conversation-ui'; el.id = id;
-				if (before) frame.before(el); else document.body.append(el);
+				controlsFor(frame).before(el);
 				return el;
 			};
-			let header = section('active-header', true), responses = section('responses', true);
+			let header = section('active-header'), responses = section('responses');
 			responses.classList.add('actions');
 			let staged;
 			window.stageCard = (token,previous,markup,id) => {
@@ -188,6 +283,7 @@ namespace DoodleMail.Desktop {
 				const article = document.createElement('article');
 				article.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;box-sizing:border-box;width:100%';
 				article.innerHTML = markup;
+				article.prepend(controlsFor(frame).cloneNode(false));
 				const body = article.querySelector('iframe');
 				staged = {article,button,previous,body};
 				const report = kind => window.invokeCSharpAction(JSON.stringify({id:window.doodleMailDocument,value:kind+':'+id}));
@@ -219,10 +315,11 @@ namespace DoodleMail.Desktop {
 			window.pictureBanner = (token,pending,status,hosts) => {
 				const target = pictureFrame(token);
 				if (!target) return;
-				target.parentNode.querySelector('.picture-banner')?.remove();
+				const controls = controlsFor(target);
+				controls.querySelector('.picture-banner')?.remove();
 				if (!pending && !status) return;
 				const banner = document.createElement('div');
-				banner.className = 'picture-banner conversation-ui';
+				banner.className = 'picture-banner';
 				banner.append(document.createTextNode(status || 'Remote images were blocked to protect your privacy.'));
 				if (pending) {
 					const split = document.createElement('span'), download = document.createElement('button');
@@ -240,7 +337,7 @@ namespace DoodleMail.Desktop {
 					}
 					split.append(download,arrow,menu); banner.append(split);
 				}
-				target.before(banner);
+				controls.append(banner);
 			};
 			const badges = new IntersectionObserver(entries => {
 				for (const {target,isIntersecting} of entries) if (isIntersecting) {
@@ -291,6 +388,11 @@ namespace DoodleMail.Desktop {
 					return;
 				} else if (button.hasAttribute('data-recipient')) {
 					value = 'recipient:' + button.closest('header').querySelector('.card').dataset.card + ':' + button.dataset.recipient;
+				} else if (button.hasAttribute('data-details')) {
+					value = 'details:' + button.dataset.details;
+				} else if (button.hasAttribute('data-save-attachment') || button.hasAttribute('data-unlock')) {
+					const owner = button.closest('.message-details').dataset.message;
+					value = button.hasAttribute('data-unlock') ? 'unlock:' + owner : 'attachment:' + owner + ':' + button.dataset.saveAttachment;
 				} else if (button.dataset.pictures) {
 					if (!button.dataset.host) button.closest('.picture-banner').hidden = true;
 					value = 'pictures:' + button.dataset.pictures + ':' + (button.dataset.host ? 'host:' + button.dataset.host : 'once');
@@ -304,8 +406,8 @@ namespace DoodleMail.Desktop {
 					keepAt(header,top);
 				} else if (button.dataset.fold) {
 					const cardHeader = button.closest('header'), top = cardHeader.getBoundingClientRect().top;
-					button.closest('article').querySelector('.picture-banner')?.remove();
-					button.closest('article').querySelector('iframe').remove();
+					button.closest('article').querySelector('.reader-controls').remove();
+					button.closest('article').querySelector('.message-body').remove();
 					cardHeader.querySelector('.actions').remove();
 					for (const addresses of cardHeader.querySelectorAll('.header-addresses')) addresses.remove();
 					button.setAttribute('aria-expanded','false');
@@ -353,8 +455,8 @@ namespace DoodleMail.Desktop {
 					next = node.nextElementSibling;
 				}
 			};
-			let lastHeader;
-			window.setConversation = (before, after, active, dark, focus, expanded, collapsible, headerTop = 0) => {
+			let lastHeader, lastDetails;
+			window.setConversation = (before, after, active, details, dark, focus, expanded, collapsible, headerTop = 0) => {
 				document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
 				if (staged) {
 					const old = frame.closest('article'), s = staged;
@@ -366,10 +468,10 @@ namespace DoodleMail.Desktop {
 					responses.replaceChildren();
 					old.classList.add('conversation-ui');
 					frame = s.body; frame.id = 'message'; resize = s.resize;
-					header = section('active-header',true); responses = section('responses',true);
+					header = section('active-header'); responses = section('responses');
 					responses.classList.add('actions');
 					s.article.removeAttribute('style');
-					lastHeader = null; staged = null;
+					lastHeader = lastDetails = null; staged = null;
 				}
 				const primary = frame.closest('article'), rows = Array.from(document.body.children);
 				const pivot = rows.indexOf(primary);
@@ -380,6 +482,14 @@ namespace DoodleMail.Desktop {
 					header.append(responses);
 					toggle = header.querySelector('button');
 				}
+				if (lastDetails !== details) {
+					lastDetails = details;
+					const controls = controlsFor(frame);
+					controls.querySelector('.message-details')?.remove();
+					controls.insertAdjacentHTML('afterbegin',details);
+				}
+				for (const button of document.querySelectorAll('.attachment > button'))
+					button.popoverTargetElement = button.nextElementSibling;
 				toggle.disabled = !collapsible;
 				frame.hidden = responses.hidden = !expanded;
 				toggle.setAttribute('aria-expanded',String(expanded));
@@ -389,7 +499,7 @@ namespace DoodleMail.Desktop {
 						const button = document.createElement('button');
 						const icon = document.createElement('i'), text = document.createElement('span');
 						if (command === 'forward') icon.className = 'forward-icon';
-						icon.style.setProperty('--glyph',`url(${responseIcons[command]})`);
+						icon.style.setProperty('--glyph',`url(${readerIcons[command]})`);
 						text.textContent = label; button.setAttribute('aria-label',label); button.title = label;
 						button.append(icon,text); bar.append(button);
 						if (command !== 'forward') {
@@ -595,6 +705,10 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Builds the document and returns its isolated frame markup for reuse while this conversation remains open.
 		/// </summary>
+		/// <remarks>
+		/// The sender header and its controls are outside the body sandbox. Message markup cannot draw there
+		/// or invoke the header's message details action.
+		/// </remarks>
 		internal static string BuildWithFrame (string html, IReadOnlyDictionary<string, ReaderImage> images, bool plainText, bool dark, bool interactive, out string frameMarkup, bool conversation = false)
 		{
 			using var document = new HtmlParser ().ParseDocument (html);
@@ -642,15 +756,16 @@ namespace DoodleMail.Desktop {
 			// A fixed print measure lets the host calculate the complete wrapped height independently of the reader window.
 			string frameAttributes = "title=\"Message content\" sandbox=\"allow-same-origin\" referrerpolicy=\"no-referrer\" srcdoc=\"" +
 				WebUtility.HtmlEncode (inner) + "\"></iframe>";
-			frameMarkup = "<iframe " + frameAttributes;
-			string primary = "<iframe id=\"message\" " + frameAttributes;
+			frameMarkup = "<div class=\"message-body\"><iframe " + frameAttributes + "</div>";
+			string primary = "<div class=\"message-body\"><iframe id=\"message\" " + frameAttributes + "</div>";
 
 			return "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; " +
 				"frame-src about: 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'\">" +
 				"<style>:root{--print-width:170mm}html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}" +
+				"@media screen{body>.message-body{height:100%}.message-body:has(>iframe[hidden]){display:none}}" +
 				"@page{margin:0;padding:12mm}" +
 				"@media print{html,body{height:auto}html{zoom:1!important}iframe{width:var(--print-width);height:var(--print-height)}}</style></head><body>" +
-				(conversation ? "<article>" + primary + "</article>" : primary) + "</body></html>";
+				(conversation ? "<article>" + ReaderControls (null) + primary + "</article>" : primary) + "</body></html>";
 		}
 	}
 }

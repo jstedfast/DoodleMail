@@ -20,6 +20,15 @@
     </DataTemplate>
   </UserControl.Resources>
   <UserControl.Styles>
+    <Style Selector="Border.security-tint">
+      <Setter Property="Opacity" Value=".08"/>
+      <Setter Property="CornerRadius" Value="3"/>
+    </Style>
+    <Style Selector="Border.security-outline">
+      <Setter Property="BorderThickness" Value="3,1,1,1"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="CornerRadius" Value="3"/>
+    </Style>
     <Style Selector="Button.recipient">
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
@@ -65,20 +74,39 @@
     <ScrollViewer x:Name="HeaderScroll" DockPanel.Dock="Top" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8">
     <StackPanel>
       <TextBlock Name="Subject" FontWeight="Bold" FontSize="18" TextWrapping="Wrap"/>
-      <DockPanel x:Name="HeaderDetails">
+      <Panel x:Name="HeaderDetails">
+      <Border IsVisible="{Binding #DetailsButton.IsVisible}" Background="{DynamicResource ControlAltFillColorTertiaryBrush}"
+              BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" CornerRadius="5,5,0,0"/>
+      <StackPanel Margin="6,0">
+      <DockPanel>
         <ContentControl x:Name="ReaderAvatar" Width="44" Height="44" Margin="0,4,10,0" VerticalAlignment="Top"
                         IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>
+        <Button x:Name="DetailsButton" DockPanel.Dock="Right" VerticalAlignment="Top" IsVisible="False" Padding="4"
+                Background="Transparent" BorderThickness="0" AutomationProperties.Name="Message details" ToolTip.Tip="Message details" Click="OnMessageDetails">
+          <Path Width="16" Height="16" Stretch="Uniform" Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.5"
+                Data="M10,2 A8,8 0 1 0 10,18 A8,8 0 1 0 10,2 Z M10,9 V14 M10,6 V7"/>
+        </Button>
         <TextBlock Name="Headers" TextWrapping="Wrap"/>
       </DockPanel>
-      <StackPanel x:Name="EncryptionRow" IsVisible="False" Orientation="Horizontal" Spacing="6" Margin="0,6,0,0">
-        <Path Width="16" Height="16" VerticalAlignment="Center" Data="{StaticResource ShieldGlyph}" Fill="{StaticResource EncryptionBlueBrush}"/>
-        <TextBlock x:Name="EncryptionStatus" VerticalAlignment="Center"/>
-        <Button x:Name="UnlockButton" Content="Unlock message" Click="OnUnlockMessage"/>
-      </StackPanel>
-      <DockPanel x:Name="SignatureRow" IsVisible="False" Margin="0,6,0,0">
-        <Image DockPanel.Dock="Left" Width="16" Height="16" Margin="0,0,6,0" Source="{StaticResource SigningSealIcon}"/>
-        <TextBlock x:Name="SignatureStatus" FontWeight="SemiBold" TextWrapping="Wrap"/>
-      </DockPanel>
+      <Grid x:Name="EncryptionRow" IsVisible="False" Margin="0,6,0,0">
+        <Border Classes="security-tint" Background="{StaticResource EncryptionBlueBrush}"/>
+        <Border Classes="security-outline" BorderBrush="{StaticResource EncryptionBlueBrush}">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+            <Path Width="16" Height="16" VerticalAlignment="Center" Data="{StaticResource ShieldGlyph}" Fill="{StaticResource EncryptionBlueBrush}"/>
+            <TextBlock Grid.Column="1" x:Name="EncryptionStatus" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <Button Grid.Column="2" x:Name="UnlockButton" Content="Unlock message" Click="OnUnlockMessage"/>
+          </Grid>
+        </Border>
+      </Grid>
+      <Grid x:Name="SignatureRow" IsVisible="False" Margin="0,6,0,0">
+        <Border Classes="security-tint" Background="{Binding #SignatureIcon.Stroke}"/>
+        <Border Classes="security-outline" BorderBrush="{Binding #SignatureIcon.Stroke}">
+          <DockPanel>
+            <Path x:Name="SignatureIcon" DockPanel.Dock="Left" Classes="signature-finding" Margin="0,0,6,0"/>
+            <TextBlock x:Name="SignatureStatus" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          </DockPanel>
+        </Border>
+      </Grid>
       <ScrollViewer MaxHeight="112" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <ItemsControl Name="Attachments" AutomationProperties.Name="Attachments">
           <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -102,6 +130,8 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
+      </StackPanel>
+      </Panel>
     </StackPanel>
     </ScrollViewer>
     <Grid>

@@ -121,9 +121,9 @@ namespace DoodleMail.Desktop {
 		internal ReadReceiptRequest? Receipt { get; init; }
 
 		/// <summary>
-		/// Gets the offline verification status for a top-level PGP/MIME body, or null if not applicable.
+		/// Gets each signature's local findings, including any unchecked embedded signature after decryption.
 		/// </summary>
-		internal string? SignatureStatus { get; private init; }
+		internal IReadOnlyList<ReaderSignature> Signatures { get; private init; } = [];
 
 		/// <summary>
 		/// Gets whether the reader must request an explicit unlock before rendering the body.
@@ -192,7 +192,7 @@ namespace DoodleMail.Desktop {
 			try {
 				message.Body = clear;
 
-				var content = Prepare (message, keys, token, signatures is { Count: > 0 } ? "Embedded OpenPGP signature not verified." : null);
+				var content = Prepare (message, keys, token, signatures is { Count: > 0 });
 
 				if (content.Attachments.Count == 0)
 					return (content, null);
@@ -207,7 +207,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static MessageContent Prepare (MimeMessage message, OpenPgpKeyStore keys, CancellationToken cancellationToken, string? embeddedSignature = null)
+		static MessageContent Prepare (MimeMessage message, OpenPgpKeyStore keys, CancellationToken cancellationToken, bool hasEmbeddedSignature = false)
 		{
 			var headers = new MessageHeaders (message.Subject ?? "(no subject)", new HeaderAddresses (message.From, message.To, message.Cc),
 				message.Date == DateTimeOffset.MinValue ? null : message.Date);
@@ -229,16 +229,16 @@ namespace DoodleMail.Desktop {
 
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
 				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
-			string? signature;
+			IReadOnlyList<ReaderSignature> signatures;
 
 			using (ActionTiming.Measure ("reader.signature"))
-				signature = IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
+				signatures = IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
 
-			if (embeddedSignature != null)
-				signature = signature == null ? embeddedSignature : signature + "\n" + embeddedSignature;
+			if (hasEmbeddedSignature)
+				signatures = [..signatures, new ReaderSignature (SignatureMark.Warning, "Embedded OpenPGP signature not verified.")];
 
-			if (signature != null)
-				printHeaders += "<div><b>OpenPGP:</b> " + WebUtility.HtmlEncode (signature) + "</div>";
+			foreach (var signature in signatures)
+				printHeaders += "<div><b>OpenPGP:</b> " + WebUtility.HtmlEncode (signature.Summary) + "</div>";
 
 			List<ReaderAttachment> attachments;
 
@@ -248,7 +248,7 @@ namespace DoodleMail.Desktop {
 			return new MessageContent (headers, ReaderDocument.Body (html ?? "(No displayable message body.)", plainText, printHeaders),
 				preview.Images, preview.RemoteImages, attachments) {
 				Receipt = ReadReceiptRequest.FromMessage (message),
-				SignatureStatus = signature,
+				Signatures = signatures,
 				IsPlainText = plainText
 			};
 		}

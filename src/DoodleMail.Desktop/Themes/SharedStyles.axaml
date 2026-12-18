@@ -9,6 +9,24 @@
   <Style Selector="Button">
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
   </Style>
+  <Style Selector="Path.signature-finding">
+    <Setter Property="Width" Value="20"/>
+    <Setter Property="Height" Value="20"/>
+    <Setter Property="VerticalAlignment" Value="Top"/>
+    <Setter Property="Stretch" Value="None"/>
+    <Setter Property="StrokeThickness" Value="1.7"/>
+    <Setter Property="StrokeLineCap" Value="Round"/>
+    <Setter Property="StrokeJoin" Value="Round"/>
+  </Style>
+  <Style Selector="Path.signature-finding.Passed">
+    <Setter Property="Stroke" Value="{DynamicResource SystemFillColorSuccessBrush}"/>
+  </Style>
+  <Style Selector="Path.signature-finding.Warning">
+    <Setter Property="Stroke" Value="{DynamicResource SystemFillColorCautionBrush}"/>
+  </Style>
+  <Style Selector="Path.signature-finding.Failed">
+    <Setter Property="Stroke" Value="{DynamicResource SystemFillColorCriticalBrush}"/>
+  </Style>
   <Style Selector="MenuItem:checked:radio /template/ ContentControl#PART_ToggleIconPresenter, MenuItem:checked:toggle /template/ ContentControl#PART_ToggleIconPresenter">
     <Setter Property="Content">
       <Template>

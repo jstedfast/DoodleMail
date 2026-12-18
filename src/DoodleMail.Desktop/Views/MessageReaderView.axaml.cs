@@ -72,7 +72,9 @@ namespace DoodleMail.Desktop {
 
 		PictureState? pictures;
 		readonly Dictionary<(Guid, long), PictureState> conversationPictures = [];
-		Func<Task<Stream>>? attachmentSource;
+		sealed record CardDetails (string Markup, IReadOnlyList<ReaderSignature> Signatures, string? Encryption, bool Locked,
+			IReadOnlyList<ReaderAttachment> Attachments, Func<Task<Stream>>? AttachmentSource);
+		CardDetails? currentDetails;
 		Func<Task<Stream>>? originalSource;
 		CancellationTokenSource? unlocking;
 		MessageHeaders? lockedHeaders;
@@ -86,7 +88,7 @@ namespace DoodleMail.Desktop {
 		string? loadedAddress;
 		readonly SenderBadge badge = new SenderBadge ();
 		readonly Dictionary<string, IFolderEntry> cardEntries = new Dictionary<string, IFolderEntry> ();
-		sealed record ExpandedCard (string Frame, MessageHeaders Headers, Func<Task<Stream>> Source);
+		sealed record ExpandedCard (string Frame, MessageHeaders Headers, Func<Task<Stream>> Source, CardDetails Details);
 		readonly Dictionary<(Guid, long), ExpandedCard> expandedFrames = new Dictionary<(Guid, long), ExpandedCard> ();
 		IFolderEntry? currentCard;
 		string? currentFrame;
@@ -94,7 +96,7 @@ namespace DoodleMail.Desktop {
 		bool sharedDocument;
 		((Guid, long) Key, int Top)? expansionAnchor;
 		string? previousCardToken, stagedAddress;
-		string? responseIcons;
+		string? readerIcons;
 
 		/// <summary>
 		/// Signals a change in the availability of the original message.
@@ -201,22 +203,23 @@ namespace DoodleMail.Desktop {
 
 		void RememberCard ()
 		{
-			if (ConversationSubject.IsVisible && currentCard != null && currentFrame != null && originalSource != null && ReaderAvatar.Content is MessageHeaders fields)
-				expandedFrames[ConversationRow.Key (currentCard)] = new ExpandedCard (currentFrame, fields, originalSource);
+			if (ConversationSubject.IsVisible && currentCard != null && currentFrame != null && originalSource != null && currentDetails != null && ReaderAvatar.Content is MessageHeaders fields)
+				expandedFrames[ConversationRow.Key (currentCard)] = new ExpandedCard (currentFrame, fields, originalSource, currentDetails);
 		}
 
-		string FormatCard (IFolderEntry entry, string token, HeaderAddresses? addresses, string? frame)
+		string FormatCard (IFolderEntry entry, string token, HeaderAddresses? addresses, string? frame, string? details = null)
 		{
 			var item = (IMessageListItem) entry;
 			var culture = CultureInfo.CurrentCulture;
 			var name = (string) badge.Convert (entry, typeof (string), null, culture)!;
 			var initials = (string) badge.Convert (entry, typeof (string), "initials", culture)!;
 			var brush = (ISolidColorBrush) badge.Convert (entry, typeof (IBrush), "background", culture)!;
+			string? activeDetailsOwner = token == "active" && currentDetails != null ? CardToken (entry) : null;
 
 			cardEntries.Add (token, entry);
 
 			return ReaderDocument.Card (token, name, initials, $"#{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}",
-				item.Received?.ToString ("g", culture) ?? "", item.Preview, addresses, frame);
+				item.Received?.ToString ("g", culture) ?? "", item.Preview, addresses, frame, details, activeDetailsOwner);
 		}
 
 		string FormatCards (ItemsControl strip)
@@ -225,7 +228,7 @@ namespace DoodleMail.Desktop {
 
 			foreach (IFolderEntry entry in strip.Items.OfType<IFolderEntry> ()) {
 				var expanded = expandedFrames.GetValueOrDefault (ConversationRow.Key (entry));
-				markup.Append (FormatCard (entry, CardToken (entry), expanded?.Headers.Addresses, expanded?.Frame));
+				markup.Append (FormatCard (entry, CardToken (entry), expanded?.Headers.Addresses, expanded?.Frame, expanded?.Details.Markup));
 			}
 
 			return markup.ToString ();
@@ -263,9 +266,12 @@ namespace DoodleMail.Desktop {
 				expansionAnchor = null;
 			}
 
-			browser!.ExecuteScript ($"document.documentElement.style.setProperty('--reply-icon','{ResponseIconColor ("ReplyIconBrush")}');" +
-				$"document.documentElement.style.setProperty('--forward-icon','{ResponseIconColor ("ForwardIconBrush")}');" +
-				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)}," +
+			browser!.ExecuteScript ($"document.documentElement.style.setProperty('--reply-icon','{ReaderColor ("ReplyIconBrush")}');" +
+				$"document.documentElement.style.setProperty('--forward-icon','{ReaderColor ("ForwardIconBrush")}');" +
+				$"document.documentElement.style.setProperty('--signature-passed','{ReaderColor ("SystemFillColorSuccessBrush")}');" +
+				$"document.documentElement.style.setProperty('--signature-warning','{ReaderColor ("SystemFillColorCautionBrush")}');" +
+				$"document.documentElement.style.setProperty('--signature-failed','{ReaderColor ("SystemFillColorCriticalBrush")}');" +
+				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)},{ScriptJson.Quote (currentDetails?.Markup ?? "")}," +
 				$"{ScriptJson.Value (dark)},{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation && IsDocumentVisible)},{ScriptJson.Value (top)});" +
 				$"window.enableResponses({ScriptJson.Value (IsDocumentVisible && CardResponses.IsEnabled)});");
 
@@ -442,6 +448,12 @@ namespace DoodleMail.Desktop {
 					ShowCardPhoto (value[6..], participant);
 				} else if (sharedDocument && value?.Split (':', 3) is [var action, var cardId, var recipientIndex] && action is "recipient" or "recipient-tip") {
 					HandleRecipientAction (cardId, recipientIndex, action == "recipient-tip");
+				} else if (sharedDocument && value?.Split (':', 3) is ["attachment", var attachmentOwner, var index]) {
+					SaveCardAttachment (attachmentOwner, index);
+				} else if (sharedDocument && value?.StartsWith ("details:", StringComparison.Ordinal) == true && DetailsFor (value[8..]) is { } details) {
+					_ = ShowMessageDetailsAsync (details);
+				} else if (sharedDocument && value?.StartsWith ("unlock:", StringComparison.Ordinal) == true && IsOpenActiveCard (value[7..]) && lockedHeaders != null) {
+					_ = UnlockMessageAsync ();
 				} else if (IsDocumentVisible && sharedDocument && CardResponses.IsEnabled && value?.Split (':', 3) is ["response", var command, var owner] && command is "reply" or "reply-all" or "forward" or "forward-attachment") {
 					if (owner.Length == 0 || cardEntries.ContainsKey (owner))
 						CardResponse?.Invoke (command switch {
@@ -608,7 +620,7 @@ namespace DoodleMail.Desktop {
 			ended?.Invoke ();
 		}
 
-		void Reset (string text, bool retainDisplay = false)
+		void Reset (string text, bool retainDisplay = false, bool keepDetails = false)
 		{
 			presentMessage = null;
 			EndRender ("superseded");
@@ -622,10 +634,14 @@ namespace DoodleMail.Desktop {
 			pictures = null;
 			unlocking?.Cancel ();
 			unlocking = null;
-			lockedHeaders = null;
 
-			if (!retainDisplay) {
-				EncryptionRow.IsVisible = SignatureRow.IsVisible = false;
+			if (!keepDetails) {
+				lockedHeaders = null;
+				currentDetails = null;
+				DetailsButton.IsVisible = false;
+
+				if (!retainDisplay)
+					EncryptionRow.IsVisible = SignatureRow.IsVisible = false;
 			}
 
 			UnlockButton.IsEnabled = !retainDisplay;
@@ -661,7 +677,7 @@ namespace DoodleMail.Desktop {
 		internal void ShowNotice (string text)
 		{
 			Attachments.ItemsSource = null;
-			originalSource = attachmentSource = null;
+			originalSource = null;
 			OriginalChanged?.Invoke ();
 			Subject.Text = "";
 			Headers.Inlines = null;
@@ -733,7 +749,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			Attachments.IsEnabled = false;
-			originalSource = attachmentSource = null;
+			originalSource = null;
 			Reset ("", retain);
 
 			if (!retain && summary != null) {
@@ -771,21 +787,28 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static string ResponseIconColor (string key)
+		static string ReaderColor (string key)
 		{
 			var color = ((ISolidColorBrush) App.Current.Resource (key)!).Color;
 
 			return $"#{color.R:X2}{color.G:X2}{color.B:X2}";
 		}
 
-		static string ToolbarIconMask (string key)
+		static string ReaderIconData (string key)
 		{
-			var geometry = (Geometry) App.Current.Resource (key)!;
+			var resource = App.Current.Resource (key);
 			using var bitmap = new RenderTargetBitmap (new PixelSize (60, 60), new Vector (288, 288));
 			using var stream = new MemoryStream ();
 
-			using (var context = bitmap.CreateDrawingContext ())
-				context.DrawGeometry (Brushes.Black, null, geometry);
+			using (var context = bitmap.CreateDrawingContext ()) {
+				if (resource is IImage image) {
+					var size = image.Size * Math.Min (bitmap.Size.Width / image.Size.Width, bitmap.Size.Height / image.Size.Height);
+
+					context.DrawImage (image, new Rect (bitmap.Size).CenterRect (new Rect (size)));
+				} else {
+					context.DrawGeometry (Brushes.Black, null, (Geometry) resource!);
+				}
+			}
 
 			bitmap.Save (stream, PngBitmapEncoderOptions.Default);
 			return ScriptJson.Quote ("data:image/png;base64," + Convert.ToBase64String (stream.ToArray ()));
@@ -803,8 +826,9 @@ namespace DoodleMail.Desktop {
 				string input = OperatingSystem.IsLinux () ? ReaderDocument.OffscreenInteraction : string.Empty;
 
 				if (conversation) {
-					responseIcons ??= $"const responseIcons = {{reply:{ToolbarIconMask ("Reply")},'reply-all':{ToolbarIconMask ("ReplyAll")},forward:{ToolbarIconMask ("Forward")}}};\n";
-					input += responseIcons + ReaderDocument.InstallConversation + "\n";
+					readerIcons ??= $"const readerIcons = {{reply:{ReaderIconData ("Reply")},'reply-all':{ReaderIconData ("ReplyAll")},forward:{ReaderIconData ("Forward")}," +
+						$"encrypted:{ReaderIconData ("ShieldGlyph")}}};\n";
+					input += readerIcons + ReaderDocument.InstallConversation + "\n";
 				}
 
 				restricted = await browser!.EvaluateAsync<bool> (input + ReaderDocument.RestrictInteraction);
@@ -833,7 +857,7 @@ namespace DoodleMail.Desktop {
 
 			presentMessage?.Invoke ();
 			EndRender ("render-failed");
-			Reset (error);
+			Reset (error, keepDetails: currentDetails != null);
 		}
 
 		/// <summary>
@@ -918,8 +942,10 @@ namespace DoodleMail.Desktop {
 			SetDocumentVisible (true);
 
 			if (rendering != null) {
-				EndRender ("visible");
-				DocumentShown?.Invoke ();
+				EndRender (lockedHeaders == null ? "visible" : "locked");
+
+				if (IsDocumentVisible)
+					DocumentShown?.Invoke ();
 			}
 
 			if (newMessage && pictures != null)
@@ -930,43 +956,78 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MessageReaderView.AttachmentMenu");
 
-			if (sender is not Button { DataContext: ReaderAttachment attachment } button || attachmentSource == null)
+			if (sender is not Button { DataContext: ReaderAttachment attachment } button || currentDetails?.AttachmentSource is not { } source)
 				return;
 
-			var source = attachmentSource;
 			var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedLeft };
 			var save = new MenuItem {
 				Header = "_Save as...",
 				Icon = new PathIcon { Width = 16, Height = 16, Data = (Geometry?) App.Current.Resource ("Save") }
 			};
 
-			save.Click += async (_, _) => {
-				using var timing = ActionTiming.Begin ("attachment.save");
-				var owner = TopLevel.GetTopLevel (this) as Window;
-
-				try {
-					var file = await TopLevel.GetTopLevel (this)!.StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
-						Title = "Save attachment as",
-						SuggestedFileName = attachment.Name,
-						ShowOverwritePrompt = true,
-						FileTypeChoices = [new FilePickerFileType ("All files") { Patterns = ["*"] }],
-					});
-
-					if (file == null)
-						return;
-
-					string destination = file.TryGetLocalPath () ?? throw new NotSupportedException ("The selected location is not a local file.");
-					using var stream = await source ();
-
-					await Task.Run (() => attachment.Save (stream, destination));
-				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or
-					InvalidOperationException or NotSupportedException or SqliteException) {
-					await MessageBox.ShowAsync (owner, ex.Message, "Cannot save attachment", MessageBoxButton.OK, MessageBoxImage.Error);
-				}
-			};
+			save.Click += async (_, _) => await SaveAttachmentAsync (attachment, source);
 
 			menu.Items.Add (save);
 			menu.Open (button);
+		}
+
+		bool IsOpenActiveCard (string owner)
+		{
+			return currentExpanded && currentCard != null && CardToken (currentCard) == owner;
+		}
+
+		CardDetails? DetailsFor (string owner) => IsOpenActiveCard (owner) ? currentDetails : cardEntries.TryGetValue (owner, out var entry) ?
+			expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Details : null;
+
+		Task ShowMessageDetailsAsync (CardDetails details)
+		{
+			var owner = (Window) TopLevel.GetTopLevel (this)!;
+			var dialog = new MessageDetailsWindow (details.Signatures, details.Encryption, details.Locked);
+
+			return dialog.ShowDialog (owner);
+		}
+
+		async void OnMessageDetails (object? sender, RoutedEventArgs e)
+		{
+			if (currentDetails != null)
+				await ShowMessageDetailsAsync (currentDetails);
+		}
+
+		void SaveCardAttachment (string owner, string attachmentIndex)
+		{
+			if (!int.TryParse (attachmentIndex, NumberStyles.None, CultureInfo.InvariantCulture, out int index))
+				return;
+
+			var details = DetailsFor (owner);
+
+			if (details?.AttachmentSource is { } source && (uint) index < (uint) details.Attachments.Count)
+				_ = SaveAttachmentAsync (details.Attachments[index], source);
+		}
+
+		async Task SaveAttachmentAsync (ReaderAttachment attachment, Func<Task<Stream>> source)
+		{
+			using var timing = ActionTiming.Begin ("attachment.save");
+			var owner = TopLevel.GetTopLevel (this) as Window;
+
+			try {
+				var file = await TopLevel.GetTopLevel (this)!.StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
+					Title = "Save attachment as",
+					SuggestedFileName = attachment.Name,
+					ShowOverwritePrompt = true,
+					FileTypeChoices = [new FilePickerFileType ("All files") { Patterns = ["*"] }],
+				});
+
+				if (file == null)
+					return;
+
+				string destination = file.TryGetLocalPath () ?? throw new NotSupportedException ("The selected location is not a local file.");
+				using var stream = await source ();
+
+				await Task.Run (() => attachment.Save (stream, destination));
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or
+				InvalidOperationException or NotSupportedException or SqliteException) {
+				await MessageBox.ShowAsync (owner, ex.Message, "Cannot save attachment", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
 		}
 
 		async void ChangePicturePermission (PictureState state, string host)
@@ -1338,7 +1399,9 @@ namespace DoodleMail.Desktop {
 			Display (content, openSource, timing, null, false, onRenderEnded);
 		}
 
-		async void OnUnlockMessage (object? sender, RoutedEventArgs e)
+		async void OnUnlockMessage (object? sender, RoutedEventArgs e) => await UnlockMessageAsync ();
+
+		async Task UnlockMessageAsync ()
 		{
 			if (originalSource is not { } source || lockedHeaders is not { } headers || unlocking != null || TopLevel.GetTopLevel (this) is not Window owner)
 				return;
@@ -1349,6 +1412,9 @@ namespace DoodleMail.Desktop {
 
 			unlocking = stop;
 			UnlockButton.IsEnabled = false;
+
+			if (sharedDocument && PageVisible)
+				browser!.ExecuteScript ("document.querySelector('[data-unlock]')?.setAttribute('disabled','');");
 
 			try {
 				using var stream = await source ();
@@ -1377,8 +1443,14 @@ namespace DoodleMail.Desktop {
 				Display (result.Content with { Headers = headers }, source, ActionTiming.Start ("message.unlock"), result.AttachmentMessage, true);
 			} catch (OperationCanceledException) when (token.IsCancellationRequested) {
 			} catch (Exception ex) when (OpenPgpProfile.IsKeyError (ex) || ex is PrivateKeyNotFoundException) {
-				if (!token.IsCancellationRequested)
-					Notice.Text = ex is UnauthorizedAccessException ? "Could not unlock the personal key. Check its passphrase." : "Cannot unlock message: " + ex.Message;
+				if (!token.IsCancellationRequested) {
+					var error = ex is UnauthorizedAccessException ? "Could not unlock the personal key. Check its passphrase." : "Cannot unlock message: " + ex.Message;
+
+					if (sharedDocument && PageVisible)
+						await MessageBox.ShowAsync (owner, error, "Cannot unlock message", MessageBoxButton.OK, MessageBoxImage.Error);
+					else
+						Notice.Text = error;
+				}
 			} finally {
 				if (passphrase != null)
 					Array.Clear (passphrase);
@@ -1386,6 +1458,9 @@ namespace DoodleMail.Desktop {
 				if (unlocking == stop) {
 					unlocking = null;
 					UnlockButton.IsEnabled = true;
+
+					if (sharedDocument && PageVisible)
+						browser!.ExecuteScript ("document.querySelector('[data-unlock]')?.removeAttribute('disabled');");
 				}
 			}
 		}
@@ -1398,37 +1473,55 @@ namespace DoodleMail.Desktop {
 			renderEnded = onRenderEnded;
 
 			presentMessage = () => {
+				var signature = ReaderSignature.Banner (content.Signatures);
+				string? encryption = unlocked ? "Encrypted to you with OpenPGP" : content.IsLocked ? "Encrypted with OpenPGP" : null;
+				Func<Task<Stream>>? files = unlocked ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
+
 				ShowHeaders (content.Headers);
 				originalSource = openSource;
-				attachmentSource = unlocked ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
+
+				var markup = currentCard == null ? "" : ReaderDocument.MessageDetails (CardToken (currentCard), content.Attachments, signature, encryption, content.IsLocked);
+				currentDetails = new CardDetails (markup, content.Signatures, encryption, content.IsLocked, content.Attachments, files);
+
+				DetailsButton.IsVisible = true;
+				lockedHeaders = content.IsLocked ? content.Headers : null;
 				Attachments.ItemsSource = content.Attachments;
 				Attachments.IsEnabled = UnlockButton.IsEnabled = true;
-				EncryptionRow.IsVisible = content.IsLocked || unlocked;
-				SignatureRow.IsVisible = content.SignatureStatus != null;
-				OriginalChanged?.Invoke ();
+				EncryptionRow.IsVisible = encryption != null;
+				SignatureRow.IsVisible = signature != null;
+				SignatureStatus.Text = signature?.Text;
 
-				if (content.SignatureStatus is { } signature)
-					SignatureStatus.Text = "OpenPGP: " + signature;
-
-				if (content.IsLocked || unlocked) {
-					UnlockButton.IsVisible = content.IsLocked;
-					EncryptionStatus.Text = unlocked ? "Encrypted to you with OpenPGP" : "Encrypted with OpenPGP";
+				if (signature != null) {
+					SignatureIcon.Data = Geometry.Parse (signature.IconPath);
+					SignatureIcon.Classes.Replace (["signature-finding", signature.Mark.ToString ()]);
 				}
+
+				EncryptionStatus.Text = encryption;
+				UnlockButton.IsVisible = content.IsLocked;
+				OriginalChanged?.Invoke ();
 			};
 
 			if (content.IsLocked) {
-				presentMessage ();
-				presentMessage = null;
-				lockedHeaders = content.Headers;
-				Notice.Text = "Unlock this message to read its body and attachments.";
-				EndRender ("locked");
+				const string notice = "Unlock this message to read its body and attachments.";
+
+				if (currentCard != null && browser != null) {
+					expandedFrames.Remove (ConversationRow.Key (currentCard));
+					html = ReaderDocument.Body (notice, true);
+					plainText = true;
+					Navigate ();
+				} else {
+					presentMessage ();
+					presentMessage = null;
+					Notice.Text = notice;
+					EndRender ("locked");
+				}
 				return;
 			}
 
 			if (browser == null) {
 				presentMessage ();
 				EndRender ("render-failed");
-				Reset ($"Cannot start the message reader: {browserError}");
+				Reset ($"Cannot start the message reader: {browserError}", keepDetails: true);
 				return;
 			}
 

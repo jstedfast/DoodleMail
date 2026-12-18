@@ -3,12 +3,35 @@
 using AngleSharp.Html.Parser;
 using DoodleMail.Desktop;
 using MimeKit;
+using MimeKit.Cryptography;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class ReaderDocumentTests
 	{
+		[TestCase ("pgp-signature", "signature.asc", false)]
+		[TestCase ("pkcs7-signature", "smime.p7s", true)]
+		public void AttachmentListOmitsOnlyTheSignatureOfTheSignedContainer (string subtype, string name, bool nested)
+		{
+			using var message = new MimeMessage ();
+			var file = new MimePart ("application", subtype) { FileName = name };
+			var signed = new MultipartSigned {
+				new Multipart ("mixed") { new TextPart ("plain") { Text = "Signed body" }, file },
+				new MimePart ("application", subtype) { FileName = name }
+			};
+
+			signed.ContentType.Parameters["protocol"] = "application/" + subtype;
+			message.Body = nested ? new Multipart ("mixed") { signed } : signed;
+
+			var attachments = ReaderAttachment.List (message, CancellationToken.None);
+			using var iter = new MimeIterator (message);
+
+			Assert.That (attachments, Has.Count.EqualTo (1));
+			Assert.That (iter.MoveTo (attachments[0].PartPath), Is.True);
+			Assert.That (iter.Current, Is.SameAs (file));
+		}
+
 		[TestCase ("From <em>Ada</em> & team\nhttps://example.test/")]
 		[TestCase (" ")]
 		public void LoadingSummaryUsesTheReadingFontAndTreatsTheSnippetAsText (string snippet)
@@ -18,11 +41,31 @@ namespace DoodleMail.Storage.Tests {
 			var parser = new HtmlParser ();
 			var html = ReaderDocument.SummaryBody (snippet, typography);
 			using var shell = parser.ParseDocument (ReaderDocument.BuildWithFrame (html, new Dictionary<string, ReaderImage> (), true, true, false, out _, true));
-			using var body = parser.ParseDocument (shell.QuerySelector ("article > iframe#message")!.GetAttribute ("srcdoc")!);
+			using var body = parser.ParseDocument (shell.QuerySelector ("article iframe#message")!.GetAttribute ("srcdoc")!);
 
 			Assert.That (body.QuerySelector (".mail-body")!.TextContent, Is.EqualTo (string.IsNullOrWhiteSpace (snippet) ? "Loading message..." : snippet));
 			Assert.That (body.QuerySelectorAll ("style").Any (style => style.TextContent.Contains (typography.ReaderCss (false))), Is.True);
 			Assert.That (body.QuerySelector ("em, a, #doodlemail-print-headers"), Is.Null);
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
+		public void SenderContentStaysOutsideTheReaderControls (bool conversation)
+		{
+			const string content = "<p class='security-notice'>A notice written by the sender</p>";
+			var parser = new HtmlParser ();
+			var document = ReaderDocument.BuildWithFrame (content, new Dictionary<string, ReaderImage> (), false, false, true, out var retained, conversation);
+
+			foreach (var markup in new[] { document, retained }) {
+				using var shell = parser.ParseDocument (markup);
+				var frame = shell.QuerySelector ("iframe")!;
+				using var body = parser.ParseDocument (frame.GetAttribute ("srcdoc")!);
+
+				Assert.That (shell.Body!.TextContent.Trim (), Is.Empty);
+				Assert.That (frame.GetAttribute ("sandbox"), Is.EqualTo ("allow-same-origin"));
+				Assert.That (shell.QuerySelector (".security-notice"), Is.Null);
+				Assert.That (body.QuerySelector (".security-notice")!.TextContent, Is.EqualTo ("A notice written by the sender"));
+			}
 		}
 
 		[Test]
@@ -63,6 +106,48 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (shell.QuerySelector ("button[data-card=second] .snippet")!.TextContent, Is.EqualTo (preview));
 			Assert.That (shell.QuerySelectorAll (".actions").Select (b => b.GetAttribute ("data-owner")), Is.EqualTo (new[] { "first", "third" }));
 			Assert.That (shell.QuerySelector ("[data-response]"), Is.Null);
+		}
+
+		[Test]
+		public void AttachmentAndSecurityControlsBelongToTheirExpandedMessage ()
+		{
+			const string name = "report <final>.pdf";
+			var file = new ReaderAttachment (name, "application/pdf", "2");
+			var signed = ReaderDocument.MessageDetails ("first", [file], new SignatureFinding (SignatureMark.Warning, "OpenPGP: <unknown signer>"), null, false);
+			var locked = ReaderDocument.MessageDetails ("second", [], null, "Encrypted with OpenPGP", true);
+			var addresses = new HeaderAddresses ([], [], []);
+			var images = new Dictionary<string, ReaderImage> ();
+			ReaderDocument.BuildWithFrame ("Signed message", images, true, false, true, out var frame);
+			ReaderDocument.BuildWithFrame ("Unlock to read", images, true, false, false, out var lockedFrame);
+			var cards = ReaderDocument.Card ("first", "A", "A", "#000", "", "", addresses, frame, signed) +
+				ReaderDocument.Card ("second", "B", "B", "#000", "", "", addresses, lockedFrame, locked) +
+				ReaderDocument.Card ("folded", "C", "C", "#000", "", "", null, null, signed);
+			using var shell = new HtmlParser ().ParseDocument (cards);
+			var details = shell.QuerySelectorAll ("article > header + .reader-controls > .message-details");
+
+			Assert.That (details.Select (row => row.GetAttribute ("data-message")), Is.EqualTo (new[] { "first", "second" }));
+			Assert.That (details.Select (row => row.ParentElement!.NextElementSibling?.QuerySelector ("iframe")), Is.All.Not.Null);
+			Assert.That (shell.QuerySelectorAll (".senders button[data-details]").Select (button => button.GetAttribute ("data-details")), Is.EqualTo (new[] { "first", "second" }));
+			Assert.That (details[0].QuerySelector (".attachment > button")!.GetAttribute ("title"), Is.EqualTo (name));
+			Assert.That (details[0].QuerySelector ("[data-save-attachment]")!.GetAttribute ("data-save-attachment"), Is.EqualTo ("0"));
+			Assert.That (details[0].QuerySelector (".signed.Warning span")!.TextContent, Is.EqualTo ("OpenPGP: <unknown signer>"));
+			Assert.That (details[0].QuerySelector (".signed.Warning svg[aria-hidden=true] path"), Is.Not.Null);
+			Assert.That (details[1].QuerySelector (".signed"), Is.Null);
+			Assert.That (details[1].QuerySelector ("[data-unlock]")!.TextContent, Is.EqualTo ("Unlock message"));
+			Assert.That (shell.QuerySelectorAll (".message-details"), Has.Length.EqualTo (2));
+		}
+
+		[Test]
+		public void UnsignedActiveMessageHasDetailsButUnloadedPreviewDoesNot ()
+		{
+			var parser = new HtmlParser ();
+			var addresses = new HeaderAddresses ([new MailboxAddress ("Ada", "ada@example.test")], [], []);
+			using var ready = parser.ParseDocument (ReaderDocument.Card ("active", "Ada", "A", "#000", "", "", addresses, null, "", "message-one"));
+			using var loading = parser.ParseDocument (ReaderDocument.Card ("active", "Ada", "A", "#000", "", "", addresses, null));
+
+			Assert.That (ready.QuerySelector (".senders button[data-details]")?.GetAttribute ("data-details"), Is.EqualTo ("message-one"));
+			Assert.That (ready.QuerySelector (".security-notice"), Is.Null);
+			Assert.That (loading.QuerySelector ("button[data-details]"), Is.Null);
 		}
 
 		[Test]
