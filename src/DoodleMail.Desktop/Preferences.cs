@@ -359,6 +359,25 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets the exact image hosts that may be contacted automatically, in display order.
+		/// </summary>
+		internal string[] TrustedImageHosts => (Get<string[]> ("trustedImageHosts") ?? [])
+			.Where (host => !string.IsNullOrWhiteSpace (host)).Distinct (StringComparer.OrdinalIgnoreCase).Order (StringComparer.OrdinalIgnoreCase).ToArray ();
+
+		/// <summary>
+		/// Updates only the specified image permissions, preserving unrelated changes made since the editor opened.
+		/// </summary>
+		/// <returns>The resulting list of allowed hosts.</returns>
+		internal string[] ChangeTrustedImageHosts (IEnumerable<string> added, IEnumerable<string> removed)
+		{
+			var comparer = StringComparer.OrdinalIgnoreCase;
+			var hosts = TrustedImageHosts.Union (added, comparer).Except (removed, comparer).Order (comparer).ToArray ();
+
+			Set ("trustedImageHosts", hosts);
+			return hosts;
+		}
+
+		/// <summary>
 		/// Gets or saves whether newly composed messages require S/MIME encryption by default.
 		/// </summary>
 		internal bool EncryptByDefault {

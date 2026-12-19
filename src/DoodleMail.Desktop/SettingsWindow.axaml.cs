@@ -77,6 +77,7 @@ namespace DoodleMail.Desktop {
 		readonly AccountBook book;
 
 		MailSignature[] savedSignatures = [];
+		string[] savedImageHosts = [];
 		bool showingTypography;
 		bool smtpPrefilled;
 
@@ -151,8 +152,9 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Message List → Preview text", "layout snippet off inline one two lines", MailTab, PreviewChoice),
 				new SearchEntry ("Mail → Message List → Display order", "layout sender name first subject first", MailTab, SenderFirstChoice),
 				new SearchEntry ("Mail → Message List → Show date headers", "day headings today yesterday", MailTab, DateHeaders),
-				new SearchEntry ("Mail → Sender photos", "gravatar initials pictures", MailTab, GravatarPhotos),
-				new SearchEntry ("Mail → Other mail settings → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
+				new SearchEntry ("Mail → Images and privacy → Sender photos", "gravatar initials pictures", MailTab, GravatarPhotos),
+				new SearchEntry ("Mail → Images and privacy → Remote images", "automatic download pictures allowed trusted domains hosts privacy block", MailTab, ImageHostName),
+				new SearchEntry ("Mail → Search → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
 				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
 				new SearchEntry ("Mail → Compose → Default paste in HTML messages", "cut copy clipboard text only merge keep source formatting", MailTab, HtmlPasteChoice),
@@ -266,6 +268,9 @@ namespace DoodleMail.Desktop {
 			AutoReadDelay.ItemsSource = new[] { 1, 2, 3, 5, 10, 15, 30, 60, delay }.Distinct ().Order ().ToArray ();
 			ShowAutoRead ();
 			ShowReadReceipts ();
+			savedImageHosts = Preferences.User.TrustedImageHosts;
+			ShowImageHosts (savedImageHosts);
+			ImageHostName.TextChanged += (_, _) => ImageHostError.Text = null;
 			ActionConfirmations.IsChecked = Preferences.User.ShowActionConfirmations;
 			EncryptByDefault.IsChecked = Preferences.User.EncryptByDefault;
 			SignByDefault.IsChecked = Preferences.User.SignByDefault;
@@ -295,7 +300,7 @@ namespace DoodleMail.Desktop {
 			return [
 				YourAccounts, SignaturesNav, LanguageNav, AppearanceNav, NotificationsNav, AccessibilityNav, AboutNav,
 				MessageListNav, ReadingPaneNav, FolderPaneNav, ComposeNav, AttachmentsNav, CustomizeActionsNav, MessageHandlingNav,
-				SecureMailNav, OpenPgpKeysNav, OtherMailNav, PeopleViewNav
+				SecureMailNav, OpenPgpKeysNav, ImagesAndPrivacyNav, MailSearchNav, PeopleViewNav
 			];
 		}
 
@@ -422,8 +427,10 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
 					page = MessageListNav;
+				else if (entry.Target == GmailSearch)
+					page = MailSearchNav;
 				else
-					page = OtherMailNav;
+					page = ImagesAndPrivacyNav;
 			}
 
 			SearchPopup.IsOpen = false;
@@ -462,6 +469,72 @@ namespace DoodleMail.Desktop {
 		/// Notifies the host when a reading-pane conversation preference has been saved.
 		/// </summary>
 		internal event Action? ReaderConversationChanged;
+
+		/// <summary>
+		/// Notifies the reader after changes to automatic image downloads have been saved.
+		/// </summary>
+		internal event Action<string[]>? TrustedImageHostsChanged;
+
+		void ShowImageHosts (string[] hosts)
+		{
+			ImageHosts.ItemsSource = hosts;
+			EmptyImageHosts.IsVisible = hosts.Length == 0;
+			ImageHostError.Text = null;
+		}
+
+		void EditImageHosts (string[] hosts)
+		{
+			var comparer = StringComparer.OrdinalIgnoreCase;
+			var saved = savedImageHosts;
+			var committed = saved;
+
+			if (hosts.SequenceEqual (saved, comparer))
+				hosts = saved;
+
+			Edit (saved, hosts, (p, value) => committed = p.ChangeTrustedImageHosts (value.Except (saved, comparer), saved.Except (value, comparer)),
+				ShowImageHosts, _ => {
+					savedImageHosts = committed;
+					ShowImageHosts (committed);
+					TrustedImageHostsChanged?.Invoke (committed);
+				});
+			ShowImageHosts (hosts);
+		}
+
+		void AddImageHost ()
+		{
+			var host = RemoteImageDownload.ParseHost (ImageHostName.Text ?? "");
+			var hosts = (string[]) ImageHosts.ItemsSource!;
+			var comparer = StringComparer.OrdinalIgnoreCase;
+
+			if (host == null) {
+				ImageHostError.Text = "Enter an exact domain such as images.example.com, not a URL or wildcard.";
+				ImageHostName.Focus ();
+			} else if (hosts.Contains (host, comparer)) {
+				ImageHostError.Text = "This domain is already on the list.";
+				ImageHosts.SelectedIndex = Array.FindIndex (hosts, item => comparer.Equals (item, host));
+			} else {
+				EditImageHosts (hosts.Append (host).Order (comparer).ToArray ());
+				ImageHosts.SelectedItem = host;
+				ImageHostName.Clear ();
+				ImageHostName.Focus ();
+			}
+		}
+
+		void OnAddImageHost (object? sender, RoutedEventArgs e) => AddImageHost ();
+
+		void OnImageHostKey (object? sender, KeyEventArgs e)
+		{
+			if (e.Key == Key.Enter) {
+				e.Handled = true;
+				AddImageHost ();
+			}
+		}
+
+		void OnRemoveImageHost (object? sender, RoutedEventArgs e)
+		{
+			if (sender is Button { DataContext: string host } && ImageHosts.ItemsSource is string[] hosts)
+				EditImageHosts (hosts.Where (item => item != host).ToArray ());
+		}
 
 		/// <summary>
 		/// Notifies the folder tree when the visibility preference for favorite shortcuts has been saved.

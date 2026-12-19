@@ -48,7 +48,7 @@ in the current folder. Search options suggests the identifier from the `List-Id`
 Select several messages and choose **Find messages like these...** to match any of their
 lists or senders. Review the suggestions before choosing **Search**.
 
-Choose **Settings → Mail → Other mail settings → Search syntax** to use
+Choose **Settings → Mail → Search → Search syntax** to use
 **Gmail-style** (default) or **Outlook-style** queries across all accounts.
 Plain text still searches the whole phrase in the subject, sender, or body.
 Both dialects support `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `listid:`, quoted phrases,
@@ -309,12 +309,15 @@ and trusted image hosts. DoodleMail no longer reads the pre-release `.txt`
 preference files. Accounts, credentials, and mail are not stored in
 `settings.json`.
 
-**Settings > Mail > Sender photos** can replace initials in the message list and reader with
+**Settings > Mail > Images and privacy > Sender photos** can replace initials in the message list and reader with
 Gravatar photos. This is off by default: when enabled, DoodleMail sends Gravatar
 a SHA-256 hash of each displayed sender's email address. Photos and misses are
 cached in memory; disabling the setting clears the cache and restores initials.
 Hover over a sender badge to see whether Gravatar returned a photo, had no
 G-rated photo for that address, or could not complete the lookup.
+
+On the same page, **Remote images** controls which domains may load images
+automatically in message bodies. This permission is independent of sender photos.
 
 For a Microsoft or Google OAuth mailbox, sender photos use the mailbox sign-in.
 Both the list and reader look up displayed senders in the mailbox's contacts first,

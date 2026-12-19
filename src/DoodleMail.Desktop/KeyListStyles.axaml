@@ -4,14 +4,15 @@
     <ControlTheme x:Key="KeyRow" TargetType="ListBoxItem">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{DynamicResource MailRowForeground}"/>
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
       <Setter Property="Padding" Value="7,5"/>
       <Setter Property="Template">
         <ControlTemplate>
           <Grid>
+            <Border Name="RowDivider" Height="1" VerticalAlignment="Top" IsVisible="False" IsHitTestVisible="False"/>
             <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
                               ContentTemplate="{TemplateBinding ContentTemplate}" HorizontalContentAlignment="Stretch"
-                              Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                              Foreground="{TemplateBinding Foreground}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
                               BorderThickness="1" Padding="{TemplateBinding Padding}"/>
             <Border Name="SelectionBar" Width="3" HorizontalAlignment="Left" Background="{DynamicResource Accent}"
                     IsVisible="False" IsHitTestVisible="False"/>
@@ -24,7 +25,9 @@
       <Style Selector="^:selected">
         <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource SelectedRowOutline}"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+      </Style>
+      <Style Selector="^:disabled">
+        <Setter Property="Foreground" Value="{DynamicResource TextFillColorDisabledBrush}"/>
       </Style>
       <Style Selector="^:selected /template/ Border#SelectionBar">
         <Setter Property="IsVisible" Value="True"/>

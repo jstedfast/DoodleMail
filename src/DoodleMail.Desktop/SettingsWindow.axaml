@@ -259,6 +259,16 @@
     <StreamGeometry x:Key="EditGlyph">M13.24,2.76 C12.46,1.98 11.19,1.98 10.41,2.76 L2.85,10.32 C2.6,10.57 2.42,10.89 2.34,11.24 L1.76,13.64 C1.68,13.98 1.98,14.29 2.32,14.2 L4.72,13.62 C5.07,13.54 5.39,13.36 5.64,13.11 L13.24,5.59 C14.02,4.81 14.02,3.54 13.24,2.76 Z M11.12,3.47 C11.5,3.08 12.14,3.08 12.53,3.47 C12.92,3.86 12.92,4.5 12.53,4.88 L12,5.41 L10.59,4 Z M9.88,4.71 L11.29,6.12 L4.93,12.4 C4.81,12.52 4.65,12.61 4.48,12.65 L2.88,13.04 L3.27,11.44 C3.31,11.27 3.4,11.11 3.52,10.99 Z</StreamGeometry>
   </Window.Resources>
   <Window.Styles>
+    <Style Selector="ListBox.keyList">
+      <Setter Property="Background" Value="{DynamicResource SettingsPageBackground}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource ControlStrongStrokeColorDefaultBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="4"/>
+    </Style>
+    <Style Selector="ListBox.keyList ListBoxItem:nth-child(n+2):not(:selected) /template/ Border#RowDivider">
+      <Setter Property="IsVisible" Value="True"/>
+      <Setter Property="Background" Value="{DynamicResource SettingsPageDivider}"/>
+    </Style>
     <Style Selector="Border.PageHeader">
       <Setter Property="Padding" Value="20,18"/>
       <Setter Property="BorderThickness" Value="0,0,0,1"/>
@@ -633,7 +643,8 @@
               <RadioButton x:Name="MessageHandlingNav" Theme="{StaticResource SettingsSubpage}" Content="Message handling"/>
               <RadioButton x:Name="SecureMailNav" Theme="{StaticResource SettingsSubpage}" Content="S/MIME"/>
               <RadioButton x:Name="OpenPgpKeysNav" Theme="{StaticResource SettingsSubpage}" Content="OpenPGP" IsCheckedChanged="OnKeyPageSelected"/>
-              <RadioButton x:Name="OtherMailNav" Theme="{StaticResource SettingsSubpage}" Content="Other mail settings"/>
+              <RadioButton x:Name="ImagesAndPrivacyNav" Theme="{StaticResource SettingsSubpage}" Content="Images and privacy"/>
+              <RadioButton x:Name="MailSearchNav" Theme="{StaticResource SettingsSubpage}" Content="Search"/>
               </StackPanel>
             </ScrollViewer>
           </Border>
@@ -943,14 +954,46 @@
               </StackPanel>
             </StackPanel>
           </HeaderedContentControl>
-          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Other mail settings" IsVisible="{Binding #OtherMailNav.IsChecked}">
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Images and privacy" IsVisible="{Binding #ImagesAndPrivacyNav.IsChecked}">
             <StackPanel>
+              <StackPanel.Styles><StyleInclude Source="KeyListStyles.axaml"/></StackPanel.Styles>
               <TextBlock Classes="SectionTitle" Text="Sender photos"/>
               <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnGravatar"/>
               <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Sends a hash of each displayed sender's email address to Gravatar. Colored initials are shown when no photo is available."/>
               <Border Classes="SectionDivider">
-                <TextBlock Classes="SectionTitle" Text="Search syntax"/>
+                <TextBlock Classes="SectionTitle" Text="Remote images"/>
               </Border>
+              <TextBlock Text="Images download automatically from the domains listed here. This can let a site know when you open a message. Other domains, including subdomains, still need your permission."
+                         TextWrapping="Wrap" Margin="0,0,0,8"/>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox x:Name="ImageHostName" PlaceholderText="images.example.com" AutomationProperties.Name="Image domain to allow" KeyDown="OnImageHostKey"/>
+                <Button Grid.Column="1" Content="_Add domain" Click="OnAddImageHost" IsEnabled="{Binding #ImageHostName.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+              </Grid>
+              <TextBlock x:Name="ImageHostError" TextWrapping="Wrap" Foreground="{DynamicResource SystemFillColorCriticalBrush}" Margin="0,4,0,0"
+                         IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+              <Panel Height="160" Margin="0,8,0,0">
+                <ListBox x:Name="ImageHosts" Classes="keyList" AutomationProperties.Name="Allowed image domains"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding}" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Theme="{StaticResource EditorToolbarButton}" Width="32" Padding="4" Click="OnRemoveImageHost"
+                                ToolTip.Tip="{Binding StringFormat='Remove {0}'}" AutomationProperties.Name="{Binding StringFormat='Remove {0}'}">
+                          <PathIcon Data="{StaticResource Delete}" Width="16" Height="16"/>
+                        </Button>
+                      </Grid>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="EmptyImageHosts" Text="No domains are allowed yet." Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+              </Panel>
+            </StackPanel>
+          </HeaderedContentControl>
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Search" IsVisible="{Binding #MailSearchNav.IsChecked}">
+            <StackPanel>
+              <TextBlock Classes="SectionTitle" Text="Search syntax"/>
               <TextBlock TextWrapping="Wrap" Text="Choose how to write searches in any folder, regardless of the account." Margin="0,0,0,6"/>
               <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
               <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>

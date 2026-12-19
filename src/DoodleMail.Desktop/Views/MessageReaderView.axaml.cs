@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Collections.Frozen;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -37,7 +38,7 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	public partial class MessageReaderView : UserControl
 	{
-		readonly HashSet<string> trusted = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+		volatile FrozenSet<string> trusted = Preferences.User.TrustedImageHosts.ToFrozenSet (StringComparer.OrdinalIgnoreCase);
 		HtmlView? browser;
 		Action? presentMessage;
 		Action? renderEnded;
@@ -392,8 +393,6 @@ namespace DoodleMail.Desktop {
 				Trace.TraceWarning ("DoodleMail reader browser failed to start: {0}", ex.Message);
 				browserError = ex.Message;
 			}
-
-			trusted.UnionWith (Preferences.User.Get<string[]> ("trustedImageHosts") ?? []);
 		}
 
 		HtmlView CreateBrowser (Decorator host)
@@ -1030,21 +1029,31 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Applies saved exact-host permissions to reader menus and future requests, including redirects.
+		/// Images already displayed and explicit one-message downloads are unaffected.
+		/// </summary>
+		internal void SetTrustedImageHosts (string[] hosts)
+		{
+			trusted = hosts.ToFrozenSet (StringComparer.OrdinalIgnoreCase);
+
+			foreach (var token in cardEntries.Keys) {
+				if (PicturesFor (token) is { } state)
+					UpdatePictureBanner (token, state);
+			}
+		}
+
 		async void ChangePicturePermission (PictureState state, string host)
 		{
 			if (!state.Content.RemoteImages.Values.Any (uri => uri.IdnHost.Equals (host, StringComparison.OrdinalIgnoreCase)))
 				return;
 
-			var next = new HashSet<string> (trusted, trusted.Comparer);
-			bool allow = next.Add (host);
-
-			if (!allow)
-				next.Remove (host);
+			bool allow = !trusted.Contains (host);
 
 			try {
-				Preferences.User.Set ("trustedImageHosts", next.Order ().ToArray ());
-				trusted.Clear ();
-				trusted.UnionWith (next);
+				var hosts = Preferences.User.ChangeTrustedImageHosts (allow ? [host] : [], allow ? [] : [host]);
+
+				SetTrustedImageHosts (hosts);
 
 				if (allow)
 					await LoadImagesAsync (state, false);
@@ -1093,7 +1102,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			using var stop = new CancellationTokenSource ();
-			var trustedHosts = once ? null : new HashSet<string> (trusted, trusted.Comparer);
+			Func<string, bool>? isTrusted = once ? null : host => trusted.Contains (host);
 			var reasons = new HashSet<string> (StringComparer.Ordinal);
 			const string messageLimit = "24 MiB per-message image limit reached";
 			int failed = 0, loaded = 0;
@@ -1106,13 +1115,16 @@ namespace DoodleMail.Desktop {
 			try {
 				foreach (var (key, uri) in pending) {
 					try {
+						if (isTrusted != null && !isTrusted (uri.IdnHost))
+							continue;
+
 						if (state.Bytes >= 24 * 1024 * 1024) {
 							reasons.Add (messageLimit);
 							failed = pending.Length - loaded;
 							break;
 						}
 
-						var image = await RemoteImageDownload.FetchAsync (uri, trustedHosts, stop.Token);
+						var image = await RemoteImageDownload.FetchAsync (uri, isTrusted, stop.Token);
 
 						stop.Token.ThrowIfCancellationRequested ();
 

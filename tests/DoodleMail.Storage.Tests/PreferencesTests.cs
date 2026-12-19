@@ -103,6 +103,18 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void ImageDomainEditsPreserveReaderPermissionsChangedSinceOpeningSettings ()
+		{
+			var preferences = new Preferences (path);
+
+			preferences.Set ("trustedImageHosts", new[] { "remove.example", "keep.example" });
+			preferences.ChangeTrustedImageHosts (["reader.example"], ["keep.example"]);
+			preferences.Update (p => p.ChangeTrustedImageHosts (["settings.example", "READER.example"], ["REMOVE.example"]));
+
+			Assert.That (new Preferences (path).TrustedImageHosts, Is.EqualTo (new[] { "reader.example", "settings.example" }));
+		}
+
+		[Test]
 		public void PageSavePreservesOtherSettingsAndCommitsOnlyACompleteEdit ()
 		{
 			var preferences = new Preferences (path);

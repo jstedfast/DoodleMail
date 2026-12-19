@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -30,6 +31,24 @@ namespace DoodleMail.Desktop {
 			UseCookies = false,
 			UseProxy = false,
 		});
+
+		/// <summary>
+		/// Converts a bare DNS name from Settings to the exact ASCII host used by the reader, without a network lookup.
+		/// </summary>
+		/// <returns>The host, or null for a URL, pattern, IP address or ineligible domain.</returns>
+		internal static string? ParseHost (string input)
+		{
+			string host;
+
+			try {
+				host = new IdnMapping { UseStd3AsciiRules = true }.GetAscii (input.Trim ());
+			} catch (ArgumentException) {
+				return null;
+			}
+
+			return Uri.CheckHostName (host) == UriHostNameType.Dns && Uri.TryCreate ("https://" + host, UriKind.Absolute, out var uri) && IsEligible (uri)
+				? uri.IdnHost : null;
+		}
 
 		/// <summary>
 		/// Checks whether an image URL has an acceptable scheme, host, and port.
@@ -91,7 +110,7 @@ namespace DoodleMail.Desktop {
 		/// The response must fit the buffer limit and declare a supported image media type; the bytes are not decoded here.
 		/// </remarks>
 		/// <param name="uri">Address of the requested external image.</param>
-		/// <param name="trustedHosts">Allowed DNS hosts for automatic downloads, or null for a user-requested download.</param>
+		/// <param name="isTrusted">Checks current permission for an exact DNS host, or null for a user-requested download.</param>
 		/// <param name="cancellationToken">Cancellation token for the HTTP request.</param>
 		/// <returns>The declared image type and response bytes.</returns>
 		/// <exception cref="HttpRequestException">
@@ -103,9 +122,9 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The request was canceled or timed out.
 		/// </exception>
-		internal static Task<ReaderImage> FetchAsync (Uri uri, IReadOnlySet<string>? trustedHosts, CancellationToken cancellationToken)
+		internal static Task<ReaderImage> FetchAsync (Uri uri, Func<string, bool>? isTrusted, CancellationToken cancellationToken)
 		{
-			return FetchAsync (client, uri, trustedHosts, cancellationToken);
+			return FetchAsync (client, uri, isTrusted, cancellationToken);
 		}
 
 		/// <summary>
@@ -117,14 +136,14 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="http">The HTTP client, which remains owned by the caller.</param>
 		/// <param name="uri">Starting image URL.</param>
-		/// <param name="trustedHosts">Allowed DNS hosts for every request, or null for a user-requested download.</param>
+		/// <param name="isTrusted">Checks current permission for each request and redirect, or null for a user-requested download.</param>
 		/// <param name="cancellationToken">Cancels the entire download.</param>
 		/// <returns>The final image's declared media type and encoded bytes.</returns>
-		internal static async Task<ReaderImage> FetchAsync (HttpClient http, Uri uri, IReadOnlySet<string>? trustedHosts, CancellationToken cancellationToken)
+		internal static async Task<ReaderImage> FetchAsync (HttpClient http, Uri uri, Func<string, bool>? isTrusted, CancellationToken cancellationToken)
 		{
 			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
 
-			if (!IsEligible (uri) || (trustedHosts != null && !trustedHosts.Contains (uri.IdnHost)))
+			if (!IsEligible (uri) || (isTrusted != null && !isTrusted (uri.IdnHost)))
 				throw new HttpRequestException ("Unsupported remote image address.");
 
 			timeout.CancelAfter (TimeSpan.FromSeconds (10));
@@ -135,7 +154,7 @@ namespace DoodleMail.Desktop {
 				if ((int) response.StatusCode is 301 or 302 or 303 or 307 or 308) {
 					if (redirects >= MaxRedirects || response.Headers.Location is not { } location ||
 						!Uri.TryCreate (uri, location, out var next) || !IsEligible (next) ||
-						(uri.Scheme == "https" && next.Scheme != "https") || (trustedHosts != null && !trustedHosts.Contains (next.IdnHost)))
+						(uri.Scheme == "https" && next.Scheme != "https") || (isTrusted != null && !isTrusted (next.IdnHost)))
 						throw new HttpRequestException ("Image redirect not followed.", null, response.StatusCode);
 
 					uri = next;

@@ -694,6 +694,7 @@ namespace DoodleMail.Desktop {
 				settings.TaskbarEnvelopeChanged += UpdateNotificationStyle;
 				settings.ConversationGroupingChanged += ApplyConversationGrouping;
 				settings.ReaderConversationChanged += ApplyReaderConversation;
+				settings.TrustedImageHostsChanged += Body.SetTrustedImageHosts;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
 				settings.SearchSyntaxChanged += UpdateSearchHint;

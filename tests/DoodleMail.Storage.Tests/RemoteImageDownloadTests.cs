@@ -46,9 +46,9 @@ namespace DoodleMail.Storage.Tests {
 		{
 			var transport = new Transport ("https://cdn.example.test/art/logo", "../image");
 			using var http = new HttpClient (transport);
-			var hosts = once ? null : new HashSet<string> { "mail.example.test", "cdn.example.test" };
+			var hosts = new HashSet<string> { "mail.example.test", "cdn.example.test" };
 
-			var result = await RemoteImageDownload.FetchAsync (http, new Uri ("http://mail.example.test/logo"), hosts, default);
+			var result = await RemoteImageDownload.FetchAsync (http, new Uri ("http://mail.example.test/logo"), once ? null : hosts.Contains, default);
 
 			Assert.That (transport.Requests[^1].AbsoluteUri, Is.EqualTo ("https://cdn.example.test/image"));
 			Assert.That (result.Bytes, Is.EqualTo (new byte[] { 1, 2, 3 }));
@@ -61,10 +61,35 @@ namespace DoodleMail.Storage.Tests {
 		{
 			var transport = new Transport ("https://cdn.example.test/first", destination);
 			using var http = new HttpClient (transport);
-			var hosts = once ? null : new HashSet<string> { "mail.example.test", "cdn.example.test" };
+			var hosts = new HashSet<string> { "mail.example.test", "cdn.example.test" };
 
-			Assert.ThrowsAsync<HttpRequestException> (() => RemoteImageDownload.FetchAsync (http, new Uri ("http://mail.example.test/logo"), hosts, default));
+			Assert.ThrowsAsync<HttpRequestException> (() => RemoteImageDownload.FetchAsync (http, new Uri ("http://mail.example.test/logo"), once ? null : hosts.Contains, default));
 			Assert.That (transport.Requests.Count, Is.EqualTo (2));
+		}
+
+		[Test]
+		public void RechecksPermissionOnSameHostRedirect ()
+		{
+			var transport = new Transport ("/next");
+			using var http = new HttpClient (transport);
+
+			Assert.ThrowsAsync<HttpRequestException> (() => RemoteImageDownload.FetchAsync (http, new Uri ("https://images.example.test/start"),
+				_ => transport.Requests.Count == 0, default));
+			Assert.That (transport.Requests, Has.Count.EqualTo (1));
+		}
+
+		[TestCase (" Images.Example.Test ", "images.example.test")]
+		[TestCase ("b\u00fccher.example", "xn--bcher-kva.example")]
+		[TestCase ("*.example.test", null)]
+		[TestCase ("https://images.example.test", null)]
+		[TestCase ("images.example.test/path", null)]
+		[TestCase ("images.example.test:443", null)]
+		[TestCase ("user@images.example.test", null)]
+		[TestCase ("127.0.0.1", null)]
+		[TestCase ("localhost", null)]
+		public void AcceptsOnlyExactImageDomainNames (string text, string? expected)
+		{
+			Assert.That (RemoteImageDownload.ParseHost (text), Is.EqualTo (expected));
 		}
 
 		[Test]
