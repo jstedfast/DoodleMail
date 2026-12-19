@@ -785,6 +785,40 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Builds the conditional update for a reviewed copy, retaining metadata only on surviving provider slots.
+		/// Provider restrictions are checked before the user leaves review, without making a write.
+		/// </summary>
+		internal static JsonObject PrepareCopyEdit (ContactEditSnapshot original, ContactChange desired)
+		{
+			if (original.Id != desired.Id)
+				throw new ArgumentException ("The edit does not match the reviewed contact.");
+
+			var before = CacheChange (original);
+
+			if (before.EmailFields.Count != original.Addresses.Count)
+				throw UnsupportedContact ();
+
+			var slots = desired with {
+				EmailFields = ContactMerge.AlignSlots (before.EmailFields, desired.EmailFields, email: true),
+				Phones = ContactMerge.AlignSlots (before.Phones, desired.Phones),
+				PostalAddresses = ContactMerge.AlignSlots (before.PostalAddresses, desired.PostalAddresses),
+				Websites = ContactMerge.AlignSlots (before.Websites, desired.Websites)
+			};
+
+			return EditPatch (original, desired.GivenName, desired.FamilyName,
+				slots.EmailFields.Select (f => f.Value).ToArray (), slots, desired.DisplayName);
+		}
+
+		/// <summary>
+		/// Submits the reviewed fields against the destination snapshot without retrying a failed write.
+		/// </summary>
+		internal static Task<ContactChange> SaveCopyEditAsync (string token, ContactEditSnapshot original, ContactChange desired,
+			CancellationToken cancellationToken)
+		{
+			return SendEditAsync (client, token, original, PrepareCopyEdit (original, desired), true, cancellationToken);
+		}
+
+		/// <summary>
 		/// Saves changes to names, mailboxes and personal details using the caller's transport and the original version.
 		/// </summary>
 		internal static async Task<ContactChange> SaveEditAsync (HttpClient http, MailHost provider, string token, ContactEditSnapshot original,
@@ -795,7 +829,15 @@ namespace DoodleMail.Desktop {
 			if (original.Provider != provider || addresses.Count < original.Addresses.Count)
 				throw new ArgumentException ("The edit does not match the original contact.");
 
-			var url = EditorUrl (provider, original.Id);
+			var patch = EditPatch (original, givenName, familyName, addresses, details, null);
+
+			return await SendEditAsync (http, token, original, patch, details.Photo != null, cancellationToken).ConfigureAwait (false);
+		}
+
+		static JsonObject EditPatch (ContactEditSnapshot original, string givenName, string familyName, IReadOnlyList<string> addresses,
+			ContactChange details, string? reviewedDisplayName)
+		{
+			var provider = original.Provider;
 			var patch = new JsonObject ();
 			var nameChanged = givenName != original.GivenName || familyName != original.FamilyName;
 			var emails = UpdatedEmails (original, addresses, details, out var typesChanged);
@@ -804,14 +846,11 @@ namespace DoodleMail.Desktop {
 
 			WriteDetails (patch, provider, original, details);
 
-			if (patch.Count == 0 && !nameChanged && !emailsChanged) {
-				var current = await OpenEditorAsync (http, provider, token, original.Id, cancellationToken).ConfigureAwait (false);
+			if (provider == MailHost.Microsoft365 && reviewedDisplayName != null && reviewedDisplayName != CacheChange (original).DisplayName)
+				patch["displayName"] = reviewedDisplayName;
 
-				if (details.Photo != null && current.Version != original.Version)
-					throw new HttpRequestException ("The contact changed before its picture was saved.", null, HttpStatusCode.PreconditionFailed);
-
-				return CacheChange (current);
-			}
+			if (patch.Count == 0 && !nameChanged && !emailsChanged)
+				return patch;
 
 			if (emailsChanged)
 				patch["emailAddresses"] = emails;
@@ -819,12 +858,6 @@ namespace DoodleMail.Desktop {
 			if (provider == MailHost.Gmail) {
 				if (nameChanged)
 					patch["names"] = UpdatedGoogleName (original.Document, givenName, familyName);
-
-				url += ":updateContact?updatePersonFields=" + string.Join (",", patch.Select (p => p.Key)) + "&" + GoogleProjection;
-				patch["metadata"] = new JsonObject { ["sources"] = new JsonArray (CopyObject (original.Document.GetProperty ("metadata").GetProperty ("sources")[0])) };
-
-				if (Text (original.Document, "etag") is string etag)
-					patch["etag"] = etag;
 			} else {
 				// Graph returns the contact on a successful PATCH; $select belongs on the read request.
 				if (givenName != original.GivenName)
@@ -836,8 +869,36 @@ namespace DoodleMail.Desktop {
 				// Graph can regenerate displayName even on an email-only patch. Preserve custom display names.
 				var display = Text (original.Document, "displayName");
 
-				if (display != null && (!nameChanged || display != (original.GivenName + " " + original.FamilyName).Trim ()))
+				if (reviewedDisplayName != null)
+					patch["displayName"] = reviewedDisplayName;
+				else if (display != null && (!nameChanged || display != (original.GivenName + " " + original.FamilyName).Trim ()))
 					patch["displayName"] = display;
+			}
+
+			return patch;
+		}
+
+		static async Task<ContactChange> SendEditAsync (HttpClient http, string token, ContactEditSnapshot original,
+			JsonObject patch, bool requireReviewedVersion, CancellationToken cancellationToken)
+		{
+			var provider = original.Provider;
+			var url = EditorUrl (provider, original.Id);
+
+			if (patch.Count == 0) {
+				var current = await OpenEditorAsync (http, provider, token, original.Id, cancellationToken).ConfigureAwait (false);
+
+				if (requireReviewedVersion && current.Version != original.Version)
+					throw new HttpRequestException ("The contact changed. Reopen it before trying again.", null, HttpStatusCode.PreconditionFailed);
+
+				return CacheChange (current);
+			}
+
+			if (provider == MailHost.Gmail) {
+				url += ":updateContact?updatePersonFields=" + string.Join (",", patch.Select (p => p.Key)) + "&" + GoogleProjection;
+				patch["metadata"] = new JsonObject { ["sources"] = new JsonArray (CopyObject (original.Document.GetProperty ("metadata").GetProperty ("sources")[0])) };
+
+				if (Text (original.Document, "etag") is string etag)
+					patch["etag"] = etag;
 			}
 
 			var saved = await RequestContactAsync (http, provider, token, original.Id, HttpMethod.Patch, url, patch,
@@ -902,6 +963,9 @@ namespace DoodleMail.Desktop {
 
 			if (provider == MailHost.Gmail && name.Count > 0)
 				body["names"] = new JsonArray (name);
+
+			if (provider == MailHost.Microsoft365 && details.DisplayName.Length > 0)
+				body["displayName"] = details.DisplayName;
 
 			for (int i = 0; i < addresses.Count; i++) {
 				var address = addresses[i];

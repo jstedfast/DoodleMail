@@ -11,6 +11,11 @@ using VCardKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// Holds the exact destination fields shown during copy review and the local or provider snapshot guarding the write.
+	/// </summary>
+	internal sealed record ReviewedContact (ContactChange Fields, CachedContact? Local, ContactEditSnapshot? Remote);
+
+	/// <summary>
 	/// Synchronizes saved contacts for OAuth mail accounts using their mailbox credentials.
 	/// </summary>
 	internal static class AddressSuggestions
@@ -127,7 +132,136 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Reads a saved contact's own portrait for editing, never a fallback for its email address.
+		/// Projects the saved fields of a contact without substituting an avatar or a generated display name.
+		/// </summary>
+		internal static ContactChange EditableDetails (CachedContact person)
+		{
+			return new ContactChange (person.Id, person.Addresses.Select (address => new ContactAddress (person.Name, address)).ToArray ()) {
+				IsDeleted = false, DisplayName = person.DisplayName, GivenName = person.GivenName, FamilyName = person.FamilyName,
+				Company = person.Company, JobTitle = person.JobTitle, Department = person.Department,
+				WorkLocation = person.WorkLocation, CompanyNamePronunciation = person.CompanyNamePronunciation,
+				EmailFields = person.EmailFields, Phones = person.Phones, PostalAddresses = person.PostalAddresses,
+				Websites = person.Websites, Birthday = person.Birthday, Anniversary = person.Anniversary,
+				SignificantOther = person.SignificantOther, Notes = person.Notes, CreatedAt = person.AddedAt
+			};
+		}
+
+		/// <summary>
+		/// Reads a copy of the selected fields and the owning contact's photo. The destination
+		/// assigns its own identity and creation time; a sender or directory image is never copied.
+		/// </summary>
+		internal static async Task<ContactChange> ReadCopyAsync (AccountBook store, MailAccount? account, string? token,
+			CachedContact person, CancellationToken cancellationToken)
+		{
+			if (person.AccountId != (account?.Id ?? Guid.Empty))
+				throw new InvalidOperationException ("The contact belongs to another address book.");
+
+			byte[]? photo;
+
+			if (account == null) {
+				photo = await Task.Run (() => store.ReadLocalContactPhoto (person.Id), cancellationToken).ConfigureAwait (false);
+			} else {
+				ArgumentNullException.ThrowIfNull (token);
+				photo = await ReadContactPhotoAsync (account, token, person, cancellationToken).ConfigureAwait (false);
+			}
+
+			return EditableDetails (person) with { Id = string.Empty, CreatedAt = null, Photo = photo };
+		}
+
+		/// <summary>
+		/// Creates a new local or provider identity for a copy or import. The local write includes the photo;
+		/// a provider photo must be uploaded separately after the returned identity is confirmed.
+		/// </summary>
+		internal static async Task<ContactChange> SaveNewContactAsync (AccountBook store, MailAccount? account, string? token, ContactChange details)
+		{
+			if (account == null) {
+				var id = await Task.Run (() => store.SaveLocalContact (details, null)).ConfigureAwait (false);
+				return details with { Id = id };
+			}
+
+			ArgumentNullException.ThrowIfNull (token);
+
+			var given = details.GivenName.Length == 0 && details.FamilyName.Length == 0 ? details.DisplayName : details.GivenName;
+
+			return await CreateContactAsync (account, token, given, details.FamilyName,
+				details.Addresses.Select (a => a.Address).ToArray (), details, CancellationToken.None).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Refreshes the destination before looking for duplicates, including contacts not in the displayed folder or search.
+		/// </summary>
+		internal static async Task<ContactDuplicateIndex> ReadCopyIndexAsync (AccountBook store, MailAccount? account, CancellationToken cancellationToken)
+		{
+			if (account != null) {
+				RequireGrant (account);
+				await RefreshAsync (account, cancellationToken).ConfigureAwait (false);
+			}
+
+			return await Task.Run (() => {
+				var index = new ContactDuplicateIndex ();
+				var people = account == null ? store.ListLocalContacts () : store.ListContacts (account.Id);
+
+				foreach (var person in people) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					index.Put (EditableDetails (person));
+				}
+
+				return index;
+			}, cancellationToken).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Reads a versioned destination contact by identity, including its own picture when the incoming contact has one to compare.
+		/// </summary>
+		internal static async Task<ReviewedContact> ReviewCopyTargetAsync (AccountBook store, MailAccount? account, string? token, string id,
+			bool comparePictures, CancellationToken cancellationToken)
+		{
+			if (account == null) {
+				return await Task.Run (() => {
+					var person = store.ReadLocalContact (id) ??
+						throw new InvalidOperationException ("This destination contact no longer exists.");
+					var fields = EditableDetails (person) with { Photo = comparePictures ? store.ReadLocalContactPhoto (id) : null };
+
+					return new ReviewedContact (fields, person, null);
+				}, cancellationToken).ConfigureAwait (false);
+			}
+
+			ArgumentNullException.ThrowIfNull (token);
+
+			RequireGrant (account);
+
+			var snapshot = await ProviderContactsApi.OpenEditorAsync (account.Provider, token, id, cancellationToken).ConfigureAwait (false);
+			byte[]? photo = null;
+
+			if (comparePictures) {
+				RequireGrant (account);
+				photo = await ProviderPhotoApi.ReadContactPhotoAsync (account.Provider, id, token, cancellationToken).ConfigureAwait (false);
+			}
+
+			return new ReviewedContact (snapshot.Details! with { Photo = photo }, null, snapshot with { AccountId = account.Id });
+		}
+
+		/// <summary>
+		/// Updates only the destination identity reviewed by the user, using its version to reject a stale review.
+		/// </summary>
+		internal static async Task<ContactChange> SaveReviewedContactAsync (AccountBook store, MailAccount? account, string? token,
+			ReviewedContact reviewed, ContactChange details)
+		{
+			if (account == null && reviewed.Local is { } local && local.Id == details.Id) {
+				await Task.Run (() => store.SaveLocalContact (details, local)).ConfigureAwait (false);
+				return details;
+			}
+
+			if (account == null || token == null || reviewed.Remote is not { } remote || remote.AccountId != account.Id || remote.Id != details.Id)
+				throw new InvalidOperationException ("The reviewed contact does not belong to this address book.");
+
+			return await WriteContactAsync (account, _ => ProviderContactsApi.SaveCopyEditAsync (token, remote, details,
+				CancellationToken.None), CancellationToken.None).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Reads a saved contact's own portrait for editing or copying, never a fallback for its email address.
 		/// </summary>
 		internal static Task<byte[]?> ReadContactPhotoAsync (MailAccount account, string token, CachedContact person, CancellationToken cancellationToken)
 		{
@@ -184,7 +318,8 @@ namespace DoodleMail.Desktop {
 				check ();
 				var change = await write (check).ConfigureAwait (false);
 
-				book.ApplyContactSync (account.Id, grant, grant.Credential, new ContactSyncBatch (false, [change], grant.Cursor), default);
+				if (!book.ApplyContactSync (account.Id, grant, grant.Credential, new ContactSyncBatch (false, [change], grant.Cursor), default))
+					throw new InvalidOperationException ("The provider accepted the change, but the cached address book changed. Sync before retrying.");
 				return change;
 			} finally {
 				gate.Release ();

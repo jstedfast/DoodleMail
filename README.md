@@ -348,8 +348,8 @@ Choose **People** on the left navigation rail to browse these contacts offline.
 Choose **Local Contacts → Your contacts** to create and manage contacts on this
 device without a mail account. This address book supports Google-style fields,
 including custom labels, multiple websites, structured postal addresses, and dates
-without a year. Local contacts are never uploaded, even when you reconnect or sync
-a mailbox. Sending email to a local contact uses the usual From account.
+without a year. Reconnecting or syncing a mailbox never uploads local contacts.
+Sending email to a local contact uses the usual From account.
 Select **Your contacts** under an account, then search by name or email. The
 **Name** and **Contact Info** columns show each person's name, company (when
 available), email addresses, and phone numbers. Open a contact to see labeled
@@ -367,12 +367,21 @@ choose **Upload picture**. Drag the picture to position it inside the circle and
 **Apply** previews the crop in the editor; **Save** writes it to the selected address book.
 The sort menu remembers your choice of first
 name, last name, company, or recently added, and the direction. Each
-person has one card with their cached addresses. Use the star on a contact row
+person has one card with their cached addresses. The checkbox beside the list title selects or clears
+all contacts in the current folder that match your search. Use the star on a contact row
 to add or remove it from that account's local **Favorites** folder. The envelope
 starts a message from that account to the first listed address. To use a
 specific address, click its link in **Contact Info** or choose it on the card.
 On a narrow window, **Back to contacts** returns to
 the list. Browsing and autocomplete do not change provider contacts.
+
+To copy contacts, right-click a row or choose **… → Copy to…**, then pick another address book.
+You can also drag the rows onto that account or its **Your contacts** folder. If the row is checked,
+the copy includes the other checked rows. A shared email address or an exact name in the destination
+opens a review. Choose the matching contact, then **Merge** field by field, **Replace** its editable
+details, **Add separately**, or **Skip**. Merge and Replace keep the destination contact's identity and
+favorite status. Only saved contact pictures are copied; if the incoming contact has no picture, the
+destination keeps its own. Canceling stops the remaining copies without undoing earlier ones.
 
 The People Home toolbar includes **New contact**, **Edit**, **Delete**, **Email**, **Share as vCard**,
 **Add/Remove favorite**, **Import**, and **Export**. **Import** reads vCard 2.1, 3.0 and 4.0 `.vcf` files,

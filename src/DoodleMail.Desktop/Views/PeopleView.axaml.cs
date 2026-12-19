@@ -45,6 +45,7 @@ namespace DoodleMail.Desktop {
 		{
 			InitializeComponent ();
 
+			EnableContactDragging ();
 			Card.EditContact.Click += OnEdit;
 			Card.AddressRequested += ComposeContactAddress;
 			Card.Notice += ShowNotice;
@@ -304,6 +305,8 @@ namespace DoodleMail.Desktop {
 			bool multiple = selection.Count > 1;
 			bool allFavorites = selection.Count > 0 && selection.SelectedItems.All (p => p is CachedContact { IsFavorite: true });
 
+			SelectAllContacts.IsEnabled = Contacts.ItemCount > 0;
+			SelectAllContacts.IsChecked = Contacts.ItemCount > 0 && selection.Count == Contacts.ItemCount;
 			ContactActions.DataContext = target;
 			ToolbarNew.IsEnabled = Search.IsEnabled;
 			Card.EditContact.IsEnabled = ToolbarEdit.IsEnabled = target != null;
@@ -385,40 +388,65 @@ namespace DoodleMail.Desktop {
 
 		void OnContactMenu (object? sender, RoutedEventArgs e)
 		{
-			if (sender is not Button { Parent: Grid slot, DataContext: CachedContact person } button || source?.Id != person.AccountId)
-				return;
-
-			var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedLeft };
-
-			AddContactCommand (menu, person, "Edit", "Compose", OnEdit);
-			AddContactCommand (menu, person, person.IsFavorite ? "Remove from Favorites" : "Add to Favorites", person.IsFavorite ? "FilledStar" : "Star", OnFavorite);
-			menu.Items.Add (new Separator ());
-			AddContactCommand (menu, person, "Share as vCard", "Forward", OnShare);
-			menu.Items.Add (new Separator ());
-			AddContactCommand (menu, person, "Email", "Mail", OnEmail, person.HasEmailAddress);
-			menu.Items.Add (new Separator ());
-			AddContactCommand (menu, person, "Delete", "Delete", OnDelete);
-
-			button.ContextMenu = menu;
-			slot.Classes.Add ("menu");
-
-			menu.Closed += (_, _) => {
-				slot.Classes.Remove ("menu");
-				if (button.ContextMenu == menu)
-					button.ContextMenu = null;
-			};
-
-			menu.Open (button);
+			if (sender is Button { DataContext: CachedContact person } button)
+				OpenContactMenu (button, person, PlacementMode.BottomEdgeAlignedLeft, button.Parent as Grid);
 		}
 
-		void AddContactCommand (ContextMenu menu, CachedContact person, string label, string glyph, EventHandler<RoutedEventArgs> action, bool enabled = true)
+		void OnContactContextRequested (object? sender, ContextRequestedEventArgs e)
 		{
-			var icon = new PathIcon { Width = 16, Height = 16, Data = (Geometry?) App.Current.Resource (glyph) };
-			var item = new MenuItem { Header = label, Icon = icon, DataContext = person, IsEnabled = enabled };
+			if (ContactRow (e.Source) is not { Content: CachedContact person } row)
+				return;
 
-			item.Click += (sender, e) => {
-				if (source?.Id == person.AccountId && Contacts.Items.Contains (person))
-					action (sender, e);
+			e.Handled = true;
+			OpenContactMenu (row, person, e.TryGetPosition (row, out _) ? PlacementMode.Pointer : PlacementMode.BottomEdgeAlignedLeft);
+		}
+
+		void OpenContactMenu (Control anchor, CachedContact person, PlacementMode placement, Grid? slot = null)
+		{
+			int index = Contacts.Items.IndexOf (person);
+
+			if (source?.Id != person.AccountId || index < 0)
+				return;
+
+			if (!Contacts.Selection.IsSelected (index))
+				Contacts.SelectedIndex = index;
+
+			var menu = new ContextMenu { Placement = placement };
+			var selected = SelectedContacts;
+			int request = version;
+			Func<bool> current = () => version == request && selected.SequenceEqual (SelectedContacts);
+
+			AddContactCommand (menu, ToolbarEdit, current);
+			AddContactCommand (menu, ToolbarFavorite, current);
+			menu.Items.Add (new Separator ());
+			menu.Items.Add (CopyMenu (selected, current));
+			AddContactCommand (menu, ToolbarShare, current);
+			menu.Items.Add (new Separator ());
+			AddContactCommand (menu, ToolbarEmail, current);
+			menu.Items.Add (new Separator ());
+			AddContactCommand (menu, ToolbarDelete, current);
+
+			anchor.ContextMenu = menu;
+			slot?.Classes.Add ("menu");
+
+			menu.Closed += (_, _) => {
+				slot?.Classes.Remove ("menu");
+
+				if (anchor.ContextMenu == menu)
+					anchor.ContextMenu = null;
+			};
+
+			menu.Open (anchor);
+		}
+
+		static void AddContactCommand (ContextMenu menu, Button button, Func<bool> current)
+		{
+			var icon = new PathIcon { Width = 16, Height = 16, Data = button.Tag as Geometry };
+			var item = new MenuItem { Header = button.Content, Icon = icon, IsEnabled = button.IsEnabled };
+
+			item.Click += (_, _) => {
+				if (button.IsEffectivelyEnabled && current ())
+					button.RaiseEvent (new RoutedEventArgs (Button.ClickEvent));
 			};
 
 			menu.Items.Add (item);
@@ -518,6 +546,14 @@ namespace DoodleMail.Desktop {
 
 			SortButton.ContextMenu = menu;
 			menu.Open (SortButton);
+		}
+
+		void OnSelectAllContacts (object? sender, RoutedEventArgs e)
+		{
+			if (SelectAllContacts.IsChecked == true)
+				Contacts.SelectAll ();
+			else
+				Contacts.UnselectAll ();
 		}
 
 		void OnContactSelected (object? sender, SelectionChangedEventArgs e)
@@ -696,17 +732,9 @@ namespace DoodleMail.Desktop {
 					CheckedStatus.Text = $"Importing contact {saved + 1} of {cards.Count}...";
 					attempted = true;
 
-					if (selected.Account == null) {
-						lastId = await Task.Run (() => store.SaveLocalContact (card, null));
-					} else {
-						var given = card.GivenName.Length == 0 && card.FamilyName.Length == 0 ? card.DisplayName : card.GivenName;
-						var created = await AddressSuggestions.CreateContactAsync (selected.Account, token!, given, card.FamilyName,
-							card.Addresses.Select (a => a.Address).ToArray (), card, CancellationToken.None);
-
-						lastId = created.Id;
-					}
-
+					lastId = (await AddressSuggestions.SaveNewContactAsync (store, selected.Account, token, card)).Id;
 					saved++;
+
 					if (card.Photo != null) {
 						if (selected.Account != null) {
 							uploadingPhoto = true;

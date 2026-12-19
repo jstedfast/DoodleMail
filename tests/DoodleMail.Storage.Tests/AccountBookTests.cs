@@ -160,10 +160,11 @@ namespace DoodleMail.Storage.Tests {
 				secondBook.SaveLocalContact (change with { Notes = "Just edited" }, pair[1]);
 				Assert.Throws<InvalidOperationException> (() => book.SaveLocalContact (change, pair[1]));
 				Assert.Throws<InvalidOperationException> (() => book.DeleteLocalContacts (pair));
-				var edited = book.ListLocalContacts ().Single (p => p.Id == pair[1].Id);
+				var edited = book.ReadLocalContact (pair[1].Id)!;
 				Assert.That (edited.Notes, Is.EqualTo ("Just edited"));
 
 				secondBook.DeleteLocalContacts ([edited]);
+				Assert.That (book.ReadLocalContact (edited.Id), Is.Null);
 				Assert.Throws<InvalidOperationException> (() => book.SaveLocalContact (change, edited));
 				Assert.Throws<InvalidOperationException> (() => book.DeleteLocalContacts ([pair[0], edited]));
 				Assert.That (book.ListLocalContacts ().Single ().Id, Is.EqualTo (pair[0].Id));

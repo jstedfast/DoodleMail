@@ -149,7 +149,7 @@ namespace DoodleMail.Desktop {
 		{
 			if (account == null || contact == null) {
 				if (contact != null)
-					baseline = LocalDetails (contact);
+					baseline = AddressSuggestions.EditableDetails (contact);
 
 				ShowFields ();
 				return;
@@ -179,18 +179,6 @@ namespace DoodleMail.Desktop {
 			} finally {
 				connecting = null;
 			}
-		}
-
-		static ContactChange LocalDetails (CachedContact person)
-		{
-			return new ContactChange (person.Id, person.Addresses.Select (address => new ContactAddress (person.Name, address)).ToArray ()) {
-				IsDeleted = false, GivenName = person.GivenName, FamilyName = person.FamilyName,
-				Company = person.Company, JobTitle = person.JobTitle, Department = person.Department,
-				WorkLocation = person.WorkLocation, CompanyNamePronunciation = person.CompanyNamePronunciation,
-				EmailFields = person.EmailFields, Phones = person.Phones, PostalAddresses = person.PostalAddresses,
-				Websites = person.Websites, Birthday = person.Birthday, Anniversary = person.Anniversary,
-				SignificantOther = person.SignificantOther, Notes = person.Notes, CreatedAt = person.AddedAt
-			};
 		}
 
 		void ShowFields ()

@@ -130,6 +130,25 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Reads a single local contact by its persistent identity, or returns null if it no longer exists.
+		/// </summary>
+		/// <remarks>
+		/// The returned snapshot can confirm an update without relying on the uniqueness of a name or email.
+		/// </remarks>
+		public CachedContact? ReadLocalContact (string id)
+		{
+			using var db = OpenLocalContacts ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = $"""
+				SELECT {ContactColumns},revision FROM people LEFT JOIN addresses USING (contact) WHERE contact=$id ORDER BY position
+				""";
+			cmd.Parameters.AddWithValue ("$id", id);
+
+			return ReadPeople (cmd, Guid.Empty).SingleOrDefault ();
+		}
+
+		/// <summary>
 		/// Reads a local contact's embedded portrait by identity, including contacts without an email address.
 		/// </summary>
 		public byte[]? ReadLocalContactPhoto (string id)

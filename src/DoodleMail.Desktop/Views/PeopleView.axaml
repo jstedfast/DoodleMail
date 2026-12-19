@@ -171,9 +171,11 @@
       <Grid Grid.Column="1" x:Name="Panes" ColumnDefinitions="*,*" SizeChanged="OnPaneSizeChanged"
             Background="{DynamicResource MailSurfaceBackground}">
         <Grid x:Name="ListPane" RowDefinitions="Auto,Auto,Auto,Auto,*" Margin="12">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock x:Name="FolderTitle" Text="Your contacts" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <Button x:Name="SortButton" Grid.Column="1" Background="Transparent" BorderThickness="0" Click="OnSortMenu"
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <CheckBox x:Name="SelectAllContacts" Padding="0" MinWidth="0" Margin="6,0,8,0" VerticalAlignment="Center" IsEnabled="False"
+                      ToolTip.Tip="Select all contacts in this list" AutomationProperties.Name="Select all contacts in this list" Click="OnSelectAllContacts"/>
+            <TextBlock x:Name="FolderTitle" Grid.Column="1" Text="Your contacts" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <Button x:Name="SortButton" Grid.Column="2" Background="Transparent" BorderThickness="0" Click="OnSortMenu"
                     AutomationProperties.Name="Sort contacts" ToolTip.Tip="Sort contacts">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <Grid ColumnDefinitions="9,10" ColumnSpacing="1" VerticalAlignment="Center">
@@ -200,7 +202,7 @@
           </Border>
           <TextBlock Grid.Row="3" x:Name="Status" Margin="8" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
           <ListBox Grid.Row="4" x:Name="Contacts" AutomationProperties.Name="Contacts" SelectionMode="Multiple" SelectionChanged="OnContactSelected"
-                   Tapped="OnContactTapped" KeyDown="OnContactKey" ItemContainerTheme="{StaticResource MailListRow}"
+                   Tapped="OnContactTapped" KeyDown="OnContactKey" ContextRequested="OnContactContextRequested" ItemContainerTheme="{StaticResource MailListRow}"
                    Background="Transparent" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
                    FontSize="{DynamicResource ListTextSize}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListBox.ItemTemplate>

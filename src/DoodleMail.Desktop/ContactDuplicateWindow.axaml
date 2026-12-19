@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ContactDuplicateWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Review possible duplicate" Width="860" Height="550" MinWidth="580" MinHeight="360"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource ApplicationBackgroundBrush}">
+  <Grid Margin="18" RowDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" RowSpacing="9">
+    <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="18" TextWrapping="Wrap"/>
+    <ComboBox Grid.Row="1" x:Name="Matches" PlaceholderText="Choose a destination contact to review"
+              HorizontalAlignment="Stretch" AutomationProperties.Name="Possible destination contacts"/>
+    <TextBlock Grid.Row="2" x:Name="Notice" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    <Grid Grid.Row="3" ColumnDefinitions="120,*,*,136" ColumnSpacing="10">
+      <TextBlock Text="Field" FontWeight="SemiBold"/>
+      <TextBlock Grid.Column="1" Text="Destination" FontWeight="SemiBold"/>
+      <TextBlock Grid.Column="2" Text="Incoming" FontWeight="SemiBold"/>
+      <TextBlock Grid.Column="3" Text="Use for merge" FontWeight="SemiBold"/>
+    </Grid>
+    <ScrollViewer Grid.Row="4" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="Rows" Spacing="8"/></ScrollViewer>
+    <TextBlock Grid.Row="5" TextWrapping="Wrap"
+               Text="Merge uses the choices above. Replace uses all incoming fields, including blanks. If the incoming contact has no picture, the saved picture stays."/>
+    <WrapPanel Grid.Row="6" HorizontalAlignment="Right">
+      <Button Margin="3" Content="Cancel copy" IsCancel="True" Click="OnCancel"/>
+      <Button Margin="3" Content="Skip" Click="OnSkip"/>
+      <Button Margin="3" Content="Add separately" Click="OnAdd"/>
+      <Button Margin="3" x:Name="Replace" Content="Replace" IsEnabled="False" Click="OnReplace"/>
+      <Button Margin="3" x:Name="Merge" Content="Merge" IsEnabled="False" Click="OnMerge"/>
+    </WrapPanel>
+  </Grid>
+</Window>

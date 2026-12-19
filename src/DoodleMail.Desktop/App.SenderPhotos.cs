@@ -237,16 +237,24 @@ namespace DoodleMail.Desktop
 			if (AddressSuggestions.ReadLocalPhoto (key) is not { } bytes)
 				return null;
 
+			return DecodeContactThumbnail (bytes, 64);
+		}
+
+		/// <summary>
+		/// Decodes a saved contact picture with its longer edge limited to the requested pixel size.
+		/// </summary>
+		internal static Bitmap DecodeContactThumbnail (byte[] bytes, int size)
+		{
 			using var stream = new MemoryStream (bytes, false);
 			using var codec = SkiaSharp.SKCodec.Create (new MemoryStream (bytes, false));
 
 			if (codec == null)
-				throw new InvalidDataException ("Cannot decode the local contact photo.");
+				throw new InvalidDataException ("Cannot decode the saved contact photo.");
 
 			// Limit the longer edge, including for very tall portraits.
 			return codec.Info.Height > codec.Info.Width
-				? Bitmap.DecodeToHeight (stream, Math.Min (64, codec.Info.Height), BitmapInterpolationMode.MediumQuality)
-				: Bitmap.DecodeToWidth (stream, Math.Min (64, codec.Info.Width), BitmapInterpolationMode.MediumQuality);
+				? Bitmap.DecodeToHeight (stream, Math.Min (size, codec.Info.Height), BitmapInterpolationMode.MediumQuality)
+				: Bitmap.DecodeToWidth (stream, Math.Min (size, codec.Info.Width), BitmapInterpolationMode.MediumQuality);
 		}
 
 		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, SenderPhotoKey key, bool fallback, CancellationToken cancellationToken)

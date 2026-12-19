@@ -179,6 +179,60 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// A reviewed copy retains metadata on the matching email slot and never transfers removed metadata to new values.
+		/// </summary>
+		[TestCase (true)]
+		[TestCase (false)]
+		public async Task CopyReplacesOnlyTheReviewedProviderSlots (bool google)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var provider = google ? MailHost.Gmail : MailHost.Microsoft365;
+			transport.Expect (HttpMethod.Get, google ? GoogleUrl + "?" + GoogleFields : GraphUrl + "?" + GraphFields, google ? GooglePerson : GraphContact);
+			var original = await ProviderContactsApi.OpenEditorAsync (http, provider, "secret", google ? "people/c1" : "C/1=", default);
+			var desired = original.Details! with {
+				DisplayName = "Reviewed name", EmailFields = [new ContactField ("Work", "new@test"), original.Details.EmailFields[1]]
+			};
+
+			var patch = ProviderContactsApi.PrepareCopyEdit (original, desired);
+			var emails = patch["emailAddresses"]!.AsArray ();
+			var address = google ? "value" : "address";
+
+			Assert.That (emails.Select (e => (string?) e![address]), Is.EqualTo (new[] { "old2@test", "new@test" }));
+			if (google) {
+				Assert.That ((bool?) emails[0]!["metadata"]!["sourcePrimary"], Is.True);
+				Assert.That (emails[1]!["metadata"], Is.Null);
+				Assert.That ((string?) emails[1]!["type"], Is.EqualTo ("work"));
+				Assert.That (patch.ContainsKey ("names"), Is.False);
+			} else {
+				Assert.That ((string?) emails[0]!["name"], Is.EqualTo ("Letters"));
+				Assert.That (emails[1]!["name"], Is.Null);
+				Assert.That ((string?) patch["displayName"], Is.EqualTo ("Reviewed name"));
+				Assert.Throws<ArgumentException> (() => ProviderContactsApi.PrepareCopyEdit (original, desired with {
+					Phones = [new ContactField ("Mobile", "123"), new ContactField ("Mobile", "456")]
+				}));
+			}
+		}
+
+		/// <summary>
+		/// When two original entries have the same mailbox, a surviving labeled entry keeps its own provider metadata.
+		/// </summary>
+		[Test]
+		public async Task CopyKeepsTheExactGoogleSlotWhenAddressesRepeat ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			transport.Expect (HttpMethod.Get, GoogleUrl + "?" + GoogleFields, GooglePerson.Replace ("old1@test", "old2@test"));
+			var original = await ProviderContactsApi.OpenEditorAsync (http, MailHost.Gmail, "secret", "people/c1", default);
+			var desired = original.Details! with { EmailFields = [original.Details.EmailFields[1]] };
+
+			var patch = ProviderContactsApi.PrepareCopyEdit (original, desired);
+			var survivor = patch["emailAddresses"]!.AsArray ().Single ();
+			Assert.That ((string?) survivor!["type"], Is.EqualTo ("custom"));
+			Assert.That ((bool?) survivor["metadata"]!["sourcePrimary"], Is.True);
+		}
+
+		/// <summary>
 		/// Uploads the portrait to the confirmed contact identity in the format expected by its provider.
 		/// </summary>
 		[TestCase (true)]
@@ -226,7 +280,7 @@ namespace DoodleMail.Storage.Tests {
 			using var http = new HttpClient (transport);
 			var provider = google ? MailHost.Gmail : MailHost.Microsoft365;
 			var details = new ContactChange ("", []) {
-				Company = "Example", JobTitle = "Engineer", Department = "Research", Notes = "Line 1\nLine 2",
+				DisplayName = "Custom display name", Company = "Example", JobTitle = "Engineer", Department = "Research", Notes = "Line 1\nLine 2",
 				WorkLocation = "West", CompanyNamePronunciation = "Eg-zam-pul",
 				Anniversary = google ? "--02-29" : "", SignificantOther = "Lee",
 				Birthday = google ? "--02-29" : "2000-02-29", Phones = [new ContactField ("Work", "123"), new ContactField ("Mobile", "9")],
@@ -242,7 +296,7 @@ namespace DoodleMail.Storage.Tests {
 				"events":[{"type":"anniversary","date":{"month":2,"day":29}}],"relations":[{"type":"partner","person":"Lee"}],
 				"addresses":[{"type":"home","formattedValue":"1 Lane\nTown"}],"urls":[{"type":"work","value":"https://example.test"}]}
 				""" : """
-				{"companyName":"Example","jobTitle":"Engineer","department":"Research","personalNotes":"Line 1\nLine 2","birthday":"2000-02-29T00:00:00Z",
+				{"displayName":"Custom display name","companyName":"Example","jobTitle":"Engineer","department":"Research","personalNotes":"Line 1\nLine 2","birthday":"2000-02-29T00:00:00Z",
 				"spouseName":"Lee","officeLocation":"West","yomiCompanyName":"Eg-zam-pul",
 				"businessPhones":["123"],"mobilePhone":"9","homeAddress":{"street":"1 Lane\nTown"},"businessHomePage":"https://example.test"}
 				""");
