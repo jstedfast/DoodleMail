@@ -2,6 +2,7 @@
 
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.VisualTree;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -14,6 +15,8 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	public sealed class SenderPhoto : Image
 	{
+		Visual? hiddenAncestor;
+
 		/// <summary>
 		/// Identifies the <see cref="Address"/> property.
 		/// </summary>
@@ -34,6 +37,44 @@ namespace DoodleMail.Desktop {
 		internal SenderPhotoKey? Key => Address as SenderPhotoKey;
 
 		/// <summary>
+		/// Checks whether this avatar still needs the requested sender. A hidden pane defers the lookup until shown.
+		/// </summary>
+		internal bool CanLoad (SenderPhotoKey sender)
+		{
+			if (VisualRoot == null || !Equals (Key, sender))
+				return false;
+
+			if (IsEffectivelyVisible)
+				return true;
+
+			if (IsVisible && hiddenAncestor == null) {
+				hiddenAncestor = this.GetVisualAncestors ().FirstOrDefault (ancestor => !ancestor.IsVisible);
+
+				if (hiddenAncestor != null)
+					hiddenAncestor.PropertyChanged += OnAncestorChanged;
+			}
+
+			return false;
+		}
+
+		void OnAncestorChanged (object? sender, AvaloniaPropertyChangedEventArgs e)
+		{
+			if (e.Property != IsVisibleProperty || hiddenAncestor?.IsVisible != true)
+				return;
+
+			StopWatchingAncestor ();
+			App.Current.RefreshPhoto (this);
+		}
+
+		void StopWatchingAncestor ()
+		{
+			if (hiddenAncestor != null) {
+				hiddenAncestor.PropertyChanged -= OnAncestorChanged;
+				hiddenAncestor = null;
+			}
+		}
+
+		/// <summary>
 		/// Registers with the application's photo cache and starts the lookup.
 		/// </summary>
 		protected override void OnAttachedToVisualTree (VisualTreeAttachmentEventArgs e)
@@ -47,6 +88,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		protected override void OnDetachedFromVisualTree (VisualTreeAttachmentEventArgs e)
 		{
+			StopWatchingAncestor ();
 			base.OnDetachedFromVisualTree (e);
 			App.Current.DetachPhoto (this);
 		}

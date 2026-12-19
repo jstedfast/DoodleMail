@@ -170,7 +170,7 @@ namespace DoodleMail.Desktop
 
 			ToolTip.SetTip (image, "Looking up sender photo...");
 
-			var result = await ReadBadgeAsync (address, () => image.IsEffectivelyVisible && Equals (image.Key, address));
+			var result = await ReadBadgeAsync (address, () => image.CanLoad (address));
 
 			if (result != null && Equals (image.Key, address)) {
 				image.Source = result.Source;
