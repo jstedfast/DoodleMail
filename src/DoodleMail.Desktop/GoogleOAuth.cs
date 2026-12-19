@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.Buffers.Text;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Reports an OAuth error returned by Google's token or authorization endpoint.
+	/// </summary>
+	internal sealed class GoogleTokenException : Exception
+	{
+		/// <summary>
+		/// Creates the exception for an OAuth error code such as <c>invalid_grant</c>.
+		/// </summary>
+		/// <param name="error">The OAuth error code, or an empty string when Google sent none.</param>
+		/// <param name="message">The diagnostic shown to the user.</param>
+		public GoogleTokenException (string error, string message) : base (message)
+		{
+			Error = error;
+		}
+
+		/// <summary>
+		/// Gets the OAuth error code.
+		/// </summary>
+		public string Error { get; }
+	}
+
+	/// <summary>
+	/// Tokens returned by Google's token endpoint.
+	/// </summary>
+	/// <param name="AccessToken">The bearer token for IMAP, SMTP and Google APIs.</param>
+	/// <param name="RefreshToken">The long-lived refresh token, when Google issued or kept one.</param>
+	/// <param name="IdToken">The OpenID Connect ID token, when requested.</param>
+	/// <param name="Scope">The space-separated granted scopes, when Google reported them.</param>
+	/// <param name="ExpiresInSeconds">The access token lifetime, when reported.</param>
+	internal sealed record GoogleTokens (string AccessToken, string? RefreshToken, string? IdToken, string? Scope, long? ExpiresInSeconds);
+
+	/// <summary>
+	/// The verified identity claims of a Google ID token.
+	/// </summary>
+	internal sealed record GoogleIdentity (string Email, bool EmailVerified);
+
+	/// <summary>
+	/// Implements Google's installed-app OAuth flow: browser authorization with PKCE on a loopback redirect,
+	/// refresh-token renewal, and ID token verification.
+	/// </summary>
+	internal static class GoogleOAuth
+	{
+		internal const string AuthorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
+		internal const string TokenEndpoint = "https://oauth2.googleapis.com/token";
+		internal const string KeysEndpoint = "https://www.googleapis.com/oauth2/v3/certs";
+		const int MaxResponseBytes = 256 * 1024;
+		static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes (5);
+
+		static readonly HttpClient client = new HttpClient (new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) {
+			Timeout = TimeSpan.FromSeconds (30)
+		};
+
+		/// <summary>
+		/// Renews an access token; Google keeps the refresh token unless it returns a new one.
+		/// </summary>
+		internal static async Task<GoogleTokens> RefreshAsync (string clientId, string clientSecret, string refreshToken, CancellationToken cancellationToken, HttpClient? http = null)
+		{
+			var tokens = await RequestTokenAsync (http ?? client, [
+				new ("grant_type", "refresh_token"), new ("refresh_token", refreshToken),
+				new ("client_id", clientId), new ("client_secret", clientSecret)
+			], cancellationToken).ConfigureAwait (false);
+
+			return tokens.RefreshToken == null ? tokens with { RefreshToken = refreshToken } : tokens;
+		}
+
+		/// <summary>
+		/// Opens the system browser for consent and exchanges the code received on a loopback listener.
+		/// </summary>
+		internal static async Task<GoogleTokens> AuthorizeAsync (string clientId, string clientSecret, IEnumerable<string> scopes, string loginHint,
+			Func<string, bool> openBrowser, CancellationToken cancellationToken, HttpClient? http = null)
+		{
+			var verifier = Base64Url.EncodeToString (RandomNumberGenerator.GetBytes (32));
+			var challenge = Base64Url.EncodeToString (SHA256.HashData (Encoding.ASCII.GetBytes (verifier)));
+			var state = Base64Url.EncodeToString (RandomNumberGenerator.GetBytes (16));
+			var redirect = $"http://127.0.0.1:{FreePort ()}/authorize/";
+
+			using var listener = new HttpListener ();
+			listener.Prefixes.Add (redirect);
+			listener.Start ();
+
+			var url = AuthorizationEndpoint + "?" + Query ([
+				new ("response_type", "code"), new ("client_id", clientId), new ("redirect_uri", redirect),
+				new ("scope", string.Join (' ', scopes)), new ("state", state),
+				new ("code_challenge", challenge), new ("code_challenge_method", "S256"),
+				new ("access_type", "offline"), new ("prompt", "consent"), new ("login_hint", loginHint)
+			]);
+
+			if (!openBrowser (url))
+				throw new InvalidOperationException ("Could not open a web browser for Google sign-in.");
+
+			var code = await ReceiveCodeAsync (listener, state, cancellationToken).ConfigureAwait (false);
+
+			return await RequestTokenAsync (http ?? client, [
+				new ("grant_type", "authorization_code"), new ("code", code), new ("redirect_uri", redirect),
+				new ("client_id", clientId), new ("client_secret", clientSecret), new ("code_verifier", verifier)
+			], cancellationToken).ConfigureAwait (false);
+		}
+
+		static int FreePort ()
+		{
+			using var probe = new TcpListener (IPAddress.Loopback, 0);
+
+			probe.Start ();
+
+			return ((IPEndPoint) probe.LocalEndpoint).Port;
+		}
+
+		static string Query (IEnumerable<KeyValuePair<string, string>> pairs)
+		{
+			return string.Join ('&', pairs.Select (pair => Uri.EscapeDataString (pair.Key) + "=" + Uri.EscapeDataString (pair.Value)));
+		}
+
+		static async Task<string> ReceiveCodeAsync (HttpListener listener, string state, CancellationToken cancellationToken)
+		{
+			using var stop = cancellationToken.Register (listener.Stop);
+
+			while (true) {
+				HttpListenerContext context;
+
+				try {
+					context = await listener.GetContextAsync ().ConfigureAwait (false);
+				} catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException && cancellationToken.IsCancellationRequested) {
+					throw new OperationCanceledException (cancellationToken);
+				}
+
+				var query = context.Request.QueryString;
+
+				// Browsers also request favicons; only the redirect carrying our state completes sign-in.
+				if (context.Request.Url?.AbsolutePath != "/authorize/" || query["state"] != state) {
+					context.Response.StatusCode = 404;
+					context.Response.Close ();
+					continue;
+				}
+
+				var error = query["error"];
+				var code = query["code"];
+
+				await RespondAsync (context.Response, error == null && !string.IsNullOrEmpty (code)
+					? "Sign-in complete. You can close this window and return to DoodleMail."
+					: "Sign-in was not completed. You can close this window and return to DoodleMail.").ConfigureAwait (false);
+
+				if (error != null)
+					throw new GoogleTokenException (error, error == "access_denied" ? "Google sign-in was cancelled." : $"Google sign-in failed ({error}).");
+
+				return string.IsNullOrEmpty (code) ? throw new GoogleTokenException (string.Empty, "Google sign-in returned no authorization code.") : code;
+			}
+		}
+
+		static async Task RespondAsync (HttpListenerResponse response, string message)
+		{
+			var body = Encoding.UTF8.GetBytes ("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>DoodleMail</title></head>" +
+				"<body style=\"font-family:sans-serif;margin:3em\"><p>" + WebUtility.HtmlEncode (message) + "</p></body></html>");
+
+			response.ContentType = "text/html; charset=utf-8";
+			response.ContentLength64 = body.Length;
+			await response.OutputStream.WriteAsync (body).ConfigureAwait (false);
+			response.Close ();
+		}
+
+		static async Task<byte[]> ReadBoundedAsync (HttpResponseMessage response, CancellationToken cancellationToken)
+		{
+			await response.Content.LoadIntoBufferAsync (MaxResponseBytes, cancellationToken).ConfigureAwait (false);
+
+			return await response.Content.ReadAsByteArrayAsync (cancellationToken).ConfigureAwait (false);
+		}
+
+		static async Task<GoogleTokens> RequestTokenAsync (HttpClient http, KeyValuePair<string, string>[] form, CancellationToken cancellationToken)
+		{
+			using var content = new FormUrlEncodedContent (form);
+			using var response = await http.PostAsync (TokenEndpoint, content, cancellationToken).ConfigureAwait (false);
+			var bytes = await ReadBoundedAsync (response, cancellationToken).ConfigureAwait (false);
+			JsonDocument data;
+
+			try {
+				data = JsonDocument.Parse (bytes);
+			} catch (JsonException) when (!response.IsSuccessStatusCode) {
+				throw new HttpRequestException ($"Google's token endpoint failed ({(int) response.StatusCode}).", null, response.StatusCode);
+			}
+
+			using (data) {
+				var root = data.RootElement;
+
+				if (root.ValueKind != JsonValueKind.Object)
+					throw new JsonException ("Google's token endpoint returned no JSON object.");
+
+				if (!response.IsSuccessStatusCode || root.TryGetProperty ("error", out _)) {
+					var error = Text (root, "error") ?? string.Empty;
+					var description = Text (root, "error_description");
+
+					if (error.Length == 0)
+						throw new HttpRequestException ($"Google's token endpoint failed ({(int) response.StatusCode}).", null, response.StatusCode);
+
+					throw new GoogleTokenException (error, $"Google refused the token request ({error}{(description is { Length: > 0 } ? ": " + description : "")}).");
+				}
+
+				var access = Text (root, "access_token");
+
+				if (string.IsNullOrEmpty (access))
+					throw new JsonException ("Google's token endpoint returned no access token.");
+
+				return new GoogleTokens (access, Text (root, "refresh_token"), Text (root, "id_token"), Text (root, "scope"),
+					root.TryGetProperty ("expires_in", out var expires) && expires.ValueKind == JsonValueKind.Number && expires.TryGetInt64 (out var seconds) ? seconds : null);
+			}
+		}
+
+		static string? Text (JsonElement element, string property)
+		{
+			return element.TryGetProperty (property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString () : null;
+		}
+
+		/// <summary>
+		/// Verifies an RS256 ID token against Google's published signing keys, its issuer, audience and lifetime.
+		/// </summary>
+		/// <exception cref="InvalidOperationException">The token is malformed, unsigned by Google, expired or for another client.</exception>
+		internal static async Task<GoogleIdentity> VerifyIdTokenAsync (string idToken, string clientId, CancellationToken cancellationToken,
+			HttpClient? http = null, DateTimeOffset? now = null)
+		{
+			var parts = idToken.Split ('.');
+
+			if (parts.Length != 3)
+				throw Invalid ("it is not a signed JWT");
+
+			JsonElement header, payload;
+			byte[] signature;
+
+			try {
+				header = JsonDocument.Parse (Base64Url.DecodeFromChars (parts[0])).RootElement.Clone ();
+				payload = JsonDocument.Parse (Base64Url.DecodeFromChars (parts[1])).RootElement.Clone ();
+				signature = Base64Url.DecodeFromChars (parts[2]);
+			} catch (Exception ex) when (ex is FormatException or JsonException) {
+				throw Invalid ("it is malformed", ex);
+			}
+
+			if (header.ValueKind != JsonValueKind.Object || payload.ValueKind != JsonValueKind.Object || Text (header, "alg") != "RS256" || Text (header, "kid") is not { Length: > 0 } kid)
+				throw Invalid ("it does not use an RS256 signing key");
+
+			using var key = await FindKeyAsync (http ?? client, kid, cancellationToken).ConfigureAwait (false);
+
+			if (!key.VerifyData (Encoding.ASCII.GetBytes (parts[0] + "." + parts[1]), signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
+				throw Invalid ("its signature does not match Google's key");
+
+			if (Text (payload, "iss") is not ("accounts.google.com" or "https://accounts.google.com"))
+				throw Invalid ("it was not issued by Google");
+
+			var audienceMatches = payload.TryGetProperty ("aud", out var audience) && (audience.ValueKind == JsonValueKind.String
+				? audience.GetString () == clientId
+				: audience.ValueKind == JsonValueKind.Array && audience.EnumerateArray ().Any (value => value.ValueKind == JsonValueKind.String && value.GetString () == clientId));
+
+			if (!audienceMatches)
+				throw Invalid ("it was issued for another client");
+
+			var time = now ?? DateTimeOffset.UtcNow;
+
+			if (Seconds (payload, "exp") is not { } exp || time - ClockSkew >= DateTimeOffset.FromUnixTimeSeconds (exp))
+				throw Invalid ("it has expired");
+
+			if (Seconds (payload, "iat") is { } iat && time + ClockSkew < DateTimeOffset.FromUnixTimeSeconds (iat))
+				throw Invalid ("it was issued in the future");
+
+			var verified = payload.TryGetProperty ("email_verified", out var flag) &&
+				(flag.ValueKind == JsonValueKind.True || (flag.ValueKind == JsonValueKind.String && flag.GetString () == "true"));
+
+			return new GoogleIdentity (Text (payload, "email") ?? string.Empty, verified);
+		}
+
+		static long? Seconds (JsonElement payload, string property)
+		{
+			return payload.TryGetProperty (property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64 (out var seconds) ? seconds : null;
+		}
+
+		static InvalidOperationException Invalid (string reason, Exception? inner = null)
+		{
+			return new InvalidOperationException ($"The Google ID token could not be verified because {reason}. Check the system clock and the configured Google client ID, then reconnect.", inner);
+		}
+
+		static async Task<RSA> FindKeyAsync (HttpClient http, string kid, CancellationToken cancellationToken)
+		{
+			using var response = await http.GetAsync (KeysEndpoint, cancellationToken).ConfigureAwait (false);
+
+			response.EnsureSuccessStatusCode ();
+
+			using var data = JsonDocument.Parse (await ReadBoundedAsync (response, cancellationToken).ConfigureAwait (false));
+
+			if (data.RootElement.ValueKind == JsonValueKind.Object && data.RootElement.TryGetProperty ("keys", out var keys) && keys.ValueKind == JsonValueKind.Array) {
+				foreach (var jwk in keys.EnumerateArray ()) {
+					if (jwk.ValueKind != JsonValueKind.Object || Text (jwk, "kid") != kid || Text (jwk, "kty") != "RSA" ||
+						Text (jwk, "n") is not { } modulus || Text (jwk, "e") is not { } exponent)
+						continue;
+
+					var rsa = RSA.Create ();
+
+					try {
+						rsa.ImportParameters (new RSAParameters { Modulus = Base64Url.DecodeFromChars (modulus), Exponent = Base64Url.DecodeFromChars (exponent) });
+						return rsa;
+					} catch {
+						rsa.Dispose ();
+						throw;
+					}
+				}
+			}
+
+			throw Invalid ("Google no longer publishes its signing key");
+		}
+	}
+}
