@@ -10,6 +10,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using DoodleMail.Storage;
 using Microsoft.Data.Sqlite;
 using MimeKit;
@@ -68,7 +69,8 @@ namespace DoodleMail.Desktop {
 			this.book = book;
 			this.contact = contact;
 			deleting = delete;
-			Picture.IsVisible = contact != null && account != null;
+
+			Picture.IsVisible = contact != null;
 
 			if (Picture.IsVisible)
 				Picture.Content = contact;
@@ -93,6 +95,7 @@ namespace DoodleMail.Desktop {
 
 			OwnerLabel.Text = account == null ? "Local contacts · On this device" : "Account: " + account.Login;
 			Opened += OnOpened;
+			Closed += (_, _) => (StagedPicture.Source as Bitmap)?.Dispose ();
 
 			Closing += (_, e) => {
 				if (saving)
@@ -111,6 +114,36 @@ namespace DoodleMail.Desktop {
 		/// Supplies editable initial name and email fields when creating a contact from a message.
 		/// </summary>
 		internal MailboxAddress? InitialRecipient { get; init; }
+
+		async Task<byte[]?> ReadPictureAsync (CancellationToken cancellationToken)
+		{
+			if (baseline.Photo != null || contact == null)
+				return baseline.Photo;
+
+			if (account == null)
+				return await Task.Run (() => book!.ReadLocalContactPhoto (contact.Id), cancellationToken);
+
+			var token = await AddressSuggestions.GetContactTokenAsync (account, cancellationToken);
+
+			return await AddressSuggestions.ReadContactPhotoAsync (account, token, contact, cancellationToken);
+		}
+
+		async void OnChangePicture (object? sender, RoutedEventArgs e)
+		{
+			var dialog = new ContactPictureWindow (contact, ReadPictureAsync);
+
+			if (await dialog.ShowDialog<byte[]?> (this) is not { } photo)
+				return;
+
+			using var stream = new MemoryStream (photo, false);
+			var previous = StagedPicture.Source as Bitmap;
+
+			baseline = baseline with { Photo = photo };
+			StagedPicture.Source = new Bitmap (stream);
+			previous?.Dispose ();
+			Picture.IsVisible = false;
+			UpdateSave ();
+		}
 
 		async void OnOpened (object? sender, EventArgs e)
 		{
@@ -242,7 +275,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var details = ReadDetails ();
-			bool detailsChanged = details.Company != baseline.Company || details.JobTitle != baseline.JobTitle ||
+			bool detailsChanged = (contact != null && details.Photo != null) || details.Company != baseline.Company || details.JobTitle != baseline.JobTitle ||
 				details.Department != baseline.Department || details.WorkLocation != baseline.WorkLocation ||
 				details.CompanyNamePronunciation != baseline.CompanyNamePronunciation || Birthday.Value != baseline.Birthday || Anniversary.Value != baseline.Anniversary ||
 				details.SignificantOther != baseline.SignificantOther || details.Notes != baseline.Notes ||
@@ -545,7 +578,8 @@ namespace DoodleMail.Desktop {
 				if (deleting) {
 					await Task.Run (() => localBook.DeleteLocalContacts ([contact!]));
 				} else {
-					string name = (given + " " + family).Trim ();
+					string name = contact != null && given == baseline.GivenName && family == baseline.FamilyName
+						? contact.DisplayName : (given + " " + family).Trim ();
 					var change = details with {
 						GivenName = given, FamilyName = family, DisplayName = name,
 						Addresses = details.EmailFields.Select (email => new ContactAddress (name, email.Value)).ToArray ()
@@ -610,9 +644,10 @@ namespace DoodleMail.Desktop {
 
 			Status.Text = (deleting ? "Deleting contact from " : "Saving contact to ") + account.Login + "...";
 			ContactChange change;
+			string token;
 
 			try {
-				var token = await AddressSuggestions.GetContactTokenAsync (account, CancellationToken.None);
+				token = await AddressSuggestions.GetContactTokenAsync (account, CancellationToken.None);
 
 				if (original == null)
 					change = await AddressSuggestions.CreateContactAsync (account, token, given, family, values, details, CancellationToken.None);
@@ -628,6 +663,19 @@ namespace DoodleMail.Desktop {
 				CancelEdit.IsEnabled = true;
 				saving = false;
 				return;
+			}
+
+			if (!deleting && details.Photo != null) {
+				Status.Text = "Saving contact picture...";
+
+				try {
+					await AddressSuggestions.UploadContactPhotoAsync (account, token, change.Id, details.Photo, CancellationToken.None);
+				} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+					await MessageBox.ShowAsync (this, "The contact was saved, but the picture update was not confirmed. " +
+						"Reopen this contact before trying again.\n\n" + ex.Message, "Contact picture");
+				}
+
+				App.Current.RestartPhotos ();
 			}
 
 			try {

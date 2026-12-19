@@ -9,9 +9,9 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Keys a sender photo by mailbox and normalized address, or a local contact by its durable identity.
+	/// Keys a sender photo by mailbox and normalized address, or a saved contact by its address book and identity.
 	/// </summary>
-	internal sealed record SenderPhotoKey (Guid? AccountId, string Address, string? LocalContactId = null);
+	internal sealed record SenderPhotoKey (Guid? AccountId, string Address, string? ContactId = null);
 
 	/// <summary>
 	/// Formats a sender address as a display name, initials, or badge color.
@@ -192,12 +192,12 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (Equals (parameter, "address")) {
-				if (value is CachedContact local && local.AccountId == Guid.Empty)
-					return new SenderPhotoKey (Guid.Empty, "", local.Id);
+				if (value is CachedContact saved)
+					return new SenderPhotoKey (saved.AccountId, display.Address?.Trim ().ToLowerInvariant () ?? string.Empty, saved.Id);
 
-				var id = (value as Recipient)?.AccountId ?? (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId ?? (value as CachedContact)?.AccountId;
+				var id = (value as Recipient)?.AccountId ?? (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId;
 
-				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant ()) : "";
+				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant ()) : string.Empty;
 			}
 
 			return Equals (parameter, "background") ? display.Background : display.Format (Equals (parameter, "initials"), culture);

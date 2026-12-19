@@ -165,7 +165,7 @@ namespace DoodleMail.Desktop
 			image.Source = null;
 			ToolTip.SetTip (image, "No sender address to look up.");
 
-			if (image.Key is not { } address || address.LocalContactId == null && address.Address.IndexOf ('@') <= 0)
+			if (image.Key is not { } address || address.ContactId == null && address.Address.IndexOf ('@') <= 0)
 				return;
 
 			ToolTip.SetTip (image, "Looking up sender photo...");
@@ -251,20 +251,24 @@ namespace DoodleMail.Desktop
 
 		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, SenderPhotoKey key, bool fallback, CancellationToken cancellationToken)
 		{
-			try {
-				var local = await Task.Run (() => LoadLocalPhoto (key), cancellationToken);
+			bool providerContact = key.ContactId != null && key.AccountId != Guid.Empty && grant != null;
 
-				cancellationToken.ThrowIfCancellationRequested ();
+			if (!providerContact) {
+				try {
+					var local = await Task.Run (() => LoadLocalPhoto (key), cancellationToken);
 
-				if (local != null)
-					return new PhotoResult (local, "Photo from Local Contacts.");
-			} catch (Exception ex) when (ex is not OperationCanceledException && (MailWindow.IsConnectionError (ex) || ex is COMException or ArgumentException)) {
-				Trace.TraceWarning ("Local contact photo lookup failed ({0}).", ex.GetType ().Name);
-				return new PhotoResult (null, "Could not read the local contact photo.");
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					if (local != null)
+						return new PhotoResult (local, "Photo from Local Contacts.");
+				} catch (Exception ex) when (ex is not OperationCanceledException && (MailWindow.IsConnectionError (ex) || ex is COMException or ArgumentException)) {
+					Trace.TraceWarning ("Local contact photo lookup failed ({0}).", ex.GetType ().Name);
+					return new PhotoResult (null, "Could not read the local contact photo.");
+				}
+
+				if (key.ContactId != null && key.AccountId == Guid.Empty || grant == null && !fallback || key.Address.Length == 0)
+					return new PhotoResult (null, "No local contact photo.");
 			}
-
-			if (key.LocalContactId != null || grant == null && !fallback)
-				return new PhotoResult (null, "No local contact photo.");
 
 			var address = key.Address;
 
@@ -283,10 +287,17 @@ namespace DoodleMail.Desktop
 					token = await grant.Refresh;
 				}
 
-				if (await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, AccountSignIn.CanRequestDirectoryPhotos (grant.Account), cancellationToken).ConfigureAwait (false) is { } bytes) {
+				var bytes = providerContact
+					? await ProviderPhotoApi.ReadContactPhotoAsync (grant.Account.Provider, key.ContactId!, token, cancellationToken)
+					: await ProviderPhotoApi.FetchAsync (grant.Account.Provider, address, token, AccountSignIn.CanRequestDirectoryPhotos (grant.Account), cancellationToken).ConfigureAwait (false);
+
+				if (bytes != null) {
 					using var stream = new MemoryStream (bytes, false);
 					return new PhotoResult (DecodePhoto (stream), $"Photo from {provider}.");
 				}
+
+				if (providerContact && address.Length > 0)
+					return await LookupPhotoAsync (grant, key with { ContactId = null }, fallback, cancellationToken);
 
 				status = $"{provider} has no matching photo.";
 			} catch (Exception ex) when (MailWindow.IsConnectionError (ex) ||
@@ -299,7 +310,7 @@ namespace DoodleMail.Desktop
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			if (!fallback)
+			if (!fallback || address.Length == 0)
 				return new PhotoResult (null, status);
 
 			var photo = await LoadPhotoAsync (address, cancellationToken).ConfigureAwait (false);

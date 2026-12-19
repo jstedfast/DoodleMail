@@ -65,12 +65,22 @@
           <StackPanel Classes="sectionBody" Spacing="10">
             <StackPanel Spacing="10">
               <TextBlock Classes="section" Text="Contact picture"/>
-              <Grid Width="88" Height="88" HorizontalAlignment="Left">
-                <Border CornerRadius="44" Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}">
-                  <PathIcon Width="40" Height="40" Data="{StaticResource Person}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-                </Border>
-                <ContentControl x:Name="Picture" ContentTemplate="{StaticResource SenderAvatar}"/>
-              </Grid>
+              <Button Padding="0" BorderThickness="0" CornerRadius="44" HorizontalAlignment="Left" Background="Transparent"
+                      AutomationProperties.Name="Change contact picture" ToolTip.Tip="Change contact picture" Click="OnChangePicture">
+                <Grid Width="88" Height="88">
+                  <Border CornerRadius="44" Background="{DynamicResource SolidBackgroundFillColorTertiaryBrush}">
+                    <PathIcon Width="40" Height="40" Data="{StaticResource Person}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                  </Border>
+                  <ContentControl x:Name="Picture" ContentTemplate="{StaticResource SenderAvatar}"/>
+                  <Image x:Name="StagedPicture" Stretch="UniformToFill">
+                    <Image.Clip><EllipseGeometry Center="44,44" RadiusX="44" RadiusY="44"/></Image.Clip>
+                  </Image>
+                  <Border Background="#55000000" CornerRadius="44">
+                    <Path Width="27" Height="23" Stretch="Uniform" Stroke="White" StrokeThickness="1.7" StrokeJoin="Round"
+                          Data="M2,5 H6 L8,2 H14 L16,5 H20 Q21,5 21,6 V16 Q21,18 19,18 H3 Q1,18 1,16 V7 Q1,5 2,5 Z M15,11 A4,4 0 1 1 7,11 A4,4 0 1 1 15,11 Z"/>
+                  </Border>
+                </Grid>
+              </Button>
               <Separator Margin="0,4"/>
             </StackPanel>
             <TextBlock Classes="section" Text="Name"/>

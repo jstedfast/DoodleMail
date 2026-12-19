@@ -74,7 +74,6 @@ namespace DoodleMail.Storage {
 				bytes = Convert.FromBase64String (value[(comma + 1)..]);
 			}
 
-			GetPhotoMediaType (bytes);
 			return bytes;
 		}
 

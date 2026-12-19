@@ -361,7 +361,10 @@ work location, and company name pronunciation. **Address** separates street, cit
 and postal code. Google accepts custom address types; Microsoft 365 accepts one Home, Work, and Other address each.
 **Other** contains birthday, anniversary, significant other,
 and websites. Google supports yearless birthdays and anniversaries. Microsoft 365 syncs the
-significant other as the spouse name; anniversary editing is unavailable there. The picture is a preview, not an editable field.
+significant other as the spouse name; anniversary editing is unavailable there.
+In **Edit contact**, click the camera on the contact picture. Drop a JPEG or PNG onto the dialog or
+choose **Upload picture**. Drag the picture to position it inside the circle and use the slider to zoom.
+**Apply** previews the crop in the editor; **Save** writes it to the selected address book.
 The sort menu remembers your choice of first
 name, last name, company, or recently added, and the direction. Each
 person has one card with their cached addresses. Use the star on a contact row

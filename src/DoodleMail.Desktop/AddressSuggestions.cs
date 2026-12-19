@@ -49,7 +49,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal static byte[]? ReadLocalPhoto (SenderPhotoKey key)
 		{
-			return key.LocalContactId is { } id ? book.ReadLocalContactPhoto (id) : book.FindLocalContactPhoto (key.Address);
+			return key.AccountId == Guid.Empty && key.ContactId is { } id ? book.ReadLocalContactPhoto (id) : book.FindLocalContactPhoto (key.Address);
 		}
 
 		/// <summary>
@@ -127,7 +127,20 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Uploads an imported photo only while the account that confirmed creation still has a contact grant.
+		/// Reads a saved contact's own portrait for editing, never a fallback for its email address.
+		/// </summary>
+		internal static Task<byte[]?> ReadContactPhotoAsync (MailAccount account, string token, CachedContact person, CancellationToken cancellationToken)
+		{
+			if (person.AccountId != account.Id)
+				throw new InvalidOperationException ("The contact belongs to another address book.");
+
+			RequireGrant (account);
+
+			return ProviderPhotoApi.ReadContactPhotoAsync (account.Provider, person.Id, token, cancellationToken);
+		}
+
+		/// <summary>
+		/// Uploads a portrait to a confirmed contact while its account still has a contact grant.
 		/// </summary>
 		internal static Task UploadContactPhotoAsync (MailAccount account, string token, string id, byte[] photo, CancellationToken cancellationToken)
 		{

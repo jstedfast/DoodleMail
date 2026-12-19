@@ -804,8 +804,14 @@ namespace DoodleMail.Desktop {
 
 			WriteDetails (patch, provider, original, details);
 
-			if (patch.Count == 0 && !nameChanged && !emailsChanged)
-				return CacheChange (await OpenEditorAsync (http, provider, token, original.Id, cancellationToken).ConfigureAwait (false));
+			if (patch.Count == 0 && !nameChanged && !emailsChanged) {
+				var current = await OpenEditorAsync (http, provider, token, original.Id, cancellationToken).ConfigureAwait (false);
+
+				if (details.Photo != null && current.Version != original.Version)
+					throw new HttpRequestException ("The contact changed before its picture was saved.", null, HttpStatusCode.PreconditionFailed);
+
+				return CacheChange (current);
+			}
 
 			if (emailsChanged)
 				patch["emailAddresses"] = emails;

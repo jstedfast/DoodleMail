@@ -38,9 +38,20 @@ namespace DoodleMail.Storage {
 		readonly bool? deleted;
 
 		/// <summary>
-		/// Gets the original embedded JPEG or PNG portrait, or null when no photo was imported.
+		/// Gets or sets a replacement JPEG or PNG portrait. Null leaves an existing photo unchanged.
 		/// </summary>
-		public byte[]? Photo { get; internal init; }
+		/// <exception cref="InvalidDataException">
+		/// The portrait is damaged, exceeds the supported size, or is neither JPEG nor PNG.
+		/// </exception>
+		public byte[]? Photo {
+			get;
+			init {
+				if (value != null)
+					ContactCardImport.GetPhotoMediaType (value);
+
+				field = value;
+			}
+		}
 
 		/// <summary>
 		/// Gets whether the provider removed this identity. When unspecified, an empty
@@ -148,6 +159,11 @@ namespace DoodleMail.Storage {
 		/// Identifies the mailbox that supplied this contact, or <see cref="Guid.Empty"/> for a local contact.
 		/// </summary>
 		public Guid AccountId { get; init; }
+
+		/// <summary>
+		/// Gets the saved display name before any fallback to a mailbox, company or placeholder.
+		/// </summary>
+		public string DisplayName { get; internal init; } = string.Empty;
 
 		/// <summary>
 		/// Identifies the durable local snapshot used to confirm an edit or deletion; null for provider contacts.
@@ -620,7 +636,7 @@ namespace DoodleMail.Storage {
 		const string ContactColumns = """
 			contact,coalesce(nullif(display_name,''),nullif(trim(name),''),nullif(trim(given_name || ' ' || family_name),''),
 				address,nullif(company,''),'Unnamed contact'),address,given_name,family_name,company,added_at,favorite,
-				label,phones,postal_addresses,job_title,department,birthday,websites,notes,anniversary,significant_other,work_location,company_name_pronunciation
+				label,phones,postal_addresses,job_title,department,birthday,websites,notes,anniversary,significant_other,work_location,company_name_pronunciation,display_name
 			""";
 
 		static IReadOnlyList<CachedContact> ReadPeople (SqliteCommand cmd, Guid id)
@@ -647,7 +663,7 @@ namespace DoodleMail.Storage {
 						Birthday = reader.GetString (13), Websites = JsonSerializer.Deserialize (reader.GetString (14), StorageJson.Default.ContactFieldArray)!,
 						Notes = reader.GetString (15), Anniversary = reader.GetString (16), SignificantOther = reader.GetString (17),
 						WorkLocation = reader.GetString (18), CompanyNamePronunciation = reader.GetString (19),
-						LocalRevision = reader.IsDBNull (20) ? null : reader.GetString (20)
+						DisplayName = reader.GetString (20), LocalRevision = reader.IsDBNull (21) ? null : reader.GetString (21)
 					});
 					previous = contact;
 				}

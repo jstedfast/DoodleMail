@@ -578,6 +578,23 @@ namespace DoodleMail.Storage.Tests {
 				original.GivenName, original.FamilyName, original.Addresses, details, default));
 		}
 
+		[Test]
+		public async Task PictureOnlyEditRequiresTheOriginalContactVersion ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var url = GoogleUrl + "?" + GoogleFields;
+			transport.Expect (HttpMethod.Get, url, GooglePerson);
+			transport.Expect (HttpMethod.Get, url, GooglePerson.Replace ("source-version", "new-version"));
+
+			var original = await ProviderContactsApi.OpenEditorAsync (http, MailHost.Gmail, "secret", "people/c1", default);
+			var details = original.Details! with { Photo = Convert.FromBase64String (VCardKitTests.PhotoPng) };
+			var error = Assert.ThrowsAsync<HttpRequestException> (() => ProviderContactsApi.SaveEditAsync (http, MailHost.Gmail,
+				"secret", original, original.GivenName, original.FamilyName, original.Addresses, details, default));
+
+			Assert.That (error!.StatusCode, Is.EqualTo (HttpStatusCode.PreconditionFailed));
+		}
+
 		/// <summary>
 		/// Changing only the email category updates its provider type without relabeling the other address.
 		/// </summary>
