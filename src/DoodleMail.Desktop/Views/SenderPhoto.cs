@@ -5,7 +5,7 @@ using Avalonia.Controls;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// The photo layer of a sender avatar, filled in asynchronously by <see cref="App"/> from Gravatar or the account's directory.
+	/// The photo layer of a sender avatar, filled in asynchronously from local contacts or a permitted online source.
 	/// </summary>
 	/// <remarks>
 	/// The control registers with the application while it is in the visual tree, so that changing photo permissions

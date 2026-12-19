@@ -28,6 +28,36 @@ namespace DoodleMail.Desktop {
 		static readonly Dictionary<string, long> warmups = new Dictionary<string, long> ();
 
 		/// <summary>
+		/// Reads a selected personal contact's photo by provider identity, without directory or sender fallbacks.
+		/// </summary>
+		internal static Task<byte[]?> ReadContactPhotoAsync (MailHost provider, string id, string token, CancellationToken cancellationToken)
+		{
+			return ReadContactPhotoAsync (client, provider, id, token, cancellationToken);
+		}
+
+		/// <summary>
+		/// Reads an export photo using the caller's non-redirecting transport. Only the provider API receives the token.
+		/// </summary>
+		internal static async Task<byte[]?> ReadContactPhotoAsync (HttpClient http, MailHost provider, string id, string token, CancellationToken cancellationToken)
+		{
+			var url = ProviderContactsApi.EditorUrl (provider, id);
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+
+			timeout.CancelAfter (TimeSpan.FromSeconds (30));
+			if (provider == MailHost.Microsoft365)
+				return await ReadAsync (http, url + "/photo/$value", token, true, timeout.Token, ContactCardImport.MaxPhotoBytes).ConfigureAwait (false);
+
+			using var person = await ReadJsonAsync (http, url + "?personFields=photos&sources=READ_SOURCE_TYPE_CONTACT", token, timeout.Token).ConfigureAwait (false);
+			if (person == null)
+				return null;
+
+			if (!person.RootElement.TryGetProperty ("resourceName", out var name) || name.GetString () != id)
+				throw new InvalidDataException ("Google did not return the selected contact.");
+
+			return await ReadGooglePhotoAsync (http, person.RootElement, ContactCardImport.MaxPhotoBytes, timeout.Token).ConfigureAwait (false);
+		}
+
+		/// <summary>
 		/// Gets photo bytes for an exact address or returns null when no usable photo was found.
 		/// </summary>
 		/// <remarks>
@@ -159,20 +189,12 @@ namespace DoodleMail.Desktop {
 				if (data.RootElement.TryGetProperty (directory ? "people" : "results", out var entries)) {
 					foreach (var entry in entries.EnumerateArray ()) {
 						var person = directory ? entry : entry.GetProperty ("person");
-						if (!HasAddress (person, "value", address) || !person.TryGetProperty ("photos", out var photos))
+						if (!HasAddress (person, "value", address))
 							continue;
 
-						foreach (var photo in photos.EnumerateArray ()) {
-							if (photo.TryGetProperty ("default", out var flag) && flag.GetBoolean ())
-								continue;
-							if (!photo.TryGetProperty ("url", out var image) || !Uri.TryCreate (image.GetString (), UriKind.Absolute, out var uri) ||
-								!IsGoogleImage (uri))
-								continue;
-
-							var bytes = await ReadAsync (http, uri.AbsoluteUri, null, true, cancellationToken).ConfigureAwait (false);
-							if (bytes != null)
-								return bytes;
-						}
+						var bytes = await ReadGooglePhotoAsync (http, person, MaxBytes, cancellationToken).ConfigureAwait (false);
+						if (bytes != null)
+							return bytes;
 					}
 				}
 
@@ -182,6 +204,25 @@ namespace DoodleMail.Desktop {
 			}
 
 			throw new InvalidDataException ("Excessive directory pagination.");
+		}
+
+		static async Task<byte[]?> ReadGooglePhotoAsync (HttpClient http, JsonElement person, int maxBytes, CancellationToken cancellationToken)
+		{
+			if (!person.TryGetProperty ("photos", out var photos))
+				return null;
+
+			foreach (var photo in photos.EnumerateArray ()) {
+				if (photo.TryGetProperty ("default", out var flag) && flag.GetBoolean ())
+					continue;
+				if (!photo.TryGetProperty ("url", out var image) || !Uri.TryCreate (image.GetString (), UriKind.Absolute, out var uri) || !IsGoogleImage (uri))
+					continue;
+
+				var bytes = await ReadAsync (http, uri.AbsoluteUri, null, true, cancellationToken, maxBytes).ConfigureAwait (false);
+				if (bytes != null)
+					return bytes;
+			}
+
+			return null;
 		}
 
 		static bool IsGoogleImage (Uri uri)
@@ -202,7 +243,7 @@ namespace DoodleMail.Desktop {
 			return bytes == null ? null : JsonDocument.Parse (bytes);
 		}
 
-		static async Task<byte[]?> ReadAsync (HttpClient http, string url, string? token, bool image, CancellationToken cancellationToken)
+		static async Task<byte[]?> ReadAsync (HttpClient http, string url, string? token, bool image, CancellationToken cancellationToken, int maxBytes = MaxBytes)
 		{
 			using var request = new HttpRequestMessage (HttpMethod.Get, url);
 			if (token != null)
@@ -216,7 +257,7 @@ namespace DoodleMail.Desktop {
 			if (image && response.Content.Headers.ContentType?.MediaType?.StartsWith ("image/", StringComparison.OrdinalIgnoreCase) != true)
 				throw new InvalidDataException ("Expected a provider photo.");
 
-			await response.Content.LoadIntoBufferAsync (MaxBytes, cancellationToken).ConfigureAwait (false);
+			await response.Content.LoadIntoBufferAsync (maxBytes, cancellationToken).ConfigureAwait (false);
 			return await response.Content.ReadAsByteArrayAsync (cancellationToken).ConfigureAwait (false);
 		}
 	}

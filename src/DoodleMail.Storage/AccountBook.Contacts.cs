@@ -38,6 +38,11 @@ namespace DoodleMail.Storage {
 		readonly bool? deleted;
 
 		/// <summary>
+		/// Gets the original embedded JPEG or PNG portrait, or null when no photo was imported.
+		/// </summary>
+		public byte[]? Photo { get; internal init; }
+
+		/// <summary>
 		/// Gets whether the provider removed this identity. When unspecified, an empty
 		/// address list retains its original meaning of removing the contact.
 		/// </summary>

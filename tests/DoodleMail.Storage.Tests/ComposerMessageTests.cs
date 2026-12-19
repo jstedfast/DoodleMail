@@ -8,6 +8,7 @@ using MimeKit;
 using MimeKit.Cryptography;
 using MimeKit.Text;
 using NUnit.Framework;
+using VCardKit;
 
 namespace DoodleMail.Storage.Tests {
 	[TestFixture]
@@ -73,7 +74,11 @@ namespace DoodleMail.Storage.Tests {
 				Websites = [new ContactField ("Work", "example.org")], Notes = "First\nSecond, last"
 			};
 			var second = new CachedContact ("second-id", "Grace", []) { Notes = "Second card" };
-			var text = Encoding.UTF8.GetString (ComposerMessage.SerializeContactCards ([person, second], includeDetails: true));
+			using var file = new MemoryStream ();
+
+			ComposerMessage.WriteExportCard (file, person, null, VCardVersion.V4_0, default);
+			ComposerMessage.WriteExportCard (file, second, null, VCardVersion.V4_0, default);
+			var text = Encoding.UTF8.GetString (file.ToArray ());
 			var lines = text.Split ("\r\n");
 
 			Assert.That (text, Does.EndWith ("END:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:Grace\r\nNOTE:Second card\r\nEND:VCARD\r\n"));
@@ -81,7 +86,7 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (lines, Is.SupersetOf (new[] { "FN:Ada", "ORG:Engine;Research", "TITLE:Engineer", "TEL;VALUE=text:+1 555",
 				"ADR:;;A St\\nLondon;;;;", "URL:https://example.org/", "NOTE:First\\nSecond\\, last", "END:VCARD" }));
 
-			using var file = new MemoryStream (Encoding.UTF8.GetBytes (text));
+			file.Position = 0;
 			var imported = ContactCardImport.Read (file);
 
 			Assert.That (imported.Select (c => c.DisplayName), Is.EqualTo (new[] { "Ada", "Grace" }));
@@ -90,6 +95,35 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (imported[0].Department, Is.EqualTo ("Research"));
 			Assert.That (imported[0].Notes.ReplaceLineEndings ("\n"), Is.EqualTo (person.Notes));
 			Assert.That (imported[0].IsDeleted, Is.False);
+		}
+
+		[TestCase (VCardVersion.V3_0, false)]
+		[TestCase (VCardVersion.V3_0, true)]
+		[TestCase (VCardVersion.V4_0, false)]
+		[TestCase (VCardVersion.V4_0, true)]
+		public void ExportEmbedsTheOriginalPortraitOnlyOnItsOwnCard (VCardVersion version, bool png)
+		{
+			using var bitmap = new SkiaSharp.SKBitmap (2, 1);
+			using var jpeg = bitmap.Encode (SkiaSharp.SKEncodedImageFormat.Jpeg, 90);
+			var photo = png ? Convert.FromBase64String (VCardKitTests.PhotoPng) : jpeg.ToArray ();
+			var format = png ? "png" : "jpeg";
+			using var file = new MemoryStream ();
+
+			ComposerMessage.WriteExportCard (file, new CachedContact ("one", "Ada", []), photo, version, default);
+			ComposerMessage.WriteExportCard (file, new CachedContact ("two", "Grace", []), null, version, default);
+			file.Position = 0;
+			var cards = VCardReader.Read (file);
+			var field = cards[0].Properties.Single (p => p.Name == "PHOTO");
+
+			if (version == VCardVersion.V3_0) {
+				Assert.That (field.Parameters["TYPE"], Is.EqualTo (new[] { format }));
+				Assert.That (field.Binary, Is.EqualTo (photo));
+			} else {
+				Assert.That (field.Value, Is.EqualTo ($"data:image/{format};base64,{Convert.ToBase64String (photo)}"));
+			}
+			Assert.That (cards[1].Properties.Any (p => p.Name == "PHOTO"), Is.False);
+			file.Position = 0;
+			Assert.That (ContactCardImport.Read (file)[0].Photo, Is.EqualTo (photo));
 		}
 
 		[Test]

@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using MimeKit;
+using SkiaSharp;
 using VCardKit;
 
 namespace DoodleMail.Storage {
@@ -10,6 +11,11 @@ namespace DoodleMail.Storage {
 	/// </summary>
 	public static class ContactCardImport
 	{
+		/// <summary>
+		/// Gets the largest encoded portrait accepted for vCard interchange.
+		/// </summary>
+		public static int MaxPhotoBytes => 4 * 1024 * 1024;
+
 		/// <summary>
 		/// Reads all top-level contacts before any are saved. The caller retains ownership of the stream.
 		/// </summary>
@@ -47,6 +53,63 @@ namespace DoodleMail.Storage {
 			return value;
 		}
 
+		static byte[]? ReadPhoto (VCardProperty property)
+		{
+			var bytes = property.Binary;
+
+			if (bytes == null) {
+				var value = property.Value;
+
+				if (!value.StartsWith ("data:", StringComparison.OrdinalIgnoreCase))
+					return null;
+
+				var comma = value.IndexOf (',');
+
+				if (comma < 5 || !value.AsSpan (5, comma - 5).EndsWith (";base64", StringComparison.OrdinalIgnoreCase))
+					throw new InvalidDataException ("Expected a base64-encoded vCard photo.");
+
+				if (value.Length - comma - 1 > (MaxPhotoBytes + 2) / 3 * 4)
+					throw new InvalidDataException ("The vCard photo exceeds 4 MiB.");
+
+				bytes = Convert.FromBase64String (value[(comma + 1)..]);
+			}
+
+			GetPhotoMediaType (bytes);
+			return bytes;
+		}
+
+		/// <summary>
+		/// Validates an embedded portrait and identifies its media type from the image bytes.
+		/// </summary>
+		/// <exception cref="InvalidDataException">
+		/// The photo is damaged, exceeds the import limits, or is neither JPEG nor PNG.
+		/// </exception>
+		public static string GetPhotoMediaType (byte[] bytes)
+		{
+			ArgumentNullException.ThrowIfNull (bytes);
+
+			if (bytes.Length > MaxPhotoBytes)
+				throw new InvalidDataException ("The vCard photo exceeds 4 MiB.");
+
+			using var stream = new MemoryStream (bytes, false);
+			using var codec = SKCodec.Create (stream);
+
+			if (codec == null || codec.EncodedFormat is not (SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Png))
+				throw new InvalidDataException ("The vCard photo is not a JPEG or PNG image.");
+
+			var info = codec.Info;
+
+			if (info.Width is <= 0 or > 8192 || info.Height is <= 0 or > 8192 || (long) info.Width * info.Height > 16 * 1024 * 1024)
+				throw new InvalidDataException ("The vCard photo dimensions are too large.");
+
+			using var bitmap = new SKBitmap (info.Width, info.Height);
+
+			if (codec.GetPixels (bitmap.Info, bitmap.GetPixels ()) != SKCodecResult.Success)
+				throw new InvalidDataException ("The embedded vCard photo is damaged.");
+
+			return codec.EncodedFormat == SKEncodedImageFormat.Jpeg ? "image/jpeg" : "image/png";
+		}
+
 		static ContactChange ToContact (VCard card, CancellationToken cancellationToken)
 		{
 			var emails = new List<(ContactField Field, int Preference)> ();
@@ -71,6 +134,9 @@ namespace DoodleMail.Storage {
 				case "NOTE": details = details with { Notes = details.Notes.Length == 0 ? value : details.Notes + "\n" + value }; break;
 				case "BDAY": details = details with { Birthday = DateText (value) }; break;
 				case "ANNIVERSARY": details = details with { Anniversary = DateText (value) }; break;
+				case "PHOTO" when details.Photo == null:
+					details = details with { Photo = ReadPhoto (p) };
+					break;
 				case "EMAIL":
 					value = value.Trim ();
 

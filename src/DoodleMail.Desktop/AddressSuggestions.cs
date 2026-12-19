@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using DoodleMail.Storage;
 using Google.Apis.Auth;
+using VCardKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -41,6 +42,45 @@ namespace DoodleMail.Desktop {
 		internal static IReadOnlyList<ContactAddress> Search (Guid accountId, string query)
 		{
 			return book.SearchRecipientContacts (accountId, query);
+		}
+
+		/// <summary>
+		/// Reads a portrait from Local Contacts without contacting any provider.
+		/// </summary>
+		internal static byte[]? ReadLocalPhoto (SenderPhotoKey key)
+		{
+			return key.LocalContactId is { } id ? book.ReadLocalContactPhoto (id) : book.FindLocalContactPhoto (key.Address);
+		}
+
+		/// <summary>
+		/// Writes the selected contacts in order, loading each portrait only from its owning address book.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the staging stream and must discard it on cancellation or failure.
+		/// Local contacts need no credential; provider exports use the selected account's existing contacts grant.
+		/// </remarks>
+		internal static async Task ExportContactsAsync (Stream output, MailAccount? account, IReadOnlyList<CachedContact> contacts,
+			VCardVersion version, CancellationToken cancellationToken)
+		{
+			string? token = null;
+
+			foreach (var person in contacts) {
+				cancellationToken.ThrowIfCancellationRequested ();
+				if (person.AccountId != (account?.Id ?? Guid.Empty))
+					throw new InvalidOperationException ("The selected contact belongs to another address book.");
+
+				byte[]? photo;
+
+				if (account == null) {
+					photo = book.ReadLocalContactPhoto (person.Id);
+				} else {
+					RequireGrant (account);
+					token ??= await GetContactTokenAsync (account, cancellationToken).ConfigureAwait (false);
+					photo = await ProviderPhotoApi.ReadContactPhotoAsync (account.Provider, person.Id, token, cancellationToken).ConfigureAwait (false);
+				}
+
+				ComposerMessage.WriteExportCard (output, person, photo, version, cancellationToken);
+			}
 		}
 
 		/// <summary>
@@ -84,6 +124,18 @@ namespace DoodleMail.Desktop {
 		{
 			return WriteContactAsync (account, _ =>
 				ProviderContactsApi.CreateContactAsync (account.Provider, token, givenName, familyName, addresses, details, cancellationToken), cancellationToken);
+		}
+
+		/// <summary>
+		/// Uploads an imported photo only while the account that confirmed creation still has a contact grant.
+		/// </summary>
+		internal static Task UploadContactPhotoAsync (MailAccount account, string token, string id, byte[] photo, CancellationToken cancellationToken)
+		{
+			// Check the local grant and prepare any Graph JPEG away from the UI thread.
+			return Task.Run (() => {
+				RequireGrant (account);
+				return ProviderContactsApi.UploadPhotoAsync (account.Provider, token, id, photo, cancellationToken);
+			}, cancellationToken);
 		}
 
 		/// <summary>

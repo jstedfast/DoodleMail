@@ -9,6 +9,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DoodleMail.Storage;
+using SkiaSharp;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -44,7 +45,10 @@ namespace DoodleMail.Desktop {
 			return new InvalidDataException ("The provider returned an incomplete or unsupported contact.");
 		}
 
-		static string EditorUrl (MailHost provider, string id)
+		/// <summary>
+		/// Constructs the provider's personal contact URL after validating the account-scoped identifier.
+		/// </summary>
+		internal static string EditorUrl (MailHost provider, string id)
 		{
 			switch (provider) {
 			case MailHost.Gmail:
@@ -126,6 +130,14 @@ namespace DoodleMail.Desktop {
 			return snapshot with { Details = CacheChange (snapshot) };
 		}
 
+		static AuthenticationHeaderValue ContactAuthorization (string token)
+		{
+			if (string.IsNullOrEmpty (token) || token.Any (c => c < '!' || c > '~'))
+				throw new InvalidOperationException ("The contacts access token is invalid.");
+
+			return new AuthenticationHeaderValue ("Bearer", token);
+		}
+
 		static async Task<ContactEditSnapshot?> RequestContactAsync (HttpClient http, MailHost provider, string token, string? id,
 			HttpMethod method, string url, JsonObject? body, string? ifMatch, CancellationToken cancellationToken)
 		{
@@ -133,10 +145,7 @@ namespace DoodleMail.Desktop {
 			using var request = new HttpRequestMessage (method, url);
 
 			timeout.CancelAfter (TimeSpan.FromSeconds (30));
-			if (string.IsNullOrEmpty (token) || token.Any (c => c < '!' || c > '~'))
-				throw new InvalidOperationException ("The contacts access token is invalid.");
-
-			request.Headers.Authorization = new AuthenticationHeaderValue ("Bearer", token);
+			request.Headers.Authorization = ContactAuthorization (token);
 
 			if (ifMatch != null)
 				request.Headers.IfMatch.Add (EntityTagHeaderValue.Parse (ifMatch));
@@ -174,6 +183,61 @@ namespace DoodleMail.Desktop {
 			}
 
 			return ReadSnapshot (provider, id, data.RootElement, response.Headers.ETag?.ToString ());
+		}
+
+		static byte[] GraphPhotoBytes (byte[] photo)
+		{
+			if (photo.Length >= 2 && photo[0] == 0xff && photo[1] == 0xd8)
+				return photo;
+
+			// The importer already validated the PNG and its dimensions. Graph only accepts JPEG.
+			using var image = SKImage.FromEncodedData (photo);
+
+			if (image == null)
+				throw new InvalidDataException ("Cannot decode the imported photo.");
+
+			var scale = Math.Min (1.0, 1024.0 / Math.Max (image.Width, image.Height));
+			using var portrait = new SKBitmap (Math.Max (1, (int) (image.Width * scale)), Math.Max (1, (int) (image.Height * scale)));
+			using var canvas = new SKCanvas (portrait);
+
+			canvas.Clear (SKColors.White);
+			canvas.DrawImage (image, new SKRect (0, 0, portrait.Width, portrait.Height), new SKSamplingOptions (SKFilterMode.Linear));
+			using var jpeg = portrait.Encode (SKEncodedImageFormat.Jpeg, 90);
+
+			return jpeg?.ToArray () ?? throw new InvalidDataException ("Cannot convert the imported photo to JPEG.");
+		}
+
+		/// <summary>
+		/// Uploads a validated vCard portrait to a newly created contact, without replaying its creation.
+		/// </summary>
+		internal static Task UploadPhotoAsync (MailHost provider, string token, string id, byte[] photo, CancellationToken cancellationToken)
+		{
+			return UploadPhotoAsync (client, provider, token, id, photo, cancellationToken);
+		}
+
+		/// <summary>
+		/// Uploads the portrait using the caller's non-redirecting transport and the provider-assigned identity.
+		/// </summary>
+		internal static async Task UploadPhotoAsync (HttpClient http, MailHost provider, string token, string id, byte[] photo, CancellationToken cancellationToken)
+		{
+			var google = provider == MailHost.Gmail;
+			var url = EditorUrl (provider, id) + (google ? ":updateContactPhoto" : "/photo/$value");
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+			using var request = new HttpRequestMessage (google ? HttpMethod.Patch : HttpMethod.Put, url);
+
+			timeout.CancelAfter (TimeSpan.FromSeconds (30));
+			request.Headers.Authorization = ContactAuthorization (token);
+
+			if (google) {
+				var body = new JsonObject { ["photoBytes"] = Convert.ToBase64String (photo) };
+				request.Content = new StringContent (body.ToJsonString (), System.Text.Encoding.UTF8, "application/json");
+			} else {
+				request.Content = new ByteArrayContent (GraphPhotoBytes (photo));
+				request.Content.Headers.ContentType = new MediaTypeHeaderValue ("image/jpeg");
+			}
+
+			using var response = await http.SendAsync (request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
+			response.EnsureSuccessStatusCode ();
 		}
 
 		/// <summary>

@@ -283,22 +283,29 @@ namespace DoodleMail.Desktop {
 
 			var body = new BodyBuilder { TextBody = string.Empty };
 			var fileName = contacts.Count == 1 ? ReaderAttachment.ContactFileName (contacts[0]) : "contacts.vcf";
+			using var cards = new MemoryStream ();
 
-			body.Attachments.Add (fileName, SerializeContactCards (contacts, includeDetails: false, VCardVersion.V3_0), new ContentType ("text", "vcard") { Charset = "utf-8" });
+			VCardWriter.Write (cards, contacts.Select (person => ContactCard (person, includeDetails: false)), VCardVersion.V3_0);
+			body.Attachments.Add (fileName, cards.ToArray (), new ContentType ("text", "vcard") { Charset = "utf-8" });
 
 			return new MimeMessage { Body = body.ToMessageBody () };
 		}
 
 		/// <summary>
-		/// Serializes a single .vcf file with a separate card for each contact in the supplied order.
+		/// Appends a complete contact, including its original photo when present, to a caller-owned export stream.
 		/// </summary>
-		internal static byte[] SerializeContactCards (IReadOnlyList<CachedContact> contacts, bool includeDetails, VCardVersion version = VCardVersion.V4_0)
+		internal static void WriteExportCard (Stream output, CachedContact person, byte[]? photo, VCardVersion version, CancellationToken cancellationToken)
 		{
-			using var cards = new MemoryStream ();
+			var card = ContactCard (person, includeDetails: true);
 
-			VCardWriter.Write (cards, contacts.Select (person => ContactCard (person, includeDetails)), version);
+			if (photo != null) {
+				var property = card.Add ("PHOTO");
 
-			return cards.ToArray ();
+				property.Parameters["MEDIATYPE"] = [ContactCardImport.GetPhotoMediaType (photo)];
+				property.Binary = photo;
+			}
+
+			VCardWriter.Write (output, [card], version, cancellationToken);
 		}
 
 		static VCard ContactCard (CachedContact person, bool includeDetails)

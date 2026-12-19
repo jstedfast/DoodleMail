@@ -42,7 +42,7 @@ namespace DoodleMail.Storage {
 
 			long version = (long) cmd.ExecuteScalar ()!;
 
-			if (version is 0 or 1) {
+			if (version is 0 or 1 or 2) {
 				using var transaction = cmd.Connection!.BeginTransaction ();
 
 				cmd.Transaction = transaction;
@@ -81,11 +81,23 @@ namespace DoodleMail.Storage {
 					version = 2;
 				}
 
+				if (version == 2) {
+					VerifyLocalApplicationId (cmd, schema);
+
+					cmd.CommandText = $"""
+						CREATE TABLE {schema}.photos (contact TEXT PRIMARY KEY NOT NULL REFERENCES people(contact) ON DELETE CASCADE, image BLOB NOT NULL);
+						CREATE INDEX {schema}.local_address_key ON addresses (address_key);
+						PRAGMA {schema}.user_version=3;
+						""";
+					cmd.ExecuteNonQuery ();
+					version = 3;
+				}
+
 				transaction.Commit ();
 				cmd.Transaction = null;
 			}
 
-			if (version != 2)
+			if (version != 3)
 				throw new NotSupportedException ($"Unsupported local-contacts.db version {version}. Preserve the address book for recovery.");
 
 			VerifyLocalApplicationId (cmd, schema);
@@ -115,6 +127,39 @@ namespace DoodleMail.Storage {
 				SELECT {ContactColumns},revision FROM people LEFT JOIN addresses USING (contact) ORDER BY contact,position
 				""";
 			return ReadPeople (cmd, Guid.Empty);
+		}
+
+		/// <summary>
+		/// Reads a local contact's embedded portrait by identity, including contacts without an email address.
+		/// </summary>
+		public byte[]? ReadLocalContactPhoto (string id)
+		{
+			return ReadLocalPhoto ("SELECT image FROM photos WHERE contact=$key", id);
+		}
+
+		/// <summary>
+		/// Finds a portrait by exact mailbox address if it identifies one local contact with a photo.
+		/// </summary>
+		public byte[]? FindLocalContactPhoto (string address)
+		{
+			return ReadLocalPhoto ("""
+				SELECT image FROM photos WHERE contact=(
+					SELECT min(contact) FROM addresses JOIN photos USING (contact)
+					WHERE address_key=$key HAVING count(DISTINCT contact)=1)
+				""", address.Trim ().ToUpperInvariant ());
+		}
+
+		byte[]? ReadLocalPhoto (string sql, string key)
+		{
+			if (!File.Exists (LocalContactsPath))
+				return null;
+
+			using var db = OpenLocalContacts ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = sql;
+			cmd.Parameters.AddWithValue ("$key", key);
+			return (byte[]?) cmd.ExecuteScalar ();
 		}
 
 		/// <summary>
@@ -182,6 +227,13 @@ namespace DoodleMail.Storage {
 			}
 
 			WriteLocalAddresses (cmd, change);
+
+			if (change.Photo != null) {
+				cmd.CommandText = "INSERT OR REPLACE INTO photos (contact,image) VALUES ($id,$photo)";
+				cmd.Parameters.AddWithValue ("$photo", change.Photo);
+				cmd.ExecuteNonQuery ();
+			}
+
 			transaction.Commit ();
 			return id;
 		}

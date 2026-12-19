@@ -119,6 +119,8 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = """
+						DROP TABLE photos;
+						DROP INDEX local_address_key;
 						ALTER TABLE people DROP COLUMN work_location;
 						ALTER TABLE people DROP COLUMN company_name_pronunciation;
 						PRAGMA user_version=1;

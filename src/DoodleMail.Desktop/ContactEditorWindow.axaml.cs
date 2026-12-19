@@ -561,6 +561,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
+			App.Current.RestartPhotos ();
 			saving = false;
 			Close (true);
 		}

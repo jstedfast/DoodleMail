@@ -78,7 +78,7 @@ namespace DoodleMail.Desktop
 		readonly Dictionary<SenderPhotoKey, (Task<PhotoResult> Photo, DateTime Expires)> photos = new Dictionary<SenderPhotoKey, (Task<PhotoResult>, DateTime)> ();
 		readonly Dictionary<Guid, PhotoGrant> grants = new Dictionary<Guid, PhotoGrant> ();
 		readonly HashSet<SenderPhoto> badges = new HashSet<SenderPhoto> ();
-		CancellationTokenSource? photoSession;
+		CancellationTokenSource photoSession = new CancellationTokenSource ();
 		bool useGravatar;
 
 		/// <summary>
@@ -115,16 +115,19 @@ namespace DoodleMail.Desktop
 			RestartPhotos ();
 		}
 
-		void RestartPhotos ()
+		/// <summary>
+		/// Discards cached lookups and refreshes visible badges after contact photos or their permissions change.
+		/// </summary>
+		internal void RestartPhotos ()
 		{
-			photoSession?.Cancel ();
-			photoSession?.Dispose ();
+			photoSession.Cancel ();
+			photoSession.Dispose ();
 			photos.Clear ();
 
 			foreach (var grant in grants.Values)
 				grant.Refresh = null;
 
-			photoSession = useGravatar || grants.Count != 0 ? new CancellationTokenSource () : null;
+			photoSession = new CancellationTokenSource ();
 
 			foreach (var image in badges)
 				UpdatePhoto (image);
@@ -162,7 +165,7 @@ namespace DoodleMail.Desktop
 			image.Source = null;
 			ToolTip.SetTip (image, "No sender address to look up.");
 
-			if (image.Key is not { } address || address.Address.IndexOf ('@') <= 0)
+			if (image.Key is not { } address || address.LocalContactId == null && address.Address.IndexOf ('@') <= 0)
 				return;
 
 			ToolTip.SetTip (image, "Looking up sender photo...");
@@ -183,9 +186,6 @@ namespace DoodleMail.Desktop
 		{
 			var grant = address.AccountId.HasValue ? grants.GetValueOrDefault (address.AccountId.Value) : null;
 
-			if (photoSession == null || !useGravatar && grant == null)
-				return new PhotoResult (null, "Sender photos are off for this mailbox.");
-
 			if (!current ())
 				return null;
 
@@ -204,7 +204,7 @@ namespace DoodleMail.Desktop
 							if (photos.Count >= 256 && photos.FirstOrDefault (pair => pair.Value.Photo.IsCompleted).Key is { } oldest)
 								photos.Remove (oldest);
 
-							photos[address] = entry = (LookupPhotoAsync (grant, address.Address, useGravatar, stop), DateTime.UtcNow.AddMinutes (15));
+							photos[address] = entry = (LookupPhotoAsync (grant, address, useGravatar, stop), DateTime.UtcNow.AddMinutes (15));
 						}
 
 						await entry.Photo;
@@ -232,8 +232,42 @@ namespace DoodleMail.Desktop
 			return grant.Token = result.Token;
 		}
 
-		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, string address, bool fallback, CancellationToken cancellationToken)
+		static Bitmap? LoadLocalPhoto (SenderPhotoKey key)
 		{
+			if (AddressSuggestions.ReadLocalPhoto (key) is not { } bytes)
+				return null;
+
+			using var stream = new MemoryStream (bytes, false);
+			using var codec = SkiaSharp.SKCodec.Create (new MemoryStream (bytes, false));
+
+			if (codec == null)
+				throw new InvalidDataException ("Cannot decode the local contact photo.");
+
+			// Limit the longer edge, including for very tall portraits.
+			return codec.Info.Height > codec.Info.Width
+				? Bitmap.DecodeToHeight (stream, Math.Min (64, codec.Info.Height), BitmapInterpolationMode.MediumQuality)
+				: Bitmap.DecodeToWidth (stream, Math.Min (64, codec.Info.Width), BitmapInterpolationMode.MediumQuality);
+		}
+
+		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, SenderPhotoKey key, bool fallback, CancellationToken cancellationToken)
+		{
+			try {
+				var local = await Task.Run (() => LoadLocalPhoto (key), cancellationToken);
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (local != null)
+					return new PhotoResult (local, "Photo from Local Contacts.");
+			} catch (Exception ex) when (ex is not OperationCanceledException && (MailWindow.IsConnectionError (ex) || ex is COMException or ArgumentException)) {
+				Trace.TraceWarning ("Local contact photo lookup failed ({0}).", ex.GetType ().Name);
+				return new PhotoResult (null, "Could not read the local contact photo.");
+			}
+
+			if (key.LocalContactId != null || grant == null && !fallback)
+				return new PhotoResult (null, "No local contact photo.");
+
+			var address = key.Address;
+
 			if (grant == null)
 				return await LoadPhotoAsync (address, cancellationToken);
 

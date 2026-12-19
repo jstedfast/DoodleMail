@@ -8,6 +8,58 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class VCardKitTests
 	{
+		internal const string PhotoPng = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNQcGgQMCgAAAUHAZHygokYAAAAAElFTkSuQmCC";
+
+		static ContactChange ImportPhoto (string version, string field)
+		{
+			using var stream = new MemoryStream (Encoding.ASCII.GetBytes (
+				$"BEGIN:VCARD\r\nVERSION:{version}\r\nFN:Example\r\nEMAIL:person@example.org\r\n{field}\r\nEND:VCARD\r\n"));
+
+			return ContactCardImport.Read (stream).Single ();
+		}
+
+		[TestCase ("2.1", "PHOTO;PNG;ENCODING=BASE64:")]
+		[TestCase ("3.0", "PHOTO;TYPE=PNG;ENCODING=b:")]
+		[TestCase ("4.0", "PHOTO:https://example.org/avatar.png\r\nPHOTO:data:image/png;base64,")]
+		public void ImportsEmbeddedPortraitWithoutChangingBytes (string version, string prefix)
+		{
+			Assert.That (ImportPhoto (version, prefix + PhotoPng).Photo, Is.EqualTo (Convert.FromBase64String (PhotoPng)));
+		}
+
+		[Test]
+		public void DoesNotImportExternalPhotosOrInvalidEmbeddedData ()
+		{
+			Assert.That (ImportPhoto ("4.0", "PHOTO:https://example.org/avatar.png").Photo, Is.Null);
+			Assert.Throws<InvalidDataException> (() => ImportPhoto ("4.0", "PHOTO:data:image/jpeg;base64,AQID"));
+			Assert.Throws<InvalidDataException> (() => ImportPhoto ("4.0", "PHOTO:data:image/png;base64," + new string ('A', 5592412)));
+		}
+
+		[Test]
+		public void ImportedPhotoSurvivesReopeningAndEditingAndFollowsItsIdentity ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-contact-photo-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var change = ImportPhoto ("4.0", "PHOTO:data:image/png;base64," + PhotoPng);
+				var first = book.SaveLocalContact (change, null);
+				var second = book.SaveLocalContact (change, null);
+
+				book = new AccountBook (root.FullName);
+				Assert.That (book.ReadLocalContactPhoto (second), Is.EqualTo (change.Photo));
+				Assert.That (book.FindLocalContactPhoto ("person@example.org"), Is.Null, "Two matching portraits are ambiguous.");
+				book.DeleteLocalContacts ([book.ListLocalContacts ().Single (p => p.Id == second)]);
+				Assert.That (book.ReadLocalContactPhoto (second), Is.Null);
+				Assert.That (book.FindLocalContactPhoto ("PERSON@example.org"), Is.EqualTo (change.Photo));
+
+				book.SaveLocalContact (new ContactChange ("", []) { DisplayName = "Addressless" }, book.ListLocalContacts ().Single ());
+				Assert.That (book.FindLocalContactPhoto ("person@example.org"), Is.Null);
+				Assert.That (book.ReadLocalContactPhoto (first), Is.EqualTo (change.Photo));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		sealed class CancelOnReadStream : MemoryStream
 		{
 			readonly CancellationTokenSource stop;

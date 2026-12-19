@@ -312,15 +312,16 @@ preference files. Accounts, credentials, and mail are not stored in
 **Settings > Mail > Images and privacy > Sender photos** can replace initials in the message list and reader with
 Gravatar photos. This is off by default: when enabled, DoodleMail sends Gravatar
 a SHA-256 hash of each displayed sender's email address. Photos and misses are
-cached in memory; disabling the setting clears the cache and restores initials.
+cached in memory; disabling the setting stops Gravatar lookups.
 Hover over a sender badge to see whether Gravatar returned a photo, had no
 G-rated photo for that address, or could not complete the lookup.
 
 On the same page, **Remote images** controls which domains may load images
 automatically in message bodies. This permission is independent of sender photos.
 
-For a Microsoft or Google OAuth mailbox, sender photos use the mailbox sign-in.
-Both the list and reader look up displayed senders in the mailbox's contacts first,
+The list and reader first check for an imported photo in **Local Contacts** by exact email
+address. That lookup works offline, even with Gravatar off. For a Microsoft or Google
+OAuth mailbox, they next look in the mailbox's contacts using the mailbox sign-in,
 then its organization directory, then Gravatar only if independently enabled.
 Local folders and password-based accounts never send addresses to Graph or Google.
 For an existing mailbox, select its Inbox in Mail and choose **View > Reconnect**
@@ -372,15 +373,21 @@ the list. Browsing and autocomplete do not change provider contacts.
 
 The People Home toolbar includes **New contact**, **Edit**, **Delete**, **Email**, **Share as vCard**,
 **Add/Remove favorite**, **Import**, and **Export**. **Import** reads vCard 2.1, 3.0 and 4.0 `.vcf` files,
-including multiple cards per file. It also reads comma-delimited UTF-8 Outlook `.csv` exports,
+including multiple cards per file. Embedded JPEG and PNG photos up to 4 MiB are saved with local contacts
+or uploaded to the selected provider. Photo URLs are never fetched. Microsoft Graph requires JPEG
+and supports contact photo updates for work or school accounts, not personal Microsoft accounts.
+Import also reads comma-delimited UTF-8 Outlook `.csv` exports,
 mapping names, email addresses, phone numbers, postal addresses, company, department, job title, web page and notes.
 Review the CSV headings alongside a sample contact: English headings are matched automatically, and
-you can assign localized headings to contact fields or skip columns. Photos are skipped.
+you can assign localized headings to contact fields or skip columns. CSV photos are skipped.
 Confirm the number of new contacts and the destination before saving to Local Contacts
 or the selected Google or Microsoft account. Import creates contacts; it does not merge duplicates.
 **Share as vCard** attaches all selected contacts to one message
 in a single vCard 3.0 `.vcf` file, including contacts without email addresses. **Export** saves the selected cards
-with their offline contact details as vCard 4.0 by default. Choose **vCard 3.0 (compatibility)** for older
+with their contact details and embedded JPEG or PNG photos as vCard 4.0 by default. Local Contacts export
+offline. For Google and Microsoft contacts, Export retrieves each selected contact's photo from its account;
+it never substitutes a directory or Gravatar image. Contacts without photos are exported without a `PHOTO` field.
+Choose **vCard 3.0 (compatibility)** for older
 applications; export reports fields that version cannot represent, such as a birthday without a year.
 It suggests the contact or company name for one card and `contacts.vcf`
 for multiple cards. **People settings** is on the View toolbar. New contacts are created in the

@@ -604,6 +604,8 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var contacts = PeopleWorkspace.SelectedContacts;
+			var account = PeopleWorkspace.SelectedAccount;
+			var stop = deliveryStop.Token;
 
 			try {
 				var modern = new FilePickerFileType ("vCard 4.0") { Patterns = ["*.vcf"], MimeTypes = ["text/vcard"] };
@@ -617,25 +619,26 @@ namespace DoodleMail.Desktop {
 				});
 				using var file = result.File;
 
-				if (file == null)
+				if (file == null || stop.IsCancellationRequested)
 					return;
 
 				var destination = file.TryGetLocalPath () ?? throw new NotSupportedException ("The selected location is not a local file.");
 				var version = result.SelectedFileType?.Name == compatible.Name ? VCardKit.VCardVersion.V3_0 : VCardKit.VCardVersion.V4_0;
-				var card = ComposerMessage.SerializeContactCards (contacts, includeDetails: true, version);
 				var temp = Path.Combine (Path.GetDirectoryName (destination)!, Path.GetRandomFileName ());
 				using var output = new FileStream (temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 
 				try {
-					await output.WriteAsync (card);
+					await Task.Run (() => AddressSuggestions.ExportContactsAsync (output, account, contacts, version, stop), stop);
+					stop.ThrowIfCancellationRequested ();
 					output.Close ();
 					File.Move (temp, destination, true);
 				} finally {
 					output.Close ();
 					File.Delete (temp);
 				}
-			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
-				await MessageBox.ShowAsync (this, ex.Message, "Cannot export contacts", MessageBoxButton.OK, MessageBoxImage.Error);
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+				if (!stop.IsCancellationRequested)
+					await MessageBox.ShowAsync (this, ex.Message, "Cannot export contacts", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 

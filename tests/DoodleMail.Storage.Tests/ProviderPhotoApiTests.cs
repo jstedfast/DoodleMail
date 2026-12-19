@@ -42,7 +42,8 @@ namespace DoodleMail.Storage.Tests {
 				var auth = request.Headers.Authorization;
 
 				Assert.That (request.Method, Is.EqualTo (HttpMethod.Get));
-				Assert.That (request.RequestUri!.GetLeftPart (UriPartial.Path), Is.EqualTo (expected.Url));
+				var url = request.RequestUri!;
+				Assert.That (expected.Url.Contains ('?') ? url.AbsoluteUri : url.GetLeftPart (UriPartial.Path), Is.EqualTo (expected.Url));
 				Assert.That (auth?.ToString (), Is.EqualTo (expected.Token == null ? null : "Bearer " + expected.Token));
 				return Task.FromResult (expected.Response);
 			}
@@ -54,6 +55,46 @@ namespace DoodleMail.Storage.Tests {
 
 			content.Headers.ContentType = new MediaTypeHeaderValue ("image/jpeg");
 			return content;
+		}
+
+		[TestCase (true)]
+		[TestCase (false)]
+		public async Task ExportLooksUpTheSelectedContactById (bool google)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var provider = google ? MailHost.Gmail : MailHost.Microsoft365;
+			const string token = "test-token";
+
+			if (google) {
+				transport.Expect ("https://people.googleapis.com/v1/people/c1?personFields=photos&sources=READ_SOURCE_TYPE_CONTACT", token,
+					new StringContent ("""{"resourceName":"people/c1","photos":[{"default":true,"url":"https://lh3.googleusercontent.com/default"},{"url":"https://lh3.googleusercontent.com/portrait"}]}"""));
+				transport.Expect ("https://lh3.googleusercontent.com/portrait", null, Photo ());
+			} else {
+				transport.Expect (Graph + "me/contacts/C%2F1%3D/photo/$value", token, Photo ());
+			}
+
+			var bytes = await ProviderPhotoApi.ReadContactPhotoAsync (http, provider, google ? "people/c1" : "C/1=", token, default);
+
+			Assert.That (bytes, Is.EqualTo (new byte[] { 1, 2, 3 }));
+			transport.AssertComplete ();
+		}
+
+		[TestCase (HttpStatusCode.NotFound)]
+		[TestCase (HttpStatusCode.Forbidden)]
+		public async Task MissingExportPhotoIsNotAnAuthorizationFailure (HttpStatusCode status)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			transport.Expect (Graph + "me/contacts/c1/photo/$value", "token", new StringContent (""), status);
+
+			var read = ProviderPhotoApi.ReadContactPhotoAsync (http, MailHost.Microsoft365, "c1", "token", default);
+
+			if (status == HttpStatusCode.NotFound)
+				Assert.That (await read, Is.Null);
+			else
+				Assert.That (Assert.ThrowsAsync<HttpRequestException> (async () => await read)!.StatusCode, Is.EqualTo (status));
+			transport.AssertComplete ();
 		}
 
 		/// <summary>

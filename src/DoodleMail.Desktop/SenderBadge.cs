@@ -9,9 +9,9 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Keys a sender photo by its originating mailbox and normalized address.
+	/// Keys a sender photo by mailbox and normalized address, or a local contact by its durable identity.
 	/// </summary>
-	internal sealed record SenderPhotoKey (Guid? AccountId, string Address);
+	internal sealed record SenderPhotoKey (Guid? AccountId, string Address, string? LocalContactId = null);
 
 	/// <summary>
 	/// Formats a sender address as a display name, initials, or badge color.
@@ -193,7 +193,7 @@ namespace DoodleMail.Desktop {
 
 			if (Equals (parameter, "address")) {
 				if (value is CachedContact local && local.AccountId == Guid.Empty)
-					return string.Empty;
+					return new SenderPhotoKey (Guid.Empty, "", local.Id);
 
 				var id = (value as Recipient)?.AccountId ?? (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId ?? (value as CachedContact)?.AccountId;
 

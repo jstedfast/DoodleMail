@@ -76,6 +76,11 @@ namespace DoodleMail.Desktop {
 		internal CachedContact[] SelectedContacts => Contacts.Selection.SelectedIndexes.Order ().Select (i => (CachedContact) Contacts.Items[i]!).ToArray ();
 
 		/// <summary>
+		/// Gets the account owning the current selection, or null for Local Contacts.
+		/// </summary>
+		internal MailAccount? SelectedAccount => source?.Account;
+
+		/// <summary>
 		/// Requests the People view settings page.
 		/// </summary>
 		internal event Action? SettingsRequested;
@@ -630,6 +635,7 @@ namespace DoodleMail.Desktop {
 			string? lastId = null;
 			int saved = 0;
 			bool attempted = false;
+			bool uploadingPhoto = false, photosChanged = false;
 			using var stop = new CancellationTokenSource ();
 			EventHandler closed = (_, _) => stop.Cancel ();
 
@@ -669,9 +675,13 @@ namespace DoodleMail.Desktop {
 				}
 
 				var count = cards.Count == 1 ? "1 new contact" : $"{cards.Count} new contacts";
+				var photoNotice = selected.Account != null && cards.Any (c => c.Photo != null) ? " Embedded photos will also be uploaded to this account." : "";
+
+				if (photoNotice.Length > 0 && selected.Account?.Provider == MailHost.Microsoft365)
+					photoNotice += " Microsoft only supports contact photos for work or school accounts.";
 
 				if (request != version || !IsEffectivelyVisible || await MessageBox.ShowAsync (owner,
-					$"Import {count} into {destination}?\r\n\r\nExisting contacts will not be merged or replaced.",
+					$"Import {count} into {destination}?\r\n\r\nExisting contacts will not be merged or replaced.{photoNotice}",
 					"Import contacts", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 					return;
 
@@ -697,6 +707,15 @@ namespace DoodleMail.Desktop {
 					}
 
 					saved++;
+					if (card.Photo != null) {
+						if (selected.Account != null) {
+							uploadingPhoto = true;
+							await AddressSuggestions.UploadContactPhotoAsync (selected.Account, token!, lastId, card.Photo, CancellationToken.None);
+							uploadingPhoto = false;
+						}
+
+						photosChanged = true;
+					}
 				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// The owner closed. Do not start another contact.
@@ -704,7 +723,9 @@ namespace DoodleMail.Desktop {
 				if (owner.IsVisible) {
 					var result = $"{saved} contacts confirmed.";
 
-					if (selected.Account != null && attempted)
+					if (uploadingPhoto)
+						result += " The last contact was created, but its photo upload was not confirmed. Do not re-import that contact.";
+					else if (selected.Account != null && attempted)
 						result += " Sync this address book before retrying to avoid duplicates.";
 
 					await MessageBox.ShowAsync (owner, result + "\n\n" + ex.Message, "Cannot complete import", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -713,6 +734,9 @@ namespace DoodleMail.Desktop {
 				owner.Closed -= closed;
 				CheckedStatus.Text = "";
 				IsEnabled = true;
+
+				if (photosChanged)
+					App.Current.RestartPhotos ();
 
 				if (lastId != null && request == version && owner.IsVisible)
 					ShowCreatedContact (lastId);
@@ -785,6 +809,7 @@ namespace DoodleMail.Desktop {
 
 					attempted = true;
 					await Task.Run (() => book!.DeleteLocalContacts (targets));
+					App.Current.RestartPhotos ();
 					return;
 				}
 

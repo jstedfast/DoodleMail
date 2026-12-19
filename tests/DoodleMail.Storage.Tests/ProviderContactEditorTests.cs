@@ -40,6 +40,11 @@ namespace DoodleMail.Storage.Tests {
 			internal JsonObject? Patch { get; private set; }
 
 			/// <summary>
+			/// Gets the bytes sent with a JPEG content type on a Graph photo upload.
+			/// </summary>
+			internal byte[]? Jpeg { get; private set; }
+
+			/// <summary>
 			/// Gets the version precondition on the last write.
 			/// </summary>
 			internal string? IfMatch { get; private set; }
@@ -64,7 +69,9 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (request.Headers.Authorization?.ToString (), Is.EqualTo ("Bearer secret"));
 
 				IfMatch = request.Headers.IfMatch.SingleOrDefault ()?.ToString ();
-				if (request.Content != null) {
+				if (request.Content?.Headers.ContentType?.MediaType == "image/jpeg") {
+					Jpeg = await request.Content.ReadAsByteArrayAsync (cancellationToken);
+				} else if (request.Content != null) {
 					Patch = JsonNode.Parse (await request.Content!.ReadAsStringAsync (cancellationToken))!.AsObject ();
 				}
 				return new HttpResponseMessage (expected.Status) { Content = new StringContent (expected.Json) };
@@ -169,6 +176,43 @@ namespace DoodleMail.Storage.Tests {
 				else
 					Assert.That (Assert.ThrowsAsync<HttpRequestException> (remove)!.StatusCode, Is.EqualTo (HttpStatusCode.PreconditionFailed));
 			}
+		}
+
+		/// <summary>
+		/// Uploads the portrait to the confirmed contact identity in the format expected by its provider.
+		/// </summary>
+		[TestCase (true)]
+		[TestCase (false)]
+		public async Task UploadsImportedPhoto (bool google)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var provider = google ? MailHost.Gmail : MailHost.Microsoft365;
+			var photo = Convert.FromBase64String (VCardKitTests.PhotoPng);
+			transport.Expect (google ? HttpMethod.Patch : HttpMethod.Put, google ? GoogleUrl + ":updateContactPhoto" : GraphUrl + "/photo/$value", "");
+
+			await ProviderContactsApi.UploadPhotoAsync (http, provider, "secret", google ? "people/c1" : "C/1=", photo, default);
+
+			if (google) {
+				Assert.That ((string?) transport.Patch!["photoBytes"], Is.EqualTo (VCardKitTests.PhotoPng));
+			} else {
+				using var stream = new MemoryStream (transport.Jpeg!);
+				using var codec = SkiaSharp.SKCodec.Create (stream);
+				Assert.That (codec.EncodedFormat, Is.EqualTo (SkiaSharp.SKEncodedImageFormat.Jpeg));
+				Assert.That ((codec.Info.Width, codec.Info.Height), Is.EqualTo ((2, 1)));
+			}
+		}
+
+		[Test]
+		public void PhotoUploadRefusalIsReportedWithoutRecreatingContact ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			transport.Expect (HttpMethod.Patch, GoogleUrl + ":updateContactPhoto", "", HttpStatusCode.Forbidden);
+
+			var error = Assert.ThrowsAsync<HttpRequestException> (() => ProviderContactsApi.UploadPhotoAsync (http, MailHost.Gmail, "secret",
+				"people/c1", Convert.FromBase64String (VCardKitTests.PhotoPng), default));
+			Assert.That (error!.StatusCode, Is.EqualTo (HttpStatusCode.Forbidden));
 		}
 
 		/// <summary>
