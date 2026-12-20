@@ -25,6 +25,7 @@ namespace DoodleMail.Desktop {
 	/// <param name="Username">Login after expansion of any supported email placeholder.</param>
 	/// <param name="OAuth">Whether the entry advertises OAuth2 authentication.</param>
 	internal sealed record ProviderServer (string Host, int Port, ConnectionSecurity Security, string Username, bool OAuth);
+
 	/// <summary>
 	/// Collects the supported mail services advertised by one provider.
 	/// </summary>
@@ -70,9 +71,10 @@ namespace DoodleMail.Desktop {
 
 		static ProviderServer? Server (XElement provider, string element, string protocol, MailboxAddress mailbox)
 		{
-			foreach (var server in provider.Elements (element).Where (s => (string?) s.Attribute ("type") == protocol)) {
-				string host = ((string?) server.Element ("hostname") ?? "").Trim ();
+			foreach (var server in provider.Elements (element).Where (elem => (string?) elem.Attribute ("type") == protocol)) {
+				string host = ((string?) server.Element ("hostname") ?? string.Empty).Trim ();
 				ConnectionSecurity? security;
+
 				switch (((string?) server.Element ("socketType"))?.Trim ()) {
 				case "SSL":
 					security = ConnectionSecurity.SslTls;
@@ -115,18 +117,6 @@ namespace DoodleMail.Desktop {
 			}
 
 			return null;
-		}
-
-		/// <summary>
-		/// Identifies mailbox domains that can start browser sign-in without a provider lookup.
-		/// </summary>
-		internal static MailHost? OAuthProvider (string domain)
-		{
-			return domain.ToLowerInvariant () switch {
-				"gmail.com" => MailHost.Gmail,
-				"outlook.com" => MailHost.Microsoft365,
-				_ => null
-			};
 		}
 
 		/// <summary>

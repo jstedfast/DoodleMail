@@ -729,17 +729,20 @@ assigns a new UID in the same or another local folder without changing other
 copies. Both operations accept explicit internal dates independent of the MIME
 `Date` header.
 
-**Continue** starts browser sign-in without a provider lookup for `outlook.com`
-using DoodleMail's built-in desktop registration, and for `gmail.com` when Google
-sign-in is configured. For Google, set `DOODLEMAIL_GOOGLE_CLIENT_SECRET` to the secret for the
-built-in Google desktop client. To use your own registration, also set
-`DOODLEMAIL_GOOGLE_CLIENT_ID` to its matching client ID.
-For other addresses or without that registration, the wizard looks up only the email domain in
+Enter your email address and select **Continue**. The wizard looks up only the domain in
 [Thunderbird's ISPDB](https://autoconfig.thunderbird.net/). DoodleMail caches
 successful provider profiles for 30 days and fills in the server settings and
-usernames locally. For aliases and custom domains, browser sign-in requires a
-profile that advertises OAuth2 on a recognized Microsoft or Google IMAP host.
-If there is no usable profile, DoodleMail looks up IMAP and SMTP
+usernames locally. If the profile advertises OAuth2 on a recognized Microsoft
+or Google IMAP host and browser sign-in is configured, it starts automatically.
+
+If the lookup fails or returns no usable profile, choose **Gmail** (including
+Google Workspace), **Microsoft 365** (including Office 365 and Outlook.com),
+or **Other mail provider** for IMAP or POP3. For Google, set
+`DOODLEMAIL_GOOGLE_CLIENT_SECRET` to the secret for the built-in Google desktop
+client. To use your own registration, also set `DOODLEMAIL_GOOGLE_CLIENT_ID`
+to its matching client ID.
+
+For missing server settings, DoodleMail looks up IMAP and SMTP
 submission SRV records and checks the services without sending credentials.
 For manual setup, enter the account description and outgoing display name,
 then choose IMAP (the default) or POP3. Review the incoming settings and

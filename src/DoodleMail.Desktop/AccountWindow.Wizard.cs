@@ -16,7 +16,7 @@ using TlsAuthenticationException = System.Security.Authentication.Authentication
 namespace DoodleMail.Desktop {
 	internal partial class AccountWindow
 	{
-		enum SetupPage { Address, Identity, Incoming, Outgoing }
+		enum SetupPage { Address, Provider, Identity, Incoming, Outgoing }
 
 		ProviderProfile? discoveredProfile;
 		int preparedProtocol = -1;
@@ -76,11 +76,13 @@ namespace DoodleMail.Desktop {
 		{
 			page = next;
 			AddressPage.IsVisible = next == SetupPage.Address;
+			ProviderPage.IsVisible = next == SetupPage.Provider;
 			IdentityDetails.IsVisible = next == SetupPage.Identity;
 			ServerPage.IsVisible = next is SetupPage.Incoming or SetupPage.Outgoing;
 			Servers.IncomingSection.IsVisible = next == SetupPage.Incoming;
 			Servers.OutgoingSection.IsVisible = next == SetupPage.Outgoing;
 			Back.IsVisible = next != SetupPage.Address;
+			Continue.IsVisible = next != SetupPage.Provider;
 			Continue.Content = next == SetupPage.Outgoing ? "_Finish" : "C_ontinue";
 
 			UpdateContinue ();
@@ -97,6 +99,7 @@ namespace DoodleMail.Desktop {
 			ShowPage (page switch {
 				SetupPage.Outgoing => SetupPage.Incoming,
 				SetupPage.Incoming => SetupPage.Identity,
+				SetupPage.Identity when discoveredProfile == null => SetupPage.Provider,
 				_ => SetupPage.Address
 			});
 
@@ -106,6 +109,7 @@ namespace DoodleMail.Desktop {
 		void FocusPage ()
 		{
 			Control target = page switch {
+				SetupPage.Provider => GoogleProvider,
 				SetupPage.Identity => AccountDescription,
 				SetupPage.Incoming => Servers.IncomingUser,
 				SetupPage.Outgoing => Servers.SmtpUser,
@@ -133,11 +137,10 @@ namespace DoodleMail.Desktop {
 
 		async Task DiscoverAsync ()
 		{
-			var address = (Email.Text ?? "").Trim ();
-			var domain = MailboxAddress.Parse (address).Domain;
+			var address = (Email.Text ?? string.Empty).Trim ();
 
 			if (preparedAddress == address) {
-				ShowPage (SetupPage.Identity);
+				ShowPage (discoveredProfile == null ? SetupPage.Provider : SetupPage.Identity);
 				return;
 			}
 
@@ -149,20 +152,48 @@ namespace DoodleMail.Desktop {
 			preparedAddress = null;
 			Protocol.SelectedIndex = 0;
 
-			if (await TryBrowserSignInAsync (address, IspDatabase.OAuthProvider (domain)))
-				return;
-
 			Info.Text = "Looking up IMAP and SMTP services...";
 
 			var (profile, _) = await IspDatabase.Default.LookupAsync (address, stop.Token);
-			stop.Token.ThrowIfCancellationRequested ();
-			if (await TryBrowserSignInAsync (address, IspDatabase.OAuthProvider (profile?.Imap)))
-				return;
 
+			stop.Token.ThrowIfCancellationRequested ();
+
+			if (profile == null) {
+				ProviderAddress.Text = address;
+				Info.Text = string.Empty;
+				ShowPage (SetupPage.Provider);
+				return;
+			}
+
+			if (!await TryBrowserSignInAsync (address, IspDatabase.OAuthProvider (profile.Imap)))
+				await PrepareServersAsync (address, profile);
+		}
+
+		async Task ChooseProviderAsync (object? sender)
+		{
+			var address = (Email.Text ?? string.Empty).Trim ();
+
+			if (sender == ImapProvider) {
+				if (preparedAddress == address)
+					ShowPage (SetupPage.Identity);
+				else
+					await PrepareServersAsync (address, null);
+			} else if (sender == GoogleProvider || sender == MicrosoftProvider) {
+				var provider = sender == GoogleProvider ? MailHost.Gmail : MailHost.Microsoft365;
+
+				if (!await TryBrowserSignInAsync (address, provider))
+					SetErrorText ("Browser sign-in is not configured for this provider. Check the desktop app registration or choose Other mail provider.");
+			}
+		}
+
+		async Task PrepareServersAsync (string address, ProviderProfile? profile)
+		{
 			Endpoint? incoming = null, outgoing = null;
-			string note = "";
+			string note = string.Empty;
 
 			if (profile is not { Imap: not null, Smtp: not null }) {
+				Info.Text = "Looking up IMAP and SMTP services...";
+
 				var results = await Task.WhenAll (
 					MailDiscovery.SuggestEndpointAsync (address, false, stop.Token),
 					MailDiscovery.SuggestEndpointAsync (address, true, stop.Token)
@@ -199,7 +230,7 @@ namespace DoodleMail.Desktop {
 			if (preparedProtocol != Protocol.SelectedIndex) {
 				var server = pop ? discoveredProfile?.Pop3 : discoveredProfile?.Imap;
 				var endpoint = pop ? null : discoveredImap;
-				string address = (Email.Text ?? "").Trim ();
+				string address = (Email.Text ?? string.Empty).Trim ();
 
 				if (pop && server == null) {
 					try {
@@ -228,10 +259,10 @@ namespace DoodleMail.Desktop {
 		async Task VerifyAsync ()
 		{
 			var account = new MailAccount (Guid.NewGuid (), Protocol.SelectedIndex == 1 ? MailHost.Pop3 : MailHost.Other,
-				(Servers.IncomingUser.Text ?? "").Trim (), (Servers.IncomingHost.Text ?? "").Trim (), int.Parse (Servers.IncomingPort.Text ?? "")) {
-				EmailAddress = (Email.Text ?? "").Trim (),
-				Description = (AccountDescription.Text ?? "").Trim (),
-				DisplayName = (SenderName.Text ?? "").Trim (),
+				(Servers.IncomingUser.Text ?? string.Empty).Trim (), (Servers.IncomingHost.Text ?? string.Empty).Trim (), int.Parse (Servers.IncomingPort.Text ?? string.Empty)) {
+				EmailAddress = (Email.Text ?? string.Empty).Trim (),
+				Description = (AccountDescription.Text ?? string.Empty).Trim (),
+				DisplayName = (SenderName.Text ?? string.Empty).Trim (),
 				Security = (ConnectionSecurity) Servers.IncomingSecurity.SelectedIndex
 			};
 
@@ -321,12 +352,15 @@ namespace DoodleMail.Desktop {
 			ClearError ();
 
 			wizardBusy = true;
-			IdentityDetails.IsEnabled = AddressPage.IsEnabled = ServerPage.IsEnabled = Continue.IsEnabled = Back.IsEnabled = false;
+			WizardPages.IsEnabled = Continue.IsEnabled = Back.IsEnabled = false;
 
 			try {
 				switch (page) {
 				case SetupPage.Address:
 					await DiscoverAsync ();
+					break;
+				case SetupPage.Provider:
+					await ChooseProviderAsync (sender);
 					break;
 				case SetupPage.Identity:
 					await ShowIncomingAsync ();
@@ -349,7 +383,7 @@ namespace DoodleMail.Desktop {
 				ShowVerificationError (ex);
 			} finally {
 				wizardBusy = false;
-				IdentityDetails.IsEnabled = AddressPage.IsEnabled = ServerPage.IsEnabled = Back.IsEnabled = true;
+				WizardPages.IsEnabled = Back.IsEnabled = true;
 				UpdateContinue ();
 
 				if (IsVisible) {

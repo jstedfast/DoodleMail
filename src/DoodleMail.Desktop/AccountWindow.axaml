@@ -10,17 +10,96 @@
   <Window.Styles>
     <Style Selector="Label"><Setter Property="Padding" Value="0,5,0,3"/></Style>
     <Style Selector="TextBox"><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+    <Style Selector="Button.provider">
+      <Setter Property="Background" Value="{DynamicResource MailSurfaceBackground}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource MailRowDivider}"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Padding" Value="16,12"/>
+      <Setter Property="CornerRadius" Value="8"/>
+    </Style>
+    <Style Selector="Button.provider:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource MouseOverRowBackground}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+    </Style>
+    <Style Selector="Button.provider:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SelectedRowBackground}"/>
+    </Style>
+    <Style Selector="Button.provider TextBlock.title">
+      <Setter Property="FontSize" Value="16"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.provider TextBlock.detail">
+      <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="Button.provider Path.arrow">
+      <Setter Property="Data" Value="M2,1 L7,6 L2,11"/>
+      <Setter Property="Stroke" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+      <Setter Property="StrokeThickness" Value="1.5"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
     <!-- Links that flow inside a sentence: no button padding, baseline-aligned with the surrounding text. -->
     <Style Selector="HyperlinkButton.InlineLink"><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0,0,0,-4"/></Style>
   </Window.Styles>
   <Grid Margin="16" RowDefinitions="*,Auto,Auto">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <StackPanel Margin="2,0,12,4">
+    <StackPanel x:Name="WizardPages" Margin="2,0,12,4">
     <StackPanel x:Name="AddressPage">
       <TextBlock Text="Add an email account" FontSize="20" FontWeight="Bold" Margin="0,0,0,6"/>
       <TextBlock Text="DoodleMail will look up the mail servers for your address." TextWrapping="Wrap"/>
       <Label Target="{Binding #Email}" Margin="0,12,0,0">_Email address</Label>
       <TextBox x:Name="Email" TextChanged="OnWizardChanged"/>
+    </StackPanel>
+    <StackPanel x:Name="ProviderPage" IsVisible="False" Spacing="8">
+      <TextBlock Text="Choose your email provider" FontSize="20" FontWeight="Bold"/>
+      <TextBlock x:Name="ProviderAddress" TextWrapping="Wrap" Margin="0,0,0,8"/>
+      <Button x:Name="GoogleProvider" Classes="provider" Click="OnContinue" AutomationProperties.Name="Gmail or Google Workspace">
+        <Grid ColumnDefinitions="36,*,10" ColumnSpacing="16">
+          <Canvas Width="36" Height="36" VerticalAlignment="Center">
+            <Path Fill="#4285F4" Data="M1,10 L8,15 V31 H4 Q1,31 1,28 Z"/>
+            <Path Fill="#34A853" Data="M35,10 L28,15 V31 H32 Q35,31 35,28 Z"/>
+            <Path Fill="#EA4335" Data="M8,7 L18,14.5 L28,7 V15 L18,22.5 L8,15 Z"/>
+            <Path Fill="#C5221F" Data="M1,10 V9 Q1,2 8,7 V15 Z"/>
+            <Path Fill="#FBBC04" Data="M35,10 V9 Q35,2 28,7 V15 Z"/>
+          </Canvas>
+          <StackPanel Grid.Column="1" Spacing="2">
+            <TextBlock Classes="title" Text="Gmail"/>
+            <TextBlock Classes="detail" Text="Google Workspace or personal Gmail"/>
+          </StackPanel>
+          <Path Grid.Column="2" Classes="arrow"/>
+        </Grid>
+      </Button>
+      <Button x:Name="MicrosoftProvider" Classes="provider" Click="OnContinue" AutomationProperties.Name="Microsoft 365, Office 365 or Outlook.com">
+        <Grid ColumnDefinitions="36,*,10" ColumnSpacing="16">
+          <Canvas Width="36" Height="36" VerticalAlignment="Center">
+            <Path Fill="#F25022" Data="M2,2 H17 V17 H2 Z"/>
+            <Path Fill="#7FBA00" Data="M19,2 H34 V17 H19 Z"/>
+            <Path Fill="#00A4EF" Data="M2,19 H17 V34 H2 Z"/>
+            <Path Fill="#FFB900" Data="M19,19 H34 V34 H19 Z"/>
+          </Canvas>
+          <StackPanel Grid.Column="1" Spacing="2">
+            <TextBlock Classes="title" Text="Microsoft 365"/>
+            <TextBlock Classes="detail" Text="Office 365, Outlook.com or Hotmail"/>
+          </StackPanel>
+          <Path Grid.Column="2" Classes="arrow"/>
+        </Grid>
+      </Button>
+      <Button x:Name="ImapProvider" Classes="provider" Click="OnContinue" AutomationProperties.Name="Other mail provider, IMAP or POP3">
+        <Grid ColumnDefinitions="36,*,10" ColumnSpacing="16">
+          <Canvas Width="36" Height="36" VerticalAlignment="Center">
+            <Path Fill="#117A9B" Data="M1,10 Q1,6 5,6 H31 Q35,6 35,10 V26 Q35,30 31,30 H5 Q1,30 1,26 Z"/>
+            <Path Fill="#13B5B1" Data="M2,29 L18,16 L34,29 Q33,30 31,30 H5 Q3,30 2,29 Z"/>
+            <Path Fill="#53C6ED" Data="M1,10 Q1,6 5,6 H31 Q35,6 35,10 L20,21 Q18,22.5 16,21 Z"/>
+            <Path Stroke="White" StrokeThickness="1.6" Data="M1,10 L16,21 Q18,22.5 20,21 L35,10"/>
+          </Canvas>
+          <StackPanel Grid.Column="1" Spacing="2">
+            <TextBlock Classes="title" Text="Other mail provider"/>
+            <TextBlock Classes="detail" Text="Set up IMAP or POP3"/>
+          </StackPanel>
+          <Path Grid.Column="2" Classes="arrow"/>
+        </Grid>
+      </Button>
     </StackPanel>
     <StackPanel x:Name="IdentityDetails" IsVisible="False">
       <TextBlock x:Name="ServerTitle" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,0,0,6"/>

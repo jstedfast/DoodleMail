@@ -34,15 +34,6 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
-		[TestCase ("GMAIL.com", MailHost.Gmail)]
-		[TestCase ("outlook.com", MailHost.Microsoft365)]
-		[TestCase ("live.de", null)]
-		[TestCase ("gmail.com.example.org", null)]
-		public void IdentifiesBrowserProviderWithoutDiscovery (string domain, MailHost? expected)
-		{
-			Assert.That (IspDatabase.OAuthProvider (domain), Is.EqualTo (expected));
-		}
-
 		[TestCase ("Outlook.Office365.com.", true, MailHost.Microsoft365)]
 		[TestCase ("imap.gmail.com", true, MailHost.Gmail)]
 		[TestCase ("imap.gmail.com", false, null)]
