@@ -13,6 +13,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
+using Avalonia.Data.Converters;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -35,6 +36,12 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	public partial class MessageListView : UserControl
 	{
+		/// <summary>
+		/// Replaces hard line breaks with spaces so only the preview layout controls wrapping.
+		/// </summary>
+		public static readonly IValueConverter ListText = new FuncValueConverter<string, string?> (
+			static text => text?.ReplaceLineEndings (" ").Replace ('\v', ' '));
+
 		/// <summary>
 		/// Identifies the full-date pattern observed by realized message rows.
 		/// </summary>
@@ -132,6 +139,7 @@ namespace DoodleMail.Desktop {
 
 		readonly List<(uint Validity, uint Low, uint High)> filterIntervals = new List<(uint, uint, uint)> ();
 		readonly HashSet<(Guid Id, long Uid)> collapsed = new HashSet<(Guid Id, long Uid)> ();
+		readonly HashSet<ListBoxItem> preparedRows = new HashSet<ListBoxItem> ();
 		readonly Dictionary<ListBoxItem, INotifyPropertyChanged> watchedRows = new Dictionary<ListBoxItem, INotifyPropertyChanged> ();
 		readonly double[] columnWidths = new double[3];
 		FolderSortPreference sortFolder = FolderSortPreference.Local (LocalMailbox.Inbox);
@@ -139,6 +147,7 @@ namespace DoodleMail.Desktop {
 		HashSet<(Guid Id, long Uid)>? filterSelection;
 		(double From, double Received)? proportions;
 		bool threaded, belowLayout, rebuildPending;
+		bool previewingMove;
 		int restoreGeneration;
 		bool restorePending;
 		(int Index, double HiddenFraction)? pendingAnchor;
@@ -259,7 +268,8 @@ namespace DoodleMail.Desktop {
 			var item = row.Content;
 
 			WatchRow (row, item is ConversationRow thread ? thread.Message : item);
-			dateRows.Add (row);
+			previewingMove |= row.Tag is InboxRow { PendingMove: true };
+			preparedRows.Add (row);
 			QueueDateHeaders ();
 		}
 
@@ -269,7 +279,9 @@ namespace DoodleMail.Desktop {
 				return;
 
 			WatchRow (row, null);
-			dateRows.Remove (row);
+			row.Classes.Remove ("compacted");
+			row.ClearValue (RenderTransformProperty);
+			preparedRows.Remove (row);
 			SetDayHeading (row, null);
 		}
 
@@ -294,6 +306,58 @@ namespace DoodleMail.Desktop {
 				if (ReferenceEquals (message, sender))
 					UpdateRowState (row);
 			}
+
+			if (e.PropertyName == nameof (InboxRow.PendingMove)) {
+				previewingMove = true;
+				Messages.InvalidateArrange ();
+			}
+		}
+
+		// Close the gap visually without changing the virtualizer's height estimate or
+		// the backing positions used by the in-flight move. Recycling clears the offset.
+		void UpdateMovePreview ()
+		{
+			if (Messages.ItemsPanelRoot is not VirtualizingStackPanel panel || FindScrollViewer () is not { } viewer)
+				return;
+
+			// The panel can retain a focused row outside its realized range and bring
+			// it back without preparing it again. Include it when clearing the preview.
+			var pending = preparedRows.Where (row => row.Tag is InboxRow { PendingMove: true }).ToArray ();
+			double height = pending.Sum (row => row.Bounds.Height);
+			double top = viewer.Offset.Y;
+			double bottom = top + viewer.Viewport.Height;
+
+			// At the bottom of the folder, fill from above instead of leaving a trailing gap.
+			double shift = Math.Clamp (height - Math.Max (0, viewer.Extent.Height - bottom), 0, top);
+
+			// Keep a subdued row for a shared heading, a folded branch whose replies
+			// may take its place, or a move larger than the realized buffer.
+			bool compact = height > 0 && pending.All (row => row.Bounds.Bottom > top && row.Bounds.Y < bottom &&
+				!row.IsSet (AutomationProperties.ItemStatusProperty) && row.Content is not ConversationRow { HasReplies: true, Expanded: false }) &&
+				Messages.ContainerFromIndex (panel.FirstRealizedIndex)?.Bounds.Y <= top - shift &&
+				Messages.ContainerFromIndex (panel.LastRealizedIndex)?.Bounds.Bottom >= Math.Min (bottom + height - shift, viewer.Extent.Height);
+
+			previewingMove = pending.Length != 0;
+
+			if (!compact)
+				shift = 0;
+
+			foreach (var row in preparedRows.OrderBy (row => row.Bounds.Y)) {
+				bool hide = compact && row.Tag is InboxRow { PendingMove: true };
+
+				row.Classes.Set ("compacted", hide);
+
+				if (hide)
+					shift -= row.Bounds.Height;
+
+				if (hide || Math.Abs (shift) < 0.5) {
+					row.ClearValue (RenderTransformProperty);
+				} else if (row.RenderTransform is TranslateTransform translation) {
+					translation.Y = shift;
+				} else {
+					row.RenderTransform = new TranslateTransform (0, shift);
+				}
+			}
 		}
 
 		static void UpdateRowState (ListBoxItem row)
@@ -309,7 +373,9 @@ namespace DoodleMail.Desktop {
 			row.Classes.Set ("messageUnread", (own & ConversationStatus.Unread) != 0);
 			row.Classes.Set ("messageFlagged", (own & ConversationStatus.Flagged) != 0);
 			row.Classes.Set ("struck", message is InboxRow { Deleted: true } or InboxRow { PendingMove: false });
-			row.IsVisible = message is not InboxRow { PendingMove: true };
+			// Collapsing a pending row changes the virtualizing panel's height estimate
+			// and shifts the viewport before the refreshed result can capture it.
+			row.Classes.Set ("pendingMove", message is InboxRow { PendingMove: true });
 		}
 
 		void OnRowButtonClick (object? sender, RoutedEventArgs e)
@@ -812,6 +878,12 @@ namespace DoodleMail.Desktop {
 		void TakeViewportControl (bool manual = true)
 		{
 			AbortRestore ();
+
+			if (conversation is { } view) {
+				view.UnresolvedTop = null;
+				view.RevealMoveNeighbor = false;
+			}
+
 			if (manual)
 				JumpCanceled?.Invoke ();
 
@@ -847,12 +919,12 @@ namespace DoodleMail.Desktop {
 		internal event Action<IFolderEntry>? MoveRequested;
 
 		/// <summary>
-		/// Requests deletion of the clicked folder membership without selecting it.
+		/// Requests deletion of the clicked message and its folded replies without selecting it.
 		/// </summary>
 		internal event Action<IFolderEntry>? RowDeleteRequested;
 
 		/// <summary>
-		/// Requests archiving the clicked folder membership without selecting it.
+		/// Requests archiving the clicked message and its folded replies without selecting it.
 		/// </summary>
 		internal event Action<IFolderEntry>? RowArchiveRequested;
 
@@ -1736,6 +1808,7 @@ namespace DoodleMail.Desktop {
 
 				item = view.Wrap (visible, hit);
 				view.List.Replace (visible, item);
+				view.RevealMoveNeighbor = ConversationIncomplete;
 			} else if (source is VirtualMessageList list) {
 				list.Replace (index, hit);
 				item = hit;
@@ -1745,7 +1818,11 @@ namespace DoodleMail.Desktop {
 
 			if (item != null) {
 				Messages.SelectedItem = item;
-				QueueViewportRestore (restorePending ? pendingAnchor : null, Messages.SelectedIndex);
+
+				// A provisional, unthreaded position can be several screens away
+				// from the same message in the conversation view.
+				if (conversation is not { RevealMoveNeighbor: true, UnresolvedTop: not null })
+					QueueViewportRestore (restorePending ? pendingAnchor : null, Messages.SelectedIndex);
 			}
 		}
 
@@ -2717,6 +2794,9 @@ namespace DoodleMail.Desktop {
 
 		void OnMessageLayoutUpdated (object? sender, EventArgs e)
 		{
+			if (previewingMove)
+				UpdateMovePreview ();
+
 			if (Messages.ItemsSource is VirtualMessageList list && TryGetVisibleRows (out var first, out var count))
 				list.SetViewport (first, count);
 		}
@@ -2809,6 +2889,13 @@ namespace DoodleMail.Desktop {
 					}
 				} else {
 					int position = result.IndexOfUid (top.Uid);
+
+					if (position < 0 && conversation is { } view) {
+						position = view.Status.IndexOfUid (top.Uid, view.Layout?.Nodes.Length ?? 0);
+
+						if (position < 0 && ConversationIncomplete)
+							view.UnresolvedTop = (top.Uid, top.HiddenFraction);
+					}
 
 					if (position >= 0) {
 						int visible = conversation?.Index (position) ?? position;

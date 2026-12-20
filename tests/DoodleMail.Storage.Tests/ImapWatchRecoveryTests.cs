@@ -9,6 +9,22 @@ namespace DoodleMail.Storage.Tests {
 	public class ImapWatchRecoveryTests
 	{
 		[Test]
+		public void ForegroundHandoffCanFinishTheWatchSynchronously ()
+		{
+			using var watch = new CancellationTokenSource ();
+			using var command = new CancellationTokenSource ();
+			CancellationTokenSource? active = command;
+			using var registration = watch.Token.Register (() => {
+				active = null;
+				command.Dispose ();
+			});
+
+			ImapWatchRecovery.RequestHandoff (watch, () => active, optional: false);
+
+			Assert.That (active, Is.Null);
+		}
+
+		[Test]
 		public async Task FailedPollDoesNotBlockTheNextReader ()
 		{
 			var poll = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);

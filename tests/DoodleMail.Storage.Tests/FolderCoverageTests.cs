@@ -224,6 +224,61 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
+		/// <summary>
+		/// Verifies that a confirmed move can reuse a surviving cached membership at its new index
+		/// without fetching UIDs, flags or envelopes from the reselected mailbox.
+		/// </summary>
+		[Test]
+		public async Task ConfirmedMoveReusesSurvivorWithoutFetchingThePage ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, movingToTrash: true, wire: wire);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "survivors", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+				var trash = await FolderActions.ResolveMoveDestinationAsync (client, SpecialFolder.Trash, stop.Token);
+				var original = new MailboxPositions (directory.FullName, key, client.Inbox.UidValidity, client.Inbox.Count, client.Inbox.UidNext!.Value.Id);
+				var removed = new List<UniqueId> { page[0].UniqueId, page[2].UniqueId };
+
+				original.Save (page.Select (row => new MailboxPositions.Entry (row.Index, row.UniqueId.Id, row.Key)));
+				await FolderActions.MoveSelectionAsync (client.Inbox, trash, removed, stop.Token, batch => {
+					cache.RemoveExpungedUids (key, batch, stop.Token);
+					return Task.CompletedTask;
+				});
+
+				int before = wire.Count;
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var current = new MailboxPositions (directory.FullName, key, folder.UidValidity, folder.Count, folder.UidNext!.Value.Id);
+				var ids = current.ReadAfterMove (removed, folder.Count, true);
+
+				Assert.That (ids, Is.EqualTo (new[] { page[1].UniqueId }));
+
+				var snapshot = cache.CreateQuerySnapshot (key, folder.UidValidity, ids!);
+				var survivor = snapshot.GetCachedPage (cache, 0, folder.Count, stop.Token).Rows.Single ();
+
+				Assert.That (survivor.ResultIndex, Is.Zero);
+				Assert.That (survivor.Summary.Key, Is.EqualTo (page[1].Key));
+				Assert.That (survivor.Summary.Envelope, Is.Not.Null);
+				Assert.That (wire.Skip (before), Is.EqualTo (new[] { "EXAMINE INBOX" }));
+			} finally {
+				await peer;
+				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
 		[Test]
 		public async Task MovingThenOpeningTrashAndInboxDoesNotSynchronizeTheWholeMailbox ()
 		{
@@ -264,6 +319,47 @@ namespace DoodleMail.Storage.Tests
 			} finally {
 				await peer;
 				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Checks a tagged NO after zero, some or all of the source expunges. Only verified
+		/// removals reach the cache, and the move is neither retried nor reported as successful.
+		/// </summary>
+		[TestCase (0)]
+		[TestCase (1)]
+		[TestCase (2)]
+		public async Task RejectedMoveChecksWhichSourceUidsDisappeared (int removed)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+			var reconciled = new List<UniqueId> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, rejectedMoveRemovals: removed);
+
+			try {
+				using var client = new ImapClient ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+
+				var trash = await FolderActions.ResolveMoveDestinationAsync (client, SpecialFolder.Trash, stop.Token);
+				var error = Assert.CatchAsync (async () => await FolderActions.MoveSelectionAsync (client.Inbox, trash,
+					[new UniqueId (17, 1), new UniqueId (17, 3)], stop.Token, batch => {
+						reconciled.AddRange (batch);
+						return Task.CompletedTask;
+					}));
+
+				Assert.That (error!.GetBaseException (), Is.TypeOf<ImapCommandException> ());
+				Assert.That (error.Message, Does.Contain ("System Error"));
+				if (removed > 0)
+					Assert.That (error.Message, Does.Contain ("Check the destination"));
+				Assert.That (reconciled.Select (uid => uid.Id), Is.EquivalentTo (new uint[] { 3, 1 }.Take (removed)));
+				Assert.That (wire.Count (command => command.StartsWith ("UID MOVE ")), Is.EqualTo (1));
+				Assert.That (wire.Last (), Does.StartWith ("UID SEARCH ").And.Contain ("UID 1,3"));
+			} finally {
+				await peer;
 			}
 		}
 
@@ -1039,8 +1135,8 @@ namespace DoodleMail.Storage.Tests
 				var wait = ImapWatchRecovery.WaitForChangesAsync (client, client.CreateIdleSession (), stop.Token, active.Token);
 
 				await waiting.Task.WaitAsync (deadline.Token);
-				ImapWatchRecovery.RequestHandoff (stop, active, optional: true);
-				ImapWatchRecovery.RequestHandoff (queued, active, optional: false);
+				ImapWatchRecovery.RequestHandoff (stop, () => active, optional: true);
+				ImapWatchRecovery.RequestHandoff (queued, () => active, optional: false);
 				Assert.CatchAsync<OperationCanceledException> (async () => await wait.WaitAsync (TimeSpan.FromSeconds (6)));
 				Assert.That (client.IsConnected, Is.False);
 			} finally {
@@ -1069,7 +1165,7 @@ namespace DoodleMail.Storage.Tests
 				var wait = ImapWatchRecovery.WaitForChangesAsync (client, client.CreateIdleSession (), watch.Token, active.Token);
 
 				await waiting.Task.WaitAsync (deadline.Token);
-				ImapWatchRecovery.RequestHandoff (watch, active, optional: true);
+				ImapWatchRecovery.RequestHandoff (watch, () => active, optional: true);
 				await Task.Delay (TimeSpan.FromMilliseconds (2500), deadline.Token);
 				Assert.That (wait.IsCompleted, Is.False);
 
@@ -1087,7 +1183,7 @@ namespace DoodleMail.Storage.Tests
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
-			TaskCompletionSource? fetching = null, Task? release = null)
+			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -1098,7 +1194,7 @@ namespace DoodleMail.Storage.Tests
 			int removed = 0;
 			bool seen = initiallySeen;
 			bool deleted = false;
-			bool inTrash = false, moved = false;
+			bool inTrash = false, moved = false, rejected = false;
 
 			while (await reader.ReadLineAsync (cancellationToken) is { } line) {
 				if (stalled != null && line == "DONE")
@@ -1147,6 +1243,16 @@ namespace DoodleMail.Storage.Tests
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID FLAGS)", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 FLAGS (\\Flagged{(seen ? " \\Seen" : "")}))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS (\\Seen))");
 				} else if (movingToTrash && command.StartsWith ("UID MOVE ")) {
+					if (rejectedMoveRemovals is int expunged) {
+						rejected = true;
+						if (expunged > 0)
+							await writer.WriteLineAsync ("* 3 EXPUNGE");
+						if (expunged == 2)
+							await writer.WriteLineAsync ("* 1 EXPUNGE");
+						await writer.WriteLineAsync ($"{parts[0]} NO [SERVERBUG] System Error");
+						continue;
+					}
+
 					moved = !retainAfterMove;
 					if (moved)
 						await writer.WriteLineAsync ("* 3 EXPUNGE\r\n* 1 EXPUNGE");
@@ -1186,7 +1292,8 @@ namespace DoodleMail.Storage.Tests
 				} else if (ageSearch && command.StartsWith ("UID SEARCH ")) {
 					await writer.WriteLineAsync ("* SEARCH 1 2 3");
 				} else if (movingToTrash && command.StartsWith ("UID SEARCH ") && command.Contains ("UID 1,3")) {
-					await writer.WriteLineAsync (moved ? "* SEARCH" : "* SEARCH 1 3");
+					await writer.WriteLineAsync (rejected && rejectedMoveRemovals == 1 ? "* SEARCH 1" :
+						moved || rejected && rejectedMoveRemovals == 2 ? "* SEARCH" : "* SEARCH 1 3");
 				} else if (movingToTrash && moved && !inTrash && command == "UID SEARCH ALL") {
 					await writer.WriteLineAsync ("* SEARCH 2");
 				} else if (command == "UID SEARCH SUBJECT known") {

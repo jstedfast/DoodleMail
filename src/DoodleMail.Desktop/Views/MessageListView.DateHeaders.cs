@@ -13,8 +13,6 @@ namespace DoodleMail.Desktop {
 		static readonly StyledProperty<bool> ShowDateHeadersProperty =
 			AvaloniaProperty.Register<MessageListView, bool> ("ShowDateHeaders");
 
-		// Realized row containers; the container callbacks in the main file add and remove them.
-		readonly HashSet<ListBoxItem> dateRows = new HashSet<ListBoxItem> ();
 		readonly DispatcherTimer dateRollover = new DispatcherTimer ();
 		bool dateHeadersPending;
 
@@ -41,7 +39,7 @@ namespace DoodleMail.Desktop {
 					dateRollover.Stop ();
 				}
 
-				foreach (var row in dateRows)
+				foreach (var row in preparedRows)
 					SetDayHeading (row, DatesVisible ? DayHeading (row, today) : null);
 			}, DispatcherPriority.Loaded);
 		}
@@ -57,19 +55,12 @@ namespace DoodleMail.Desktop {
 			if (index < 0)
 				return null;
 
-			while (index > 0) {
-				index--;
-
+			if (index > 0) {
 				// Don't materialize an off-screen row just to decide whether to show a heading.
-				var previous = source is VirtualMessageList list ? list.ResidentPositions.GetValueOrDefault (index) : Messages.Items[index];
-
-				if (previous is InboxRow { PendingMove: true })
-					continue;
+				var previous = source is VirtualMessageList list ? list.ResidentPositions.GetValueOrDefault (index - 1) : Messages.Items[index - 1];
 
 				if (LocalDay (previous) is not DateTime prior || prior == date)
 					return null;
-
-				break;
 			}
 
 			if (date == today)

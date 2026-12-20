@@ -213,7 +213,7 @@ namespace DoodleMail.Desktop {
 
 			if (action == "read") {
 				acknowledgedFolders.Add (target);
-				await RefreshMarkedCountsAsync (target, client, cancellationToken);
+				await RefreshFolderUnreadCountsAsync (target, client, cancellationToken);
 			}
 
 			if (action == "move") {

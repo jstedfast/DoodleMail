@@ -55,6 +55,35 @@ namespace DoodleMail.Desktop {
 			}
 
 			/// <summary>
+			/// Locates an IMAP viewport anchor in the threaded prefix of this snapshot, or -1 if not yet known.
+			/// </summary>
+			internal int IndexOfUid (UniqueId uid, int prefixLength)
+			{
+				if (!uid.IsValid || uid.Validity == 0)
+					return -1;
+
+				return Array.FindIndex (rows, 0, prefixLength, row => row.Uid.Validity == uid.Validity && row.Uid.Id == uid.Id);
+			}
+
+			/// <summary>
+			/// Captures the hidden replies of a folded branch for Delete or Archive, excluding its already selected root.
+			/// </summary>
+			/// <remarks>
+			/// A partial layout can still gain replies. Return null rather than moving part of a conversation
+			/// or using identifiers from a different mailbox generation. Local UIDs have validity zero here.
+			/// </remarks>
+			internal UniqueId[]? CaptureReplyUids (ConversationLayout layout, int root, bool indented, UniqueId expected)
+			{
+				if (layout.Nodes.Length != rows.Length || !expected.IsValid ||
+					rows[root].Uid.Validity != expected.Validity || rows[root].Uid != expected)
+					return null;
+
+				var replies = layout.Members (root, indented).Skip (1).Select (position => rows[position].Uid).ToArray ();
+
+				return replies.All (uid => uid.IsValid && uid.Validity == expected.Validity) ? replies : null;
+			}
+
+			/// <summary>
 			/// Updates only the supplied flag bits, even if the scan has not yet reached this UID.
 			/// </summary>
 			internal void Update (UniqueId uid, ConversationStatus mask, ConversationStatus value, Guid? journalKey = null)

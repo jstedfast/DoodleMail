@@ -8,6 +8,19 @@ namespace DoodleMail.Storage.Tests {
 	public class ConversationLayoutTests
 	{
 		[Test]
+		public void ViewportAnchorFollowsTheScannedMembershipNotAReusedUid ()
+		{
+			var index = new ConversationLayout.StatusIndex (100);
+			var anchor = new UniqueId (5, 423);
+
+			index.Observe (12, new UniqueId (4, 423), ConversationStatus.None);
+			index.Observe (77, anchor, ConversationStatus.None);
+
+			Assert.That (index.IndexOfUid (anchor, 50), Is.EqualTo (-1));
+			Assert.That (index.IndexOfUid (anchor, 100), Is.EqualTo (77));
+		}
+
+		[Test]
 		public void TimedThreadReadIncludesUnreadRepliesEvenWhenTheOpenCardIsRead ()
 		{
 			var root = new ArchiveRow (1, Guid.Empty, "plans", "A");
@@ -21,6 +34,48 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (thread.UnreadMembers (open, [root, open, reply with { Unread = false }, later]), Is.EqualTo (new[] { later }));
 			Assert.That (single.UnreadMembers (root, [root, reply, later]), Is.Empty);
 			Assert.That (single, Is.Not.EqualTo (thread), "Expanding the same root must invalidate a pending thread timeout.");
+		}
+
+		[TestCase (true)]
+		[TestCase (false)]
+		public void DeleteCapturesOnlyRepliesHiddenByTheSelectedBranch (bool indented)
+		{
+			var root = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "a@example.org" };
+			var child = root with { Uid = 2, MessageId = "b@example.org", ThreadReferences = ["a@example.org"] };
+			var grandchild = child with { Uid = 3, MessageId = "c@example.org", ThreadReferences = ["a@example.org", "b@example.org"] };
+			var other = root with { Uid = 4, Subject = "other", MessageId = "d@example.org" };
+			var rows = new[] { grandchild, other, root, child };
+			var layout = ConversationLayout.Build (rows.Select ((row, i) => ConversationLayout.Summary (row, i)), rows.Length, default, false);
+			var index = new ConversationLayout.StatusIndex (rows.Length);
+
+			for (int i = 0; i < rows.Length; i++)
+				index.Observe (i, new UniqueId (9, (uint) rows[i].Uid), ConversationStatus.None);
+
+			Assert.That (index.CaptureReplyUids (layout, 2, indented, new UniqueId (9, 1)),
+				Is.EquivalentTo (new[] { new UniqueId (9, 2), new UniqueId (9, 3) }));
+			Assert.That (index.CaptureReplyUids (layout, 3, indented, new UniqueId (9, 2)),
+				Is.EqualTo (indented ? new[] { new UniqueId (9, 3) } : Array.Empty<UniqueId> ()));
+		}
+
+		[Test]
+		public void DeleteRejectsPartialOrReplacedConversationMemberships ()
+		{
+			var root = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "a@example.org" };
+			var child = root with { Uid = 2, MessageId = "b@example.org", ThreadReferences = ["a@example.org"] };
+			var summaries = new[] { ConversationLayout.Summary (root, 0), ConversationLayout.Summary (child, 1) };
+			var layout = ConversationLayout.Build (summaries, 2, default, false);
+			var index = new ConversationLayout.StatusIndex (2);
+			var uid = new UniqueId (9, 1);
+
+			index.Observe (0, uid, ConversationStatus.None);
+			Assert.That (index.CaptureReplyUids (layout, 0, true, uid), Is.Null);
+
+			index.Observe (1, new UniqueId (10, 2), ConversationStatus.None);
+			Assert.That (index.CaptureReplyUids (layout, 0, true, uid), Is.Null);
+
+			index.Observe (1, new UniqueId (9, 2), ConversationStatus.None);
+			Assert.That (index.CaptureReplyUids (layout, 0, true, new UniqueId (10, 1)), Is.Null);
+			Assert.That (index.CaptureReplyUids (ConversationLayout.Build (summaries.Take (1), 1, default, false), 0, true, uid), Is.Null);
 		}
 
 		[TestCase (true)]

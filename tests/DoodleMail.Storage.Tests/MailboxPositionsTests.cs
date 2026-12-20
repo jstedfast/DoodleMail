@@ -160,6 +160,34 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void MoveRequiresAnExactRemovalOnlyWindow ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			var folder = Guid.NewGuid ();
+			var progress = new SummaryBackfill ();
+			var original = new MailboxPositions (directory.FullName, folder, 7, 6, 20);
+			var current = new MailboxPositions (directory.FullName, folder, 7, 4, 20);
+			UniqueId[] removed = [new UniqueId (7, 5), new UniqueId (7, 17)];
+
+			try {
+				progress.NeedsPage (7, 6, new UniqueId (7, 20));
+				progress.Capture ([new UniqueId (2), new UniqueId (5), new UniqueId (8), new UniqueId (11), new UniqueId (17), new UniqueId (19)]);
+				original.SaveSnapshot (progress.Snapshot!);
+
+				Assert.That (current.ReadAfterMove (removed, 2, false)!.Select (uid => uid.Id), Is.EqualTo (new uint[] { 2, 8 }));
+				Assert.That (current.ReadAfterMove (removed, 2, true)!.Select (uid => uid.Id), Is.EqualTo (new uint[] { 19, 11 }));
+				Assert.That (current.ReadAfterMove ([removed[0], removed[0]], 2, false), Is.Null);
+				Assert.That (current.ReadAfterMove ([removed[0], new UniqueId (8, 17)], 2, false), Is.Null);
+				Assert.That (current.ReadAfterMove ([removed[0], new UniqueId (7, 18)], 4, true), Is.Null);
+				Assert.That (new MailboxPositions (directory.FullName, folder, 7, 4, 21).ReadAfterMove (removed, 2, true), Is.Null);
+				Assert.That (new MailboxPositions (directory.FullName, folder, 7, 3, 20).ReadAfterMove (removed, 2, true), Is.Null);
+			} finally {
+				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
+		[Test]
 		public void SparsePositionsSurviveReopenButNotAMailboxChange ()
 		{
 			var dir = Directory.CreateTempSubdirectory ();

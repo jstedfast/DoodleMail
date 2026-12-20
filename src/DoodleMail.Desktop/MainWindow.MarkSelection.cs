@@ -578,10 +578,31 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Sends journaled flag edits on the borrowed IMAP connection and refreshes counts for confirmed batches.
+		/// Synchronizes locally previewed flags before a server filter or a move that can remove the source UIDs.
+		/// </summary>
+		/// <remarks>
+		/// Call on the folder queue before resolving folders. Replay can lend the connection to the
+		/// reader and return with a different authenticated client. Before a move, leave acknowledged
+		/// folders for the watcher to count once the source and destination have settled.
+		/// </remarks>
+		async Task<ImapClient> SynchronizeFlagChangesAsync (Location target, ImapClient client, CancellationToken cancellationToken, bool deferCounts = false)
+		{
+			if (!await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), cancellationToken))
+				return client;
+
+			var pending = await ReplayFlagChangesAsync (target, client, cancellationToken, deferCounts);
+
+			if (pending != null && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), cancellationToken))
+				throw new InvalidOperationException (pending);
+
+			return connection.For (target.Account!.Id) ?? client;
+		}
+
+		/// <summary>
+		/// Sends journaled flag edits on the borrowed IMAP connection and optionally refreshes counts for confirmed batches.
 		/// </summary>
 		/// <returns>A status message if edits were rejected or remain pending; otherwise null.</returns>
-		async Task<string?> ReplayMarksAsync (Location target, ImapClient client, CancellationToken cancellationToken)
+		async Task<string?> ReplayFlagChangesAsync (Location target, ImapClient client, CancellationToken cancellationToken, bool deferCounts = false)
 		{
 			await ServicePendingReadAsync (target);
 
@@ -593,7 +614,9 @@ namespace DoodleMail.Desktop {
 			var cache = lease.Account;
 
 			if (!cache.HasJournalEntries) {
-				await RefreshMarkedCountsAsync (target, client, cancellationToken);
+				if (!deferCounts)
+					await RefreshFolderUnreadCountsAsync (target, client, cancellationToken);
+
 				return null;
 			}
 
@@ -658,8 +681,8 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			if (client.IsConnected && !cancellationToken.IsCancellationRequested)
-				await RefreshMarkedCountsAsync (target, client, cancellationToken);
+			if (!deferCounts && client.IsConnected && !cancellationToken.IsCancellationRequested)
+				await RefreshFolderUnreadCountsAsync (target, client, cancellationToken);
 
 			if (rejected > 0 && search is { Query.Filter: FolderFilter.Flagged } filtered && filtered.Target.Account?.Id == target.Account?.Id)
 				RefreshMembershipFilter (filtered.Target, FolderFilter.Flagged);
@@ -672,7 +695,7 @@ namespace DoodleMail.Desktop {
 			};
 		}
 
-		async Task RefreshMarkedCountsAsync (Location target, ImapClient client, CancellationToken cancellationToken)
+		async Task RefreshFolderUnreadCountsAsync (Location target, ImapClient client, CancellationToken cancellationToken)
 		{
 			foreach (var changed in acknowledgedFolders.Where (entry => entry.Account!.Id == target.Account!.Id).ToArray ()) {
 				try {

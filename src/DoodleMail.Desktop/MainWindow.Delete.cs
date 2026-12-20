@@ -93,7 +93,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Hides resident rows for a move, strikes them through for flag-only deletion, or clears the preview with null.
+		/// Previews removal of resident rows for a move, strikes them through for flag-only deletion, or clears the preview with null.
 		/// The preview changes neither cached flags nor folder counts.
 		/// </summary>
 		static void SetMovePreview (InboxRow[] rows, bool? move)
@@ -121,8 +121,14 @@ namespace DoodleMail.Desktop {
 				ranges = [(0, result.Count)];
 
 			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
+			List<UniqueId>? replies = result == null ? Messages.CaptureCollapsedReplies (clicked) : [];
 			var stop = deliveryStop.Token;
 			bool remote = IsRemote;
+
+			if (replies == null) {
+				Status.Text = $"Cannot {verb.ToLowerInvariant ()} an incomplete conversation. Wait for conversations to finish loading or refresh the folder.";
+				return;
+			}
 
 			if (clicked == null && Messages.SelectedResult != null && await MessageBox.ShowAsync (this, $"{verb} all {result!.Count:N0} messages in this result?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
@@ -138,6 +144,7 @@ namespace DoodleMail.Desktop {
 
 			var neighbor = selected != null ? Messages.CaptureMoveNeighbor (Preferences.User.AfterMovingMessage) : null;
 			InboxRow[] preview = clicked is InboxRow single ? [single] : remote ? Messages.CaptureDeletePreview () : [];
+			var timing = ActionTiming.Start (archiving ? "message.archive" : "message.delete");
 
 			if (remote && connection.For (target.Account!.Id) is { } session)
 				SetMovePreview (preview, archiving || !FolderActions.MarksDeletedInPlace (session));
@@ -146,6 +153,8 @@ namespace DoodleMail.Desktop {
 			Status.Text = archiving ? "Archiving selected messages..." : "Deleting selected messages...";
 
 			QueueFolderWork (async previous => {
+				using var context = timing.Activate ();
+				List<UniqueId>? removed = null;
 				bool attempted = false;
 				bool moved = false;
 				UniqueId? next = null;
@@ -154,21 +163,35 @@ namespace DoodleMail.Desktop {
 					await previous;
 
 					stop.ThrowIfCancellationRequested ();
+					timing.Mark ("dequeued");
 
 					ImapClient? client = remote ? await SearchClientAsync (target, stop) : null;
+
+					if (client != null && (archiving || !FolderActions.MarksDeletedInPlace (client)))
+						client = await SynchronizeFlagChangesAsync (target, client, stop, deferCounts: true);
+
+					timing.Mark ("flags-ready");
+
 					IMailFolder folder = client != null ? await client.GetFolderAsync (target.Folder, stop) : GetLocalFolder (target);
 					IMailFolder? destination = client == null ? localDestination! :
 						await FolderActions.ResolveMoveDestinationAsync (client, role, stop, target.Account!.Archive);
 
 					var ids = await ResolveMoveUidsAsync (folder, result, ranges, rows, stop);
 
+					foreach (var reply in replies)
+						ids.Add (remote ? reply : new UniqueId (folder.UidValidity, reply.Id));
+
 					if (neighbor != null)
 						next = await neighbor (folder, stop);
 
 					attempted = true;
+					timing.Mark ("move-start", requested: ids.Count);
 
 					if (client != null) {
 						await MoveRemoteUidsAsync (target, client, folder, destination, ids, stop);
+
+						if (destination != null)
+							removed = ids;
 					} else {
 						await FolderActions.MoveSelectionAsync (folder, destination, ids, stop);
 
@@ -178,6 +201,7 @@ namespace DoodleMail.Desktop {
 					}
 
 					moved = true;
+					timing.Mark ("confirmed");
 
 					if (location == target) {
 						string action = archiving ? "Archived" : destination == null ? "Marked for deletion:" : "Deleted";
@@ -188,6 +212,7 @@ namespace DoodleMail.Desktop {
 					}
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
+					timing.Mark (ex.GetBaseException () is ImapCommandException command ? $"failed.imap.{command.Response}" : $"failed.{ex.GetType ().Name}");
 					SetMovePreview (preview, null);
 
 					var message = ex is ImapProtocolException && attempted
@@ -203,7 +228,7 @@ namespace DoodleMail.Desktop {
 					UpdateFilingButtons ();
 
 					if (attempted && !stop.IsCancellationRequested)
-						RefreshChangedFolder (target, state, remote ? preview : null, moved ? selected : null, next);
+						RefreshChangedFolder (target, state, remote ? new MovePreview (preview, removed) : null, moved ? selected : null, next);
 					else
 						SetMovePreview (preview, null);
 				}

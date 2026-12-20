@@ -418,6 +418,46 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Derives the leading page after confirmed removals, or returns null when the old window cannot prove its order.
+		/// </summary>
+		/// <remarks>
+		/// The caller has reselected the mailbox and verified the moved UIDs before and after MOVE.
+		/// An unchanged UIDNEXT rules out arrivals. The exact count drop then rules out other expunges.
+		/// Read at most one page plus the moved memberships, never the entire inventory of a large folder.
+		/// </remarks>
+		internal UniqueId[]? ReadAfterMove (IReadOnlyList<UniqueId> removed, int count, bool descending)
+		{
+			if (validity == 0 || next == 0 || removed.Count == 0 || removed.Count > int.MaxValue - total ||
+				removed.Any (uid => !uid.IsValid || uid.Validity != validity || uid.Id >= next))
+				return null;
+
+			var moved = removed.ToHashSet ();
+
+			if (moved.Count != removed.Count)
+				return null;
+
+			var previous = new MailboxPositions (directory, folder, validity, total + moved.Count, next);
+			int length = count + moved.Count;
+			var page = previous.ReadSnapshot (0, length, descending);
+
+			if (page == null) {
+				var entries = previous.Read (0, length, descending);
+
+				if (entries.Count != length)
+					return null;
+
+				page = entries.OrderBy (entry => entry.Index).Select (entry => new UniqueId (validity, entry.Uid)).ToArray ();
+			}
+
+			var remaining = page.Where (uid => !moved.Contains (uid)).ToArray ();
+
+			if (remaining.Length < count || count == total && remaining.Length != total)
+				return null;
+
+			return remaining.Length == count ? remaining : remaining[..count];
+		}
+
+		/// <summary>
 		/// Reads known position-to-membership mappings for a display range.
 		/// </summary>
 		/// <remarks>

@@ -316,6 +316,7 @@ namespace DoodleMail.Desktop {
 			Status.Text = move ? "Moving selected messages..." : "Copying selected messages...";
 
 			QueueFolderWork (async previous => {
+				List<UniqueId>? removed = null;
 				bool attempted = false;
 				bool moved = false;
 				UniqueId? next = null;
@@ -326,6 +327,10 @@ namespace DoodleMail.Desktop {
 					stop.ThrowIfCancellationRequested ();
 
 					var client = remote ? await SearchClientAsync (target, stop) : null;
+
+					if (move && client != null)
+						client = await SynchronizeFlagChangesAsync (target, client, stop, deferCounts: true);
+
 					IMailFolder source = client != null ? await client.GetFolderAsync (target.Folder, stop) : GetLocalFolder (target);
 					using var other = separate && destination.Account != null ? ImapDiagnostics.CreateClient () : null;
 
@@ -348,6 +353,7 @@ namespace DoodleMail.Desktop {
 					if (move && !separate) {
 						if (client != null) {
 							await MoveRemoteUidsAsync (target, client, source, folder, ids, stop);
+							removed = ids;
 						} else {
 							if (folder.Access == FolderAccess.ReadOnly)
 								await folder.OpenAsync (FolderAccess.ReadWrite, stop);
@@ -393,7 +399,7 @@ namespace DoodleMail.Desktop {
 
 					if (attempted && !stop.IsCancellationRequested) {
 						if (location == target && (move || destination == target))
-							RefreshChangedFolder (target, state, remote ? preview : null, moved ? selected : null, next);
+							RefreshChangedFolder (target, state, remote ? new MovePreview (preview, removed) : null, moved ? selected : null, next);
 						else {
 							SetMovePreview (preview, null);
 

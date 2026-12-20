@@ -381,7 +381,7 @@ namespace DoodleMail.Desktop {
 
 		void StopWatching (bool optional = false)
 		{
-			ImapWatchRecovery.RequestHandoff (watching, activeWatchCommand, optional);
+			ImapWatchRecovery.RequestHandoff (watching, () => activeWatchCommand, optional);
 		}
 
 		/// <summary>
@@ -521,7 +521,7 @@ namespace DoodleMail.Desktop {
 				state.Removals = checkpoint;
 				ActionTiming.Connection (client).Mark ("watch.reused-mailbox-window", snapshot.Count);
 				acknowledgedFolders.Add (state.Target);
-				await RefreshMarkedCountsAsync (state.Target, client, cancellationToken);
+				await RefreshFolderUnreadCountsAsync (state.Target, client, cancellationToken);
 				return false;
 			}
 
@@ -565,7 +565,7 @@ namespace DoodleMail.Desktop {
 				ShowTemporaryStatus ($"Reconnected to {target.Folder}.");
 			}
 
-			if (await ReplayMarksAsync (target, client, cancellationToken) is { } journalStatus)
+			if (await ReplayFlagChangesAsync (target, client, cancellationToken) is { } journalStatus)
 				Status.Text = journalStatus;
 
 			if (!client.IsConnected)
@@ -706,7 +706,7 @@ namespace DoodleMail.Desktop {
 						}
 					}
 
-					await RefreshMarkedCountsAsync (target, client, cancellationToken);
+					await RefreshFolderUnreadCountsAsync (target, client, cancellationToken);
 				}
 
 				if (await RefreshAfterRemovalAsync (state, client, folder, cancellationToken))

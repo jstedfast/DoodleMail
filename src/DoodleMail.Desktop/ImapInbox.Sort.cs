@@ -363,7 +363,8 @@ namespace DoodleMail.Desktop {
 		/// <param name="name">Full mailbox name.</param>
 		/// <param name="descending">Whether display position zero denotes the last server position.</param>
 		/// <param name="cancellationToken">Cancellation token for opening the view.</param>
-		/// <param name="refreshFirstPage">Whether to fetch the leading page from the selected mailbox even when its positions were cached.</param>
+		/// <param name="refreshFirstPage">Whether the mailbox needs a fresh leading page even when its positions were cached.</param>
+		/// <param name="removed">Verified removals from this mailbox, or null to disallow deriving a page from the previous window.</param>
 		/// <returns>The server count and range readers for fetching or probing cached rows.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder has not been discovered in the cache.
@@ -371,7 +372,8 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Selection was canceled.
 		/// </exception>
-		public static async Task<FolderResult> OpenMailboxOrderAsync (MailAccount account, Func<CancellationToken, Task<ImapClient>> getClient, string name, bool descending, CancellationToken cancellationToken, bool refreshFirstPage = false)
+		public static async Task<FolderResult> OpenMailboxOrderAsync (MailAccount account, Func<CancellationToken, Task<ImapClient>> getClient,
+			string name, bool descending, CancellationToken cancellationToken, bool refreshFirstPage = false, IReadOnlyList<UniqueId>? removed = null)
 		{
 			var client = await getClient (cancellationToken).ConfigureAwait (false);
 			using var cacheLease = Open (account, baseOnly: true);
@@ -423,8 +425,18 @@ namespace DoodleMail.Desktop {
 					throw new MailboxPositionsChangedException ();
 
 				var mapped = map.ReadSnapshot (start, count, descending);
+				bool derived = false;
 
-				if (start == 0 && (refreshFirstPage || mapped == null && next.HasValue)) {
+				if (start == 0 && refreshFirstPage) {
+					if (removed == null || local.UidValidity != validity) {
+						mapped = null;
+					} else if (mapped == null) {
+						mapped = map.ReadAfterMove (removed, count, descending);
+						derived = mapped != null;
+					}
+				}
+
+				if (start == 0 && mapped == null && (refreshFirstPage || next.HasValue)) {
 					using var pageCacheLease = Open (account, baseOnly: true, cancellationToken: operationCancellationToken);
 					var pageCache = pageCacheLease.Account;
 					var first = await ActionTiming.MeasureAsync ("imap-cache.first-page", () => pageCache.RefreshFirstPageAsync (client, local.Key,
@@ -472,7 +484,13 @@ namespace DoodleMail.Desktop {
 
 				CheckMailboxWindow (folder, validity, total, next);
 
-				if (mapped == null) {
+				if (derived && mapped != null && count == total) {
+					var inventory = new SummaryBackfill (descending);
+
+					inventory.NeedsPage (validity, total, next);
+					inventory.Capture (mapped);
+					map.SaveSnapshot (inventory.Snapshot!);
+				} else if (mapped == null || derived) {
 					map.Save (page.Select (row => new MailboxPositions.Entry (
 						descending ? total - 1 - positions[row.Uid] : positions[row.Uid], row.Uid.Id, row.Key)));
 

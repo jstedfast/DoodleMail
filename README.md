@@ -461,6 +461,8 @@ off-screen messages and collapsed conversations. In a search it selects only
 matching messages, and becomes available once the results are complete.
 Uncheck it to clear the selection, or select a row to read one message.
 Bulk selection does not mark messages as read or run a filing action.
+**Delete** and **Archive** on a collapsed conversation apply to all messages grouped
+under that row in the current list. Expand the conversation to act on an individual message.
 A single unread message is marked as read after it stays selected for five seconds.
 If the reading pane shows the whole conversation, selecting a collapsed thread
 marks all its unread messages as read when that timer expires, even if the open

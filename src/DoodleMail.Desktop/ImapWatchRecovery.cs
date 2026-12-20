@@ -21,13 +21,15 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// A preview may already be waiting behind IDLE. A later foreground request must still reach
 		/// the command on the active connection, not just the watch queued after the preview.
+		/// Canceling the queue tail can finish the watch inline, so look up the active command
+		/// only after the watch has had a chance to clear and dispose it.
 		/// </remarks>
-		internal static void RequestHandoff (CancellationTokenSource? queueTail, CancellationTokenSource? activeCommand, bool optional)
+		internal static void RequestHandoff (CancellationTokenSource? queueTail, Func<CancellationTokenSource?> getActiveCommand, bool optional)
 		{
 			queueTail?.Cancel ();
 
 			if (!optional)
-				activeCommand?.Cancel ();
+				getActiveCommand ()?.Cancel ();
 		}
 
 		/// <summary>

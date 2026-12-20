@@ -97,6 +97,10 @@ namespace DoodleMail.Desktop
 		/// Moves captured UIDs to the destination, or marks them for deletion without expunging when the destination is null.
 		/// A failed or interrupted batch must not be retried blindly.
 		/// </summary>
+		/// <remarks>
+		/// A rejected IMAP move can still remove source memberships. Report verified removals to
+		/// the cache without treating them as proof of delivery to the destination.
+		/// </remarks>
 		internal static async Task MoveSelectionAsync (IMailFolder folder, IMailFolder? destination, List<UniqueId> ids, CancellationToken cancellationToken,
 			Func<UniqueId[], Task>? acknowledged = null)
 		{
@@ -125,7 +129,13 @@ namespace DoodleMail.Desktop
 					if (folder is IImapFolder)
 						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: true, cancellationToken).ConfigureAwait (false);
 
-					await folder.MoveToAsync (batch, destination, cancellationToken).ConfigureAwait (false);
+					try {
+						await folder.MoveToAsync (batch, destination, cancellationToken).ConfigureAwait (false);
+					} catch (ImapCommandException ex) when (ex.Response == ImapCommandResponse.No && folder is IImapFolder &&
+						folder.IsOpen && folder.UidValidity == batch[0].Validity && !cancellationToken.IsCancellationRequested) {
+						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: false, cancellationToken, ex).ConfigureAwait (false);
+						throw;
+					}
 
 					if (folder is IImapFolder)
 						await VerifyMoveBatchAsync (folder, batch, acknowledged, beforeMove: false, cancellationToken).ConfigureAwait (false);
@@ -211,25 +221,39 @@ namespace DoodleMail.Desktop
 			}
 		}
 
-		static async Task VerifyMoveBatchAsync (IMailFolder folder, UniqueId[] batch, Func<UniqueId[], Task>? acknowledged, bool beforeMove, CancellationToken cancellationToken)
+		static async Task VerifyMoveBatchAsync (IMailFolder folder, UniqueId[] batch, Func<UniqueId[], Task>? acknowledged, bool beforeMove,
+			CancellationToken cancellationToken, ImapCommandException? rejection = null)
 		{
-			var present = await folder.SearchAsync (batch, SearchQuery.All, cancellationToken).ConfigureAwait (false);
+			IList<UniqueId> present;
+
+			try {
+				present = await folder.SearchAsync (batch, SearchQuery.All, cancellationToken).ConfigureAwait (false);
+			} catch (Exception ex) when (rejection != null && ex is CommandException or ProtocolException or System.IO.IOException or InvalidOperationException) {
+				throw new InvalidOperationException ($"{rejection.Message} The source could not be checked: {ex.Message} Check both folders before retrying.", rejection);
+			}
 
 			if (folder.UidValidity != batch[0].Validity) {
 				throw new InvalidOperationException (beforeMove ? "The mailbox generation changed before the move." :
-					"The mailbox generation changed before the move could be verified.");
+					"The mailbox generation changed before the move could be verified.", rejection);
 			}
 
-			if (!beforeMove && present.Count == 0)
+			if (!beforeMove && rejection == null && present.Count == 0)
 				return;
 
 			var missing = batch.Except (present).ToArray ();
 
-			if (beforeMove && missing.Length == 0)
+			if ((beforeMove || rejection != null) && missing.Length == 0)
 				return;
 
 			if (missing.Length != 0 && acknowledged != null)
 				await acknowledged (missing).ConfigureAwait (false);
+
+			if (rejection != null) {
+				var detail = batch.Length == 1 ? "The message is no longer in the source folder." :
+					$"{missing.Length:N0} of {batch.Length:N0} messages in this batch are no longer in the source folder.";
+
+				throw new InvalidOperationException ($"{rejection.Message} {detail} Check the destination before retrying.", rejection);
+			}
 
 			throw new InvalidOperationException (beforeMove ? "Some selected messages are no longer in this folder. No move was sent for this batch." :
 				"The server still lists selected messages in the source folder after MOVE. They have not been removed from the cache.");

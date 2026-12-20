@@ -33,7 +33,7 @@ namespace DoodleMail.Desktop {
 		bool deleted;
 
 		/// <summary>
-		/// Gets whether a pending Delete should hide this row (move), strike it through (flag), or leave it unchanged (null).
+		/// Gets whether to preview removal (true), strike through a flag-only deletion (false), or show the normal row (null).
 		/// </summary>
 		public bool? PendingMove {
 			get;

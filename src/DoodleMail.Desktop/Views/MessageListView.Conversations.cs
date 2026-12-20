@@ -23,6 +23,8 @@ namespace DoodleMail.Desktop {
 			internal ConversationLayout? Layout;
 			internal bool Indented;
 			internal required Action Shown;
+			internal (UniqueId Uid, double HiddenFraction)? UnresolvedTop;
+			internal bool RevealMoveNeighbor;
 
 			/// <summary>
 			/// Resolves a visible slot to the backing result position.
@@ -62,11 +64,8 @@ namespace DoodleMail.Desktop {
 			/// </summary>
 			internal void Observe (IReadOnlyDictionary<int, object> rows)
 			{
-				foreach (var (position, row) in rows) {
-					var uid = row is InboxRow remote ? remote.Uid : new UniqueId (checked ((uint) ((ArchiveRow) row).Uid));
-
-					Status.Observe (position, uid, ConversationRow.StatusOf (row));
-				}
+				foreach (var (position, row) in rows)
+					Status.Observe (position, ConversationUid (row), ConversationRow.StatusOf (row));
 			}
 
 			/// <summary>
@@ -191,6 +190,53 @@ namespace DoodleMail.Desktop {
 		/// Gets the selected collapsed branch, without walking ancestors of an explicitly selected reply.
 		/// </summary>
 		internal ConversationRow? CollapsedSelection => SelectedCount == 1 && Messages.SelectedItem is ConversationRow { Expanded: false, HasReplies: true } row ? row : null;
+
+		static UniqueId ConversationUid (object row)
+		{
+			return row is InboxRow remote ? remote.Uid : new UniqueId (checked ((uint) ((ArchiveRow) row).Uid));
+		}
+
+		/// <summary>
+		/// Captures the hidden replies represented by explicitly selected rows or by a single row's Delete or Archive button.
+		/// </summary>
+		/// <remarks>
+		/// The caller already has the visible memberships. Resolve replies from the same projection before
+		/// queueing the move, without reading any pages. Null means the conversation isn't fully identified.
+		/// </remarks>
+		internal List<UniqueId>? CaptureCollapsedReplies (IFolderEntry? clicked)
+		{
+			var replies = new List<UniqueId> ();
+			IEnumerable<int> indexes = Messages.Selection.SelectedIndexes;
+
+			if (!threaded)
+				return replies;
+
+			if (clicked != null) {
+				var container = preparedRows.FirstOrDefault (row => ReferenceEquals (row.Tag, clicked));
+				int index = container == null ? -1 : Messages.IndexFromContainer (container);
+
+				if (index < 0 || Messages.Items[index] is not ConversationRow thread || !ReferenceEquals (thread.Message, clicked))
+					return null;
+
+				indexes = [index];
+			}
+
+			foreach (int index in indexes) {
+				if (Messages.Items[index] is not ConversationRow { HasReplies: true, Expanded: false } branch)
+					continue;
+
+				if (branch.Members != null) {
+					replies.AddRange (branch.Members.Skip (1).Select (ConversationUid));
+				} else if (conversation is { Layout: { } layout } view &&
+					view.Status.CaptureReplyUids (layout, view.Position (index), view.Indented, ConversationUid (branch.Message)) is { } uids) {
+					replies.AddRange (uids);
+				} else {
+					return null;
+				}
+			}
+
+			return replies;
+		}
 
 		/// <summary>
 		/// Resolves only this branch's summaries, newest first, without requesting any message bodies.
@@ -318,8 +364,15 @@ namespace DoodleMail.Desktop {
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// The folder, sort, or result snapshot was replaced.
 			} catch (Exception ex) {
-				if (!stop.IsCancellationRequested)
+				if (!stop.IsCancellationRequested) {
+					if (view.RevealMoveNeighbor && view.UnresolvedTop.HasValue)
+						QueueViewportRestore (null, Messages.SelectedIndex);
+
 					view.Error (ex);
+				}
+			} finally {
+				view.UnresolvedTop = null;
+				view.RevealMoveNeighbor = false;
 			}
 
 			async Task PublishLayoutAsync (ConversationView view, ConversationLayout layout, CancellationToken stop)
@@ -332,6 +385,9 @@ namespace DoodleMail.Desktop {
 
 				while (true) {
 					folds = layout.UpdatedFolds (view.Layout, view.Collapsed, view.Indented);
+
+					if (view.RevealMoveNeighbor && Messages.SelectedIndex >= 0)
+						layout.Reveal (folds, view.Position (Messages.SelectedIndex), view.Indented);
 
 					var missing = Messages.Selection.SelectedIndexes.Select (view.Position)
 						.Select (pos => layout.VisibleRepresentative (folds, pos, view.Indented)).Where (pos => !roots.ContainsKey (pos) &&
@@ -374,11 +430,24 @@ namespace DoodleMail.Desktop {
 			var anchor = restorePending && pendingAnchor.HasValue ? pendingAnchor : CaptureLayoutAnchor ();
 			int index = Math.Clamp (anchor?.Index ?? TopIndex (), 0, Math.Max (0, view.List.Count - 1));
 			int? top = index == 0 && anchor is not { HiddenFraction: > 0 } ? null : view.Position (index);
+			double hiddenFraction = anchor?.HiddenFraction ?? 0;
 			bool readingThread = replacement != null && CollapsedSelection != null;
 			bool membersChanged = false;
 
 			if (replacement != null) {
 				view.Collapsed = folds!;
+
+				// A mailbox-order result may not know the old top UID until the
+				// scan reaches it. A provisional visible index is not a mailbox position.
+				if (view.UnresolvedTop is { } original) {
+					int position = view.Status.IndexOfUid (original.Uid, replacement.Nodes.Length);
+
+					if (position >= 0) {
+						top = position;
+						hiddenFraction = original.HiddenFraction;
+						view.UnresolvedTop = null;
+					}
+				}
 
 				int previous = readingThread ? selected[0] : -1;
 
@@ -400,7 +469,7 @@ namespace DoodleMail.Desktop {
 			view.Indented = IndentConversations;
 
 			view.Visible = view.Layout!.Visible (view.Collapsed, view.Indented);
-			BindConversation (view, seed, select.HasValue ? [select.Value] : selected, top, anchor?.HiddenFraction ?? 0);
+			BindConversation (view, seed, select.HasValue ? [select.Value] : selected, top, hiddenFraction);
 
 			if (replacement != null) {
 				if (selected.Length != Messages.Selection.SelectedIndexes.Count)
@@ -484,8 +553,10 @@ namespace DoodleMail.Desktop {
 			topIndex = Math.Clamp (topIndex, 0, Math.Max (0, list.Count - 1));
 			list.SetViewport (topIndex, ViewportRows ().Count);
 
-			if (topIndex > 0 || hiddenFraction > 0)
-				QueueViewportRestore ((topIndex, hiddenFraction));
+			int? reveal = view.RevealMoveNeighbor && Messages.SelectedIndex >= 0 ? Messages.SelectedIndex : null;
+
+			if (topIndex > 0 || hiddenFraction > 0 || reveal.HasValue)
+				QueueViewportRestore ((topIndex, hiddenFraction), reveal);
 		}
 	}
 }

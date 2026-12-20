@@ -45,6 +45,13 @@
     <!-- Message row container. The code-behind sets Tag to the message and the row classes
          unread, flagged, answered, struck and real (a loaded message rather than a placeholder). -->
     <ControlTheme x:Key="MessageRow" TargetType="ListBoxItem" BasedOn="{StaticResource MailListRow}">
+      <Style Selector="^.pendingMove">
+        <Setter Property="Opacity" Value="0.5"/>
+        <Setter Property="IsHitTestVisible" Value="False"/>
+      </Style>
+      <Style Selector="^.pendingMove.compacted">
+        <Setter Property="Opacity" Value="0"/>
+      </Style>
       <Style Selector="^.unread">
         <Setter Property="FontWeight" Value="Bold"/>
       </Style>
@@ -125,8 +132,8 @@
     <!-- Subject and preview snippet; the view's preview classes choose the arrangement. -->
     <DataTemplate x:Key="SubjectWithPreview" x:DataType="storage:IMessageListItem">
       <DockPanel Classes="preview" VerticalAlignment="Center">
-        <TextBlock Classes="subject" Text="{Binding Subject}" TextTrimming="CharacterEllipsis"/>
-        <TextBlock Classes="snippet" Text="{Binding Preview}"/>
+        <TextBlock Classes="subject" Text="{Binding Subject, Converter={x:Static local:MessageListView.ListText}}" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Classes="snippet" Text="{Binding Preview, Converter={x:Static local:MessageListView.ListText}}"/>
       </DockPanel>
     </DataTemplate>
 
@@ -591,7 +598,8 @@
            would enumerate a virtual result. -->
       <ListBox.ItemsPanel>
         <ItemsPanelTemplate>
-          <VirtualizingStackPanel/>
+          <!-- Keep a few rows ready to fill a pending move at either viewport edge. -->
+          <VirtualizingStackPanel CacheLength="0.25"/>
         </ItemsPanelTemplate>
       </ListBox.ItemsPanel>
     </ListBox>
