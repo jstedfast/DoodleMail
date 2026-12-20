@@ -35,6 +35,16 @@ namespace DoodleMail.Desktop {
 	internal sealed record ReaderSignature (SignatureFinding Body, string? PrimaryFingerprint = null, SignatureFinding? FromHeader = null, SignatureFinding? LocalVerification = null)
 	{
 		/// <summary>
+		/// Gets whether only the displayed inline block was checked, not attachments or alternative representations.
+		/// </summary>
+		internal bool Inline { get; init; }
+
+		/// <summary>
+		/// Gets whether the same plain-text part also contains text outside the signature.
+		/// </summary>
+		internal bool HasUnsignedText { get; init; }
+
+		/// <summary>
 		/// Records a signature for which no usable mailbox identity could be established.
 		/// </summary>
 		internal ReaderSignature (SignatureMark mark, string text, string? fingerprint = null)
@@ -45,7 +55,8 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Formats the full findings for print headers.
 		/// </summary>
-		internal string Summary => string.Join (" ", new[] { Body.Text, FromHeader?.Text, LocalVerification?.Text, PrimaryFingerprint }.Where (text => text != null));
+		internal string Summary => (HasUnsignedText ? "Additional text is unsigned. " : Inline ? "Inline text only. " : "") +
+			string.Join (" ", new[] { Body.Text, FromHeader?.Text, LocalVerification?.Text, PrimaryFingerprint }.Where (text => text != null));
 
 		SignatureFinding BannerFinding ()
 		{
@@ -71,23 +82,30 @@ namespace DoodleMail.Desktop {
 			if (finding == null)
 				return null;
 
+			var scope = signatures.Any (s => s.Inline) ? "OpenPGP (inline text only)" : "OpenPGP";
+
+			if (signatures.Any (s => s.HasUnsignedText))
+				return new SignatureFinding (finding.Mark == SignatureMark.Failed ? SignatureMark.Failed : SignatureMark.Warning,
+					$"{scope}: {finding.Text} Additional text is unsigned.");
+
 			if (signatures.Count == 1)
-				return finding with { Text = "OpenPGP: " + finding.Text };
+				return finding with { Text = scope + ": " + finding.Text };
 
 			if (finding.Mark == SignatureMark.Passed)
-				return finding with { Text = $"OpenPGP: All {signatures.Count} signatures are valid and use verified keys." };
+				return finding with { Text = $"{scope}: All {signatures.Count} signatures are valid and use verified keys." };
 
-			return finding with { Text = $"OpenPGP ({signatures.Count} signatures): {finding.Text}" };
+			return finding with { Text = $"{scope} ({signatures.Count} signatures): {finding.Text}" };
 		}
 	}
 
 	/// <summary>
-	/// Describes signatures on a complete top-level PGP/MIME body without authenticating outer message headers.
+	/// Checks PGP/MIME bodies and inline text against local keys without authenticating outer message headers.
 	/// </summary>
 	internal static class IncomingOpenPgpSignature
 	{
 		static readonly ReaderSignature Malformed = new ReaderSignature (SignatureMark.Warning, "Cannot verify: malformed or unsupported OpenPGP signature.");
 		const int MaxSignatureBytes = 256 * 1024;
+		const int MaxSignatures = 8;
 
 		static bool IsSignatureType (string? type) =>
 			string.Equals (type, "application/pgp-signature", StringComparison.OrdinalIgnoreCase) ||
@@ -143,60 +161,34 @@ namespace DoodleMail.Desktop {
 			return false;
 		}
 
-		static MailboxAddress? SingleFrom (MimeMessage message)
+		static int DetachedSignatureCount (Stream stream, CancellationToken token)
 		{
-			if (message.From.Count != 1 || message.From[0] is not MailboxAddress from || from.Domain.Length == 0)
-				return null;
-
-			var headers = message.Headers.Where (h => h.Id == HeaderId.From).Take (2).ToArray ();
-
-			return headers.Length == 1 && MailboxAddress.TryParse (headers[0].RawValue, out var parsed) && parsed.Address == from.Address ? from : null;
-		}
-
-		static PgpSignatureList? ReadSignatures (MimePart part, CancellationToken token)
-		{
-			// MultipartSigned.Verify handles MIME canonicalization. Inspect the same detached packets for
-			// signature type and expiry, which MimeKit's IDigitalSignature does not expose.
-			if (part.Content?.Stream is not { Length: <= MaxSignatureBytes })
-				return null;
-
-			using var stream = new MemoryStream ();
-			part.Content.DecodeTo (stream, token);
-			stream.Position = 0;
-
-			using var decoded = PgpUtilities.GetDecoderStream (stream);
+			// MultipartSigned.Verify does not bound decompression or the number of detached signatures.
+			using var decoded = new ArmoredInputStream (stream);
 			var obj = new PgpObjectFactory (decoded).NextPgpObject ();
 
 			if (obj is PgpCompressedData compressed) {
-				using var uncompressed = compressed.GetDataStream ();
-				var bytes = new byte[MaxSignatureBytes + 1];
+				using var uncompressed = compressed.GetDataStream (MaxSignatureBytes);
 
 				token.ThrowIfCancellationRequested ();
-
-				int count = uncompressed.ReadAtLeast (bytes, bytes.Length, false);
-
-				if (count > MaxSignatureBytes)
-					return null;
-
-				using var bounded = new MemoryStream (bytes, 0, count, false);
-
-				obj = new PgpObjectFactory (bounded).NextPgpObject ();
+				obj = new PgpObjectFactory (uncompressed).NextPgpObject ();
 			}
 
-			return obj is PgpSignatureList { Count: > 0 and <= 8 } signatures ? signatures : null;
+			return obj is PgpSignatureList signatures ? signatures.Count : 0;
 		}
 
-		static ReaderSignature Describe (IDigitalSignature signature, PgpSignature packet, Dictionary<PgpPublicKeyRing, KeyVerification> keys, MailboxAddress? from)
+		static ReaderSignature Describe (IDigitalSignature signature, OfflineOpenPgpContext context)
 		{
-			var hashed = packet.GetHashedSubPackets ();
+			var from = context.From;
 
-			if (packet.SignatureType is not (PgpSignature.BinaryDocument or PgpSignature.CanonicalTextDocument) ||
-				hashed?.GetCriticalTags ().Any (tag => tag is not (SignatureSubpacketTag.CreationTime or SignatureSubpacketTag.ExpireTime or
-					SignatureSubpacketTag.IssuerKeyId or SignatureSubpacketTag.IssuerFingerprint)) == true)
+			if (signature is not OpenPgpDigitalSignature pgp || pgp.SignatureType is not (PgpSignature.BinaryDocument or PgpSignature.CanonicalTextDocument) ||
+				pgp.CriticalHashedSubpacketTags.Any (tag => tag is not (SignatureSubpacketTag.CreationTime or SignatureSubpacketTag.ExpireTime or
+					SignatureSubpacketTag.IssuerKeyId or SignatureSubpacketTag.IssuerFingerprint)))
 				return Malformed;
 
 			if (signature.SignerCertificate is not OpenPgpDigitalCertificate cert)
-				return new ReaderSignature (SignatureMark.Warning, $"Unknown signer: no unambiguous local public key for {packet.KeyId:X16}.");
+				return new ReaderSignature (SignatureMark.Warning, pgp.IssuerKeyId is long id
+					? $"Unknown signer: no unambiguous local public key for {id:X16}." : "Unknown signer: no issuer key ID.");
 
 			if (!signature.Verify ())
 				return new ReaderSignature (SignatureMark.Failed, "Bad signature: the signed body did not verify.");
@@ -216,10 +208,10 @@ namespace DoodleMail.Desktop {
 			if (Expired (primary.CreationTime, ring.GetValidSeconds (primary)) || Expired (key.CreationTime, ring.GetValidSeconds (key)))
 				return new ReaderSignature (SignatureMark.Warning, "The signing certificate has expired.", fingerprint);
 
-			if (Expired (packet.CreationTime, hashed?.GetSignatureExpirationTime () ?? 0))
+			if (Expired (pgp.CreationDate, pgp.SignatureExpirationTime ?? 0))
 				return new ReaderSignature (SignatureMark.Warning, "The signature has expired.", fingerprint);
 
-			if (packet.CreationTime < key.CreationTime || packet.CreationTime > DateTime.UtcNow)
+			if (pgp.CreationDate < key.CreationTime || pgp.CreationDate > DateTime.UtcNow)
 				return new ReaderSignature (SignatureMark.Warning, "The signature has an invalid creation time.", fingerprint);
 
 			if (signature.DigestAlgorithm is not (DigestAlgorithm.Sha256 or DigestAlgorithm.Sha384 or DigestAlgorithm.Sha512 or DigestAlgorithm.Sha224))
@@ -235,13 +227,42 @@ namespace DoodleMail.Desktop {
 				mailbox.LocalPart == from.LocalPart && string.Equals (mailbox.Domain, from.Domain, StringComparison.OrdinalIgnoreCase));
 			var address = listsAddress ? new SignatureFinding (SignatureMark.Passed, $"The signing key matches {from.Address} in the From header.") :
 				new SignatureFinding (SignatureMark.Warning, $"The From address is not listed on this key: {from.Address}");
-			var verification = keys[ring] switch {
+			var verification = context.VerificationKeys.GetValueOrDefault (ring) switch {
 				KeyVerification.Verified => new SignatureFinding (SignatureMark.Passed, "Key verified for this address in your profile."),
 				KeyVerification.Distrusted => new SignatureFinding (SignatureMark.Failed, "Key distrusted for this address in your profile."),
 				_ => new SignatureFinding (SignatureMark.Warning, "Key not verified for this address in your profile.")
 			};
 
 			return new ReaderSignature (body, fingerprint, address, verification);
+		}
+
+		/// <summary>
+		/// Checks the signatures of one payload using the same local key and mailbox decisions as the operation that extracted it.
+		/// </summary>
+		internal static IReadOnlyList<ReaderSignature> CheckSignatures (DigitalSignatureCollection? signatures, OfflineOpenPgpContext context, CancellationToken token)
+		{
+			token.ThrowIfCancellationRequested ();
+
+			if (signatures == null)
+				return [];
+
+			if (signatures.Count is 0 or > MaxSignatures)
+				return [Malformed];
+
+			var results = new ReaderSignature[signatures.Count];
+
+			for (int i = 0; i < signatures.Count; i++) {
+				token.ThrowIfCancellationRequested ();
+
+				try {
+					results[i] = Describe (signatures[i], context);
+				} catch (Exception ex) when (ex is FormatException or IOException or InvalidDataException or ArgumentException or
+					PgpException or DigitalSignatureVerifyException or NotSupportedException or InvalidOperationException or ArithmeticException) {
+					results[i] = Malformed;
+				}
+			}
+
+			return results;
 		}
 
 		/// <summary>
@@ -269,27 +290,19 @@ namespace DoodleMail.Desktop {
 			try {
 				cancellationToken.ThrowIfCancellationRequested ();
 
-				var packets = ReadSignatures (part, cancellationToken);
-
-				if (packets == null)
+				if (part.Content?.Stream is not { Length: <= MaxSignatureBytes })
 					return [Malformed];
 
-				var from = SingleFrom (message);
-				var keys = store.ReadVerificationKeys (from, cancellationToken);
-				using var context = new OfflineOpenPgpContext (keys.Keys);
+				using var signature = part.Content.Open ();
+				int count = DetachedSignatureCount (signature, cancellationToken);
+
+				if (count is 0 or > MaxSignatures)
+					return [Malformed];
+
+				using var context = OfflineOpenPgpContext.ForReading (message, store, cancellationToken);
 				var signatures = signed.Verify (context, cancellationToken);
 
-				if (signatures.Count != packets.Count)
-					return [Malformed];
-
-				var results = new ReaderSignature[signatures.Count];
-
-				for (int i = 0; i < signatures.Count; i++) {
-					cancellationToken.ThrowIfCancellationRequested ();
-					results[i] = Describe (signatures[i], packets[i], keys, from);
-				}
-
-				return results;
+				return signatures.Count == count ? CheckSignatures (signatures, context, cancellationToken) : [Malformed];
 			} catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException) {
 				return [new ReaderSignature (SignatureMark.Warning, "Cannot verify the OpenPGP signature with the local public keys.")];
 			}

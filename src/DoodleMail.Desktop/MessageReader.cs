@@ -131,6 +131,11 @@ namespace DoodleMail.Desktop {
 		internal bool IsLocked { get; private init; }
 
 		/// <summary>
+		/// Gets whether OpenPGP encryption covers only inline text. Attachments still belong to the original message.
+		/// </summary>
+		internal bool InlineEncryption { get; private init; }
+
+		/// <summary>
 		/// Parses a MIME message and prepares a standalone reader document and attachment list.
 		/// </summary>
 		/// <remarks>
@@ -177,12 +182,19 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Prepares the decrypted MIME tree in memory and snapshots it for attachment extraction only when needed.
+		/// Prepares decrypted inline text or a MIME tree in memory. Only encrypted MIME attachments require a separate snapshot.
 		/// </summary>
 		internal static (MessageContent Content, byte[]? AttachmentMessage) Unlock (MimeMessage message, OfflineOpenPgpContext context, OpenPgpKeyStore keys, CancellationToken token)
 		{
-			if (message.Body is not MultipartEncrypted { Count: 2 } encrypted)
-				throw new FormatException ("Invalid PGP/MIME envelope.");
+			if (message.Body is not MultipartEncrypted { Count: 2 } encrypted) {
+				using var inline = InlineOpenPgp.Find (message, token);
+
+				if (inline?.IsEncrypted != true)
+					throw new FormatException ("Invalid OpenPGP envelope.");
+
+				var text = inline.Decrypt (context, token);
+				return (Prepare (message, keys, token, unlocked: text), null);
+			}
 
 			using var clear = encrypted.Decrypt (context, out var signatures, token);
 
@@ -193,6 +205,9 @@ namespace DoodleMail.Desktop {
 				message.Body = clear;
 
 				var content = Prepare (message, keys, token, signatures is { Count: > 0 });
+
+				if (content.IsLocked)
+					throw new NotSupportedException ("Nested encrypted messages are not supported.");
 
 				if (content.Attachments.Count == 0)
 					return (content, null);
@@ -207,32 +222,39 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static MessageContent Prepare (MimeMessage message, OpenPgpKeyStore keys, CancellationToken cancellationToken, bool hasEmbeddedSignature = false)
+		static MessageContent Prepare (MimeMessage message, OpenPgpKeyStore keys, CancellationToken cancellationToken,
+			bool hasEmbeddedSignature = false, InlinePgpText? unlocked = null)
 		{
 			var headers = new MessageHeaders (message.Subject ?? "(no subject)", new HeaderAddresses (message.From, message.To, message.Cc),
 				message.Date == DateTimeOffset.MinValue ? null : message.Date);
+			using var inline = unlocked == null ? InlineOpenPgp.Find (message, cancellationToken) : null;
 
-			if (message.Body is MultipartEncrypted encrypted && encrypted.ContentType.Parameters["protocol"]?.Trim () is { } protocol &&
+			if (inline?.IsEncrypted == true || message.Body is MultipartEncrypted encrypted && encrypted.ContentType.Parameters["protocol"]?.Trim () is { } protocol &&
 				(protocol.Equals ("application/pgp-encrypted", StringComparison.OrdinalIgnoreCase) || protocol.Equals ("application/x-pgp-encrypted", StringComparison.OrdinalIgnoreCase)))
 				return new MessageContent (headers, "", new Dictionary<string, ReaderImage> (), new Dictionary<string, Uri> (), []) {
-					IsLocked = true, Receipt = ReadReceiptRequest.FromMessage (message)
+					IsLocked = true, InlineEncryption = inline != null, Receipt = ReadReceiptRequest.FromMessage (message)
 				};
 
 			var preview = new HtmlPreview (cancellationToken, Preferences.User.Typography);
+			IReadOnlyList<ReaderSignature> signatures;
+			InlinePgpText? text;
 			bool plainText;
 			string? html;
 
-			using (ActionTiming.Measure ("reader.render-body"))
-				html = preview.Render (message, out plainText);
+			using (ActionTiming.Measure ("reader.signature")) {
+				text = unlocked ?? inline?.ReadSigned (message, keys, cancellationToken);
+				signatures = text?.Signatures ?? IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
+			}
+
+			using (ActionTiming.Measure ("reader.render-body")) {
+				plainText = text != null;
+				html = text != null ? preview.RenderInline (text) : preview.Render (message, out plainText);
+			}
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
 				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
-			IReadOnlyList<ReaderSignature> signatures;
-
-			using (ActionTiming.Measure ("reader.signature"))
-				signatures = IncomingOpenPgpSignature.Check (message, keys, cancellationToken);
 
 			if (hasEmbeddedSignature)
 				signatures = [..signatures, new ReaderSignature (SignatureMark.Warning, "Embedded OpenPGP signature not verified.")];
@@ -249,6 +271,7 @@ namespace DoodleMail.Desktop {
 				preview.Images, preview.RemoteImages, attachments) {
 				Receipt = ReadReceiptRequest.FromMessage (message),
 				Signatures = signatures,
+				InlineEncryption = unlocked != null,
 				IsPlainText = plainText
 			};
 		}
@@ -426,6 +449,28 @@ namespace DoodleMail.Desktop {
 			var css = typography.ReaderCss (body.Part.IsHtml);
 			var html = body.Part.IsHtml ? SanitizeHtml (body.Part.Text, body.Related, css) : PlainHtml (body.Part);
 
+			return WithTypography (html, css);
+		}
+
+		/// <summary>
+		/// Renders only the inspected plain-text representation, keeping text outside the block visually separate.
+		/// The alternative HTML and its resources are never used for protected text.
+		/// </summary>
+		internal string RenderInline (InlinePgpText text)
+		{
+			var converter = new TextToHtml { OutputHtmlFragment = true };
+			var html = converter.Convert (text.Text);
+
+			if (!string.IsNullOrWhiteSpace (text.Before))
+				html = "<strong>Outside OpenPGP block</strong>" + converter.Convert (text.Before) + "<hr><strong>OpenPGP text</strong>" + html;
+			if (!string.IsNullOrWhiteSpace (text.After))
+				html += "<hr><strong>Outside OpenPGP block</strong>" + converter.Convert (text.After);
+
+			return WithTypography (html, typography.ReaderCss (false));
+		}
+
+		static string WithTypography (string html, string css)
+		{
 			if (css.Length == 0)
 				return html;
 

@@ -161,7 +161,7 @@ Subjects and addresses remain unencrypted. When encryption is required, draft sa
 autosaves and exports encrypt the body and attachments for the sending account alone.
 Signing waits until submission. Automatic OpenPGP mode alone does not encrypt a new draft.
 
-In the reader, OpenPGP/MIME messages stay locked until you choose **Unlock message**.
+In the reader, encrypted OpenPGP/MIME and inline OpenPGP messages stay locked until you choose **Unlock message**.
 The reader matches the encrypted message to a local personal key and asks for its
 passphrase. Unlocking displays the body and attachments without replacing the original
 encrypted email. The shield indicates encryption; the seal reports signature status
@@ -216,6 +216,39 @@ checks the single From mailbox against the locally verified primary
 fingerprint. The outer message headers are not signed. Unknown signers,
 distrusted bindings, revoked or expired keys, and failed checks leave the
 message readable. A signed attachment does not authenticate the enclosing mail.
+
+### Inline OpenPGP in the reader
+
+For `multipart/alternative`, DoodleMail normally prefers HTML. If the plain-text
+body contains a complete ASCII-armored `PGP SIGNED MESSAGE` or `PGP MESSAGE`
+block, **the reader shows the plain-text version instead**. An HTML alternative
+can say something different. DoodleMail never verifies one version and displays
+the other, or falls back to HTML if verification fails or you cancel unlock.
+This also applies when a mailing list wraps the alternatives in `multipart/mixed`.
+Inline detection is limited to `text/plain` body parts up to 16 MiB before
+transfer decoding. Extracted inline text is also limited to 16 MiB.
+
+`PGP MESSAGE` does not always mean encrypted. MimeKit inspects the packets so
+the reader can show an opaque signed message without asking you to unlock it.
+Encrypted text stays locked until you choose **Unlock message**. Cleartext,
+opaque and embedded inline signatures all use the same offline key and
+From-address checks as PGP/MIME.
+
+For clear-signed text, MimeKit decodes the MIME transfer encoding, removes dash
+escaping, and applies OpenPGP's line-ending and trailing-whitespace rules.
+The reader displays the text it checked, without reflowing it or reconstructing
+it from HTML. If the key is missing or the signature is bad, the text stays
+readable and the signature status explains the result.
+
+**Only the selected block is protected.** The reader processes the first
+complete inline message and shows surrounding text and other blocks separately.
+The banner warns about text outside the signature even when the signature is valid.
+Headers, HTML alternatives, mailing-list footers and attachments are not covered
+by that block. Decrypted inline content is displayed as plain text, not interpreted
+as HTML or MIME. Outgoing OpenPGP mail still uses PGP/MIME so that protection
+includes the MIME structure and attachments.
+
+### OpenPGP storage
 
 DoodleMail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
 alongside `accounts.db` for persistence:

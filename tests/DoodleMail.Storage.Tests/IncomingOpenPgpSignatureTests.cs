@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Text;
 using DoodleMail.Desktop;
 using MimeKit;
 using MimeKit.Cryptography;
@@ -69,6 +70,205 @@ namespace DoodleMail.Storage.Tests {
 			message.WriteTo (bytes);
 			bytes.Position = 0;
 			return MimeMessage.Load (bytes);
+		}
+
+		string ClearSigned ()
+		{
+			var generator = new PgpSignatureGenerator (PublicKeyAlgorithmTag.RsaGeneral, HashAlgorithmTag.Sha256);
+			using var signature = new MemoryStream ();
+
+			generator.InitSign (PgpSignature.CanonicalTextDocument, primary.PrivateKey);
+			generator.Update (Encoding.UTF8.GetBytes ("First line\r\n\r\n-Dash and café"));
+			using (var armor = new ArmoredOutputStream (signature, false))
+				generator.Generate ().Encode (armor);
+
+			return "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nFirst line \t\n\n- -Dash and café\n" +
+				Encoding.ASCII.GetString (signature.ToArray ()).ReplaceLineEndings ("\n").TrimEnd ();
+		}
+
+		/// <summary>
+		/// The signed plain alternative is the only authenticated representation, even inside a list wrapper.
+		/// </summary>
+		[TestCase (ContentEncoding.QuotedPrintable)]
+		[TestCase (ContentEncoding.Base64)]
+		public void ClearSignedAlternativeChecksTheDisplayedBytes (ContentEncoding transfer)
+		{
+			using var original = new MimeMessage ();
+			using var stream = new MemoryStream ();
+			var signed = new TextPart ("plain") { Text = ClearSigned (), ContentTransferEncoding = transfer };
+
+			original.From.Add (MailboxAddress.Parse (Address));
+			original.Body = new Multipart ("mixed") {
+				new MultipartAlternative { signed, new TextPart ("html") { Text = "<b>Unrelated HTML</b>" } },
+				new TextPart ("plain") { Text = "List footer" }
+			};
+			original.WriteTo (stream);
+			stream.Position = 0;
+			using var message = MimeMessage.Load (stream, MimeContentStorage.Source);
+			using var block = InlineOpenPgp.Find (message, default)!;
+			var unknown = block.ReadSigned (message, store, default);
+			Assert.That (unknown.Text, Is.EqualTo ("First line\r\n\r\n-Dash and café"));
+			Assert.That (unknown.Signatures.Single ().Body.Text, Does.StartWith ("Unknown signer"));
+
+			var fingerprint = store.Import (Certificate ().GeneratePublicKeyRing ().GetEncoded ()).Single ();
+			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
+			var result = block.ReadSigned (message, store, default);
+			Assert.That (ReaderSignature.Banner (result.Signatures)?.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (ReaderSignature.Banner (result.Signatures)?.Text, Does.Contain ("inline text only"));
+			Assert.That (result.Signatures.Single ().PrimaryFingerprint, Is.EqualTo (fingerprint));
+			Assert.That (message.HtmlBody, Does.Contain ("Unrelated HTML"));
+			Assert.That (message.TextBody, Does.StartWith ("-----BEGIN PGP SIGNED MESSAGE-----"));
+		}
+
+		/// <summary>
+		/// A verified inline signer cannot authenticate a prefix or footer appended outside the block.
+		/// </summary>
+		[Test]
+		public void UnsignedFooterPreventsAnUnqualifiedPassingBanner ()
+		{
+			store.Import (Certificate ().GeneratePublicKeyRing ().GetEncoded ());
+			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
+			using var message = new MimeMessage ();
+			message.From.Add (MailboxAddress.Parse (Address));
+			message.Body = new TextPart ("plain") { Text = ClearSigned () + "\nUnsigned footer" };
+
+			using var block = InlineOpenPgp.Find (message, default)!;
+			var result = block.ReadSigned (message, store, default);
+			var banner = ReaderSignature.Banner (result.Signatures);
+
+			Assert.That (result.Signatures.Single ().Body.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (banner?.Mark, Is.EqualTo (SignatureMark.Warning));
+			Assert.That (banner?.Text, Does.Contain ("unsigned"));
+			Assert.That (result.After, Is.EqualTo ("Unsigned footer"));
+		}
+
+		/// <summary>
+		/// Preserve unsigned text around a changed block without allowing a successful verification.
+		/// </summary>
+		[Test]
+		public void InlineTamperingAndUnsignedTextRemainVisible ()
+		{
+			store.Import (Certificate ().GeneratePublicKeyRing ().GetEncoded ());
+			using var message = new MimeMessage ();
+			var body = new TextPart ("plain") { Text = "Before\n" + ClearSigned ().Replace ("First", "Altered") + "\nAfter" };
+			message.Body = body;
+			using var block = InlineOpenPgp.Find (message, default)!;
+			var result = block.ReadSigned (message, store, default);
+
+			Assert.That (result.Signatures.Single ().Body.Mark, Is.EqualTo (SignatureMark.Failed));
+			Assert.That (result.Text, Does.StartWith ("Altered"));
+			Assert.That ((result.Before.Trim (), result.After), Is.EqualTo (("Before", "After")));
+			body.Text = "-----BEGIN PGP SIGNED MESSAGE-----\n\nReadable\n-----BEGIN PGP SIGNATURE-----\n\nbad\n-----END PGP SIGNATURE-----";
+			using var damaged = InlineOpenPgp.Find (message, default)!;
+			var malformed = damaged.ReadSigned (message, store, default);
+			Assert.That (malformed.Text, Is.EqualTo ("Readable"));
+			Assert.That (malformed.Signatures.Single ().Body.Mark, Is.EqualTo (SignatureMark.Warning));
+		}
+
+		/// <summary>
+		/// A signed literal packet uses the same armor as encrypted data but requires no unlock.
+		/// </summary>
+		[Test]
+		public void OpaqueSignedMessageUsesTheSignedPayloadWithoutUnlock ()
+		{
+			var bytes = Encoding.UTF8.GetBytes ("Signed literal café\n<b>Not HTML</b>");
+			var signer = new PgpSignatureGenerator (PublicKeyAlgorithmTag.RsaGeneral, HashAlgorithmTag.Sha256);
+			using var buffer = new MemoryStream ();
+			using var message = new MimeMessage ();
+
+			signer.InitSign (PgpSignature.BinaryDocument, primary.PrivateKey);
+			using (var armor = new ArmoredOutputStream (buffer, false)) {
+				signer.GenerateOnePassVersion (false).Encode (armor);
+				var literal = new PgpLiteralDataGenerator ();
+
+				using (var data = literal.Open (armor, PgpLiteralData.Binary, "", bytes.Length, DateTime.UtcNow))
+					data.Write (bytes);
+
+				signer.Update (bytes);
+				signer.Generate ().Encode (armor);
+			}
+
+			store.Import (Certificate ().GeneratePublicKeyRing ().GetEncoded ());
+			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
+			message.From.Add (MailboxAddress.Parse (Address));
+			message.Body = new MultipartAlternative {
+				new TextPart ("plain") { Text = Encoding.ASCII.GetString (buffer.ToArray ()).TrimEnd () },
+				new TextPart ("html") { Text = "Unrelated HTML" }
+			};
+
+			using var block = InlineOpenPgp.Find (message, default)!;
+			var result = block.ReadSigned (message, store, default);
+
+			Assert.That (block.IsEncrypted, Is.False);
+			Assert.That (result.Text, Is.EqualTo (Encoding.UTF8.GetString (bytes)));
+			Assert.That (ReaderSignature.Banner (result.Signatures)?.Mark, Is.EqualTo (SignatureMark.Passed));
+		}
+
+		/// <summary>
+		/// Damaged message armor cannot justify a passphrase prompt or a switch to unrelated HTML.
+		/// </summary>
+		[Test]
+		public void DamagedMessageRemainsVisibleWithoutUnlock ()
+		{
+			const string armor = "-----BEGIN PGP MESSAGE-----\n\nbad\n-----END PGP MESSAGE-----";
+			using var message = new MimeMessage ();
+
+			message.Body = new MultipartAlternative {
+				new TextPart ("plain") { Text = armor },
+				new TextPart ("html") { Text = "Unrelated HTML" }
+			};
+
+			using var block = InlineOpenPgp.Find (message, default)!;
+			var result = block.ReadSigned (message, store, default);
+
+			Assert.That (block.IsEncrypted, Is.False);
+			Assert.That (result.Text, Is.EqualTo (armor));
+			Assert.That (ReaderSignature.Banner (result.Signatures)?.Mark, Is.EqualTo (SignatureMark.Warning));
+		}
+
+		/// <summary>
+		/// An interrupted candidate and a neighboring block remain outside the selected signature's scope.
+		/// </summary>
+		[Test]
+		public void RecoveredBlockDoesNotAuthenticateOtherBlocks ()
+		{
+			const string prefix = "-----BEGIN PGP MESSAGE-----\ninterrupted\n";
+			var signed = ClearSigned ();
+			using var message = new MimeMessage ();
+
+			store.Import (Certificate ().GeneratePublicKeyRing ().GetEncoded ());
+			message.Body = new TextPart ("plain") { Text = prefix + signed + "\n" + signed };
+
+			using var block = InlineOpenPgp.Find (message, default)!;
+			var result = block.ReadSigned (message, store, default);
+
+			Assert.That (result.Before, Is.EqualTo (prefix));
+			Assert.That (result.After, Is.EqualTo (signed));
+			Assert.That (result.Signatures.Single ().Body.Mark, Is.EqualTo (SignatureMark.Passed));
+			Assert.That (result.Signatures.Single ().HasUnsignedText, Is.True);
+		}
+
+		/// <summary>
+		/// Signed files, unrelated siblings, quoted blocks and HTML cannot claim the reader's signature banner.
+		/// </summary>
+		[Test]
+		public void IgnoresArmorOutsideThePrimaryPlainBody ()
+		{
+			using var message = new MimeMessage ();
+			var armor = ClearSigned ();
+			var part = new TextPart ("plain") { Text = armor };
+			var mixed = new Multipart ("mixed") { new TextPart ("html") { Text = armor }, part };
+
+			message.Body = mixed;
+			Assert.That (InlineOpenPgp.Find (message, default), Is.Null);
+			mixed.RemoveAt (0);
+			part.IsAttachment = true;
+			Assert.That (InlineOpenPgp.Find (message, default), Is.Null);
+			part.IsAttachment = false;
+			part.Text = "> " + armor.Replace ("\n", "\n> ");
+			Assert.That (InlineOpenPgp.Find (message, default), Is.Null);
+			part.Text = armor;
+			Assert.Throws<OperationCanceledException> (() => InlineOpenPgp.Find (message, new CancellationToken (true)));
 		}
 
 		[Test]

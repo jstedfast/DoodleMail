@@ -16,6 +16,8 @@
               <Border BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6"
                       Padding="12" Margin="0,0,0,4" Background="{DynamicResource ControlAltFillColorTertiaryBrush}">
                 <StackPanel Spacing="8">
+                  <TextBlock Text="This check covers only the inline block, not HTML alternatives or attachments." TextWrapping="Wrap" IsVisible="{Binding Inline}"/>
+                  <TextBlock Text="Additional text outside the block is unsigned." TextWrapping="Wrap" IsVisible="{Binding HasUnsignedText}"/>
                   <ContentControl Content="{Binding Body}"/>
                   <ContentControl Content="{Binding FromHeader}" IsVisible="{Binding FromHeader, Converter={x:Static ObjectConverters.IsNotNull}}"/>
                   <ContentControl Content="{Binding LocalVerification}" IsVisible="{Binding LocalVerification, Converter={x:Static ObjectConverters.IsNotNull}}"/>

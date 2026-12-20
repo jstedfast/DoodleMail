@@ -24,8 +24,14 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal static OpenPgpIdentity FindRecipient (MimeMessage message, OpenPgpKeyStore keys, CancellationToken token)
 		{
-			if (message.Body is not MultipartEncrypted { Count: 2 } envelope || envelope[1] is not MimePart { Content: { } ciphertext })
-				throw new FormatException ("Invalid PGP/MIME envelope.");
+			if (message.Body is not MultipartEncrypted { Count: 2 } envelope || envelope[1] is not MimePart { Content: { } ciphertext }) {
+				using var inline = InlineOpenPgp.Find (message, token);
+
+				if (inline?.IsEncrypted != true)
+					throw new FormatException ("Invalid OpenPGP envelope.");
+
+				return FindRecipient (inline.RecipientKeyIds, keys, token);
+			}
 
 			using var content = new MimeKit.IO.MemoryBlockStream ();
 
@@ -42,7 +48,12 @@ namespace DoodleMail.Desktop {
 			if (packet is not PgpEncryptedDataList encrypted)
 				throw new FormatException ("Invalid OpenPGP encrypted data.");
 
-			var ids = encrypted.GetEncryptedDataObjects ().OfType<PgpPublicKeyEncryptedData> ().Select (p => p.KeyId).ToHashSet ();
+			return FindRecipient (encrypted.GetEncryptedDataObjects ().OfType<PgpPublicKeyEncryptedData> ().Select (p => p.KeyId), keys, token);
+		}
+
+		static OpenPgpIdentity FindRecipient (IEnumerable<long> recipients, OpenPgpKeyStore keys, CancellationToken token)
+		{
+			var ids = recipients.ToHashSet ();
 
 			foreach (var identity in keys.List ().Where (k => k.HasSecretKey).DistinctBy (k => k.Fingerprint)) {
 				token.ThrowIfCancellationRequested ();
@@ -54,6 +65,39 @@ namespace DoodleMail.Desktop {
 			}
 
 			throw new InvalidOperationException ("No matching personal OpenPGP key was found. Import the recipient's private key in Settings → Mail → OpenPGP to unlock this message.");
+		}
+
+		/// <summary>
+		/// Gets the single unambiguous From mailbox, if available for checking the signer's identity.
+		/// </summary>
+		internal MailboxAddress? From { get; private init; }
+
+		/// <summary>
+		/// Gets the profile decisions for the same key rings used to verify this message.
+		/// </summary>
+		internal IReadOnlyDictionary<PgpPublicKeyRing, KeyVerification> VerificationKeys { get; private init; } =
+			System.Collections.ObjectModel.ReadOnlyDictionary<PgpPublicKeyRing, KeyVerification>.Empty;
+
+		static MailboxAddress? SingleFrom (MimeMessage message)
+		{
+			if (message.From.Count != 1 || message.From[0] is not MailboxAddress from || from.Domain.Length == 0)
+				return null;
+
+			var headers = message.Headers.Where (h => h.Id == HeaderId.From).Take (2).ToArray ();
+
+			return headers.Length == 1 && MailboxAddress.TryParse (headers[0].RawValue, out var parsed) && parsed.Address == from.Address ? from : null;
+		}
+
+		/// <summary>
+		/// Creates a caller-owned verification context for one message, optionally with a personal key for explicit unlock.
+		/// </summary>
+		internal static OfflineOpenPgpContext ForReading (MimeMessage message, OpenPgpKeyStore store, CancellationToken token,
+			PgpSecretKeyRing? personal = null, Func<PgpSecretKey, string>? password = null)
+		{
+			var from = SingleFrom (message);
+			var keys = store.ReadVerificationKeys (from, token);
+
+			return new OfflineOpenPgpContext (keys.Keys, password, personal) { From = from, VerificationKeys = keys };
 		}
 
 		/// <summary>

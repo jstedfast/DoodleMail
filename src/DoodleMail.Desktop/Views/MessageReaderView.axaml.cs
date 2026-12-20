@@ -1445,7 +1445,9 @@ namespace DoodleMail.Desktop {
 
 				var result = await Task.Run (() => {
 					var ring = keys.ReadPersonalKeyRing (key.Fingerprint, OpenPgpProfile.UnprotectSecret);
-					using var context = new OfflineOpenPgpContext (personal: ring, password: _ => new string (passphrase));
+					using var context = message.Body is MultipartEncrypted
+						? new OfflineOpenPgpContext (personal: ring, password: _ => new string (passphrase))
+						: OfflineOpenPgpContext.ForReading (message, keys, token, ring, _ => new string (passphrase));
 
 					return MessageContent.Unlock (message, context, keys, token);
 				}, token);
@@ -1487,7 +1489,11 @@ namespace DoodleMail.Desktop {
 			presentMessage = () => {
 				var signature = ReaderSignature.Banner (content.Signatures);
 				string? encryption = unlocked ? "Encrypted to you with OpenPGP" : content.IsLocked ? "Encrypted with OpenPGP" : null;
-				Func<Task<Stream>>? files = unlocked ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
+
+				if (content.InlineEncryption)
+					encryption = unlocked ? "Inline OpenPGP text decrypted. Attachments are outside the encrypted block." : "Encrypted inline OpenPGP text";
+
+				Func<Task<Stream>>? files = unlocked && !content.InlineEncryption ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
 
 				ShowHeaders (content.Headers);
 				originalSource = openSource;

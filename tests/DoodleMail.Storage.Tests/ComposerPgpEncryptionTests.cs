@@ -127,6 +127,46 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (((TextPart) decrypted).Text.TrimEnd (), Is.EqualTo (body.Text));
 		}
 
+		/// <summary>
+		/// Inline literal data stays plain text even if it resembles MIME. The HTML alternative is not the decrypted body.
+		/// </summary>
+		[TestCase (false)]
+		[TestCase (true)]
+		public void UnlocksInlineTextWithTheAddressedPersonalKey (bool sign)
+		{
+			const string text = "Content-Type: text/html\r\n\r\n<b>Private café</b>";
+			var store = new OpenPgpKeyStore (directory.FullName);
+			using var message = new MimeMessage ();
+			using var context = new OfflineOpenPgpContext ([senderCertificate], _ => Passphrase, senderRing);
+			using var clear = new MemoryStream (Encoding.UTF8.GetBytes (text));
+			using var encrypted = sign ? context.SignAndEncrypt (sender, DigestAlgorithm.Sha256, [sender.PublicKey], clear)
+				: context.Encrypt ([sender.PublicKey], clear);
+			using var armor = new MemoryStream ();
+
+			encrypted.Content!.DecodeTo (armor);
+			var body = new TextPart ("plain") { Text = Encoding.ASCII.GetString (armor.ToArray ()).TrimEnd () };
+			message.From.Add (MailboxAddress.Parse (Sender));
+			message.Body = new MultipartAlternative { body, new TextPart ("html") { Text = "Unsigned HTML" } };
+			using var block = InlineOpenPgp.Find (message, default)!;
+			Assert.That (block.IsEncrypted, Is.True);
+			Assert.Throws<InvalidOperationException> (() => OfflineOpenPgpContext.FindRecipient (message, store, default));
+			var fingerprint = store.ImportPersonalKey (account.Id, Sender, senderRing.GetEncoded (), Passphrase.ToCharArray (), data => data);
+			Assert.That (OfflineOpenPgpContext.FindRecipient (message, store, default).Fingerprint, Is.EqualTo (fingerprint));
+			using var wrong = new OfflineOpenPgpContext ();
+			Assert.Throws<PrivateKeyNotFoundException> (() => block.Decrypt (wrong, default));
+
+			store.SetVerification (store.List ().Single (), KeyVerification.Verified);
+			using var unlock = OfflineOpenPgpContext.ForReading (message, store, default, senderRing, _ => Passphrase);
+			var result = block.Decrypt (unlock, default);
+			Assert.That (result.Text, Is.EqualTo (text));
+			Assert.That (result.Signatures.Count, Is.EqualTo (sign ? 1 : 0));
+			if (sign) {
+				Assert.That (result.Signatures.Single ().PrimaryFingerprint, Is.EqualTo (fingerprint));
+				Assert.That (ReaderSignature.Banner (result.Signatures)?.Mark, Is.EqualTo (SignatureMark.Passed));
+			}
+			Assert.That (body.Text, Does.StartWith ("-----BEGIN PGP MESSAGE-----"));
+		}
+
 		[TestCase (false)]
 		[TestCase (true)]
 		public void QueueProtectsTheCompleteMessageForTheRecipientAndSender (bool sign)
