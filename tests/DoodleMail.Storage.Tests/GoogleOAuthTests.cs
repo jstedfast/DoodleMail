@@ -138,6 +138,37 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Invalid success responses reach the account window as handled sign-in failures.
+		/// </summary>
+		[TestCase ("<html>Unavailable</html>")]
+		[TestCase ("[]")]
+		[TestCase ("{}")]
+		public void RefreshReportsMalformedSuccess (string body)
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect ((_, _) => Json (body));
+
+			Assert.ThrowsAsync<InvalidOperationException> (() => GoogleOAuth.RefreshAsync (ClientId, "secret", "saved", default, http));
+		}
+
+		/// <summary>
+		/// A valid access token does not make an oversized response acceptable.
+		/// </summary>
+		[Test]
+		public void RefreshRejectsOversizedResponses ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect ((_, _) => Json ("""{"access_token":"fresh"}""" + new string (' ', 256 * 1024)));
+
+			Assert.That (async () => await GoogleOAuth.RefreshAsync (ClientId, "secret", "saved", default, http),
+				Throws.InstanceOf<HttpRequestException> ());
+		}
+
+		/// <summary>
 		/// The browser flow sends PKCE and offline-access parameters, accepts only the redirect with its state,
 		/// and exchanges the code with the matching verifier and redirect URI.
 		/// </summary>
@@ -204,6 +235,27 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Cancellation before or during browser launch must not start waiting on a stopped listener.
+		/// </summary>
+		[TestCase (true)]
+		[TestCase (false)]
+		public void AuthorizeHonorsCancellationBeforeTheCallback (bool alreadyCanceled)
+		{
+			using var cancel = new CancellationTokenSource ();
+			bool opened = false;
+
+			if (alreadyCanceled)
+				cancel.Cancel ();
+
+			Assert.That (async () => await GoogleOAuth.AuthorizeAsync (ClientId, "secret", ["openid"], "ada@example.test", _ => {
+				opened = true;
+				cancel.Cancel ();
+				return true;
+			}, cancel.Token), Throws.InstanceOf<OperationCanceledException> ());
+			Assert.That (opened, Is.EqualTo (!alreadyCanceled));
+		}
+
+		/// <summary>
 		/// A denied consent screen reports Google's error code.
 		/// </summary>
 		[Test]
@@ -249,6 +301,25 @@ namespace DoodleMail.Storage.Tests {
 			var identity = await GoogleOAuth.VerifyIdTokenAsync (Sign (key, "k1", Claims (now)), ClientId, default, http, now);
 
 			Assert.That (identity, Is.EqualTo (new GoogleIdentity ("ada@example.test", true)));
+		}
+
+		/// <summary>
+		/// The signing-key endpoint has the same JSON and size constraints as the token endpoint.
+		/// </summary>
+		[Test]
+		public void VerifyRejectsMalformedAndOversizedKeyResponses ()
+		{
+			using var key = RSA.Create (2048);
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var token = Sign (key, "k1", Claims (DateTimeOffset.UtcNow));
+
+			transport.Expect ((_, _) => Json ("<html>Unavailable</html>"));
+			transport.Expect ((_, _) => Json (Keys (key, "k1") + new string (' ', 256 * 1024)));
+
+			Assert.ThrowsAsync<InvalidOperationException> (() => GoogleOAuth.VerifyIdTokenAsync (token, ClientId, default, http));
+			Assert.That (async () => await GoogleOAuth.VerifyIdTokenAsync (token, ClientId, default, http),
+				Throws.InstanceOf<HttpRequestException> ());
 		}
 
 		/// <summary>

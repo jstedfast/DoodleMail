@@ -80,6 +80,8 @@ namespace DoodleMail.Desktop {
 		internal static async Task<GoogleTokens> AuthorizeAsync (string clientId, string clientSecret, IEnumerable<string> scopes, string loginHint,
 			Func<string, bool> openBrowser, CancellationToken cancellationToken, HttpClient? http = null)
 		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
 			var verifier = Base64Url.EncodeToString (RandomNumberGenerator.GetBytes (32));
 			var challenge = Base64Url.EncodeToString (SHA256.HashData (Encoding.ASCII.GetBytes (verifier)));
 			var state = Base64Url.EncodeToString (RandomNumberGenerator.GetBytes (16));
@@ -95,6 +97,8 @@ namespace DoodleMail.Desktop {
 				new ("code_challenge", challenge), new ("code_challenge_method", "S256"),
 				new ("access_type", "offline"), new ("prompt", "consent"), new ("login_hint", loginHint)
 			]);
+
+			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (!openBrowser (url))
 				throw new InvalidOperationException ("Could not open a web browser for Google sign-in.");
@@ -123,17 +127,11 @@ namespace DoodleMail.Desktop {
 
 		static async Task<string> ReceiveCodeAsync (HttpListener listener, string state, CancellationToken cancellationToken)
 		{
-			using var stop = cancellationToken.Register (listener.Stop);
-
 			while (true) {
-				HttpListenerContext context;
+				cancellationToken.ThrowIfCancellationRequested ();
 
-				try {
-					context = await listener.GetContextAsync ().ConfigureAwait (false);
-				} catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException && cancellationToken.IsCancellationRequested) {
-					throw new OperationCanceledException (cancellationToken);
-				}
-
+				// Cancel the wait, not the listener. AuthorizeAsync disposes it when this unwinds.
+				var context = await listener.GetContextAsync ().WaitAsync (cancellationToken).ConfigureAwait (false);
 				var query = context.Request.QueryString;
 
 				// Browsers also request favicons; only the redirect carrying our state completes sign-in.
@@ -168,50 +166,53 @@ namespace DoodleMail.Desktop {
 			response.Close ();
 		}
 
-		static async Task<byte[]> ReadBoundedAsync (HttpResponseMessage response, CancellationToken cancellationToken)
+		static async Task<JsonDocument> ReadJsonAsync (HttpResponseMessage response, CancellationToken cancellationToken)
 		{
 			await response.Content.LoadIntoBufferAsync (MaxResponseBytes, cancellationToken).ConfigureAwait (false);
 
-			return await response.Content.ReadAsByteArrayAsync (cancellationToken).ConfigureAwait (false);
+			var bytes = await response.Content.ReadAsByteArrayAsync (cancellationToken).ConfigureAwait (false);
+
+			try {
+				return JsonDocument.Parse (bytes);
+			} catch (JsonException ex) {
+				response.EnsureSuccessStatusCode ();
+				throw new InvalidOperationException ("Google returned an invalid JSON response during sign-in.", ex);
+			}
 		}
 
 		static async Task<GoogleTokens> RequestTokenAsync (HttpClient http, KeyValuePair<string, string>[] form, CancellationToken cancellationToken)
 		{
-			using var content = new FormUrlEncodedContent (form);
-			using var response = await http.PostAsync (TokenEndpoint, content, cancellationToken).ConfigureAwait (false);
-			var bytes = await ReadBoundedAsync (response, cancellationToken).ConfigureAwait (false);
-			JsonDocument data;
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+			using var request = new HttpRequestMessage (HttpMethod.Post, TokenEndpoint) { Content = new FormUrlEncodedContent (form) };
 
-			try {
-				data = JsonDocument.Parse (bytes);
-			} catch (JsonException) when (!response.IsSuccessStatusCode) {
-				throw new HttpRequestException ($"Google's token endpoint failed ({(int) response.StatusCode}).", null, response.StatusCode);
+			timeout.CancelAfter (http.Timeout);
+
+			using var response = await http.SendAsync (request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
+			using var data = await ReadJsonAsync (response, timeout.Token).ConfigureAwait (false);
+			var root = data.RootElement;
+
+			if (root.ValueKind != JsonValueKind.Object) {
+				response.EnsureSuccessStatusCode ();
+				throw new InvalidOperationException ("Google's token endpoint returned no JSON object.");
 			}
 
-			using (data) {
-				var root = data.RootElement;
+			if (!response.IsSuccessStatusCode || root.TryGetProperty ("error", out _)) {
+				var error = Text (root, "error") ?? string.Empty;
+				var description = Text (root, "error_description");
 
-				if (root.ValueKind != JsonValueKind.Object)
-					throw new JsonException ("Google's token endpoint returned no JSON object.");
+				if (error.Length == 0)
+					throw new HttpRequestException ($"Google's token endpoint failed ({(int) response.StatusCode}).", null, response.StatusCode);
 
-				if (!response.IsSuccessStatusCode || root.TryGetProperty ("error", out _)) {
-					var error = Text (root, "error") ?? string.Empty;
-					var description = Text (root, "error_description");
-
-					if (error.Length == 0)
-						throw new HttpRequestException ($"Google's token endpoint failed ({(int) response.StatusCode}).", null, response.StatusCode);
-
-					throw new GoogleTokenException (error, $"Google refused the token request ({error}{(description is { Length: > 0 } ? ": " + description : "")}).");
-				}
-
-				var access = Text (root, "access_token");
-
-				if (string.IsNullOrEmpty (access))
-					throw new JsonException ("Google's token endpoint returned no access token.");
-
-				return new GoogleTokens (access, Text (root, "refresh_token"), Text (root, "id_token"), Text (root, "scope"),
-					root.TryGetProperty ("expires_in", out var expires) && expires.ValueKind == JsonValueKind.Number && expires.TryGetInt64 (out var seconds) ? seconds : null);
+				throw new GoogleTokenException (error, $"Google refused the token request ({error}{(description is { Length: > 0 } ? ": " + description : "")}).");
 			}
+
+			var access = Text (root, "access_token");
+
+			if (string.IsNullOrEmpty (access))
+				throw new InvalidOperationException ("Google's token endpoint returned no access token.");
+
+			return new GoogleTokens (access, Text (root, "refresh_token"), Text (root, "id_token"), Text (root, "scope"),
+				root.TryGetProperty ("expires_in", out var expires) && expires.ValueKind == JsonValueKind.Number && expires.TryGetInt64 (out var seconds) ? seconds : null);
 		}
 
 		static string? Text (JsonElement element, string property)
@@ -286,11 +287,15 @@ namespace DoodleMail.Desktop {
 
 		static async Task<RSA> FindKeyAsync (HttpClient http, string kid, CancellationToken cancellationToken)
 		{
-			using var response = await http.GetAsync (KeysEndpoint, cancellationToken).ConfigureAwait (false);
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+
+			timeout.CancelAfter (http.Timeout);
+
+			using var response = await http.GetAsync (KeysEndpoint, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
 
 			response.EnsureSuccessStatusCode ();
 
-			using var data = JsonDocument.Parse (await ReadBoundedAsync (response, cancellationToken).ConfigureAwait (false));
+			using var data = await ReadJsonAsync (response, timeout.Token).ConfigureAwait (false);
 
 			if (data.RootElement.ValueKind == JsonValueKind.Object && data.RootElement.TryGetProperty ("keys", out var keys) && keys.ValueKind == JsonValueKind.Array) {
 				foreach (var jwk in keys.EnumerateArray ()) {
