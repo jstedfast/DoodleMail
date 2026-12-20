@@ -295,7 +295,7 @@ namespace DoodleMail.Desktop {
 					SetMovePreview (movePreview, null);
 			} else if (original != null && moved != null && ReferenceEquals (Messages.SelectedItem, moved)) {
 				Messages.ClearMovedSelection ();
-				StartSortedList (original.Text, movePreview: movePreview, neighbor: neighbor);
+				StartSortedList (original.Text, movePreview: movePreview, neighbor: neighbor, preserveViewport: neighbor.HasValue);
 			} else if (IsRemote) {
 				StartSortedList (original!.Text, movePreview: movePreview, preserveViewport: movePreview == null);
 			} else {
@@ -376,10 +376,10 @@ namespace DoodleMail.Desktop {
 				Messages.ItemsSource = !query.IsFiltered && preview is { Length: > 0 } ? new ObservableCollection<object> (preview) : null;
 			}
 
-			if (!preserveViewport || !Body.IsDocumentVisible)
+			if (!preserveViewport || neighbor.HasValue || !Body.IsDocumentVisible)
 				Body.ShowEmpty ();
 
-			Status.Text = state.ShowingSortPreview ? $"Sorting by {query.Field}; showing messages in their previous order..." :
+			Status.Text = state.ShowingSortPreview && !neighbor.HasValue ? $"Sorting by {query.Field}; showing messages in their previous order..." :
 				flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
 			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor);
 		}
@@ -1166,7 +1166,10 @@ namespace DoodleMail.Desktop {
 
 			if (state.Folder is LocalFolderSource) {
 				if (replace) {
+					var viewport = state.PreserveViewport ? Messages.CaptureSyncViewport () : null;
+
 					Messages.ItemsSource = new ObservableCollection<ArchiveRow> (page.Cast<ArchiveRow> ());
+					Messages.RestoreSyncViewport (viewport, snapshot);
 				} else if (Messages.ItemsSource is ObservableCollection<ArchiveRow> local) {
 					AppendThreadPage (state, local, page.Cast<ArchiveRow> ());
 				}

@@ -6,6 +6,18 @@ using NUnit.Framework;
 namespace DoodleMail.Storage.Tests {
 	public class ViewportDemandTests
 	{
+		[TestCase (35.5, 40, null, 0)]
+		[TestCase (-7.5, 40, null, -7.5)]
+		[TestCase (76, 40, null, 16)]
+		[TestCase (135, 40, null, 75)]
+		[TestCase (-15, 140, null, 0)]
+		[TestCase (0, 40, true, -60)]
+		[TestCase (60, 40, false, 60)]
+		public void RevealingTheMoveNeighborUsesTheNearestViewportEdge (double top, double height, bool? below, double delta)
+		{
+			Assert.That (ViewportDemand.RevealDelta (top, height, 100, below), Is.EqualTo (delta));
+		}
+
 		[TestCase (500, 520, 674000, false, 500, 700)]
 		[TestCase (500, 520, 674000, true, 320, 520)]
 		[TestCase (10, 30, 674000, true, 0, 200)]

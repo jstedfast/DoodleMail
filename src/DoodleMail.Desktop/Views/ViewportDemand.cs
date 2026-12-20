@@ -9,6 +9,27 @@ namespace DoodleMail.Desktop {
 		TaskCompletionSource? changed;
 
 		/// <summary>
+		/// Gets the smallest vertical scroll that reveals a message, leaving a row taller than the
+		/// viewport alone when it already fills the viewport.
+		/// </summary>
+		/// <param name="top">Measured top of the message relative to the viewport.</param>
+		/// <param name="height">Height of the message without any date heading.</param>
+		/// <param name="viewport">Visible height of the list.</param>
+		/// <param name="below">Which side an unrealized row came from, or null for an already measured row.</param>
+		internal static double RevealDelta (double top, double height, double viewport, bool? below)
+		{
+			double bottom = top + height - viewport;
+			double lower = Math.Min (top, bottom);
+			double upper = Math.Max (top, bottom);
+
+			return below switch {
+				true => lower,
+				false => upper,
+				null => Math.Clamp (0, lower, upper)
+			};
+		}
+
+		/// <summary>
 		/// Waits for a network-up notification or a retry deadline with an available interface.
 		/// A deadline also covers a missed notification and DNS recovering after the interface is up.
 		/// </summary>

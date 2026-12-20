@@ -371,8 +371,9 @@ namespace DoodleMail.Desktop {
 		{
 			var seed = view.List.ResidentPositions.ToDictionary (p => view.Position (p.Key), p => ((ConversationRow) p.Value).Message);
 			var selected = Messages.Selection.SelectedIndexes.Select (view.Position).ToArray ();
-			int index = Math.Clamp (TopIndex (), 0, Math.Max (0, view.List.Count - 1));
-			int? top = index == 0 ? null : view.Position (index);
+			var anchor = restorePending && pendingAnchor.HasValue ? pendingAnchor : CaptureLayoutAnchor ();
+			int index = Math.Clamp (anchor?.Index ?? TopIndex (), 0, Math.Max (0, view.List.Count - 1));
+			int? top = index == 0 && anchor is not { HiddenFraction: > 0 } ? null : view.Position (index);
 			bool readingThread = replacement != null && CollapsedSelection != null;
 			bool membersChanged = false;
 
@@ -399,7 +400,7 @@ namespace DoodleMail.Desktop {
 			view.Indented = IndentConversations;
 
 			view.Visible = view.Layout!.Visible (view.Collapsed, view.Indented);
-			BindConversation (view, seed, select.HasValue ? [select.Value] : selected, top);
+			BindConversation (view, seed, select.HasValue ? [select.Value] : selected, top, anchor?.HiddenFraction ?? 0);
 
 			if (replacement != null) {
 				if (selected.Length != Messages.Selection.SelectedIndexes.Count)
@@ -409,7 +410,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void BindConversation (ConversationView view, IReadOnlyDictionary<int, object> seed, int[] selected, int? top)
+		void BindConversation (ConversationView view, IReadOnlyDictionary<int, object> seed, int[] selected, int? top, double hiddenFraction = 0)
 		{
 			var initial = new Dictionary<int, object> ();
 			var restore = selected.ToHashSet ();
@@ -483,8 +484,8 @@ namespace DoodleMail.Desktop {
 			topIndex = Math.Clamp (topIndex, 0, Math.Max (0, list.Count - 1));
 			list.SetViewport (topIndex, ViewportRows ().Count);
 
-			if (topIndex > 0)
-				QueueRestore (() => ScrollToIndex (topIndex));
+			if (topIndex > 0 || hiddenFraction > 0)
+				QueueViewportRestore ((topIndex, hiddenFraction));
 		}
 	}
 }

@@ -141,6 +141,7 @@ namespace DoodleMail.Desktop {
 		bool threaded, belowLayout, rebuildPending;
 		int restoreGeneration;
 		bool restorePending;
+		(int Index, double HiddenFraction)? pendingAnchor;
 		FolderResult? selectableResult;
 		int resizingColumn = -1;
 		double resizeStart;
@@ -597,13 +598,32 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			var key = ConversationRow.Key (hit);
 			var bound = source;
+			var key = ConversationRow.Key (hit);
+
+			if (RevealConversation (key) == null)
+				return;
+
+			TakeViewportControl (manual: false);
+			QueueRestore (() => {
+				if (source == bound && FindConversationRow (key) is { } item)
+					Messages.ScrollIntoView (item);
+			});
+		}
+
+		ConversationRow? FindConversationRow ((Guid Id, long Uid) key) =>
+			Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => ConversationRow.Key (row.Message) == key);
+
+		ConversationRow? RevealConversation ((Guid Id, long Uid) key)
+		{
+			if (!rebuildPending && FindConversationRow (key) is { } visible)
+				return visible;
+
 			var full = ConversationRow.Build (source!.Cast<object> ().ToArray (), [], IndentConversations, NewestRepliesFirst);
 			int at = full.FindIndex (row => ConversationRow.Key (row.Message) == key);
 
 			if (at < 0)
-				return;
+				return null;
 
 			int depth = full[at].Depth;
 
@@ -614,13 +634,11 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
+			// This rebuild includes any queued collection changes. A second rebuild would
+			// replace the selected container before the refreshed viewport is restored.
+			rebuildPending = false;
 			Rebuild (SelectedItem);
-			TakeViewportControl (manual: false);
-
-			QueueRestore (() => {
-				if (source == bound && Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => ConversationRow.Key (row.Message) == key) is { } item)
-					Messages.ScrollIntoView (item);
-			});
+			return FindConversationRow (key);
 		}
 
 		/// <summary>
@@ -1704,26 +1722,30 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Selects and reveals a verified membership in the refreshed virtual or conversation view.
+		/// Selects a verified membership after a move without jumping to the top of the refreshed viewport.
 		/// </summary>
 		internal void OpenMoveNeighbor (int index, object hit)
 		{
 			object? item;
 
 			if (conversation is { } view) {
-				JumpToConversation (hit, index);
-				item = view.List.ResidentPositions.GetValueOrDefault (view.Index (index));
+				int visible = RevealConversationPosition (view, index);
+
+				if (visible < 0)
+					return;
+
+				item = view.Wrap (visible, hit);
+				view.List.Replace (visible, item);
 			} else if (source is VirtualMessageList list) {
 				list.Replace (index, hit);
 				item = hit;
 			} else {
-				JumpToConversation (hit, index);
-				item = Messages.Items.OfType<ConversationRow> ().FirstOrDefault (row => ConversationRow.Key (row.Message) == ConversationRow.Key (hit));
+				item = RevealConversation (ConversationRow.Key (hit));
 			}
 
 			if (item != null) {
 				Messages.SelectedItem = item;
-				Messages.ScrollIntoView (item);
+				QueueViewportRestore (restorePending ? pendingAnchor : null, Messages.SelectedIndex);
 			}
 		}
 
@@ -1908,6 +1930,9 @@ namespace DoodleMail.Desktop {
 
 			rebuildPending = true;
 			Dispatcher.UIThread.Post (() => {
+				if (!rebuildPending)
+					return;
+
 				rebuildPending = false;
 
 				if (threaded)
@@ -1953,7 +1978,9 @@ namespace DoodleMail.Desktop {
 						}
 					}
 
-					if (anchor.HasValue && visible.FindIndex (row => ConversationRow.Key (row.Message) == anchor) is int index && index >= 0)
+					if (restorePending && pendingAnchor.HasValue)
+						QueueViewportRestore (pendingAnchor);
+					else if (anchor.HasValue && visible.FindIndex (row => ConversationRow.Key (row.Message) == anchor) is int index && index >= 0)
 						ScrollToIndex (index, estimate);
 
 					RestoreFilterSelection (visible);
@@ -2474,8 +2501,8 @@ namespace DoodleMail.Desktop {
 			if (below)
 				Dispatcher.UIThread.Post (() => SizeColumns (FindScrollViewer ()?.Viewport.Width ?? 0));
 
-			if (anchor is { } top)
-				QueueAnchorRestore (top.Index, top.HiddenFraction);
+			if (anchor.HasValue)
+				QueueViewportRestore (anchor);
 		}
 
 		(int Index, double HiddenFraction)? CaptureLayoutAnchor ()
@@ -2487,34 +2514,57 @@ namespace DoodleMail.Desktop {
 			return (index, Math.Clamp (-origin.Y / row.Bounds.Height, 0, 1));
 		}
 
-		void RestoreLayoutAnchor (int index, double hiddenFraction)
+		void PositionRow (int index, double? hiddenFraction)
 		{
 			if ((uint) index >= (uint) Messages.ItemCount)
 				return;
 
-			// Cards and table rows have different heights. Let the panel realize the actual
-			// item in the new layout rather than multiplying its index by an estimated height.
 			Messages.UpdateLayout ();
 
+			// An unrealized row may be placed at either edge by the virtualizing panel.
+			// Remember which side it was on before asking the panel to measure it.
+			bool? below = null;
+
 			if (Messages.ContainerFromIndex (index) == null) {
+				below = index > TopIndex ();
 				Messages.ScrollIntoView (index);
 				Messages.UpdateLayout ();
 			}
 
-			if (Messages.ContainerFromIndex (index) is { } row && row.FindAncestorOfType<ScrollContentPresenter> () is { } viewport &&
-				row.TranslatePoint (default, viewport) is Point origin && FindScrollViewer () is { } viewer) {
-				double delta = origin.Y + hiddenFraction * row.Bounds.Height;
+			if (Messages.ContainerFromIndex (index) is not { } row || row.FindAncestorOfType<ScrollContentPresenter> () is not { } viewport ||
+				FindScrollViewer () is not { } viewer)
+				return;
 
-				if (Math.Abs (delta) >= 0.5)
-					viewer.Offset = new Vector (viewer.Offset.X, viewer.Offset.Y + delta);
-			}
+			// A date heading above a fully visible message doesn't need to be scrolled into view.
+			var target = !hiddenFraction.HasValue && DatesVisible
+				? row.GetVisualDescendants ().OfType<Panel> ().FirstOrDefault (panel => panel.Name == "RowBody") ?? row
+				: row;
+
+			if (target.TranslatePoint (default, viewport) is not Point origin)
+				return;
+
+			double delta = hiddenFraction is double fraction ? origin.Y + fraction * row.Bounds.Height :
+				ViewportDemand.RevealDelta (origin.Y, target.Bounds.Height, viewport.Bounds.Height, below);
+
+			if (Math.Abs (delta) >= 0.5)
+				viewer.Offset = new Vector (viewer.Offset.X, viewer.Offset.Y + delta);
 		}
 
-		void QueueAnchorRestore (int index, double hiddenFraction)
+		void RestoreViewport ((int Index, double HiddenFraction)? anchor, int? reveal)
+		{
+			if (anchor is { } top)
+				PositionRow (top.Index, top.HiddenFraction);
+
+			if (reveal is int index && Messages.SelectedIndex == index)
+				PositionRow (index, null);
+		}
+
+		void QueueViewportRestore ((int Index, double HiddenFraction)? anchor, int? reveal = null)
 		{
 			int generation = ++restoreGeneration;
 			var items = Messages.ItemsSource;
 
+			pendingAnchor = anchor;
 			restorePending = true;
 			Dispatcher.UIThread.Post (async () => {
 				if (generation != restoreGeneration)
@@ -2524,7 +2574,7 @@ namespace DoodleMail.Desktop {
 					if (items != Messages.ItemsSource)
 						return;
 
-					RestoreLayoutAnchor (index, hiddenFraction);
+					RestoreViewport (anchor, reveal);
 					Messages.UpdateLayout ();
 					await ViewportWork;
 
@@ -2532,7 +2582,7 @@ namespace DoodleMail.Desktop {
 					// the panel's extent after the first apparently correct placement.
 					await Dispatcher.UIThread.InvokeAsync (() => {
 						if (generation == restoreGeneration && items == Messages.ItemsSource)
-							RestoreLayoutAnchor (index, hiddenFraction);
+							RestoreViewport (anchor, reveal);
 					}, DispatcherPriority.Background);
 				} finally {
 					if (generation == restoreGeneration)
@@ -2729,7 +2779,7 @@ namespace DoodleMail.Desktop {
 			var measured = CaptureLayoutAnchor ();
 			int index = measured?.Index ?? TopIndex ();
 
-			if (index <= 0 || index >= Messages.ItemCount)
+			if (index < 0 || index >= Messages.ItemCount || (index == 0 && measured is not { HiddenFraction: > 0 }))
 				return null;
 
 			var item = Messages.Items[index];
@@ -2769,7 +2819,7 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			QueueAnchorRestore (index, top.HiddenFraction);
+			QueueViewportRestore ((index, top.HiddenFraction));
 		}
 
 		/// <summary>
@@ -2795,6 +2845,7 @@ namespace DoodleMail.Desktop {
 		{
 			int generation = ++restoreGeneration;
 
+			pendingAnchor = null;
 			restorePending = true;
 			Dispatcher.UIThread.Post (() => {
 				if (generation != restoreGeneration)
