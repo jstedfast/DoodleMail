@@ -401,8 +401,12 @@ namespace DoodleMail.Desktop {
 
 			StopWatching (optional: preview);
 			var next = watching = new CancellationTokenSource ();
+			var operation = WorkThenWatchAsync (folderWork, work, location, next, preview);
 
-			folderWork = WorkThenWatchAsync (folderWork, work, location, next, preview);
+			folderWork = ImapWatchRecovery.WaitForReleaseAsync (folderWork, operation, ex => {
+				System.Diagnostics.Trace.TraceError ("Folder operation failed ({0}).", ex.GetType ().Name);
+				Status.Text = $"Folder operation failed: {ex.Message}";
+			});
 		}
 
 		async Task WorkThenWatchAsync (Task previous, Func<Task, Task> work, Location target, CancellationTokenSource watch, bool preview)

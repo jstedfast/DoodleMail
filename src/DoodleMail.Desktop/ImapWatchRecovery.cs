@@ -31,6 +31,22 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Signals when the shared connection is free, independently of the outcome of the queued operation.
+		/// </summary>
+		/// <remarks>
+		/// Cache work can fail or be canceled before the previous owner finishes. Drain both tasks
+		/// and report unexpected failures once rather than passing them to every subsequent reader.
+		/// </remarks>
+		internal static async Task WaitForReleaseAsync (Task previous, Task operation, Action<Exception> reportFailure)
+		{
+			await previous;
+			await operation.ConfigureAwait (ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+
+			if (operation.Exception is { } failure)
+				reportFailure (failure.GetBaseException ());
+		}
+
+		/// <summary>
 		/// Waits for mailbox changes and gives a canceled watch two seconds to release its connection gracefully.
 		/// </summary>
 		/// <remarks>

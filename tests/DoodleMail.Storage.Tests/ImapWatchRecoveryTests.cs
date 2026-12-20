@@ -9,6 +9,34 @@ namespace DoodleMail.Storage.Tests {
 	public class ImapWatchRecoveryTests
 	{
 		[Test]
+		public async Task FailedPollDoesNotBlockTheNextReader ()
+		{
+			var poll = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var error = new NullReferenceException ();
+			var failures = new List<Exception> ();
+			var released = ImapWatchRecovery.WaitForReleaseAsync (Task.CompletedTask, poll.Task, failures.Add);
+			var reader = ImapWatchRecovery.WaitForReleaseAsync (released, Task.CompletedTask, failures.Add);
+
+			Assert.That (reader.IsCompleted, Is.False);
+			poll.SetException (error);
+			await reader.WaitAsync (TimeSpan.FromSeconds (5));
+
+			Assert.That (failures, Is.EqualTo (new[] { error }));
+		}
+
+		[Test]
+		public async Task CanceledCacheWorkDoesNotReleaseAnActiveConnection ()
+		{
+			var owner = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var canceled = Task.FromCanceled (new CancellationToken (true));
+			var released = ImapWatchRecovery.WaitForReleaseAsync (owner.Task, canceled, ex => Assert.Fail (ex.Message));
+
+			Assert.That (released.IsCompleted, Is.False);
+			owner.SetResult ();
+			await released.WaitAsync (TimeSpan.FromSeconds (5));
+		}
+
+		[Test]
 		public async Task ForegroundWorkInterruptsStalledBackgroundCommand ()
 		{
 			using var stop = new CancellationTokenSource ();
