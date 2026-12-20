@@ -2,6 +2,7 @@
 
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using MailKit;
@@ -37,6 +38,21 @@ namespace DoodleMail.Desktop {
 			AppDomain.CurrentDomain.FirstChanceException += OnFirstChanceException;
 		}
 
+		static readonly string OwnType = typeof (ParserErrorLog).FullName!;
+		static readonly string? OwnAssembly = typeof (ParserErrorLog).Assembly.GetName ().Name;
+		static readonly HashSet<string?> LibraryAssemblies = [
+			typeof (MimeMessage).Assembly.GetName ().Name, typeof (IMailFolder).Assembly.GetName ().Name, typeof (OfflineImapAccount).Assembly.GetName ().Name
+		];
+
+		static string? AssemblyNameOf (string? displayName)
+		{
+			try {
+				return displayName is { Length: > 0 } ? new AssemblyName (displayName).Name : null;
+			} catch (Exception ex) when (ex is FileLoadException or ArgumentException) {
+				return null;
+			}
+		}
+
 		void OnFirstChanceException (object? sender, FirstChanceExceptionEventArgs e)
 		{
 			if (capturing || e.Exception is not (FormatException or ArgumentException or ProtocolException))
@@ -49,17 +65,16 @@ namespace DoodleMail.Desktop {
 				var frames = new List<string> ();
 				bool foundLibrary = false;
 				foreach (var frame in new StackTrace (false).GetFrames ()) {
-					var method = frame.GetMethod ();
-					if (method?.DeclaringType is not { } type || type == typeof (ParserErrorLog))
+					// DiagnosticMethodInfo stays available under trimming and Native AOT, unlike StackFrame.GetMethod.
+					var method = DiagnosticMethodInfo.Create (frame);
+					if (method?.DeclaringTypeName is not { } type || type == OwnType || AssemblyNameOf (method.DeclaringAssemblyName) is not { } assembly)
 						continue;
-					if (type.Assembly == typeof (MimeMessage).Assembly ||
-						type.Assembly == typeof (IMailFolder).Assembly ||
-						type.Assembly == typeof (OfflineImapAccount).Assembly)
+					if (LibraryAssemblies.Contains (assembly))
 						foundLibrary = true;
-					else if (!foundLibrary || type.Assembly != typeof (ParserErrorLog).Assembly)
+					else if (!foundLibrary || assembly != OwnAssembly)
 						continue;
 
-					frames.Add ($"{type.FullName}.{method.Name}");
+					frames.Add ($"{type}.{method.Name}");
 					if (frames.Count == 32)
 						break;
 				}

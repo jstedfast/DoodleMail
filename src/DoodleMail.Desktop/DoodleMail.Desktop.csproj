@@ -31,7 +31,6 @@
     <PackageReference Include="Avalonia.Wayland" Version="12.2.1" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
     <PackageReference Include="Avalonia.Controls.WebView" Version="12.1.2" />
-    <PackageReference Include="Google.Apis.Auth" Version="1.78.0" />
     <PackageReference Include="DnsClient" Version="1.7.0" />
     <PackageReference Include="HtmlSanitizer" Version="11.0.26" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.92.0" />

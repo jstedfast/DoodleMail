@@ -44,6 +44,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\KeyserverLookup.cs" Link="KeyserverLookup.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Preferences.cs" Link="Preferences.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderPhotoApi.cs" Link="ProviderPhotoApi.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\GoogleOAuth.cs" Link="GoogleOAuth.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.cs" Link="ProviderContactsApi.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.Editor.cs" Link="ProviderContactsApi.Editor.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\SummaryBackfill.cs" Link="SummaryBackfill.cs" />

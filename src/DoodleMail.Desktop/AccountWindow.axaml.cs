@@ -10,7 +10,6 @@ using System.Security.Cryptography;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using DoodleMail.Storage;
-using Google.Apis.Auth.OAuth2.Responses;
 using MailKit;
 using MailKit.Security;
 using Microsoft.Data.Sqlite;
@@ -165,7 +164,7 @@ namespace DoodleMail.Desktop {
 			} catch (AuthenticationException) when (account.Provider == MailHost.Gmail) {
 				Info.Text = "Gmail's IMAP server rejected the sign-in.";
 				GmailImapHelp.IsVisible = true;
-			} catch (Exception ex) when (ex is IOException or SocketException or HttpRequestException or MsalException or TokenResponseException or
+			} catch (Exception ex) when (ex is IOException or SocketException or HttpRequestException or MsalException or GoogleTokenException or
 				AuthenticationException or SslHandshakeException or TimeoutException or TlsAuthenticationException or CommandException or ProtocolException or
 				CryptographicException or SqliteException or UnauthorizedAccessException or ArgumentException or NotSupportedException or InvalidDataException or FormatException or HttpListenerException or Win32Exception) {
 				SetErrorText ($"Could not connect ({ex.GetType ().Name}). Check the account, app registration, IMAP access, and TLS settings.");

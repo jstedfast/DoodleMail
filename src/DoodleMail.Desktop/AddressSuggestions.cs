@@ -6,7 +6,6 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using DoodleMail.Storage;
-using Google.Apis.Auth;
 using VCardKit;
 
 namespace DoodleMail.Desktop {
@@ -403,7 +402,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal static bool IsSyncError (Exception ex)
 		{
-			return MainWindow.IsConnectionError (ex) || ex is JsonException or InvalidJwtException or COMException or ArgumentException;
+			return MainWindow.IsConnectionError (ex) || ex is JsonException or COMException or ArgumentException;
 		}
 	}
 }

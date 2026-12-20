@@ -11,7 +11,6 @@ using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using DoodleMail.Storage;
-using Google.Apis.Auth;
 using MailWindow = DoodleMail.Desktop.MainWindow;
 
 namespace DoodleMail.Desktop
@@ -309,7 +308,7 @@ namespace DoodleMail.Desktop
 
 				status = $"{provider} has no matching photo.";
 			} catch (Exception ex) when (MailWindow.IsConnectionError (ex) ||
-				ex is JsonException or InvalidJwtException or COMException or ArgumentException) {
+				ex is JsonException or COMException or ArgumentException) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				Trace.TraceWarning ("{0} photo lookup failed ({1}).", provider, ex.GetType ().Name);

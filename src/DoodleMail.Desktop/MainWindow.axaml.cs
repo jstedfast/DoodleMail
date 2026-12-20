@@ -12,7 +12,6 @@ using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using DoodleMail.Storage;
-using Google.Apis.Auth.OAuth2.Responses;
 using MailKit;
 using MailKit.Security;
 using Microsoft.Data.Sqlite;
@@ -892,7 +891,7 @@ namespace DoodleMail.Desktop {
 		{
 			return IsMailError (ex) || ex is InvalidOperationException or KeyNotFoundException or
 					SocketException or HttpRequestException or CryptographicException or
-					MsalException or TokenResponseException or
+					MsalException or GoogleTokenException or
 					AuthenticationException or SslHandshakeException or TimeoutException or TlsAuthenticationException or ProtocolException or CommandException or OperationCanceledException;
 		}
 
