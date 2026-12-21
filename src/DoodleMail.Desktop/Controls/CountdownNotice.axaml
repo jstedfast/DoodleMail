@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<UserControl x:Class="DoodleMail.Desktop.CountdownNotice" x:ClassModifier="internal"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Border Background="{DynamicResource MailSurfaceBackground}" CornerRadius="8" Padding="14,10,14,7"
+          BorderThickness="1" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" BoxShadow="0 3 12 0 #40000000">
+    <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <StackPanel VerticalAlignment="Center" Spacing="2">
+          <TextBlock x:Name="Title" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxLines="1"
+                     ToolTip.Tip="{Binding $self.Text}" AutomationProperties.LiveSetting="Polite"/>
+          <TextBlock x:Name="Remaining" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
+        <Button x:Name="Primary" Grid.Column="1" Theme="{StaticResource AccentActionButton}" VerticalAlignment="Center"/>
+        <Button x:Name="Secondary" Grid.Column="2" VerticalAlignment="Center"/>
+      </Grid>
+      <ProgressBar x:Name="Progress" Grid.Row="1" MinWidth="0" Height="3" MinHeight="3"
+                   AutomationProperties.LabeledBy="{Binding #Remaining}"/>
+    </Grid>
+  </Border>
+</UserControl>

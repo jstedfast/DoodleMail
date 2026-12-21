@@ -1349,6 +1349,29 @@ namespace DoodleMail.Desktop {
 		/// Persists a draft or queues a message for immediate or scheduled delivery.
 		/// </summary>
 		/// <remarks>
+		/// Unscheduled messages are eligible immediately. The caller retains ownership of attachments.
+		/// </remarks>
+		/// <param name="store">Archive that owns the draft or queue entry.</param>
+		/// <param name="draft">True to save a draft instead of sending.</param>
+		/// <param name="spoolDirectory">Directory for temporary MIME data.</param>
+		/// <param name="cancellationToken">Cancels preparation before the archive transaction.</param>
+		/// <param name="scheduled">Earliest delivery time, or null for immediate delivery.</param>
+		/// <param name="target">Original membership to mark answered, if any.</param>
+		/// <param name="previous">Draft revision to retire on success, if any.</param>
+		/// <param name="pgpSigner">Signer for this submission, if required.</param>
+		/// <param name="pgpRecipientKeys">Approved encryption keys for this submission, if required.</param>
+		/// <returns>The committed Drafts or Outbox membership.</returns>
+		internal ArchiveRow Save (LocalStore store, bool draft, string spoolDirectory, CancellationToken cancellationToken, DateTimeOffset? scheduled = null,
+			ReplyTarget? target = null, DraftRevision? previous = null, Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null,
+			IReadOnlyDictionary<string, PgpPublicKey>? pgpRecipientKeys = null)
+		{
+			return SaveWithDelay (store, draft, spoolDirectory, cancellationToken, TimeSpan.Zero, scheduled, target, previous, pgpSigner, pgpRecipientKeys).Row;
+		}
+
+		/// <summary>
+		/// Persists a draft or queues an outgoing message, allowing time to undo an ordinary send.
+		/// </summary>
+		/// <remarks>
 		/// Serialization uses a temporary file so large attachments need not be buffered in memory.
 		/// Success records local work; it does not imply SMTP acceptance or a completed IMAP append.
 		/// The last cancellation check precedes the archive transaction. Canceling after that point does not
@@ -1358,12 +1381,13 @@ namespace DoodleMail.Desktop {
 		/// <param name="draft">True to save a draft rather than submit mail.</param>
 		/// <param name="spoolDirectory">Directory for the temporary MIME stream.</param>
 		/// <param name="cancellationToken">Cancellation token for preparing the message.</param>
-		/// <param name="scheduled">Earliest submission instant, or null to send immediately. Ignored for drafts.</param>
+		/// <param name="delay">Cancellation period for ordinary sends. Zero disables Undo Send.</param>
+		/// <param name="scheduled">Explicit submission instant that overrides the delay. Ignored for drafts.</param>
 		/// <param name="target">Original membership for a reply or reply-all, independent of the selected sending account.</param>
 		/// <param name="previous">Exact draft revision superseded only if the new message commits.</param>
 		/// <param name="pgpSigner">One-submission OpenPGP signer, required only when queuing OpenPGP-signed mail.</param>
 		/// <param name="pgpRecipientKeys">One-submission mapping of parsed From, To and Cc mailbox addresses to approved OpenPGP encryption keys.</param>
-		/// <returns>The newly committed local Drafts or Outbox membership.</returns>
+		/// <returns>The committed membership and the cancellation deadline, which is null for drafts, scheduled and immediate sends.</returns>
 		/// <exception cref="ArgumentException">
 		/// The account identifier, reply target or previous draft membership is invalid for the operation.
 		/// </exception>
@@ -1385,7 +1409,8 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// Preparation was canceled before the durable handoff.
 		/// </exception>
-		internal ArchiveRow Save (LocalStore store, bool draft, string spoolDirectory, CancellationToken cancellationToken, DateTimeOffset? scheduled = null,
+		internal (ArchiveRow Row, DateTimeOffset? UndoUntil) SaveWithDelay (LocalStore store, bool draft, string spoolDirectory, CancellationToken cancellationToken,
+			TimeSpan delay, DateTimeOffset? scheduled = null,
 			ReplyTarget? target = null, DraftRevision? previous = null, Func<MimeEntity, CancellationToken, MultipartSigned>? pgpSigner = null,
 			IReadOnlyDictionary<string, PgpPublicKey>? pgpRecipientKeys = null)
 		{
@@ -1404,14 +1429,20 @@ namespace DoodleMail.Desktop {
 			spool.Position = 0;
 
 			if (draft)
-				return store.SaveReplyDraft (Account?.Id ?? Guid.Empty, spool, folder != null, target, previous, folder);
+				return (store.SaveReplyDraft (Account?.Id ?? Guid.Empty, spool, folder != null, target, previous, folder), null);
+
+			if (!scheduled.HasValue && delay != TimeSpan.Zero) {
+				var queued = store.QueueAfter (Account!.Id, spool, delay, target, previous);
+
+				return (queued.Row, queued.SendAt);
+			}
 
 			var now = DateTimeOffset.UtcNow;
 
 			if (scheduled <= now)
 				throw new FormatException ("The scheduled time has passed. Choose a new time.");
 
-			return store.Queue (Account!.Id, spool, scheduled ?? now, target, previous);
+			return (store.Queue (Account!.Id, spool, scheduled ?? now, target, previous), null);
 		}
 	}
 }

@@ -782,6 +782,12 @@
               </Border>
               <CheckBox x:Name="CommaRecipientSeparator" Content="Also use commas as recipient separators" Margin="0,3" Click="OnCommaRecipientSeparator"
                         ToolTip.Tip="Typing a comma, like a semicolon, finishes a complete recipient in To, Cc, or Bcc."/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Undo send"/>
+              </Border>
+              <TextBlock Text="Delay sending so you can undo a send and edit the message. Scheduled messages keep their selected time." TextWrapping="Wrap"/>
+              <Label x:Name="UndoSendLabel" Content="Cancellation period" Target="{Binding #UndoSendDelay}" Padding="0" Margin="0,12,0,4"/>
+              <ComboBox x:Name="UndoSendDelay" SelectedValueBinding="{Binding Tag, DataType=ComboBoxItem}" HorizontalAlignment="Left" MinWidth="140" AutomationProperties.LabeledBy="{Binding #UndoSendLabel}"/>
             </StackPanel>
           </HeaderedContentControl>
           <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Attachments" IsVisible="{Binding #AttachmentsNav.IsChecked}">

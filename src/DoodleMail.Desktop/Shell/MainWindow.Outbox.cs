@@ -145,6 +145,44 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		async Task<bool> OfferUndoSendAsync (ArchiveRow row, DateTimeOffset deadline, TimeSpan delay)
+		{
+			var title = string.IsNullOrWhiteSpace (row.Subject) ? "(No subject)" : row.Subject;
+			var notice = new CountdownNotice (title, deadline, delay,
+				seconds => seconds == 1 ? "Sending in 1 second" : $"Sending in {seconds} seconds", "Undo", "Send now");
+			bool? undo;
+
+			ActionNotices.Items.Insert (0, notice);
+
+			try {
+				RefreshCompositionFolders ();
+				undo = await notice.WaitAsync (deliveryStop.Token);
+			} finally {
+				ActionNotices.Items.Remove (notice);
+			}
+
+			if (!undo.HasValue || deliveryStop.IsCancellationRequested)
+				return false;
+
+			try {
+				var changed = undo.Value ? archive!.TryCancelSubmission (row.EmailId, deadline) : archive!.TrySendNow (row.EmailId, deadline);
+
+				if (!changed) {
+					ShowTemporaryStatus ("This send is no longer pending. Check Outbox or Sent.");
+					return false;
+				}
+
+				if (undo.Value)
+					RefreshCompositionFolders ();
+
+				return undo.Value;
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				await MessageBox.ShowAsync (this, "Check Outbox or Sent before sending again. " + ex.Message,
+					undo.Value ? "Cannot undo send" : "Cannot send now", MessageBoxButton.OK, MessageBoxImage.Error);
+				return false;
+			}
+		}
+
 		void ShowSubmission ()
 		{
 			DeliveryPanel.IsVisible = false;

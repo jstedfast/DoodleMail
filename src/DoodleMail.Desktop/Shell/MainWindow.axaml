@@ -423,6 +423,15 @@
     </Grid>
     </DockPanel>
   </DockPanel>
+    <ScrollViewer Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="4,0,0,40"
+                  MaxHeight="300" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                  IsVisible="{Binding !!#ActionNotices.ItemCount}">
+      <ItemsControl x:Name="ActionNotices" Width="410" Margin="12">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate><StackPanel Spacing="8"/></ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+      </ItemsControl>
+    </ScrollViewer>
     </Grid>
   </Grid>
 </Window>

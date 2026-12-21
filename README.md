@@ -726,10 +726,17 @@ underlying mailbox.
 or JPEG at the cursor. The draft keeps the picture even if the source file is moved
 or deleted. Recipients see it inline without fetching an external image.
 Choose a sending account, add recipients and
-attachments, and use **Send** to save the message in the local **Outbox** and
-start SMTP delivery. The arrow beside **Send** opens a menu with **Send** and
+attachments, and use **Send** to save the message in the local **Outbox**.
+By default, a countdown appears above the status bar for ten seconds. Choose
+**Undo** to cancel delivery and return to the editor, or **Send now** to skip
+the remaining delay. Each message has its own countdown. **Settings → Mail →
+Compose → Undo send** offers Off, 5, 10, 20 or 30 seconds. This delays SMTP
+submission; it cannot recall mail after delivery starts. Closing DoodleMail
+leaves the message queued with its original deadline.
+
+The arrow beside **Send** opens a menu with **Send** and
 **Schedule Send**. Choose **Schedule Send** to open a local date
-and time picker. DoodleMail must be open to send; overdue messages are picked
+and time picker. Undo send does not delay scheduled messages. DoodleMail must be open to send; overdue messages are picked
 up the next time it opens. After SMTP accepts a message, IMAP accounts file it
 in the account's **Sent** folder. If the server saves sent mail itself (the
 default setting for new Gmail, Microsoft 365, and Outlook.com accounts), DoodleMail

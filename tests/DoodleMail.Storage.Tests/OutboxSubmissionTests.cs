@@ -81,6 +81,50 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void UndoAndSendNowAffectOnlyTheSelectedPendingSubmission ()
+		{
+			using var first = Message ();
+			using var second = Message ();
+			var delay = TimeSpan.FromMinutes (1);
+			var start = DateTimeOffset.UtcNow;
+			var canceled = store.QueueAfter (account, first, delay, null, null);
+			var released = store.QueueAfter (account, second, delay, null, null);
+			using var observer = new LocalStore (root);
+
+			Assert.That (canceled.SendAt, Is.GreaterThanOrEqualTo (start + delay));
+			Assert.That (observer.ClaimDueSubmission (canceled.SendAt.AddTicks (-1)), Is.Null);
+			Assert.That (store.TryCancelSubmission (canceled.Row.EmailId, canceled.SendAt), Is.True);
+			Assert.That (observer.GetSubmission (canceled.Row.EmailId), Is.Null);
+			Assert.That (observer.ReadPage (mailbox: LocalMailbox.Outbox).Single ().EmailId, Is.EqualTo (released.Row.EmailId));
+			Assert.That (observer.NextSubmissionTime (), Is.EqualTo (released.SendAt));
+
+			int signals = 0;
+			store.SubmissionQueued += (_, _) => signals++;
+			Assert.That (store.TrySendNow (released.Row.EmailId, released.SendAt), Is.True);
+			Assert.That (signals, Is.EqualTo (1));
+			Assert.That (store.TryCancelSubmission (released.Row.EmailId, released.SendAt), Is.False);
+			Assert.That (observer.ClaimDueSubmission (DateTimeOffset.UtcNow)?.EmailId, Is.EqualTo (released.Row.EmailId));
+			Assert.That (observer.ClaimDueSubmission (DateTimeOffset.MaxValue), Is.Null);
+		}
+
+		[Test]
+		public void CountdownCannotCancelClaimedMailOrRetryAnUnconfirmedSend ()
+		{
+			using var message = Message ();
+			var (row, deadline) = store.QueueAfter (account, message, TimeSpan.FromSeconds (10), null, null);
+			using var dispatcher = new LocalStore (root);
+
+			Assert.That (dispatcher.ClaimDueSubmission (deadline)?.EmailId, Is.EqualTo (row.EmailId));
+			Assert.That (store.TryCancelSubmission (row.EmailId, deadline), Is.False);
+			Assert.That (store.TrySendNow (row.EmailId, deadline), Is.False);
+			dispatcher.FailSubmission (row.EmailId, "Delivery interrupted");
+			Assert.That (store.TryCancelSubmission (row.EmailId, deadline), Is.False);
+			Assert.That (store.TrySendNow (row.EmailId, deadline), Is.False);
+			Assert.That (dispatcher.GetSubmission (row.EmailId)?.Error, Is.EqualTo ("Delivery interrupted"));
+			Assert.That (dispatcher.ClaimDueSubmission (DateTimeOffset.MaxValue), Is.Null);
+		}
+
+		[Test]
 		public async Task CompetingDispatchersCannotShareAClaimAndRecoveryRequiresExplicitRetry ()
 		{
 			using var message = Message ();

@@ -1249,6 +1249,46 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets the cancellation periods offered for ordinary sends, in seconds.
+		/// </summary>
+		/// <value>Zero (off) followed by the available delays in ascending order.</value>
+		internal static IReadOnlyList<int> UndoSendPeriods { get; } = [0, 5, 10, 20, 30];
+
+		/// <summary>
+		/// Gets or saves the time available to undo a send.
+		/// </summary>
+		/// <remarks>
+		/// Changing this setting does not reschedule queued messages or affect Schedule Send.
+		/// </remarks>
+		/// <value>The delay in seconds, zero to send immediately, or ten by default.</value>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The assigned delay is not one of the supported cancellation periods.
+		/// </exception>
+		/// <exception cref="IOException">
+		/// The settings file is malformed or the new value could not be saved.
+		/// </exception>
+		/// <exception cref="UnauthorizedAccessException">
+		/// Access to the settings file or its directory was denied.
+		/// </exception>
+		internal int UndoSendSeconds {
+			get {
+				int seconds = Get<int?> ("undoSendSeconds") ?? 10;
+
+				if (UndoSendPeriods.Contains (seconds))
+					return seconds;
+
+				Trace.TraceWarning ("Invalid Undo Send delay; using ten seconds.");
+				return 10;
+			}
+			set {
+				if (!UndoSendPeriods.Contains (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("undoSendSeconds", value);
+			}
+		}
+
+		/// <summary>
 		/// Gets or saves whether typing a comma after a complete recipient commits it in the composer.
 		/// </summary>
 		/// <value>True by default to accept a comma as a recipient delimiter.</value>

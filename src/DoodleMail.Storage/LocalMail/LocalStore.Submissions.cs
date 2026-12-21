@@ -32,7 +32,7 @@ namespace DoodleMail.Storage {
 		// Existing archives use 0 and 1; an old in-flight claim is never evidence of acceptance.
 
 		/// <summary>
-		/// Raised after this store commits a remote draft, a new submission, or a submission retry.
+		/// Raised after this store commits a remote draft, queues a submission or moves its delivery time forward.
 		/// </summary>
 		/// <remarks>
 		/// Use the notification to wake a dispatcher. A scheduled message need not be due yet.
@@ -100,20 +100,57 @@ namespace DoodleMail.Storage {
 		/// </exception>
 		public ArchiveRow Queue (Guid account, Stream source, DateTimeOffset sendAt, ReplyTarget? target, DraftRevision? previous)
 		{
+			return QueueCore (account, source, sendAt, TimeSpan.Zero, target, previous).Row;
+		}
+
+		/// <summary>
+		/// Queues a message with a cancellation period that starts after copying its MIME bytes into the archive.
+		/// </summary>
+		/// <remarks>
+		/// The resulting UTC deadline survives restart. Use the returned ID and deadline together to
+		/// cancel or release this particular submission without acting on a later retry.
+		/// </remarks>
+		/// <param name="account">The sending account.</param>
+		/// <param name="source">The caller-owned stream positioned at the outgoing MIME message.</param>
+		/// <param name="delay">The time to wait before the dispatcher may claim the message.</param>
+		/// <param name="target">The original membership to mark answered on acceptance, or null.</param>
+		/// <param name="previous">The draft to retire in the queue transaction, or null.</param>
+		/// <returns>The committed Outbox membership and its earliest delivery time.</returns>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The delay is negative or the resulting deadline is out of range.
+		/// </exception>
+		/// <exception cref="ArgumentException">
+		/// The account, reply target or previous draft identity is invalid.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// The previous draft no longer matches the captured revision.
+		/// </exception>
+		/// <exception cref="IOException">
+		/// The outgoing message could not be copied into the archive.
+		/// </exception>
+		public (ArchiveRow Row, DateTimeOffset SendAt) QueueAfter (Guid account, Stream source, TimeSpan delay, ReplyTarget? target, DraftRevision? previous)
+		{
+			ArgumentOutOfRangeException.ThrowIfLessThan (delay, TimeSpan.Zero);
+
+			return QueueCore (account, source, null, delay, target, previous);
+		}
+
+		(ArchiveRow Row, DateTimeOffset SendAt) QueueCore (Guid account, Stream source, DateTimeOffset? sendAt, TimeSpan delay, ReplyTarget? target, DraftRevision? previous)
+		{
 			if (account == Guid.Empty)
 				throw new ArgumentException ("Select a sending account.", nameof (account));
 
 			ValidateReplyTarget (target);
 
 			var queued = WriteMessages ((tx, paths) => {
-				var row = AppendSubmission (tx, paths, account, source, sendAt);
+				var submission = AppendSubmission (tx, paths, account, source, sendAt, delay);
 
 				if (target != null)
-					SaveReplyLink (tx, row, "submission", null, target);
+					SaveReplyLink (tx, submission.Row, "submission", null, target);
 
 				RetireDraft (tx, previous, null);
 
-				return row;
+				return submission;
 			}, default);
 
 			CleanReplacedDraft (previous);
@@ -122,19 +159,21 @@ namespace DoodleMail.Storage {
 			return queued;
 		}
 
-		ArchiveRow AppendSubmission (SqliteTransaction tx, List<string> paths, Guid account, Stream source, DateTimeOffset sendAt)
+		(ArchiveRow Row, DateTimeOffset SendAt) AppendSubmission (SqliteTransaction tx, List<string> paths, Guid account, Stream source,
+			DateTimeOffset? sendAt, TimeSpan delay)
 		{
 			var row = Append (tx, paths, source.CopyTo, LocalMailbox.Outbox, null, null, false, false, null, default)!;
+			var due = sendAt ?? DateTimeOffset.UtcNow + delay;
 			using var cmd = tx.Connection!.CreateCommand ();
 
 			cmd.Transaction = tx;
 			cmd.CommandText = "INSERT INTO submissions(email,account,send_at) VALUES ($id,$account,$due)";
 			cmd.Parameters.AddWithValue ("$id", row.EmailId.ToString ("N"));
 			cmd.Parameters.AddWithValue ("$account", account);
-			cmd.Parameters.AddWithValue ("$due", sendAt.UtcTicks);
+			cmd.Parameters.AddWithValue ("$due", due.UtcTicks);
 			cmd.ExecuteNonQuery ();
 
-			return row;
+			return (row, due);
 		}
 
 		/// <summary>
@@ -195,7 +234,7 @@ namespace DoodleMail.Storage {
 				if (cmd.ExecuteNonQuery () == 0 || response == null)
 					return false;
 
-				AppendSubmission (tx, paths, account, response, DateTimeOffset.UtcNow);
+				AppendSubmission (tx, paths, account, response, DateTimeOffset.UtcNow, TimeSpan.Zero);
 				return true;
 			}, default);
 
@@ -270,6 +309,68 @@ namespace DoodleMail.Storage {
 			cmd.CommandText = "SELECT min(send_at) FROM submissions WHERE claimed=0 AND error IS NULL";
 
 			return cmd.ExecuteScalar () is long ticks ? new DateTimeOffset (ticks, TimeSpan.Zero) : null;
+		}
+
+		/// <summary>
+		/// Cancels a pending send before the dispatcher claims it.
+		/// </summary>
+		/// <remarks>
+		/// The deadline check and removal share a write transaction with respect to competing
+		/// dispatchers. Cancellation discards the Outbox copy and reply link, not a saved draft.
+		/// The caller must retain the editable composition.
+		/// </remarks>
+		/// <param name="emailId">The archive ID of the queued message.</param>
+		/// <param name="sendAt">The original deadline returned when the message was queued.</param>
+		/// <returns>True if canceled; false if missing, rescheduled, held or already claimed.</returns>
+		public bool TryCancelSubmission (Guid emailId, DateTimeOffset sendAt)
+		{
+			using var db = OpenDatabase ();
+			using var tx = db.BeginTransaction ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.Transaction = tx;
+			cmd.CommandText = """
+				SELECT m.uid FROM memberships m JOIN submissions s ON s.email=m.email
+				WHERE m.mailbox=$outbox AND s.email=$id AND s.send_at=$due AND s.claimed=0 AND s.error IS NULL
+				""";
+			cmd.Parameters.AddWithValue ("$outbox", LocalMailbox.Outbox);
+			cmd.Parameters.AddWithValue ("$id", emailId.ToString ("N"));
+			cmd.Parameters.AddWithValue ("$due", sendAt.UtcTicks);
+
+			if (cmd.ExecuteScalar () is not long uid)
+				return false;
+
+			RemoveMembership (tx, LocalMailbox.Outbox, uid, false);
+			tx.Commit ();
+			TryCleanDeletedMessages ();
+
+			return true;
+		}
+
+		/// <summary>
+		/// Releases a delayed submission for immediate delivery without retrying held mail.
+		/// </summary>
+		/// <remarks>
+		/// Success wakes the dispatcher; it does not imply SMTP acceptance.
+		/// </remarks>
+		/// <param name="emailId">The archive ID of the queued message.</param>
+		/// <param name="sendAt">The original deadline returned when the message was queued.</param>
+		/// <returns>True if released; false if missing, rescheduled, held or already claimed.</returns>
+		public bool TrySendNow (Guid emailId, DateTimeOffset sendAt)
+		{
+			using var db = OpenDatabase ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "UPDATE submissions SET send_at=$now WHERE email=$id AND send_at=$due AND claimed=0 AND error IS NULL";
+			cmd.Parameters.AddWithValue ("$id", emailId.ToString ("N"));
+			cmd.Parameters.AddWithValue ("$due", sendAt.UtcTicks);
+			cmd.Parameters.AddWithValue ("$now", DateTimeOffset.UtcNow.UtcTicks);
+
+			if (cmd.ExecuteNonQuery () != 1)
+				return false;
+
+			SubmissionQueued?.Invoke (this, EventArgs.Empty);
+			return true;
 		}
 
 		/// <summary>

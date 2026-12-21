@@ -44,14 +44,17 @@ namespace DoodleMail.Storage {
 
 		void CleanReplacedDraft (DraftRevision? revision)
 		{
-			if (revision == null || revision.EmailId == Guid.Empty)
-				return;
+			if (revision != null && revision.EmailId != Guid.Empty)
+				TryCleanDeletedMessages ();
+		}
 
+		void TryCleanDeletedMessages ()
+		{
 			// The membership transaction already committed. A deferred file deletion cannot make that save fail.
 			try {
 				CleanDeletedMessages ();
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException) {
-				System.Diagnostics.Trace.TraceWarning ("Draft file cleanup deferred: {0}", ex.GetType ().Name);
+				System.Diagnostics.Trace.TraceWarning ("Message file cleanup deferred: {0}", ex.GetType ().Name);
 			}
 		}
 

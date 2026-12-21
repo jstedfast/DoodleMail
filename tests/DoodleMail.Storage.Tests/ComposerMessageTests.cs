@@ -528,6 +528,46 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void UndoSendAllowsEditingAndResendingAReplyWithoutReusingTheRetiredDraft ()
+		{
+			var dir = Directory.CreateTempSubdirectory ();
+			try {
+				using var store = new LocalStore (dir.FullName);
+				var target = new ReplyTarget (null, Guid.NewGuid (), "Inbox", 7, 42);
+				using var part = new TextPart ("plain") { Text = "attachment" };
+				var reply = blank with {
+					Account = account with { Provider = MailHost.Pop3 }, To = "alice@example.org",
+					Attachments = [new ComposerAttachment ("note.txt", null, part, null)]
+				};
+				var delay = TimeSpan.FromSeconds (10);
+				var (draft, draftDeadline) = reply.SaveWithDelay (store, true, dir.FullName, default, delay, target: target);
+				var previous = new DraftRevision (draft.EmailId, draft.Uid);
+				var (queued, deadline) = reply.SaveWithDelay (store, false, dir.FullName, default, delay, target: target, previous: previous);
+
+				Assert.That (draftDeadline, Is.Null);
+				Assert.That (deadline, Is.Not.Null);
+				Assert.That (store.TryCancelSubmission (queued.EmailId, deadline!.Value), Is.True);
+				Assert.That (store.GetPendingAnswered (), Is.Empty);
+				Assert.That (store.ReadPage (mailbox: LocalMailbox.Drafts), Is.Empty);
+
+				var scheduled = DateTimeOffset.UtcNow.AddHours (1);
+				var edited = reply with { Text = "Correction" };
+				var (resent, undoUntil) = edited.SaveWithDelay (store, false, dir.FullName, default, delay, scheduled, target);
+				using var stream = store.OpenMessage (resent.EmailId);
+				using var content = MimeMessage.Load (stream);
+
+				Assert.That (undoUntil, Is.Null);
+				Assert.That (content.TextBody, Does.Contain ("Correction"));
+				Assert.That (((TextPart) ((Multipart) content.Body!)[1]).Text, Does.Contain ("attachment"));
+				Assert.That (store.ClaimDueSubmission (scheduled.AddTicks (-1)), Is.Null);
+				Assert.That (store.ClaimDueSubmission (scheduled)?.EmailId, Is.EqualTo (resent.EmailId));
+				Assert.That (store.AcceptSubmission (resent.EmailId), Is.EqualTo (target));
+			} finally {
+				dir.Delete (true);
+			}
+		}
+
+		[Test]
 		public void UploadedReplyDraftQueuesAgainstOriginalMembershipWhenSenderChanges ()
 		{
 			var dir = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));

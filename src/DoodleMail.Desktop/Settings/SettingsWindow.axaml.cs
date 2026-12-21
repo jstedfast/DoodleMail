@@ -172,6 +172,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
 				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
 				new SearchEntry ("Mail → Compose → Default paste in HTML messages", "cut copy clipboard text only merge keep source formatting", MailTab, HtmlPasteChoice),
+				new SearchEntry ("Mail → Compose → Undo send", "delay sending cancellation period seconds outbox", MailTab, UndoSendDelay),
 				new SearchEntry ("Mail → Attachments → Missing attachment reminder", "warn forgotten file before sending", MailTab, WarnMissingAttachment),
 				new SearchEntry ("Mail → Customize actions → Mark as read or unread", "quick action envelope message row", MailTab, ReadQuickAction),
 				new SearchEntry ("Mail → Customize actions → Move to folder", "quick action file message row", MailTab, MoveQuickAction),
@@ -249,6 +250,11 @@ namespace DoodleMail.Desktop {
 			CommaRecipientSeparator.IsChecked = Preferences.User.UseCommaRecipientSeparator;
 			HtmlPasteChoice.SelectedValue = Preferences.User.DefaultHtmlPaste;
 			HtmlPasteChoice.SelectionChanged += OnHtmlPasteChanged;
+			UndoSendDelay.ItemsSource = Preferences.UndoSendPeriods.Select (seconds => new ComboBoxItem {
+				Content = seconds == 0 ? "Off" : $"{seconds} seconds", Tag = seconds
+			}).ToArray ();
+			UndoSendDelay.SelectedValue = Preferences.User.UndoSendSeconds;
+			UndoSendDelay.SelectionChanged += OnUndoSendDelay;
 			(Preferences.User.SortFoldersAlphabetically ? AlphabeticalFolders : CustomFolders).IsChecked = true;
 			ShowPreviewLayout ();
 			SelectMode (Preferences.User.Appearance);
@@ -436,7 +442,7 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == ImmediateRead || entry.Target == KeepUnreadInFilter || entry.Target == AskReceipt || entry.Target == ActionConfirmations)
 					page = MessageHandlingNav;
 				else if (entry.Target == AlwaysShowBcc || entry.Target == AlwaysShowFrom || entry.Target == HtmlFormat ||
-					entry.Target == ComposeFamily || entry.Target == HtmlPasteChoice || entry.Target == CommaRecipientSeparator)
+					entry.Target == ComposeFamily || entry.Target == HtmlPasteChoice || entry.Target == CommaRecipientSeparator || entry.Target == UndoSendDelay)
 					page = ComposeNav;
 				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
@@ -709,6 +715,12 @@ namespace DoodleMail.Desktop {
 		{
 			Edit (Preferences.User.ContactLastNameFirst, sender == ContactLastName, (p, v) => p.ContactLastNameFirst = v,
 				v => (v ? ContactLastName : ContactFirstName).IsChecked = true, v => App.Current.Resources["ContactLastNameFirst"] = v);
+		}
+
+		void OnUndoSendDelay (object? sender, SelectionChangedEventArgs e)
+		{
+			if (UndoSendDelay.SelectedValue is int seconds)
+				Edit (Preferences.User.UndoSendSeconds, seconds, (p, v) => p.UndoSendSeconds = v, v => UndoSendDelay.SelectedValue = v);
 		}
 
 		void OnHtmlPasteChanged (object? sender, SelectionChangedEventArgs e)

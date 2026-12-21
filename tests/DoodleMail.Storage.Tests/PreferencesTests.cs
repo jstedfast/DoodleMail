@@ -45,6 +45,22 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (File.Exists (path), Is.False);
 		}
 
+		[Test]
+		public void UndoSendDefaultsToTenSecondsAndPersistsOffAndDelays ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.UndoSendSeconds, Is.EqualTo (10));
+			foreach (int seconds in new[] { 0, 5, 10, 20, 30 }) {
+				preferences.Update (edit => edit.UndoSendSeconds = seconds);
+				Assert.That (new Preferences (path).UndoSendSeconds, Is.EqualTo (seconds));
+			}
+
+			Assert.Throws<ArgumentOutOfRangeException> (() => preferences.UndoSendSeconds = -1);
+			preferences.Set ("undoSendSeconds", 999);
+			Assert.That (new Preferences (path).UndoSendSeconds, Is.EqualTo (10));
+		}
+
 		[TestCase (TextFormat.Html, "html")]
 		[TestCase (TextFormat.Plain, "plain")]
 		public void DefaultComposeFormatRoundTripsAsString (TextFormat format, string serialized)

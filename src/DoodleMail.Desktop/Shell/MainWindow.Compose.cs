@@ -40,6 +40,7 @@ namespace DoodleMail.Desktop {
 			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision, response) {
 				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true),
 				OpenMailSettings = ShowSettings,
+				OfferUndoSendAsync = OfferUndoSendAsync,
 				OriginalDraftUsesPgp = originalDraftUsesPgp,
 				FocusSubjectOnOpen = focusSubjectOnOpen
 			};
@@ -60,13 +61,22 @@ namespace DoodleMail.Desktop {
 			if (deliveryStop.IsCancellationRequested || (!composer.Queued && !composer.SavedDraft))
 				return;
 
-			var drafts = archive!.GetFolder (LocalMailbox.Drafts);
+			RefreshCompositionFolders ();
+		}
 
-			FolderTree.SetUnread (new Location (Destination.Local, Folder: drafts.Name, LocalId: drafts.Id), drafts.UnreadCount);
-			FolderTree.SetUnread (new Location (Destination.Outbox), archive.GetFolder (LocalMailbox.Outbox).UnreadCount);
+		void RefreshCompositionFolders ()
+		{
+			try {
+				var drafts = archive!.GetFolder (LocalMailbox.Drafts);
 
-			if (location.Kind == Destination.Outbox || IsDraftFolder (location))
-				OnRefreshFolder (this, new RoutedEventArgs ());
+				FolderTree.SetUnread (new Location (Destination.Local, Folder: drafts.Name, LocalId: drafts.Id), drafts.UnreadCount);
+				FolderTree.SetUnread (new Location (Destination.Outbox), archive.GetFolder (LocalMailbox.Outbox).UnreadCount);
+
+				if (location.Kind == Destination.Outbox || IsDraftFolder (location))
+					OnRefreshFolder (this, new RoutedEventArgs ());
+			} catch (Exception ex) when (IsConnectionError (ex)) {
+				ShowTemporaryStatus ("Cannot refresh Drafts and Outbox: " + ex.Message);
+			}
 		}
 
 		async void OnNewMail (object sender, RoutedEventArgs e)

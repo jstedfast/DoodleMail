@@ -37,6 +37,7 @@ namespace DoodleMail.Desktop {
 		readonly string compositionId;
 		readonly string? draftHtml;
 
+		(ArchiveRow Row, DateTimeOffset Deadline, TimeSpan Delay)? pendingSend;
 		CancellationTokenSource? foregroundSave;
 		Task<string?>? backgroundSave;
 		MessageImportance importance;
@@ -66,6 +67,16 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <value>True after the Outbox entry is committed, regardless of whether SMTP has accepted the message.</value>
 		internal bool Queued { get; private set; }
+
+		/// <summary>
+		/// Gets the host's nonmodal Undo Send prompt.
+		/// </summary>
+		/// <remarks>
+		/// The editor stays hidden with its source-backed parts alive until the host confirms
+		/// cancellation or the deadline passes. Only a committed cancellation resumes editing.
+		/// </remarks>
+		/// <value>A callback taking the queued membership, UTC deadline and original delay, or null to send immediately.</value>
+		internal Func<ArchiveRow, DateTimeOffset, TimeSpan, Task<bool>>? OfferUndoSendAsync { get; init; }
 
 		/// <summary>
 		/// Gets the original envelope protocol so reopened encrypted drafts never fall back to plaintext.
@@ -696,7 +707,7 @@ namespace DoodleMail.Desktop {
 
 		async void OnClosing (object? sender, WindowClosingEventArgs e)
 		{
-			if (completed)
+			if (completed || Queued)
 				return;
 
 			if (closing || busy) {
@@ -763,7 +774,7 @@ namespace DoodleMail.Desktop {
 
 		async void OnAutosave (object? sender, EventArgs e)
 		{
-			if (busy || closing || completed || backgroundSave != null || editVersion == savedVersion)
+			if (busy || closing || completed || Queued || backgroundSave != null || editVersion == savedVersion)
 				return;
 
 			backgroundSave = PersistAsync (true, null);
@@ -781,8 +792,30 @@ namespace DoodleMail.Desktop {
 
 		async void OnSend (object? sender, RoutedEventArgs e)
 		{
-			if (await ConfirmSendAsync () && await SaveAsync (false) == null)
-				Finish ();
+			if (!await ConfirmSendAsync () || await SaveAsync (false) != null)
+				return;
+
+			if (pendingSend is { } pending && OfferUndoSendAsync != null) {
+				Queued = true;
+				pendingSend = null;
+				revision = null;
+				autosave.Stop ();
+				Hide ();
+
+				if (await OfferUndoSendAsync (pending.Row, pending.Deadline, pending.Delay)) {
+					// Queueing retired the old draft, even when the text hasn't changed.
+					Queued = false;
+					savedVersion = -1;
+					DraftSavedAt.Text = string.Empty;
+					Status.Text = "Send canceled.";
+					Show ();
+					autosave.Start ();
+					Activate ();
+					return;
+				}
+			}
+
+			Finish ();
 		}
 
 		/// <summary>
@@ -831,7 +864,7 @@ namespace DoodleMail.Desktop {
 
 		async Task<string?> SaveAsync (bool draft, DateTimeOffset? scheduled = null)
 		{
-			if (busy || closing || completed)
+			if (busy || closing || completed || Queued)
 				return "A save is already in progress.";
 
 			busy = true;
@@ -978,9 +1011,14 @@ namespace DoodleMail.Desktop {
 					message = message with { EncryptWithOpenPgp = plan.Encrypt };
 				}
 
-				var row = await Task.Run (() => message.Save (store, draft, directory, cancellationToken, scheduled, replyTarget, revision, signer, plan?.Keys));
+				var delay = !draft && !scheduled.HasValue && OfferUndoSendAsync != null
+					? TimeSpan.FromSeconds (Preferences.User.UndoSendSeconds) : TimeSpan.Zero;
+				var (row, deadline) = await Task.Run (() => message.SaveWithDelay (store, draft, directory, cancellationToken, delay,
+					scheduled, replyTarget, revision, signer, plan?.Keys));
 
-				if (draft) {
+				if (deadline.HasValue) {
+					pendingSend = (row, deadline.Value, delay);
+				} else if (draft) {
 					revision = message.Account is { Provider: not MailHost.Pop3 } account
 						? new DraftRevision (row.EmailId, row.Uid, account.Id, account.Drafts)
 						: new DraftRevision (row.EmailId, row.Uid);
