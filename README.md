@@ -4,6 +4,59 @@ DoodleMail is a desktop email client. DoodleMail is licensed under the GNU
 General Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE)
 for the full terms. Third-party dependencies retain their own licenses.
 
+## Trying a nightly build
+
+The [Nightly Build](https://github.com/jstedfast/DoodleMail/releases/tag/nightly)
+prerelease has two x64 downloads. Both include .NET. These builds use your
+existing DoodleMail profile, so back it up before testing or use a separate
+OS account. Close DoodleMail before installing an update.
+
+- **Windows:** Run `DoodleMail-win-x64.exe`. It installs for the current user
+  and adds a Start menu shortcut. The installer is unsigned, so Windows may
+  show an unknown publisher warning. If WebView2 is missing, the last page
+  offers to open Microsoft's download page. Install the Evergreen Runtime.
+- **Debian/Ubuntu:** From the download directory, run
+  `sudo apt install ./doodlemail-linux-amd64.deb`. This installs the desktop
+  launcher and pulls in dependencies such as WebKitGTK 4.1. Start **Doodle Mail**
+  from the launcher or run `doodlemail`.
+
+Install a newer download the same way. To uninstall, use Windows **Installed
+apps** or `sudo apt remove doodlemail`. Neither removes your mail or accounts.
+When reporting a problem, include the version from **Settings → General →
+About DoodleMail**. Don't include private messages or credentials.
+
+## Building installers
+
+CI builds the Release solution and runs the NUnit suite on Windows and Linux
+for branch pushes and pull requests. **Nightly Build** runs the same checks
+at 06:17 UTC daily or from **Actions → Nightly Build → Run workflow** on the
+default branch. Once both jobs succeed, it updates the `nightly` tag and
+prerelease with both installers and `SHA256SUMS`. It requires permission to
+update that tag and release, but no personal token. Downloads from a private
+repository require repository access. When sharing binaries separately,
+provide the matching GPL source, including the pinned submodules.
+
+To build locally, initialize the submodules with
+`git submodule update --init --recursive`. Use the .NET 11 SDK and PowerShell 7
+from the repository root. On Windows, install Inno Setup 6 and run:
+
+```powershell
+.\packaging\publish.ps1 win-x64
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\DoodleMail.iss
+```
+
+On Debian/Ubuntu with `dpkg-deb`:
+
+```sh
+pwsh -File packaging/publish.ps1 linux-x64
+sh packaging/linux/build-deb.sh
+```
+
+Both installers land in `artifacts`. Move or remove the corresponding
+`artifacts/win-x64` or `artifacts/linux-x64` staging directory before
+publishing again. Local builds default to `nightly.0.0`; the workflow passes
+its run number and attempt as the second argument to `publish.ps1`.
+
 ## First release checklist
 
 - [x] Fresh account databases (`accounts.db`) use schema version 6; local mail

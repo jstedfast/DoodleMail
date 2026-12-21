@@ -13,6 +13,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 icons="$repo/src/DoodleMail.Desktop/Assets/Icons"
 data=${XDG_DATA_HOME:-$HOME/.local/share}
+if [ -n "${DESTDIR:-}" ]; then
+	data="$DESTDIR/usr/share"
+fi
 
 if [ $# -gt 0 ]; then
 	command=$*
@@ -34,6 +37,7 @@ install -Dm644 "$icons/doodle-mail.svg" "$data/icons/hicolor/scalable/apps/doodl
 mkdir -p "$data/applications"
 sed "s|^Exec=.*|Exec=$command|" "$here/doodlemail.desktop" > "$data/applications/doodlemail.desktop"
 
+[ -z "${DESTDIR:-}" ] || exit 0
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "$data/icons/hicolor" || true
 echo "Installed $data/applications/doodlemail.desktop (Exec=$command)"
