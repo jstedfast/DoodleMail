@@ -7,6 +7,81 @@ using NUnit.Framework;
 namespace DoodleMail.Storage.Tests {
 	public class ConversationLayoutTests
 	{
+		/// <summary>
+		/// Checks that a server conversation can span unrelated subjects without losing the reply tree.
+		/// </summary>
+		[TestCase ("gmail:23", "23")]
+		[TestCase ("Abc", "abc")]
+		public void ServerThreadGroupsDisconnectedRootsAndKeepsReplyNesting (string threadId, string otherId)
+		{
+			var root = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "a@example.org" };
+			var branch = root with { Uid = 2, Subject = "new topic", MessageId = "b@example.org" };
+			var reply = branch with { Uid = 3, MessageId = "c@example.org", ThreadReferences = ["b@example.org"] };
+			var other = root with { Uid = 4, MessageId = "d@example.org", ThreadReferences = ["a@example.org"] };
+			var rows = new[] { reply, other, branch, root };
+			var summaries = rows.Select ((row, index) => ConversationLayout.Summary (row, index)).ToArray ();
+
+			foreach (var summary in summaries) {
+				summary.ThreadId = summary.Index == 1 ? otherId : threadId;
+				summary.InternalDate = DateTimeOffset.UnixEpoch.AddHours (rows[summary.Index].Uid);
+			}
+
+			var layout = ConversationLayout.Build (summaries, rows.Length, default, true);
+
+			Assert.That (layout.Nodes.Select (node => (node.Position, node.Depth, node.HasReplies)), Is.EqualTo (new[] {
+				(3, 0, true), (2, 1, true), (0, 2, false), (1, 0, false)
+			}));
+			Assert.That (layout.FlatNodes.Select (node => node.Position), Is.EqualTo (new[] { 3, 0, 2, 1 }));
+			Assert.That (layout.Visible ([3]).Select (node => node.Position), Is.EqualTo (new[] { 3, 1 }));
+		}
+
+		/// <summary>
+		/// Checks that a partial cache refresh keeps explicitly linked messages together without inventing server IDs.
+		/// </summary>
+		[TestCase (0)]
+		[TestCase (1)]
+		public void ServerThreadIncludesHeaderOnlyRelativesUntilTheirSummariesRefresh (int refreshed)
+		{
+			var parent = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "a@example.org" };
+			var reply = parent with { Uid = 2, MessageId = "b@example.org", ThreadReferences = ["a@example.org"] };
+			var summaries = new[] { ConversationLayout.Summary (parent, 0), ConversationLayout.Summary (reply, 1) };
+
+			summaries[refreshed].ThreadId = "gmail:42";
+
+			var layout = ConversationLayout.Build (summaries, summaries.Length, default, false);
+
+			Assert.That (layout.Members (0, true), Is.EqualTo (new[] { 0, 1 }));
+			Assert.That (summaries[1 - refreshed].ThreadId, Is.Null);
+
+			var conflicting = ConversationLayout.Summary (reply with { Uid = 3, MessageId = "c@example.org" }, 2);
+
+			conflicting.ThreadId = "other";
+			layout = ConversationLayout.Build (summaries.Append (conflicting), 3, default, false);
+
+			Assert.That (layout.Nodes.All (node => node.Depth == 0), Is.True);
+		}
+
+		/// <summary>
+		/// Checks that a missing ancestor does not split a server conversation or absorb unrelated header-only threads.
+		/// </summary>
+		[Test]
+		public void ServerThreadFoldsSiblingsAlongsideHeaderOnlyConversations ()
+		{
+			var first = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "a@example.org", ThreadReferences = ["missing@example.org"] };
+			var second = first with { Uid = 2, MessageId = "b@example.org" };
+			var parent = first with { Uid = 3, MessageId = "c@example.org", ThreadReferences = [] };
+			var reply = parent with { Uid = 4, MessageId = "d@example.org", ThreadReferences = ["c@example.org"] };
+			var rows = new[] { first, parent, second, reply };
+			var summaries = rows.Select ((row, index) => ConversationLayout.Summary (row, index)).ToArray ();
+
+			summaries[0].ThreadId = summaries[2].ThreadId = "gmail:32";
+
+			var layout = ConversationLayout.Build (summaries, rows.Length, default, false);
+
+			Assert.That (layout.Members (0, true), Is.EqualTo (new[] { 0, 2 }));
+			Assert.That (layout.Members (1, true), Is.EqualTo (new[] { 1, 3 }));
+		}
+
 		[Test]
 		public void ViewportAnchorFollowsTheScannedMembershipNotAReusedUid ()
 		{

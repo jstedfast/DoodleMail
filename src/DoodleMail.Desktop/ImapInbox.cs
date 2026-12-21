@@ -23,7 +23,7 @@ namespace DoodleMail.Desktop {
 	/// <param name="Received">Local-time representation of IMAP INTERNALDATE, if available.</param>
 	/// <param name="Unread">Whether cached flags are known and do not contain Seen.</param>
 	/// <param name="Preview">Initially available preview text, or null.</param>
-	internal sealed record InboxRow (Guid Key, UniqueId Uid, MessageHeaders Headers, DateTimeOffset? Received, bool Unread, string? Preview) : IFolderEntry, IMessageListItem, INotifyPropertyChanged
+	internal sealed record InboxRow (Guid Key, UniqueId Uid, MessageHeaders Headers, DateTimeOffset? Received, bool Unread, string? Preview) : IFolderEntry, IMessageListItem, IServerThreadEntry, INotifyPropertyChanged
 	{
 		/// <summary>
 		/// Gets the projected unread state, including local flag edits not yet confirmed by the server.
@@ -221,6 +221,14 @@ namespace DoodleMail.Desktop {
 		public string? MessageId { get; init; }
 
 		/// <summary>
+		/// Gets the cached OBJECTID or Gmail thread identifier, if supplied by the server.
+		/// </summary>
+		/// <remarks>
+		/// Compare this opaque value only within the account. It identifies a conversation, not a parent message.
+		/// </remarks>
+		public string? ThreadId { get; init; }
+
+		/// <summary>
 		/// Gets the size reported by the IMAP summary.
 		/// </summary>
 		/// <remarks>
@@ -268,7 +276,8 @@ namespace DoodleMail.Desktop {
 			using var phase = ActionTiming.Measure ("cache.open");
 
 			return ImapCacheLease.Acquire (DirectoryFor (account), account.Id.ToString ("N"), new OfflineImapSummaryPolicy (
-				MessageSummaryItems.Envelope | MessageSummaryItems.InternalDate | MessageSummaryItems.References | MessageSummaryItems.Size,
+				MessageSummaryItems.Envelope | MessageSummaryItems.InternalDate | MessageSummaryItems.References | MessageSummaryItems.Size |
+				MessageSummaryItems.EmailId | MessageSummaryItems.ThreadId,
 				previews == true, baseOnly ? null : new HeaderSet (CachedHeaders)), previews.HasValue || baseOnly, cancellationToken);
 		}
 
@@ -389,7 +398,8 @@ namespace DoodleMail.Desktop {
 				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
 				ExtrasLoaded = HasExtras (summary),
 				ListIdHeader = CachedListIdHeader (summary),
-				Size = summary.Size, MessageId = summary.Envelope?.MessageId, ThreadReferences = References (summary.References, summary.Envelope)
+				Size = summary.Size, MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
+				ThreadReferences = References (summary.References, summary.Envelope)
 			};
 		}
 
@@ -922,7 +932,8 @@ namespace DoodleMail.Desktop {
 					Flagged = (offlineMessage.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
 					Answered = (offlineMessage.Flags & MessageFlags.Answered) == MessageFlags.Answered,
 					ListIdHeader = offlineMessage.HeaderValues?.TryGetValue ("LIST-ID", out var lists) == true ? lists.FirstOrDefault () ?? "" : null,
-					Size = offlineMessage.Size, MessageId = envelope?.MessageId, ThreadReferences = References (offlineMessage.References, envelope)
+					Size = offlineMessage.Size, MessageId = envelope?.MessageId, ThreadId = offlineMessage.ThreadId,
+					ThreadReferences = References (offlineMessage.References, envelope)
 				});
 			}
 

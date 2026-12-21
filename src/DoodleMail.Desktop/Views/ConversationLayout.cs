@@ -8,6 +8,17 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// Identifies folder entries that can carry a server-assigned conversation identifier.
+	/// </summary>
+	internal interface IServerThreadEntry
+	{
+		/// <summary>
+		/// Gets the opaque thread identifier, or null when none was cached.
+		/// </summary>
+		string? ThreadId { get; }
+	}
+
+	/// <summary>
 	/// Independent indicators a message contributes to a collapsed branch.
 	/// </summary>
 	[Flags]
@@ -282,7 +293,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Copies the threading headers without retaining the display row or loading its body.
+		/// Copies the server thread identifier and threading headers without retaining the display row or loading its body.
 		/// </summary>
 		internal static MessageSummary Summary (IFolderEntry entry, int index)
 		{
@@ -298,6 +309,7 @@ namespace DoodleMail.Desktop {
 
 			return new MessageSummary (index) {
 				InternalDate = ((IMessageListItem) entry).Received,
+				ThreadId = (entry as IServerThreadEntry)?.ThreadId,
 				Envelope = new Envelope { MessageId = entry.MessageId, Subject = entry.Subject == "(no subject)" ? null : entry.Subject },
 				References = chain
 			};
@@ -343,9 +355,103 @@ namespace DoodleMail.Desktop {
 			return await Task.Run (() => Build (summaries, count, cancellationToken, newestFirst), cancellationToken);
 		}
 
+		static IEnumerable<string> HeaderIds (MessageSummary summary)
+		{
+			if (!string.IsNullOrEmpty (summary.Envelope?.MessageId))
+				yield return summary.Envelope.MessageId;
+
+			if (summary.References != null) {
+				foreach (var reference in summary.References)
+					yield return reference;
+			}
+		}
+
+		static string? LinkedThreadId (MessageSummary summary, Dictionary<string, string?> links)
+		{
+			string? match = null;
+
+			foreach (var id in HeaderIds (summary)) {
+				if (!links.TryGetValue (id, out var threadId))
+					continue;
+
+				if (threadId == null || (match != null && match != threadId))
+					return null;
+
+				match = threadId;
+			}
+
+			return match;
+		}
+
+		static IEnumerable<MessageThread> Threads (IEnumerable<MessageSummary> summaries, CancellationToken cancellationToken)
+		{
+			var rows = summaries as IReadOnlyList<MessageSummary> ?? summaries.ToArray ();
+			OrderBy[] order = [OrderBy.ReverseIndex];
+
+			if (!rows.Any (summary => summary.ThreadId != null)) {
+				foreach (var root in rows.Thread (ThreadingAlgorithm.References, order))
+					yield return root;
+				yield break;
+			}
+
+			// Older cached rows can lack IDs. Use unambiguous header links for this layout only.
+			var links = new Dictionary<string, string?> (StringComparer.OrdinalIgnoreCase);
+
+			if (rows.Any (summary => summary.ThreadId == null)) {
+				foreach (var row in rows) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					if (row.ThreadId == null)
+						continue;
+
+					foreach (var id in HeaderIds (row)) {
+						if (!links.TryAdd (id, row.ThreadId) && links[id] != row.ThreadId)
+							links[id] = null;
+					}
+				}
+			}
+
+			foreach (var group in rows.GroupBy (summary => summary.ThreadId ?? LinkedThreadId (summary, links), StringComparer.Ordinal)) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (group.Count () == 1) {
+					yield return new MessageThread (group.First ());
+					continue;
+				}
+
+				var roots = group.Thread (ThreadingAlgorithm.References, order);
+
+				if (group.Key == null || (roots.Count == 1 && roots[0].Message != null)) {
+					foreach (var root in roots)
+						yield return root;
+					continue;
+				}
+
+				// A server thread may contain disconnected branches or an absent parent.
+				// Keep each reply tree intact under the earliest real top-level message.
+				var branches = roots.SelectMany (root => root.Message == null ? root.Children : [root]).ToList ();
+				var parent = branches.MinBy (branch => (branch.Message!.InternalDate, branch.Message.Index));
+
+				if (parent == null)
+					continue;
+
+				foreach (var branch in branches) {
+					if (branch != parent)
+						parent.Children.Add (branch);
+				}
+
+				yield return parent;
+			}
+		}
+
 		/// <summary>
 		/// Orders each thread at its earliest member in the requested sort order.
 		/// </summary>
+		/// <remarks>
+		/// Server identifiers delimit conversations within this folder snapshot. References supply
+		/// reply nesting and link older cached rows to a conversation when the headers agree.
+		/// These links never change the identifiers stored in the cache.
+		/// </remarks>
 		internal static ConversationLayout Build (IEnumerable<MessageSummary> summaries, int count, CancellationToken cancellationToken, bool newestFirst)
 		{
 			var stack = new Stack<(MessageThread Thread, int Depth)> ();
@@ -359,7 +465,7 @@ namespace DoodleMail.Desktop {
 				return order == 0 ? a.Position.CompareTo (b.Position) : newestFirst ? -order : order;
 			});
 
-			foreach (var root in summaries.Thread (ThreadingAlgorithm.References, [OrderBy.ReverseIndex])) {
+			foreach (var root in Threads (summaries, cancellationToken)) {
 				int first = count, start = nodes.Count;
 
 				stack.Push ((root, 0));
