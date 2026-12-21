@@ -8,16 +8,37 @@ namespace DoodleMail.Storage {
 	/// <summary>
 	/// One suggested mailbox and its optional contact display name.
 	/// </summary>
+	/// <remarks>
+	/// A mailbox can represent either a saved contact or a standalone list recipient. Matching
+	/// addresses alone do not establish that two recipients belong to the same contact.
+	/// </remarks>
+	/// <param name="Name">The display name, or an empty string when unavailable.</param>
+	/// <param name="Address">The mailbox address without the display name.</param>
 	public sealed record ContactAddress (string Name, string Address);
 
 	/// <summary>
-	/// Editable postal address components. Empty strings denote unspecified components.
+	/// Editable postal address components.
 	/// </summary>
+	/// <remarks>
+	/// Empty strings denote unspecified components. The original formatted address can contain
+	/// additional information and is kept separately in <see cref="ContactField.Value"/>.
+	/// </remarks>
+	/// <param name="Street">The street address.</param>
+	/// <param name="City">The city or locality.</param>
+	/// <param name="Region">The state, province or region.</param>
+	/// <param name="Country">The country or territory.</param>
+	/// <param name="PostalCode">The postal or ZIP code.</param>
 	public sealed record ContactAddressParts (string Street, string City, string Region, string Country, string PostalCode);
 
 	/// <summary>
 	/// A contact value and its provider-supplied or neutral display label.
 	/// </summary>
+	/// <remarks>
+	/// For postal addresses the value contains the formatted text. Set <see cref="Parts"/> when
+	/// individual address components are also available.
+	/// </remarks>
+	/// <param name="Label">The field type or custom label.</param>
+	/// <param name="Value">The text displayed for the field.</param>
 	public sealed record ContactField (string Label, string Value)
 	{
 		/// <summary>
@@ -33,8 +54,23 @@ namespace DoodleMail.Storage {
 	/// <summary>
 	/// Replaces a cached provider contact, or removes it for a provider tombstone.
 	/// </summary>
+	/// <remarks>
+	/// An empty address collection denotes deletion unless <see cref="IsDeleted"/> is explicitly
+	/// set to <see langword="false"/> to retain a contact without email.
+	/// </remarks>
+	/// <param name="Id">The contact identifier in its address book, or an empty string for a new card.</param>
+	/// <param name="Addresses">The contact's mailboxes in their original order.</param>
 	public sealed record ContactChange (string Id, IReadOnlyList<ContactAddress> Addresses)
 	{
+		/// <summary>
+		/// Gets the provider membership keys for this contact.
+		/// </summary>
+		/// <remarks>
+		/// An empty collection clears synchronized links. A <see langword="null"/> value leaves them untouched
+		/// when an edit omits membership data.
+		/// </remarks>
+		public IReadOnlyList<string>? GroupKeys { get; init; }
+
 		readonly bool? deleted;
 
 		/// <summary>
@@ -57,7 +93,10 @@ namespace DoodleMail.Storage {
 		/// Gets whether the provider removed this identity. When unspecified, an empty
 		/// address list retains its original meaning of removing the contact.
 		/// </summary>
-		public bool IsDeleted { get => deleted ?? Addresses.Count == 0; init => deleted = value; }
+		public bool IsDeleted {
+			get { return deleted ?? Addresses.Count == 0; }
+			init { deleted = value; }
+		}
 
 		/// <summary>
 		/// Gets the provider's display name, independent of any mailbox.
@@ -148,11 +187,43 @@ namespace DoodleMail.Storage {
 	/// <summary>
 	/// A completed provider refresh and the cursor identifying its resulting snapshot.
 	/// </summary>
-	public sealed record ContactSyncBatch (bool ReplaceAll, IReadOnlyList<ContactChange> Changes, string Cursor);
+	/// <remarks>
+	/// Contact changes and any complete group snapshots are applied together. A failed group download need
+	/// not discard a successful contact refresh.
+	/// </remarks>
+	/// <param name="ReplaceAll">True to replace the provider contacts; false to apply incremental changes.</param>
+	/// <param name="Changes">The contact updates and deletions to apply.</param>
+	/// <param name="Cursor">The synchronization cursor after applying the changes.</param>
+	public sealed record ContactSyncBatch (bool ReplaceAll, IReadOnlyList<ContactChange> Changes, string Cursor)
+	{
+		/// <summary>
+		/// Gets a complete list snapshot, or <see langword="null"/> to retain the last successful download.
+		/// </summary>
+		/// <remarks>
+		/// An empty snapshot removes provider lists. It does not remove device groups.
+		/// </remarks>
+		public IReadOnlyList<ContactGroup>? Lists { get; init; }
+
+		/// <summary>
+		/// Gets the Microsoft master categories, or <see langword="null"/> to leave categories untouched.
+		/// </summary>
+		/// <remarks>
+		/// An empty snapshot clears provider category definitions. Contact assignments arrive separately with
+		/// the contact changes.
+		/// </remarks>
+		public IReadOnlyList<ContactGroup>? Categories { get; init; }
+	}
 
 	/// <summary>
 	/// A person from a provider snapshot or the local address book, including all of their email addresses.
 	/// </summary>
+	/// <remarks>
+	/// A saved card is identified by its address book and contact ID, not by its display name or
+	/// any one address. A standalone list recipient uses an empty ID for display only.
+	/// </remarks>
+	/// <param name="Id">The contact ID within the address book, or an empty string for a display-only row.</param>
+	/// <param name="Name">The name to display for this contact.</param>
+	/// <param name="Addresses">The contact's email addresses in display order.</param>
 	public sealed record CachedContact (string Id, string Name, IReadOnlyList<string> Addresses)
 	{
 		/// <summary>
@@ -178,7 +249,21 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// Gets whether a cached email address is available for composition.
 		/// </summary>
-		public bool HasEmailAddress => Addresses.Count != 0;
+		public bool HasEmailAddress {
+			get { return Addresses.Count != 0; }
+		}
+
+		/// <summary>
+		/// Gets the mailbox used when expanding a list, or <see langword="null"/> for a contact without email.
+		/// </summary>
+		/// <remarks>
+		/// Provider cards display addresses alphabetically, but the first imported address is their list
+		/// destination. Local cards retain the user's address order.
+		/// </remarks>
+		public string? PrimaryAddress {
+			get { return field ?? Addresses.FirstOrDefault (); }
+			internal init;
+		}
 
 		/// <summary>
 		/// Gets the structured given name, or an empty string when unavailable.
@@ -347,7 +432,7 @@ namespace DoodleMail.Storage {
 				cmd.CommandText = "PRAGMA contacts.user_version";
 				long version = (long) cmd.ExecuteScalar ()!;
 
-				if (version is 0 or 1 or 2) {
+				if (version is 0 or 1 or 2 or 3 or 4) {
 					using var transaction = db.BeginTransaction ();
 
 					cmd.Transaction = transaction;
@@ -384,10 +469,23 @@ namespace DoodleMail.Storage {
 						version = 3;
 					}
 
+					if (version == 3) {
+						CreateContactGroups (cmd, "contacts");
+						cmd.CommandText = "UPDATE main.contact_grants SET cursor=''; PRAGMA contacts.user_version=4;";
+						cmd.ExecuteNonQuery ();
+						version = 4;
+					}
+
+					if (version == 4) {
+						cmd.CommandText = "ALTER TABLE contacts.contact_groups ADD COLUMN description TEXT NOT NULL DEFAULT ''; PRAGMA contacts.user_version=5;";
+						cmd.ExecuteNonQuery ();
+						version = 5;
+					}
+
 					transaction.Commit ();
 				}
 
-				if (version != 3)
+				if (version != 5)
 					throw new NotSupportedException ($"Unsupported contacts.db version {version}. Preserve the file and start with a new contacts cache.");
 
 				cmd.Transaction = null;
@@ -563,6 +661,17 @@ namespace DoodleMail.Storage {
 				created.Value = (object?) change.CreatedAt?.UtcTicks ?? DBNull.Value;
 				cmd.ExecuteNonQuery ();
 
+				if (change.GroupKeys != null) {
+					cmd.CommandText = """
+						DELETE FROM contacts.group_links WHERE id=$id AND contact=$contact AND synced=1;
+						INSERT INTO contacts.group_links (id,group_key,contact,synced)
+						SELECT DISTINCT $id,value,$contact,1 FROM json_each($keys);
+						""";
+					cmd.Parameters.AddWithValue ("$keys", JsonSerializer.Serialize (change.GroupKeys.ToArray (), StorageJson.Default.StringArray));
+					cmd.ExecuteNonQuery ();
+					cmd.Parameters.RemoveAt ("$keys");
+				}
+
 				cmd.CommandText = """
 					INSERT OR REPLACE INTO contacts.addresses (id,contact,address,name,address_key,name_key,label)
 					VALUES ($id,$contact,$address,$name,$addressKey,$nameKey,$label)
@@ -593,6 +702,12 @@ namespace DoodleMail.Storage {
 				cmd.ExecuteNonQuery ();
 			}
 
+			if (batch.Lists != null)
+				ReplaceGroups (db, transaction, id, batch.Lists, false);
+
+			if (batch.Categories != null)
+				ReplaceGroups (db, transaction, id, batch.Categories, true);
+
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			transaction.Commit ();
@@ -610,7 +725,7 @@ namespace DoodleMail.Storage {
 			using var cmd = db.CreateCommand ();
 
 			cmd.Transaction = transaction;
-			cmd.CommandText = "DELETE FROM contact_grants WHERE id=$id; DELETE FROM contacts.addresses WHERE id=$id; DELETE FROM contacts.details WHERE id=$id";
+			cmd.CommandText = "DELETE FROM contact_grants WHERE id=$id; DELETE FROM contacts.addresses WHERE id=$id; DELETE FROM contacts.details WHERE id=$id; DELETE FROM contacts.contact_groups WHERE id=$id";
 			cmd.Parameters.AddWithValue ("$id", id);
 			cmd.ExecuteNonQuery ();
 			transaction.Commit ();
@@ -625,7 +740,7 @@ namespace DoodleMail.Storage {
 			using var cmd = db.CreateCommand ();
 
 			cmd.CommandText = $"""
-				SELECT {ContactColumns},NULL
+				SELECT {ContactColumns},NULL,first_value(address) OVER (PARTITION BY contact ORDER BY addresses.rowid)
 				FROM contacts.details LEFT JOIN contacts.addresses USING (id,contact) WHERE id=$id ORDER BY contact,address_key
 				""";
 			cmd.Parameters.AddWithValue ("$id", id);
@@ -663,7 +778,8 @@ namespace DoodleMail.Storage {
 						Birthday = reader.GetString (13), Websites = JsonSerializer.Deserialize (reader.GetString (14), StorageJson.Default.ContactFieldArray)!,
 						Notes = reader.GetString (15), Anniversary = reader.GetString (16), SignificantOther = reader.GetString (17),
 						WorkLocation = reader.GetString (18), CompanyNamePronunciation = reader.GetString (19),
-						DisplayName = reader.GetString (20), LocalRevision = reader.IsDBNull (21) ? null : reader.GetString (21)
+						DisplayName = reader.GetString (20), LocalRevision = reader.IsDBNull (21) ? null : reader.GetString (21),
+						PrimaryAddress = id == Guid.Empty || reader.IsDBNull (22) ? null : reader.GetString (22)
 					});
 					previous = contact;
 				}
@@ -755,7 +871,8 @@ namespace DoodleMail.Storage {
 				using var cmd = db.CreateCommand ();
 
 				cmd.CommandText = $"""
-					SELECT {ContactColumns},NULL FROM contacts.details JOIN contacts.addresses USING (id,contact)
+					SELECT {ContactColumns},NULL,first_value(address) OVER (PARTITION BY contact ORDER BY addresses.rowid)
+					FROM contacts.details JOIN contacts.addresses USING (id,contact)
 					WHERE id=$id AND contact=(SELECT contact FROM contacts.addresses WHERE id=$id AND address_key=$key ORDER BY contact LIMIT 1)
 					ORDER BY address_key
 					""";

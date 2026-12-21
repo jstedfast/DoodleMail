@@ -16,10 +16,10 @@ namespace DoodleMail.Desktop {
 	internal static partial class ProviderContactsApi
 	{
 		static readonly HttpClient client = new HttpClient (new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-		const string GoogleProjection = "personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations&sources=READ_SOURCE_TYPE_CONTACT";
+		const string GoogleProjection = "personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations,memberships&sources=READ_SOURCE_TYPE_CONTACT";
 		const string People = "https://people.googleapis.com/v1/people/me/connections?" + GoogleProjection + "&requestSyncToken=true&pageSize=500";
 		const string GraphContactFields = "displayName,emailAddresses,givenName,surname,companyName,createdDateTime,jobTitle,department,officeLocation,yomiCompanyName," +
-			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName";
+			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName,categories";
 		const string Graph = "https://graph.microsoft.com/v1.0/me/";
 		const string GraphProbe = Graph + "contacts?$select=parentFolderId&$top=1";
 		const string EmptyFolder = "graph:empty";
@@ -259,6 +259,7 @@ namespace DoodleMail.Desktop {
 				!string.IsNullOrWhiteSpace (Text (entry, "givenName")) || !string.IsNullOrWhiteSpace (Text (entry, "familyName")));
 			var organization = PrimaryEntry (person, "organizations", HasOrganizationDetails);
 			var emails = ReadFields (person, "emailAddresses", true, entry => SortText (entry, "value"));
+			var primary = SortText (PrimaryEntry (person, "emailAddresses", entry => SortText (entry, "value").Length > 0), "value");
 			var birthday = PrimaryEntry (person, "birthdays", entry => GoogleDate (entry).Length > 0);
 			var anniversary = PrimaryEntry (person, "events", IsAnniversary);
 			var significantOther = PrimaryEntry (person, "relations", IsSignificantOther);
@@ -267,8 +268,12 @@ namespace DoodleMail.Desktop {
 			if (display.Length == 0 && name.HasValue)
 				display = SortText (PrimaryEntry (person, "names", entry => !string.IsNullOrWhiteSpace (Text (entry, "displayName"))), "displayName");
 
-			changes.Add (new ContactChange (id, emails.Select (email => new ContactAddress (display, email.Value)).ToArray ()) {
+			changes.Add (new ContactChange (id, emails.OrderByDescending (email => email.Value == primary)
+				.Select (email => new ContactAddress (display, email.Value)).ToArray ()) {
 				IsDeleted = false, DisplayName = display,
+				GroupKeys = person.TryGetProperty ("memberships", out var memberships) ? memberships.EnumerateArray ()
+					.Where (membership => membership.TryGetProperty ("contactGroupMembership", out _))
+					.Select (membership => Required (membership.GetProperty ("contactGroupMembership"), "contactGroupResourceName")).ToArray () : [],
 				GivenName = SortText (name, "givenName"),
 				FamilyName = SortText (name, "familyName"),
 				Company = SortText (organization, "name"),
@@ -421,6 +426,7 @@ namespace DoodleMail.Desktop {
 
 			return new ContactChange (id, emails.Select (email => new ContactAddress (display, email.Value)).ToArray ()) {
 				IsDeleted = false, DisplayName = display,
+				GroupKeys = GraphCategoryNames (contact).Select (ContactGroup.CategoryKey).ToArray (),
 				GivenName = SortText (contact, "givenName"),
 				FamilyName = SortText (contact, "surname"),
 				Company = SortText (contact, "companyName"),

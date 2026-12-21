@@ -7,6 +7,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -21,11 +22,12 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	internal partial class ContactEditorWindow : Window
 	{
+		readonly List<(ContactGroup Group, bool Assigned, ToggleButton Button)> memberships = [];
 		readonly List<FieldTypePicker> emailTypes = new List<FieldTypePicker> ();
 		readonly List<TextBox> slots = new List<TextBox> ();
 		readonly CachedContact? contact;
 		readonly MailAccount? account;
-		readonly AccountBook? book;
+		readonly AccountBook book;
 		readonly bool deleting;
 
 		ContactChange baseline = new ContactChange (string.Empty, []) { IsDeleted = false };
@@ -33,32 +35,35 @@ namespace DoodleMail.Desktop {
 		ContactEditSnapshot? original;
 		bool saving;
 
-		bool SupportsCustomFields => book != null || account?.Provider == MailHost.Gmail;
-		bool PreservesProviderSlots => original?.Provider == MailHost.Gmail;
+		bool SupportsCustomFields {
+			get { return account == null || account.Provider == MailHost.Gmail; }
+		}
 
-		/// <summary>
-		/// Prepares a provider contact for creation, editing or deletion using the account's sign-in.
-		/// </summary>
-		internal ContactEditorWindow (MailAccount account, CachedContact? contact = null, bool delete = false)
-			: this (account, null, contact, delete)
-		{
+		bool PreservesProviderSlots {
+			get { return original?.Provider == MailHost.Gmail; }
 		}
 
 		/// <summary>
-		/// Prepares a device-local contact for creation, editing or deletion without opening a provider session.
+		/// Initializes the editor for a new or existing contact.
 		/// </summary>
-		internal ContactEditorWindow (AccountBook book, CachedContact? contact = null, bool delete = false)
-			: this (null, book, contact, delete)
-		{
-		}
-
-		ContactEditorWindow (MailAccount? account, AccountBook? book, CachedContact? contact, bool delete)
+		/// <remarks>
+		/// The editor loads the current card and memberships when opened. Closing can cancel a pending read,
+		/// but not a submitted write.
+		/// </remarks>
+		/// <param name="book">The account book containing the address books.</param>
+		/// <param name="account">The owning mailbox, or <see langword="null"/> for Local Contacts.</param>
+		/// <param name="contact">The selected card, or <see langword="null"/> to create a new contact.</param>
+		/// <param name="delete">True to confirm deletion instead of editing the card.</param>
+		/// <exception cref="ArgumentNullException">
+		/// Deletion was requested without a contact.
+		/// </exception>
+		/// <exception cref="ArgumentException">
+		/// The account ID is empty or the selected card belongs to another address book.
+		/// </exception>
+		internal ContactEditorWindow (AccountBook book, MailAccount? account, CachedContact? contact, bool delete = false)
 		{
 			if (delete && contact == null)
 				throw new ArgumentNullException (nameof (contact));
-
-			if (account == null && book == null)
-				throw new ArgumentException ("A contact store is required.");
 
 			if (account?.Id == Guid.Empty || contact != null && contact.AccountId != (account?.Id ?? Guid.Empty))
 				throw new ArgumentException ("The contact does not belong to this address book.", nameof (contact));
@@ -97,9 +102,9 @@ namespace DoodleMail.Desktop {
 			Opened += OnOpened;
 			Closed += (_, _) => (StagedPicture.Source as Bitmap)?.Dispose ();
 
-			Closing += (_, e) => {
+			Closing += (_, args) => {
 				if (saving)
-					e.Cancel = true;
+					args.Cancel = true;
 				else
 					connecting?.Cancel ();
 			};
@@ -115,13 +120,30 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal MailboxAddress? InitialRecipient { get; init; }
 
+		/// <summary>
+		/// Gets the list and standalone mailbox to replace when creating a contact from a list.
+		/// </summary>
+		/// <remarks>
+		/// The original entry identifies the recipient to replace even if the user changes the new card's
+		/// address before saving.
+		/// </remarks>
+		internal (ContactGroup List, ContactGroupMember Member)? InitialListMember { get; init; }
+
+		/// <summary>
+		/// Gets whether the original list confirmed membership of the newly saved contact.
+		/// </summary>
+		/// <remarks>
+		/// A contact can be saved successfully even when the subsequent list update fails.
+		/// </remarks>
+		internal bool LinkedToList { get; private set; }
+
 		async Task<byte[]?> ReadPictureAsync (CancellationToken cancellationToken)
 		{
 			if (baseline.Photo != null || contact == null)
 				return baseline.Photo;
 
 			if (account == null)
-				return await Task.Run (() => book!.ReadLocalContactPhoto (contact.Id), cancellationToken);
+				return await Task.Run (() => book.ReadLocalContactPhoto (contact.Id), cancellationToken);
 
 			var token = await AddressSuggestions.GetContactTokenAsync (account, cancellationToken);
 
@@ -147,38 +169,82 @@ namespace DoodleMail.Desktop {
 
 		async void OnOpened (object? sender, EventArgs e)
 		{
-			if (account == null || contact == null) {
-				if (contact != null)
-					baseline = AddressSuggestions.EditableDetails (contact);
-
-				ShowFields ();
-				return;
-			}
-
 			using var request = new CancellationTokenSource ();
 
 			connecting = request;
 			Status.Text = "Loading the latest contact...";
 
 			try {
-				var access = await AddressSuggestions.GetContactTokenAsync (account, request.Token);
-				var snapshot = await AddressSuggestions.OpenContactAsync (account, access, contact, request.Token);
+				if (account != null && contact != null) {
+					var access = await AddressSuggestions.GetContactTokenAsync (account, request.Token);
+
+					original = await AddressSuggestions.OpenContactAsync (account, access, contact, request.Token);
+					baseline = original.Details ?? baseline;
+				} else if (contact != null) {
+					baseline = AddressSuggestions.EditableDetails (contact);
+				}
+
+				var groups = deleting ? [] : await Task.Run (() => book.ListContactGroups (account?.Id ?? Guid.Empty), request.Token);
 
 				request.Token.ThrowIfCancellationRequested ();
-
-				original = snapshot;
-
-				if (snapshot.Details != null)
-					baseline = snapshot.Details;
-
+				ShowMembershipChoices (groups);
 				ShowFields ();
 			} catch (OperationCanceledException) when (request.IsCancellationRequested) {
 				// Closing the editor cancels the read, never a submitted write.
 			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
-				Status.Text = "Cannot load this contact: " + ex.Message + " If contact permissions are missing, reconnect this account in Mail.";
+				Status.Text = "Cannot load this contact: " + ex.Message +
+					(account == null ? string.Empty : " If contact permissions are missing, reconnect this account in Mail.");
 			} finally {
 				connecting = null;
 			}
+		}
+
+		/// <summary>
+		/// Displays the contact's current list and category assignments.
+		/// </summary>
+		/// <remarks>
+		/// A standalone recipient being converted to a card stays selected in its original list. Neither that
+		/// choice nor read-only memberships can be toggled.
+		/// </remarks>
+		/// <param name="groups">The latest group snapshot for the selected address book.</param>
+		/// <exception cref="InvalidOperationException">
+		/// The list containing the standalone recipient has changed.
+		/// </exception>
+		void ShowMembershipChoices (IReadOnlyList<ContactGroup> groups)
+		{
+			if (InitialListMember is { } initial && !initial.List.Matches (groups.FirstOrDefault (group => group.Key == initial.List.Key)))
+				throw new InvalidOperationException ("This list changed. Refresh contacts before trying again.");
+
+			foreach (var group in groups) {
+				bool linking = InitialListMember?.List.Key == group.Key;
+				bool assigned = contact != null && group.Members.Any (member => member.ContactId == contact.Id);
+				var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+				var button = new ToggleButton {
+					Content = label, IsChecked = assigned || linking, IsEnabled = !group.IsReadOnly && !linking,
+					CornerRadius = new CornerRadius (16), Margin = new Thickness (0, 0, 6, 6)
+				};
+
+				if (group.IsCategory) {
+					label.Children.Add (new Avalonia.Controls.Shapes.Ellipse {
+						Width = 10, Height = 10, Fill = ContactGroupWindow.CategoryBrush (group.Color) ?? Brushes.Gray
+					});
+				}
+
+				label.Children.Add (new TextBlock { Text = group.Name, MaxWidth = 210, TextTrimming = TextTrimming.CharacterEllipsis });
+				AutomationProperties.SetName (button, group.Name);
+				ToolTip.SetTip (button, group.Name);
+				button.IsCheckedChanged += (_, _) => UpdateSave ();
+
+				var choices = group.IsCategory ? CategoryChoices : ListChoices;
+
+				choices.Children.Add (button);
+				memberships.Add ((group, assigned, button));
+			}
+
+			ReadOnlyHint.IsVisible = groups.Any (group => group.IsReadOnly);
+			CategoryChoices.IsVisible = CategoryChoices.Children.Count > 0;
+			ListChoices.IsVisible = ListChoices.Children.Count > 0;
+			MembershipTab.IsVisible = groups.Count > 0;
 		}
 
 		void ShowFields ()
@@ -188,7 +254,7 @@ namespace DoodleMail.Desktop {
 			if (deleting && contact != null) {
 				var name = original == null ? contact.Name : (original.GivenName + " " + original.FamilyName).Trim ();
 
-				DeleteSummary.Text = string.Join (Environment.NewLine, new[] { name }.Concat (addresses).Where (s => s.Length > 0));
+				DeleteSummary.Text = string.Join (Environment.NewLine, new[] { name }.Concat (addresses).Where (line => line.Length > 0));
 				DeleteSummary.IsVisible = true;
 				Status.Text = account == null ? "Delete this contact from this device?" : "Delete this contact from " + account.Login + " and all devices that sync it?";
 				Save.IsEnabled = true;
@@ -196,7 +262,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			Given.Text = original?.GivenName ?? InitialRecipient?.Name ?? baseline.GivenName;
+			Given.Text = original?.GivenName ?? InitialListMember?.Member.Name ?? InitialRecipient?.Name ?? baseline.GivenName;
 			Family.Text = original?.FamilyName ?? baseline.FamilyName;
 			Company.Text = baseline.Company;
 			JobTitle.Text = baseline.JobTitle;
@@ -217,7 +283,7 @@ namespace DoodleMail.Desktop {
 				AddPostalAddress (address);
 
 			if (baseline.PostalAddresses.Count == 0)
-				AddPostalAddress (new ContactField ("Home", ""));
+				AddPostalAddress (new ContactField ("Home", string.Empty));
 
 			AddWebsite.IsVisible = Websites.IsVisible = SupportsCustomFields;
 			BusinessWebsite.IsVisible = !SupportsCustomFields;
@@ -227,14 +293,14 @@ namespace DoodleMail.Desktop {
 					AddDetailRow (Websites, website);
 
 				if (baseline.Websites.Count == 0)
-					AddDetailRow (Websites, new ContactField ("Work", ""));
+					AddDetailRow (Websites, new ContactField ("Work", string.Empty));
 			} else {
 				WebsiteHeading.Text = "Business website";
 				BusinessWebsite.Text = baseline.Websites.SingleOrDefault ()?.Value;
 			}
 
 			if (addresses.Count == 0) {
-				AddEmail (InitialRecipient?.Address ?? "");
+				AddEmail (InitialListMember?.Member.Address ?? InitialRecipient?.Address ?? string.Empty);
 			} else {
 				foreach (string address in addresses)
 					AddEmail (address);
@@ -253,8 +319,8 @@ namespace DoodleMail.Desktop {
 
 		string[] ReadAddresses ()
 		{
-			return slots.Select ((field, i) => original != null && i < original.Addresses.Count && field.Text == original.Addresses[i]
-				? original.Addresses[i] : field.Text?.Trim () ?? "").ToArray ();
+			return slots.Select ((field, index) => original != null && index < original.Addresses.Count && field.Text == original.Addresses[index]
+				? original.Addresses[index] : field.Text?.Trim () ?? string.Empty).ToArray ();
 		}
 
 		void UpdateSave ()
@@ -262,6 +328,19 @@ namespace DoodleMail.Desktop {
 			if (!Fields.IsVisible || saving)
 				return;
 
+			Save.IsEnabled = HasContactChanges () || (contact != null && memberships.Any (choice => choice.Button.IsChecked != choice.Assigned));
+		}
+
+		/// <summary>
+		/// Checks whether the contact itself needs to be saved.
+		/// </summary>
+		/// <remarks>
+		/// Membership changes are tracked separately so editing just a list or category does not require
+		/// rewriting the card.
+		/// </remarks>
+		/// <returns>True if the contact requires a write; otherwise, false.</returns>
+		bool HasContactChanges ()
+		{
 			var details = ReadDetails ();
 			bool detailsChanged = (contact != null && details.Photo != null) || details.Company != baseline.Company || details.JobTitle != baseline.JobTitle ||
 				details.Department != baseline.Department || details.WorkLocation != baseline.WorkLocation ||
@@ -270,25 +349,22 @@ namespace DoodleMail.Desktop {
 				!details.Phones.SequenceEqual (baseline.Phones) || !details.PostalAddresses.SequenceEqual (baseline.PostalAddresses) ||
 				!details.Websites.SequenceEqual (baseline.Websites);
 
-			if (book != null) {
-				Save.IsEnabled = detailsChanged || (contact == null
+			if (account == null) {
+				return detailsChanged || (contact == null
 					? !string.IsNullOrWhiteSpace (Given.Text) || !string.IsNullOrWhiteSpace (Family.Text)
-					: (Given.Text ?? "") != baseline.GivenName || (Family.Text ?? "") != baseline.FamilyName) ||
+					: (Given.Text ?? string.Empty) != baseline.GivenName || (Family.Text ?? string.Empty) != baseline.FamilyName) ||
 					!details.EmailFields.SequenceEqual (baseline.EmailFields);
-				return;
 			}
 
 			detailsChanged |= details.EmailFields.Take (baseline.EmailFields.Count)
-				.Where ((email, i) => email.Value.Length > 0 && email.Label != baseline.EmailFields[i].Label).Any ();
+				.Where ((email, index) => email.Value.Length > 0 && email.Label != baseline.EmailFields[index].Label).Any ();
 
 			var values = ReadAddresses ();
 
-			if (original == null) {
-				Save.IsEnabled = !string.IsNullOrWhiteSpace (Given.Text) || !string.IsNullOrWhiteSpace (Family.Text) || values.Any (value => value.Length > 0) || detailsChanged;
-				return;
-			}
+			if (original == null)
+				return !string.IsNullOrWhiteSpace (Given.Text) || !string.IsNullOrWhiteSpace (Family.Text) || values.Any (value => value.Length > 0) || detailsChanged;
 
-			Save.IsEnabled = deleting || detailsChanged || (Given.Text ?? "") != original.GivenName || (Family.Text ?? "") != original.FamilyName ||
+			return deleting || detailsChanged || (Given.Text ?? string.Empty) != original.GivenName || (Family.Text ?? string.Empty) != original.FamilyName ||
 				!values.Take (original.Addresses.Count).SequenceEqual (original.Addresses) || values.Skip (original.Addresses.Count).Any (value => value.Length > 0);
 		}
 
@@ -307,7 +383,7 @@ namespace DoodleMail.Desktop {
 
 				if (original != null && index < original.Addresses.Count &&
 					original.Document.GetProperty ("emailAddresses")[index].TryGetProperty ("type", out var raw))
-					type = raw.GetString () ?? "";
+					type = raw.GetString () ?? string.Empty;
 
 				var picker = new FieldTypePicker (emailLabels, label, type.Length == 0 ? "Other" : type, true, UpdateSave) {
 					Width = 145, Margin = new Thickness (0, 0, 6, 0)
@@ -322,7 +398,7 @@ namespace DoodleMail.Desktop {
 			DockPanel.SetDock (remove, Dock.Right);
 
 			remove.Click += (_, _) => {
-				field.Text = "";
+				field.Text = string.Empty;
 				Emails.Children.Remove (row);
 				UpdateSave ();
 			};
@@ -345,15 +421,22 @@ namespace DoodleMail.Desktop {
 			return button;
 		}
 
-		void OnAddPhone (object? sender, RoutedEventArgs e) => AddDetailRow (Phones, new ContactField ("Work", "")).Focus ();
-		void OnAddWebsite (object? sender, RoutedEventArgs e) => AddDetailRow (Websites, new ContactField ("Work", "")).Focus ();
+		void OnAddPhone (object? sender, RoutedEventArgs e)
+		{
+			AddDetailRow (Phones, new ContactField ("Work", string.Empty)).Focus ();
+		}
+
+		void OnAddWebsite (object? sender, RoutedEventArgs e)
+		{
+			AddDetailRow (Websites, new ContactField ("Work", string.Empty)).Focus ();
+		}
 
 		void OnAddAddress (object? sender, RoutedEventArgs e)
 		{
 			var used = PostalAddresses.Children.OfType<ContactAddressField> ().Where (row => row.IsVisible);
 			var label = new[] { "Home", "Work", "Other" }.FirstOrDefault (type => !used.Any (row => row.Label == type)) ?? "Other";
 
-			AddPostalAddress (new ContactField (label, "")).Street.Focus ();
+			AddPostalAddress (new ContactField (label, string.Empty)).Street.Focus ();
 		}
 
 		ContactAddressField AddPostalAddress (ContactField field)
@@ -414,11 +497,22 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// Uses the active theme's standard combo box template.
 			/// </summary>
-			protected override Type StyleKeyOverride => typeof (ComboBox);
+			protected override Type StyleKeyOverride {
+				get { return typeof (ComboBox); }
+			}
 
 			/// <summary>
 			/// Presents supported provider types, allowing free text only for providers that store custom labels.
 			/// </summary>
+			/// <remarks>
+			/// The picker displays a known type's caption but preserves the original label until the user
+			/// changes the choice. Initialization does not invoke the change callback.
+			/// </remarks>
+			/// <param name="types">The display captions and corresponding provider type identifiers.</param>
+			/// <param name="label">The original field label.</param>
+			/// <param name="type">The provider type used to select the initial caption.</param>
+			/// <param name="editable">Whether the user can enter a custom label.</param>
+			/// <param name="changed">The callback invoked when the text or selected item changes.</param>
 			internal FieldTypePicker ((string Caption, string Type)[] types, string label, string type, bool editable, Action changed)
 			{
 				this.types = types;
@@ -436,8 +530,8 @@ namespace DoodleMail.Desktop {
 					SelectedItem = initialCaption;
 				}
 
-				PropertyChanged += (_, e) => {
-					if (e.Property == (editable ? TextProperty : SelectedItemProperty))
+				PropertyChanged += (_, args) => {
+					if (args.Property == (editable ? TextProperty : SelectedItemProperty))
 						changed ();
 				};
 			}
@@ -447,7 +541,7 @@ namespace DoodleMail.Desktop {
 			/// </summary>
 			internal string Label {
 				get {
-					string caption = (IsEditable ? Text : SelectedItem as string) ?? "";
+					string caption = (IsEditable ? Text : SelectedItem as string) ?? string.Empty;
 
 					return caption == initialCaption ? initialLabel : types.FirstOrDefault (item => item.Caption == caption).Type ?? caption;
 				}
@@ -476,7 +570,7 @@ namespace DoodleMail.Desktop {
 			remove.Click += (_, _) => {
 				if (PreservesProviderSlots && group.Children.IndexOf (row) < OriginalRowCount (group)) {
 					// Google uses the original slot to preserve metadata on the other entries.
-					value.Text = "";
+					value.Text = string.Empty;
 					row.IsVisible = false;
 				} else {
 					group.Children.Remove (row);
@@ -499,12 +593,12 @@ namespace DoodleMail.Desktop {
 			int originalSlots = PreservesProviderSlots ? OriginalRowCount (group) : 0;
 
 			foreach (var row in group.Children.OfType<Grid> ()) {
-				string value = ((TextBox) row.Children[1]).Text ?? "";
+				string value = ((TextBox) row.Children[1]).Text ?? string.Empty;
 
 				if (fields.Count < originalSlots || !string.IsNullOrWhiteSpace (value)) {
 					var picker = (FieldTypePicker) row.Children[0];
 
-					fields.Add (new ContactField (picker.Label, string.IsNullOrWhiteSpace (value) ? "" : value));
+					fields.Add (new ContactField (picker.Label, string.IsNullOrWhiteSpace (value) ? string.Empty : value));
 				}
 			}
 
@@ -514,12 +608,17 @@ namespace DoodleMail.Desktop {
 		ContactChange ReadDetails ()
 		{
 			return baseline with {
-				EmailFields = emailTypes.Select ((picker, i) => new ContactField (picker.Label,
-					slots[i].Text?.Trim () ?? "")).Where (email => book == null || email.Value.Length > 0).ToArray (),
-				Company = Company.Text ?? "", JobTitle = JobTitle.Text ?? "", Department = Department.Text ?? "",
-				WorkLocation = WorkLocation.Text ?? "", CompanyNamePronunciation = CompanyNamePronunciation.Text ?? "",
-				Notes = Notes.Text ?? "", Birthday = Birthday.Value ?? "", Anniversary = Anniversary.Value ?? "",
-				SignificantOther = SignificantOther.Text ?? "",
+				EmailFields = emailTypes.Select ((picker, index) => new ContactField (picker.Label,
+					slots[index].Text?.Trim () ?? string.Empty)).Where (email => account != null || email.Value.Length > 0).ToArray (),
+				Company = Company.Text ?? string.Empty,
+				JobTitle = JobTitle.Text ?? string.Empty,
+				Department = Department.Text ?? string.Empty,
+				WorkLocation = WorkLocation.Text ?? string.Empty,
+				CompanyNamePronunciation = CompanyNamePronunciation.Text ?? string.Empty,
+				Notes = Notes.Text ?? string.Empty,
+				Birthday = Birthday.Value ?? string.Empty,
+				Anniversary = Anniversary.Value ?? string.Empty,
+				SignificantOther = SignificantOther.Text ?? string.Empty,
 				Phones = ReadRows (Phones), PostalAddresses = ReadPostalAddresses (),
 				Websites = SupportsCustomFields ? ReadRows (Websites) :
 					string.IsNullOrWhiteSpace (BusinessWebsite.Text) ? [] : [new ContactField ("Work", BusinessWebsite.Text)]
@@ -550,6 +649,13 @@ namespace DoodleMail.Desktop {
 				return false;
 			}
 
+			if (!slots.Any (field => !string.IsNullOrWhiteSpace (field.Text)) &&
+				(InitialListMember != null || memberships.Any (choice => !choice.Group.IsCategory && !choice.Assigned && choice.Button.IsChecked == true))) {
+				InformationTab.IsSelected = true;
+				Status.Text = "Add an email address before adding this contact to a list.";
+				return false;
+			}
+
 			return true;
 		}
 
@@ -558,22 +664,112 @@ namespace DoodleMail.Desktop {
 			AddEmail (string.Empty).Focus ();
 		}
 
-		async Task SaveLocalAsync (AccountBook localBook, string given, string family, ContactChange details)
+		/// <summary>
+		/// Asks whether to remove the last email address and the affected list memberships.
+		/// </summary>
+		/// <remarks>
+		/// No prompt is needed when no list is affected. Otherwise the warning names each list and defaults to
+		/// No. This method does not save the changes.
+		/// </remarks>
+		/// <param name="owner">The window that owns the warning dialog.</param>
+		/// <param name="lists">The editable lists that would lose the card.</param>
+		/// <returns>True if there are no affected lists or the user explicitly confirms removal.</returns>
+		internal static async Task<bool> ConfirmListRemovalAsync (Window owner, ContactGroup[] lists)
+		{
+			if (lists.Length == 0)
+				return true;
+
+			var names = string.Join (Environment.NewLine, lists.Select (list => "• " + list.Name));
+			var message = $"Removing this contact's last email address will remove them from the following contact lists:\n\n{names}\n\n" +
+				"Are you sure you want to remove this contact's email address?";
+			var answer = await MessageBox.ShowAsync (owner, message, "Remove email address", MessageBoxButton.YesNo,
+				MessageBoxImage.Warning, MessageBoxResult.No);
+
+			return answer == MessageBoxResult.Yes;
+		}
+
+		/// <summary>
+		/// Applies the reviewed membership changes for a saved card.
+		/// </summary>
+		/// <remarks>
+		/// Local list removals caused by deleting the last address are already committed with the card.
+		/// Provider removals follow the confirmed contact update. A later failure does not undo earlier saves.
+		/// </remarks>
+		/// <param name="id">The saved card ID.</param>
+		/// <param name="details">The current contact details, including its saved addresses.</param>
+		/// <param name="contactSaved">True if the card itself was saved before updating memberships.</param>
+		/// <param name="removedLists">The lists affected by removal of the last address.</param>
+		/// <returns>A task that completes after the changes or any partial failure have been reported to the editor.</returns>
+		async Task SaveMembershipsAsync (string id, ContactChange details, bool contactSaved, ContactGroup[] removedLists)
+		{
+			var changes = memberships.Where (choice => !choice.Group.IsReadOnly &&
+					choice.Button.IsChecked != choice.Assigned && !removedLists.Contains (choice.Group))
+				.OrderByDescending (choice => choice.Group.Key == InitialListMember?.List.Key).ToArray ();
+
+			if (changes.Length == 0 && (account == null || removedLists.Length == 0))
+				return;
+
+			var person = new CachedContact (id, details.DisplayName, details.Addresses.Select (mailbox => mailbox.Address).ToArray ()) {
+				AccountId = account?.Id ?? Guid.Empty
+			};
+
+			Status.Text = "Saving lists and categories...";
+
+			try {
+				if (account != null && removedLists.Length > 0)
+					await Task.Run (() => AddressSuggestions.RemoveFromListsAsync (book, account, details, removedLists));
+
+				foreach (var (group, assigned, _) in changes) {
+					var member = InitialListMember is { } initial && initial.List.Key == group.Key ? initial.Member : null;
+					var replacement = member != null ? ContactListRecipient.LinkMember (group, member, person) :
+						ContactListRecipient.SetMembership (group, [person], account?.Provider, !assigned);
+					var saved = await Task.Run (() => AddressSuggestions.SaveGroupAsync (book, account, group, replacement, CancellationToken.None));
+
+					if (member != null) {
+						if (saved == null || !saved.Members.Any (savedMember => savedMember.ContactId == id) || saved.Members.Contains (member))
+							throw new InvalidOperationException ("The list did not confirm the new contact as a member.");
+						LinkedToList = true;
+					}
+				}
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+				var notice = contactSaved ? "The contact was saved, but not all membership changes were confirmed." :
+					"Not all membership changes were confirmed.";
+
+				var review = account == null ? "Review your lists and categories" : "Sync this address book and review your lists and categories";
+
+				await MessageBox.ShowAsync (this, $"{notice} {review} before retrying.\n\n{ex.Message}", "Lists and categories");
+			}
+		}
+
+		/// <summary>
+		/// Saves or deletes a card in Local Contacts.
+		/// </summary>
+		/// <remarks>
+		/// Removing the last address clears list links in the card transaction. Other membership changes are
+		/// applied after the card is saved.
+		/// </remarks>
+		/// <param name="given">The edited given name.</param>
+		/// <param name="family">The edited family name.</param>
+		/// <param name="details">The contact fields to save.</param>
+		/// <param name="removedLists">The lists whose links the card save removes.</param>
+		/// <returns>A task that completes when the editor closes or reports a save error.</returns>
+		async Task SaveLocalAsync (string given, string family, ContactChange details, ContactGroup[] removedLists)
 		{
 			Status.Text = deleting ? "Deleting local contact..." : "Saving local contact...";
 
 			try {
 				if (deleting) {
-					await Task.Run (() => localBook.DeleteLocalContacts ([contact!]));
+					await Task.Run (() => book.DeleteLocalContacts ([contact!]));
 				} else {
 					string name = contact != null && given == baseline.GivenName && family == baseline.FamilyName
 						? contact.DisplayName : (given + " " + family).Trim ();
-					var change = details with {
+
+					details = details with {
 						GivenName = given, FamilyName = family, DisplayName = name,
 						Addresses = details.EmailFields.Select (email => new ContactAddress (name, email.Value)).ToArray ()
 					};
 
-					SavedContactId = await Task.Run (() => localBook.SaveLocalContact (change, contact));
+					SavedContactId = await Task.Run (() => book.SaveLocalContact (details, contact));
 				}
 			} catch (Exception ex) when (ex is SqliteException or IOException or InvalidDataException or UnauthorizedAccessException or
 				InvalidOperationException or ArgumentException or JsonException or FormatException or NotSupportedException) {
@@ -582,6 +778,9 @@ namespace DoodleMail.Desktop {
 				saving = false;
 				return;
 			}
+
+			if (SavedContactId != null)
+				await SaveMembershipsAsync (SavedContactId, details, true, removedLists);
 
 			App.Current.RestartPhotos ();
 			saving = false;
@@ -594,7 +793,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var values = ReadAddresses ();
-			string given = Given.Text ?? "", family = Family.Text ?? "";
+			string given = Given.Text ?? string.Empty, family = Family.Text ?? string.Empty;
 
 			for (int i = 0; i < values.Length; i++) {
 				var value = values[i];
@@ -617,16 +816,32 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
+			ContactGroup[] removedLists = [];
 			var details = ReadDetails ();
 
 			if (!deleting && !ValidateDetails (details))
 				return;
 
+			if (!deleting && contact != null && baseline.Addresses.Count > 0 && values.All (string.IsNullOrWhiteSpace)) {
+				removedLists = ContactListRecipient.ListsForRemoval (memberships.Select (choice => choice.Group), contact.Id);
+
+				if (!await ConfirmListRemovalAsync (this, removedLists))
+					return;
+			}
+
 			saving = true;
 			Fields.IsEnabled = Save.IsEnabled = CancelEdit.IsEnabled = false;
 
+			if (!deleting && contact != null && !HasContactChanges ()) {
+				SavedContactId = contact.Id;
+				await SaveMembershipsAsync (contact.Id, baseline, false, []);
+				saving = false;
+				Close (true);
+				return;
+			}
+
 			if (account == null) {
-				await SaveLocalAsync (book!, given, family, details);
+				await SaveLocalAsync (given, family, details, removedLists);
 				return;
 			}
 
@@ -675,10 +890,12 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
 				await MessageBox.ShowAsync (this, "The provider accepted the change, but the local cache could not be updated: " +
 					ex.Message + " Use Refresh in People.", deleting ? "Contact deleted" : "Contact saved");
-			} finally {
-				saving = false;
 			}
 
+			if (SavedContactId != null)
+				await SaveMembershipsAsync (SavedContactId, change, true, removedLists);
+
+			saving = false;
 			Close (true);
 		}
 

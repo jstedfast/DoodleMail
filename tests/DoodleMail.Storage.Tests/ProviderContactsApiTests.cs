@@ -11,8 +11,8 @@ namespace DoodleMail.Storage.Tests {
 		const string Graph = "https://graph.microsoft.com/v1.0/me/contactFolders/book/contacts/delta";
 		const string FirstGraph = "https://graph.microsoft.com/v1.0/me/contacts?$select=parentFolderId&$top=1";
 		const string FirstDelta = Graph + "?$select=displayName,emailAddresses,givenName,surname,companyName,createdDateTime,jobTitle,department,officeLocation,yomiCompanyName," +
-			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName";
-		const string Google = "https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations" +
+			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName,categories";
+		const string Google = "https://people.googleapis.com/v1/people/me/connections?personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations,memberships" +
 			"&sources=READ_SOURCE_TYPE_CONTACT&requestSyncToken=true&pageSize=500";
 
 		sealed class Transport : HttpMessageHandler
@@ -39,6 +39,156 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (request.Headers.Authorization?.ToString (), Is.EqualTo ("Bearer test"));
 				return Task.FromResult (new HttpResponseMessage (expected.Status) { Content = new StringContent (expected.Json) });
 			}
+		}
+
+		/// <summary>
+		/// User labels match memberships by resource name rather than label text.
+		/// </summary>
+		/// <remarks>
+		/// The second page contains the user label. Its contact marks the second email as primary, so that
+		/// address must become the first list destination.
+		/// </remarks>
+		/// <returns>A task that completes after the label and primary address are checked.</returns>
+		[Test]
+		public async Task GoogleContactGroupsPageAndMatchPrimaryAddresses ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			const string groups = "https://people.googleapis.com/v1/contactGroups?pageSize=1000";
+
+			transport.Expect (groups, """{"contactGroups":[{"groupType":"SYSTEM_CONTACT_GROUP"}],"nextPageToken":"a&b"}""");
+			transport.Expect (groups + "&pageToken=a%26b", """
+				{"contactGroups":[{"groupType":"USER_CONTACT_GROUP","name":"Friends","resourceName":"contactGroups/abc","etag":"v1"}]}
+				""");
+			transport.Expect (Google, """
+				{"connections":[{"resourceName":"people/1","emailAddresses":[{"value":"a@example.org"},{"value":"b@example.org","metadata":{"primary":true}}],
+				"memberships":[{"contactGroupMembership":{"contactGroupResourceName":"contactGroups/abc"}}]}],"nextSyncToken":"sync"}
+				""");
+
+			var lists = await ProviderContactsApi.FetchGroupsAsync (Guid.NewGuid (), MailHost.Gmail, "test", false, default, http);
+			var batch = await ProviderContactsApi.FetchAsync (http, MailHost.Gmail, "test", null, default);
+
+			Assert.That (batch.Changes.Single ().GroupKeys!.Single (), Is.EqualTo (lists.Single ().Key));
+			Assert.That (batch.Changes.Single ().Addresses[0].Address, Is.EqualTo ("b@example.org"));
+		}
+
+		/// <summary>
+		/// Populated legacy labels expand from cached memberships even without any user labels.
+		/// </summary>
+		/// <remarks>
+		/// Other Google system groups and labels that lose their last member stay hidden. Neither storage nor
+		/// the provider adapter may delete a read-only label.
+		/// </remarks>
+		/// <returns>A task that completes after the initial and incremental snapshots are checked.</returns>
+		[Test]
+		public async Task GoogleLegacyLabelsAreReadOnlyRecipientLists ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "user", "imap.example", 993);
+
+			transport.Expect (Google, """
+				{"connections":[{"resourceName":"people/1","emailAddresses":[{"value":"ada@example.org"}],"memberships":[
+					{"contactGroupMembership":{"contactGroupResourceName":"contactGroups/myContacts"}},
+					{"contactGroupMembership":{"contactGroupResourceName":"contactGroups/starred"}},
+					{"contactGroupMembership":{"contactGroupResourceName":"contactGroups/family"}},
+					{"contactGroupMembership":{"contactGroupResourceName":"contactGroups/friends"}}
+				]}],"nextSyncToken":"first"}
+				""");
+			transport.Expect ("https://people.googleapis.com/v1/contactGroups?pageSize=1000", """
+				{"contactGroups":[{"resourceName":"contactGroups/family","groupType":"SYSTEM_CONTACT_GROUP","name":"family"},
+					{"resourceName":"contactGroups/coworkers","groupType":"SYSTEM_CONTACT_GROUP","name":"coworkers"}]}
+				""");
+
+			var batch = await ProviderContactsApi.FetchAsync (http, MailHost.Gmail, "test", null, default);
+			var lists = await ProviderContactsApi.FetchGroupsAsync (account.Id, MailHost.Gmail, "test", false, default, http);
+			var root = Directory.CreateTempSubdirectory ("doodlemail-labels-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+
+				book.Save (account, []);
+				Assert.That (book.ApplyContactSync (account.Id, null, [], batch with { Lists = lists }, default), Is.True);
+
+				var reopened = new AccountBook (root.FullName);
+				var groups = reopened.ListContactGroups (account.Id);
+				var grant = reopened.ReadContactGrant (account.Id);
+
+				Assert.That (groups.Select (group => group.Name), Is.EqualTo (new[] { "Family", "Friends" }));
+				Assert.That (groups.All (group => group.IsReadOnly), Is.True);
+				Assert.That (reopened.GetContactListRecipients (account.Id, groups[0].Key).Single ().Address, Is.EqualTo ("ada@example.org"));
+				Assert.That (reopened.SearchRecipientLists (account.Id, "fri").Single ().Recipients.Single ().Address, Is.EqualTo ("ada@example.org"));
+				Assert.Throws<InvalidOperationException> (() => reopened.SaveContactGroup (groups[0], null, grant));
+				Assert.That (async () => await ProviderContactsApi.SaveGroupAsync (MailHost.Gmail, "test", groups[0], null, default, http),
+					Throws.InvalidOperationException.With.Message.Contains ("read-only"));
+
+				var changed = batch.Changes.Single () with { GroupKeys = ["contactGroups/coworkers"] };
+				var delta = new ContactSyncBatch (false, [changed], "second");
+
+				Assert.That (reopened.ApplyContactSync (account.Id, grant, [], delta, default), Is.True);
+				Assert.That (reopened.ListContactGroups (account.Id).Single ().Name, Is.EqualTo ("Coworkers"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Outlook categories match by name, not master ID, while list members preserve their routing type.
+		/// </summary>
+		/// <remarks>
+		/// The category name differs in case between the contact and the master list. The expanded list
+		/// contains both a saved card and a standalone address.
+		/// </remarks>
+		/// <returns>A task that completes after the category key and recipient routes are checked.</returns>
+		[Test]
+		public async Task OutlookGroupsMatchContactDeltaAndKeepOneOffMembers ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var id = Guid.NewGuid ();
+			const string root = "https://graph.microsoft.com/v1.0/me/";
+
+			transport.Expect (FirstGraph, """{"value":[{"parentFolderId":"book"}]}""");
+			transport.Expect (FirstDelta, """
+				{"value":[{"id":"card","categories":["team"]}],
+				"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/contactFolders/book/contacts/delta?$deltatoken=token"}
+				""");
+			transport.Expect (root + "outlook/masterCategories", """{"value":[{"id":"cat","displayName":"Team","color":"preset5"}]}""");
+			transport.Expect (root + "distributionLists", """{"value":[{"id":"list","displayName":"Team"}]}""");
+			transport.Expect (root + "distributionLists/list?$expand=members", """
+				{"id":"list","changeKey":"v1","displayName":"Team","members":[
+					{"type":"contact","memberId":"routing-id","contact":{"id":"card"},"id":"team@example.org","displayName":"Ada"},
+					{"type":"oneOff","id":"outside@example.org"}]}
+				""");
+
+			var batch = await ProviderContactsApi.FetchAsync (http, MailHost.Microsoft365, "test", null, default);
+			var categories = await ProviderContactsApi.FetchGroupsAsync (id, MailHost.Microsoft365, "test", true, default, http);
+			var lists = await ProviderContactsApi.FetchGroupsAsync (id, MailHost.Microsoft365, "test", false, default, http);
+
+			Assert.That (batch.Changes.Single ().GroupKeys!.Single (), Is.EqualTo (categories.Single ().Key));
+			Assert.That (categories.Single ().Color, Is.EqualTo ("preset5"));
+			Assert.That (lists.Single ().Members, Is.EqualTo (new[] {
+				new ContactGroupMember ("card", "team@example.org", "Ada", "contact", "routing-id"),
+				new ContactGroupMember (string.Empty, "outside@example.org", string.Empty, "oneOff")
+			}));
+		}
+
+		/// <summary>
+		/// A next link cannot send the mailbox token outside the requested list endpoint.
+		/// </summary>
+		/// <remarks>
+		/// The first page points to a different host. The adapter must reject it before issuing a second
+		/// request.
+		/// </remarks>
+		[Test]
+		public void GraphContactListRejectsForeignContinuation ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect ("https://graph.microsoft.com/v1.0/me/distributionLists",
+				"""{"value":[],"@odata.nextLink":"https://example.org/contacts"}""");
+			Assert.ThrowsAsync<InvalidDataException> (() => ProviderContactsApi.FetchGroupsAsync (Guid.NewGuid (), MailHost.Microsoft365, "test", false, default, http));
 		}
 
 		/// <summary>

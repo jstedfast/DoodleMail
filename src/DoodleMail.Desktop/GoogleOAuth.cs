@@ -17,6 +17,10 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Creates the exception for an OAuth error code such as <c>invalid_grant</c>.
 		/// </summary>
+		/// <remarks>
+		/// The provider's error code is kept separate from the diagnostic so callers can decide whether
+		/// to request consent again without parsing the message.
+		/// </remarks>
 		/// <param name="error">The OAuth error code, or an empty string when Google sent none.</param>
 		/// <param name="message">The diagnostic shown to the user.</param>
 		public GoogleTokenException (string error, string message) : base (message)
@@ -33,6 +37,10 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Tokens returned by Google's token endpoint.
 	/// </summary>
+	/// <remarks>
+	/// Google may omit the refresh token during renewal. In that case the caller must retain the
+	/// previous refresh token for subsequent requests.
+	/// </remarks>
 	/// <param name="AccessToken">The bearer token for IMAP, SMTP and Google APIs.</param>
 	/// <param name="RefreshToken">The long-lived refresh token, when Google issued or kept one.</param>
 	/// <param name="IdToken">The OpenID Connect ID token, when requested.</param>
@@ -43,6 +51,12 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// The verified identity claims of a Google ID token.
 	/// </summary>
+	/// <remarks>
+	/// A valid token alone does not establish mailbox ownership. Sign-in also requires a verified
+	/// email address that matches the selected mailbox.
+	/// </remarks>
+	/// <param name="Email">The email claim, or an empty string if absent.</param>
+	/// <param name="EmailVerified">Whether Google verified the email address.</param>
 	internal sealed record GoogleIdentity (string Email, bool EmailVerified);
 
 	/// <summary>
@@ -203,7 +217,7 @@ namespace DoodleMail.Desktop {
 				if (error.Length == 0)
 					throw new HttpRequestException ($"Google's token endpoint failed ({(int) response.StatusCode}).", null, response.StatusCode);
 
-				throw new GoogleTokenException (error, $"Google refused the token request ({error}{(description is { Length: > 0 } ? ": " + description : "")}).");
+				throw new GoogleTokenException (error, $"Google refused the token request ({error}{(description is { Length: > 0 } ? ": " + description : string.Empty)}).");
 			}
 
 			var access = Text (root, "access_token");
@@ -223,7 +237,9 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Verifies an RS256 ID token against Google's published signing keys, its issuer, audience and lifetime.
 		/// </summary>
-		/// <exception cref="InvalidOperationException">The token is malformed, unsigned by Google, expired or for another client.</exception>
+		/// <exception cref="InvalidOperationException">
+		/// The token is malformed, unsigned by Google, expired or for another client.
+		/// </exception>
 		internal static async Task<GoogleIdentity> VerifyIdTokenAsync (string idToken, string clientId, CancellationToken cancellationToken,
 			HttpClient? http = null, DateTimeOffset? now = null)
 		{

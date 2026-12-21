@@ -8,11 +8,366 @@ using NUnit.Framework;
 namespace DoodleMail.Storage.Tests {
 	public class ProviderContactEditorTests
 	{
+		/// <summary>
+		/// List membership resolves saved contacts by ID rather than by address.
+		/// </summary>
+		/// <remarks>
+		/// An unmatched route or standalone mailbox produces a display-only row, even when its address matches
+		/// another saved contact.
+		/// </remarks>
+		[Test]
+		public void ListMemberCardsKeepStandaloneAddressesSeparateFromSavedContacts ()
+		{
+			var account = Guid.NewGuid ();
+			var saved = new CachedContact ("one", "Ada", ["ada@example.org"]) { AccountId = account };
+			var other = new CachedContact ("two", "Grace", ["guest@example.org"]) { AccountId = account };
+			var list = new ContactGroup (account, "list", "Team", false) {
+				Members = [
+					new ContactGroupMember ("one", "old@example.org", "Ada", "contact", "route"),
+					new ContactGroupMember (string.Empty, "guest@example.org", "Guest", "oneOff"),
+					new ContactGroupMember ("missing", "external@example.org")
+				]
+			};
+			var cards = ContactListRecipient.MemberCards (list, [saved, other]).ToArray ();
+
+			Assert.That (cards, Has.Length.EqualTo (3));
+			Assert.That (cards[0], Is.SameAs (saved));
+			Assert.That (cards[1].Name, Is.EqualTo ("Guest"));
+			Assert.That (cards[1].EmailFields.Single ().Value, Is.EqualTo ("guest@example.org"));
+			Assert.That (cards[2].Name, Is.EqualTo ("external@example.org"));
+			Assert.That (cards.Skip (1).All (contact => contact.Id.Length == 0 && contact.AccountId == account), Is.True);
+			Assert.Throws<InvalidOperationException> (() => ContactListRecipient.SetMembership (list, [cards[1]], MailHost.Microsoft365, false));
+		}
+
+		/// <summary>
+		/// Linking uses the original list entry even when the new contact's email was edited.
+		/// </summary>
+		/// <remarks>
+		/// Other standalone recipients remain untouched and the local list follows the saved card. Stale and
+		/// cross-account links must fail.
+		/// </remarks>
+		[Test]
+		public void LinkingStandaloneMemberReplacesOnlyTheReviewedMailbox ()
+		{
+			var original = new ContactGroupMember (string.Empty, "guest@example.org", "Guest", "oneOff");
+			var other = new ContactGroupMember (string.Empty, "other@example.org", "Other", "oneOff");
+			var list = new ContactGroup (Guid.Empty, "local:team", "Team", false) { Members = [original, other] };
+			var person = new CachedContact ("new", "Ada", ["ada@example.org"]);
+			var linked = ContactListRecipient.LinkMember (list, original, person);
+
+			Assert.That (linked.Members, Is.EqualTo (new[] { new ContactGroupMember ("new"), other }));
+			Assert.That (list.Members[0], Is.EqualTo (original));
+			Assert.That (ContactListRecipient.MemberCards (linked, [person]).First (), Is.SameAs (person));
+			Assert.Throws<InvalidOperationException> (() => ContactListRecipient.LinkMember (linked, original, person));
+			Assert.Throws<InvalidOperationException> (() => ContactListRecipient.LinkMember (list, original, person with { AccountId = Guid.NewGuid () }));
+		}
+
+		/// <summary>
+		/// Outlook must remove the one-off route and confirm a contact-backed member at the same address.
+		/// </summary>
+		/// <remarks>
+		/// The address does not change, so the test checks the routing type and the saved card ID returned by
+		/// the expanded list.
+		/// </remarks>
+		/// <returns>A task that completes after the replacement membership is checked.</returns>
+		[Test]
+		public async Task OutlookStandaloneMemberBecomesSavedContact ()
+		{
+			const string url = "https://graph.microsoft.com/v1.0/me/distributionLists/L1";
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var original = new ContactGroupMember (string.Empty, "guest@example.org", string.Empty, "oneOff");
+			var list = new ContactGroup (Guid.NewGuid (), "L1", "Team", false) { Version = "v1", Members = [original] };
+			var person = new CachedContact ("card", "Ada", ["guest@example.org"]) { AccountId = list.AccountId };
+			var replacement = ContactListRecipient.LinkMember (list, original, person);
+
+			transport.Expect (HttpMethod.Post, url + "/deleteMembers", """{"id":"L1","changeKey":"v2"}""");
+			transport.Expect (HttpMethod.Post, url + "/addMembers", """{"id":"L1"}""");
+			transport.Expect (HttpMethod.Get, url + "?$expand=members", """
+				{"id":"L1","displayName":"Team","changeKey":"v3","members":[
+					{"type":"contact","memberId":"route","contact":{"id":"card"},"id":"guest@example.org","displayName":"Ada"}]}
+				""");
+
+			var saved = await ProviderContactsApi.SaveGroupAsync (MailHost.Microsoft365, "secret", list, replacement, default, http);
+
+			Assert.That (JsonNode.DeepEquals (transport.Patch, JsonNode.Parse ("""
+				{"members":[{"type":"contact","key":"guest@example.org","displayName":"Ada"}]}
+				""")), Is.True);
+			Assert.That (saved!.Members.Single ().ContactId, Is.EqualTo (person.Id));
+		}
+
+		/// <summary>
+		/// Dropping a mixed selection adds only the missing contacts.
+		/// </summary>
+		/// <remarks>
+		/// Existing routing details survive the addition. Removing a saved card leaves independently entered
+		/// recipients intact.
+		/// </remarks>
+		[Test]
+		public void ListMembershipChangesPreserveExistingRecipients ()
+		{
+			var account = Guid.NewGuid ();
+			var first = new CachedContact ("one", "Ada", ["ada@example.org"]) { AccountId = account };
+			var second = new CachedContact ("two", "Grace", ["grace@example.org"]) { AccountId = account };
+			var routed = new ContactGroupMember ("one", "old@example.org", "Ada", "contact", "route");
+			var standalone = new ContactGroupMember (string.Empty, "guest@example.org", "Guest", "oneOff");
+			var list = new ContactGroup (account, "list", "Team", false) { Members = [routed, standalone] };
+			var added = ContactListRecipient.SetMembership (list, [first, second], MailHost.Microsoft365, true);
+			var removed = ContactListRecipient.SetMembership (added, [first], MailHost.Microsoft365, false);
+
+			Assert.That (added.Members, Is.EqualTo (new[] { routed, standalone, new ContactGroupMember ("two", "grace@example.org", "Grace") }));
+			Assert.That (ContactListRecipient.SetMembership (added, [first, second], MailHost.Microsoft365, true), Is.SameAs (added));
+			Assert.That (removed.Members, Is.EqualTo (added.Members.Skip (1)));
+		}
+
+		/// <summary>
+		/// All address books require email for list additions, but not for categories or removal of existing
+		/// members.
+		/// </summary>
+		/// <remarks>
+		/// Even a category assignment must reject a saved card from a different address book.
+		/// </remarks>
+		/// <param name="provider">The provider under test, or <see langword="null"/> for Local Contacts.</param>
+		[TestCase (null)]
+		[TestCase (MailHost.Gmail)]
+		[TestCase (MailHost.Microsoft365)]
+		public void MembershipChangesRespectProviderAndAccount (MailHost? provider)
+		{
+			var person = new CachedContact ("card", "Ada", []) { AccountId = provider == null ? Guid.Empty : Guid.NewGuid () };
+			var list = new ContactGroup (person.AccountId, "id", "Team", false);
+			var category = list with { IsCategory = true };
+			var existing = list with { Members = [new ContactGroupMember (person.Id)] };
+
+			Assert.That (ContactListRecipient.SetMembership (category, [person], provider, true).Members.Single ().IsReference, Is.True);
+			Assert.Throws<InvalidOperationException> (() => ContactListRecipient.SetMembership (list, [person], provider, true));
+			Assert.That (ContactListRecipient.SetMembership (existing, [person], provider, false).Members, Is.Empty);
+			Assert.Throws<InvalidOperationException> (() => ContactListRecipient.SetMembership (category with { AccountId = Guid.NewGuid () }, [person], provider, true));
+		}
+
+		/// <summary>
+		/// Only list memberships belonging to the edited card are removed, not categories or standalone
+		/// addresses.
+		/// </summary>
+		/// <remarks>
+		/// The standalone recipient deliberately shares the Outlook routing address of the saved contact.
+		/// </remarks>
+		[Test]
+		public void RemovingLastEmailTargetsOnlyListsContainingTheCard ()
+		{
+			var account = Guid.NewGuid ();
+			var person = new CachedContact ("card", "Ada", []) { AccountId = account };
+			var route = new ContactGroupMember (person.Id, "ada@example.org", "Ada", "contact", "route");
+			var standalone = new ContactGroupMember (string.Empty, route.Address, "Ada", "oneOff");
+			var list = new ContactGroup (account, "list", "Team", false) { Members = [route, standalone] };
+			var other = list with { Id = "other", Members = [standalone] };
+			var category = list with { IsCategory = true, Members = [new ContactGroupMember (person.Id)] };
+			var affected = ContactListRecipient.ListsForRemoval ([other, category, list], person.Id);
+
+			Assert.That (affected, Is.EqualTo (new[] { list }));
+			Assert.That (ContactListRecipient.SetMembership (affected.Single (), [person], MailHost.Microsoft365, false).Members,
+				Is.EqualTo (new[] { standalone }));
+		}
+
+		/// <summary>
+		/// Completion finds secondary addresses but displays the primary mailbox a Google label actually
+		/// expands to.
+		/// </summary>
+		/// <remarks>
+		/// Already selected and addressless contacts are excluded. A typed address that does not match a saved
+		/// primary address cannot join a Google label.
+		/// </remarks>
+		[Test]
+		public void ListCompletionRespectsContactIdentityAndPrimaryAddress ()
+		{
+			var person = new CachedContact ("1", "Ada", ["ada@example.org", "work@example.org"]);
+			var other = new CachedContact ("2", "Ada Work", []);
+			CachedContact[] people = [person, other];
+			var result = ContactListRecipient.Search (people, [], false, "WORK@").Single ();
+
+			Assert.That (result.Member, Is.EqualTo (new ContactGroupMember ("1")));
+			Assert.That (result.Address, Is.EqualTo ("ada@example.org"));
+			Assert.That (ContactListRecipient.Search (people, [result], false, "Ada"), Is.Empty);
+			Assert.That (ContactListRecipient.Search (people, [result], true, "Ada"), Is.Empty);
+			Assert.That (ContactListRecipient.Parse (people, MailHost.Gmail, "ADA@example.org")?.Member, Is.EqualTo (result.Member));
+			Assert.That (ContactListRecipient.Parse (people, MailHost.Gmail, "unknown@example.org"), Is.Null);
+		}
+
+		/// <summary>
+		/// A secondary address can complete a category member even if another member shares the primary
+		/// address.
+		/// </summary>
+		/// <remarks>
+		/// The suggestion shows the address that matched but keeps the saved card as the avatar source and its
+		/// ID as the membership.
+		/// </remarks>
+		[Test]
+		public void CategoryCompletionUsesCardIdsAndShowsTheMatchingAddress ()
+		{
+			var first = new CachedContact ("one", "Ada", ["shared@example.org"]);
+			var second = new CachedContact ("two", "Grace", ["shared@example.org", "work@example.org"]);
+			var member = ContactListRecipient.FromMember (new ContactGroupMember (first.Id), first);
+			var result = ContactListRecipient.SearchCategory ([first, second], [member], "WORK@").Single ();
+
+			Assert.That (result.Address, Is.EqualTo ("work@example.org"));
+			Assert.That (result.Avatar, Is.SameAs (second));
+			Assert.That (result.Member, Is.EqualTo (new ContactGroupMember (second.Id)));
+			Assert.That (ContactListRecipient.SearchCategory ([first, second], [member], "shared").Single ().Member, Is.EqualTo (result.Member));
+		}
+
+		/// <summary>
+		/// Name completion includes addressless cards but never display-only standalone recipients.
+		/// </summary>
+		/// <remarks>
+		/// Once assigned, the same card must not appear again under a different part of its name.
+		/// </remarks>
+		[Test]
+		public void CategoryCompletionOnlyOffersUnassignedSavedCards ()
+		{
+			var person = new CachedContact ("one", "Ada Lovelace", []);
+			CachedContact[] people = [person, new CachedContact (string.Empty, "Ada", ["ada@example.org"])];
+			var match = ContactListRecipient.SearchCategory (people, [], "ada").Single ();
+
+			Assert.That (match.Member, Is.EqualTo (new ContactGroupMember (person.Id)));
+			Assert.That (ContactListRecipient.SearchCategory (people, [match], "Lovelace"), Is.Empty);
+		}
+
+		/// <summary>
+		/// Typed mailboxes and saved Outlook cards use different routing information, including after opening
+		/// an existing list.
+		/// </summary>
+		/// <remarks>
+		/// An existing route can differ from the card's current mailbox. A new standalone entry must parse as
+		/// exactly one address with a domain.
+		/// </remarks>
+		[Test]
+		public void ListRecipientsPreserveProviderRoutingAndValidateStandaloneAddresses ()
+		{
+			var person = new CachedContact ("card", "Ada", ["ada@example.org"]);
+			var original = new ContactGroupMember ("card", "old@example.org", "Ada", "contact", "routing-id");
+			var row = ContactListRecipient.FromMember (original, person);
+			var address = ContactListRecipient.Parse ([], null, "Guest <guest@example.org>");
+
+			Assert.That (row.Member, Is.EqualTo (original));
+			Assert.That (row.Address, Is.EqualTo ("old@example.org"));
+			Assert.That (ContactListRecipient.Search ([person], [], true, "ada").Single ().Member,
+				Is.EqualTo (new ContactGroupMember ("card", "ada@example.org", "Ada")));
+			Assert.That (address?.Member, Is.EqualTo (new ContactGroupMember (string.Empty, "guest@example.org", "Guest", "oneOff")));
+			Assert.That (ContactListRecipient.Parse ([], MailHost.Microsoft365, "guest@example.org, other@example.org"), Is.Null);
+			Assert.That (ContactListRecipient.Parse ([], null, "missing-domain"), Is.Null);
+		}
+
+		/// <summary>
+		/// Editing assignments uses the latest category set and the version from the same contact read.
+		/// </summary>
+		/// <remarks>
+		/// The patch must keep both the existing category and the custom display name while adding the
+		/// requested assignment.
+		/// </remarks>
+		/// <returns>A task that completes after the conditional patch is checked.</returns>
+		[Test]
+		public async Task OutlookCategoryAssignmentPreservesOtherCategories ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var group = new ContactGroup (Guid.NewGuid (), "cat1", "Friends", true, "preset1");
+			var replacement = group with { Members = [new ContactGroupMember ("C/1=")] };
+
+			transport.Expect (HttpMethod.Get, GraphUrl + "?$select=id,changeKey,displayName,categories", """{"id":"C/1=","changeKey":"v2","displayName":"The Countess","categories":["Work"]}""");
+			transport.Expect (HttpMethod.Patch, GraphUrl, """{"id":"C/1=","categories":["Work","Friends"]}""");
+			await ProviderContactsApi.SaveGroupAsync (MailHost.Microsoft365, "secret", group, replacement, default, http);
+			Assert.That (transport.IfMatch, Is.EqualTo ("W/\"v2\""));
+			Assert.That (JsonNode.DeepEquals (transport.Patch, JsonNode.Parse ("""{"categories":["Work","Friends"],"displayName":"The Countess"}""")), Is.True);
+		}
+
+		/// <summary>
+		/// Removing a saved recipient reuses its provider routing identifiers, not the contact card ID.
+		/// </summary>
+		/// <remarks>
+		/// The test combines a rename and a removal, then checks the expanded list returned after both
+		/// operations.
+		/// </remarks>
+		/// <returns>A task that completes after the removal request and saved list are checked.</returns>
+		[Test]
+		public async Task OutlookListRenameAndRemovalPreserveRoutingIdentifiers ()
+		{
+			const string url = "https://graph.microsoft.com/v1.0/me/distributionLists/L1";
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var group = new ContactGroup (Guid.NewGuid (), "L1", "Staff", false) {
+				Version = "v1", Members = [new ContactGroupMember ("card", "ada@example.org", "Ada", "contact", "routing-id")]
+			};
+			var replacement = group with { Name = "Team", Members = [] };
+
+			transport.Expect (HttpMethod.Patch, url, """{"id":"L1","changeKey":"v2"}""");
+			transport.Expect (HttpMethod.Post, url + "/deleteMembers", """{"id":"L1"}""");
+			transport.Expect (HttpMethod.Get, url + "?$expand=members", """{"id":"L1","displayName":"Team","changeKey":"v3","members":[]}""");
+
+			var saved = await ProviderContactsApi.SaveGroupAsync (MailHost.Microsoft365, "secret", group, replacement, default, http);
+
+			Assert.That (saved!.Name, Is.EqualTo ("Team"));
+			Assert.That (saved.Members, Is.Empty);
+			Assert.That (JsonNode.DeepEquals (transport.Patch, JsonNode.Parse ("""
+				{"members":[{"type":"contact","key":"ada@example.org","memberId":"routing-id","displayName":"Ada"}]}
+				""")), Is.True);
+		}
+
+		/// <summary>
+		/// Graph standalone addresses remain one-off recipients and membership is reloaded after creation.
+		/// </summary>
+		/// <remarks>
+		/// The initial create response has no recipients. The expanded read supplies the final change key and
+		/// confirms the standalone routing type.
+		/// </remarks>
+		/// <returns>A task that completes after the created list is checked.</returns>
+		[Test]
+		public async Task OutlookListCreatesAndResolvesStandaloneRecipient ()
+		{
+			const string url = "https://graph.microsoft.com/v1.0/me/distributionLists";
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var group = new ContactGroup (Guid.NewGuid (), string.Empty, "Team", false) {
+				Members = [new ContactGroupMember (string.Empty, "user@example.org", string.Empty, "oneOff")]
+			};
+
+			transport.Expect (HttpMethod.Post, url, """{"id":"L1","changeKey":"v1"}""", HttpStatusCode.Created);
+			transport.Expect (HttpMethod.Post, url + "/L1/addMembers", """{"id":"L1"}""");
+			transport.Expect (HttpMethod.Get, url + "/L1?$expand=members", """
+				{"id":"L1","displayName":"Team","changeKey":"v2","members":[{"type":"oneOff","id":"user@example.org"}]}
+				""");
+
+			var saved = await ProviderContactsApi.SaveGroupAsync (MailHost.Microsoft365, "secret", null, group, default, http);
+
+			Assert.That (saved!.Version, Is.EqualTo ("v2"));
+			Assert.That (saved.Members, Is.EqualTo (group.Members));
+			Assert.That (JsonNode.DeepEquals (transport.Patch, JsonNode.Parse ("""{"members":[{"type":"oneOff","key":"user@example.org"}]}""")), Is.True);
+		}
+
+		/// <summary>
+		/// An HTTP success containing rejected Google members must not be cached as a successful change.
+		/// </summary>
+		/// <remarks>
+		/// A missing contact resource is reported in the response body even though the request itself
+		/// succeeded.
+		/// </remarks>
+		[Test]
+		public void GoogleListRejectsPartialMembershipUpdate ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+			var group = new ContactGroup (Guid.NewGuid (), "contactGroups/abc", "Team", false);
+			var replacement = group with { Members = [new ContactGroupMember ("people/c1")] };
+
+			transport.Expect (HttpMethod.Post, "https://people.googleapis.com/v1/contactGroups/abc/members:modify",
+				"""{"notFoundResourceNames":["people/c1"]}""");
+			Assert.ThrowsAsync<InvalidOperationException> (() => ProviderContactsApi.SaveGroupAsync (MailHost.Gmail, "secret", group, replacement, default, http));
+			Assert.That (transport.Patch!["resourceNamesToAdd"]![0]!.GetValue<string> (), Is.EqualTo ("people/c1"));
+		}
+
 		const string GoogleUrl = "https://people.googleapis.com/v1/people/c1";
-		const string GoogleFields = "personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations&sources=READ_SOURCE_TYPE_CONTACT";
+		const string GoogleFields = "personFields=metadata,names,emailAddresses,organizations,phoneNumbers,addresses,birthdays,urls,biographies,events,relations,memberships&sources=READ_SOURCE_TYPE_CONTACT";
 		const string GraphUrl = "https://graph.microsoft.com/v1.0/me/contacts/C%2F1%3D";
 		const string GraphFields = "$select=id,changeKey,displayName,emailAddresses,givenName,surname,companyName,createdDateTime,jobTitle,department,officeLocation,yomiCompanyName," +
-			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName";
+			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName,categories";
 		const string GooglePerson = """
 			{"resourceName":"people/c1","etag":"person-version","metadata":{"sources":[{"type":"CONTACT","id":"c1","etag":"source-version"}]},
 			"phoneNumbers":[{"value":"555"}],"addresses":[{"type":"work","formattedValue":"1 Lane"}],

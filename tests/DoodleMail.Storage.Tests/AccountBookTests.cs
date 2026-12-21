@@ -7,6 +7,195 @@ using NUnit.Framework;
 namespace DoodleMail.Storage.Tests {
 	public class AccountBookTests
 	{
+		/// <summary>
+		/// Local lists follow saved cards across edits and deletion, without confusing raw addresses with
+		/// contacts.
+		/// </summary>
+		/// <remarks>
+		/// The card and an independent recipient initially share a mailbox. Reopening the book and editing the
+		/// card must expose both addresses without allowing a stale group edit.
+		/// </remarks>
+		[Test]
+		public void LocalContactListResolvesCurrentAddressesAndPreservesStandaloneMembers ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-list-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var person = new ContactChange (string.Empty, [new ContactAddress ("Ada", "ada@example.org")]) { DisplayName = "Ada" };
+				var id = book.SaveLocalContact (person, null);
+				var group = new ContactGroup (Guid.Empty, "local:1", "Team", false) {
+					Members = [new ContactGroupMember (id), new ContactGroupMember (string.Empty, "ADA@example.org", string.Empty, "oneOff")]
+				};
+
+				book.SaveContactGroup (null, group, null);
+				var category = book.SaveContactGroup (null, new ContactGroup (Guid.Empty, "local:2", "Team", true, "preset5"), null)!;
+				var assigned = book.SaveContactGroup (category, category with { Members = [new ContactGroupMember (id)] }, null)!;
+
+				var reopened = new AccountBook (root.FullName);
+				var lists = reopened.SearchRecipientLists (Guid.NewGuid (), "tea");
+				var original = reopened.ReadLocalContact (id)!;
+
+				Assert.That (assigned.Matches (reopened.ListContactGroups (Guid.Empty).Single (candidate => candidate.IsCategory)), Is.True);
+				Assert.Throws<InvalidOperationException> (() => book.SaveContactGroup (category, null, null));
+				Assert.That (lists.Single ().Recipients.Single ().Address, Is.EqualTo ("ada@example.org"));
+				reopened.SaveLocalContact (person with { Addresses = [new ContactAddress ("Ada", "new@example.org")] }, original);
+				Assert.That (book.GetContactListRecipients (Guid.Empty, group.Key).Select (recipient => recipient.Address),
+					Is.EquivalentTo (new[] { "new@example.org", "ADA@example.org" }));
+				reopened.DeleteLocalContacts ([reopened.ReadLocalContact (id)!]);
+				Assert.That (book.GetContactListRecipients (Guid.Empty, group.Key).Single ().Address, Is.EqualTo ("ADA@example.org"));
+				Assert.That (book.ListContactGroups (Guid.Empty).Single (candidate => candidate.IsCategory).Members, Is.Empty);
+				Assert.Throws<InvalidOperationException> (() => book.SaveContactGroup (lists.Single ().List, null, null));
+				var updated = book.ListContactGroups (Guid.Empty).Single (candidate => !candidate.IsCategory);
+				book.SaveContactGroup (updated, updated with { Name = "Staff", Description = "Office contacts" }, null);
+				Assert.That (reopened.ListContactGroups (Guid.Empty).Single (candidate => !candidate.IsCategory).Description, Is.EqualTo ("Office contacts"));
+				Assert.That (book.SearchRecipientLists (Guid.Empty, "team"), Is.Empty);
+				book.SaveContactGroup (book.ListContactGroups (Guid.Empty).Single (candidate => !candidate.IsCategory), null, null);
+				Assert.That (book.ListContactGroups (Guid.Empty).Single ().Color, Is.EqualTo ("preset5"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Removing the last mailbox clears local list links but preserves categories and independently
+		/// entered addresses.
+		/// </summary>
+		/// <remarks>
+		/// Keeping one address preserves both list links. A rejected attempt to add the addressless card back
+		/// must leave the list unchanged.
+		/// </remarks>
+		[Test]
+		public void LocalContactLosesListMembershipOnlyWhenLastEmailIsRemoved ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-list-email-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var first = new ContactAddress ("Ada", "ada@example.org");
+				var second = new ContactAddress ("Ada", "work@example.org");
+				var contact = new ContactChange (string.Empty, [first, second]) { DisplayName = "Ada" };
+				var id = book.SaveLocalContact (contact, null);
+				var card = new ContactGroupMember (id);
+				var standalone = new ContactGroupMember (string.Empty, second.Address, "Ada", "oneOff");
+				var list = new ContactGroup (Guid.Empty, "local:1", "Team", false) { Members = [card, standalone] };
+				var category = new ContactGroup (Guid.Empty, "local:2", "Friends", true) { Members = [card] };
+
+				book.SaveContactGroup (null, list, null);
+				book.SaveContactGroup (null, list with { Id = "local:3", Name = "Staff", Members = [card] }, null);
+				book.SaveContactGroup (null, category, null);
+				book.SaveLocalContact (contact with { Addresses = [second] }, book.ReadLocalContact (id));
+				Assert.That (book.ListContactGroups (Guid.Empty).All (group => group.Members.Contains (card)), Is.True);
+
+				book.SaveLocalContact (contact with { Addresses = [] }, book.ReadLocalContact (id));
+				var groups = book.ListContactGroups (Guid.Empty);
+				var team = groups.Single (group => group.Id == list.Id);
+
+				Assert.That (groups.Single (group => group.IsCategory).Members, Is.EqualTo (category.Members));
+				Assert.That (groups.Single (group => group.Name == "Staff").Members, Is.Empty);
+				Assert.That (team.Members, Is.EqualTo (new[] { standalone }));
+				Assert.Throws<InvalidOperationException> (() => book.SaveContactGroup (team, team with { Members = [card, standalone] }, null));
+				Assert.That (book.ListContactGroups (Guid.Empty).Single (group => group.Id == list.Id).Matches (team), Is.True);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Google labels follow provider changes, while account-local categories survive contact refreshes.
+		/// </summary>
+		/// <remarks>
+		/// Advancing the cursor invalidates the earlier grant. The refreshed label keeps its private
+		/// description, and clearing the account removes its groups.
+		/// </remarks>
+		[Test]
+		public void ProviderGroupsRespectContactGrantsAndLocalCategoryOwnership ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-groups-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "user", "imap.example", 993);
+				var list = new ContactGroup (account.Id, "contactGroups/team", "Team", false);
+				var card = new ContactChange ("people/1", [new ContactAddress ("Ada", "ada@example.org"), new ContactAddress ("Ada", "a@example.org")]) {
+					GroupKeys = [list.Key]
+				};
+				var batch = new ContactSyncBatch (true, [card], "first") { Lists = [list] };
+				var category = new ContactGroup (account.Id, "local:a", "Friends", true, "preset4") { Members = [new ContactGroupMember (card.Id)] };
+
+				book.Save (account, []);
+				Assert.That (book.ApplyContactSync (account.Id, null, [], batch, default), Is.True);
+				var grant = book.ReadContactGrant (account.Id);
+				book.SaveContactGroup (null, category, grant);
+				var saved = book.ListContactGroups (account.Id).Single (group => !group.IsCategory);
+				book.SaveContactGroup (saved, saved with { Description = "Private notes" }, grant);
+				Assert.That (book.ListContacts (account.Id).Single ().PrimaryAddress, Is.EqualTo ("ada@example.org"));
+				Assert.That (book.SearchRecipientLists (account.Id, "team").Single ().Recipients.Single ().Address, Is.EqualTo ("ada@example.org"));
+				Assert.That (book.SearchRecipientLists (Guid.NewGuid (), "team"), Is.Empty);
+
+				var refresh = batch with { Cursor = "second", Changes = [card with { GroupKeys = [] }] };
+
+				Assert.That (book.ApplyContactSync (account.Id, grant, [], refresh, default), Is.True);
+				Assert.That (book.ListContactGroups (account.Id).Single (group => group.IsCategory).Members, Is.EqualTo (category.Members));
+				Assert.That (book.ListContactGroups (account.Id).Single (group => !group.IsCategory).Description, Is.EqualTo ("Private notes"));
+				Assert.That (book.SearchRecipientLists (account.Id, "team"), Is.Empty);
+				Assert.Throws<InvalidOperationException> (() => book.SaveContactGroup (list, null, grant));
+				Assert.That (book.ApplyContactSync (account.Id, grant, [], refresh with { Lists = [] }, default), Is.False);
+				Assert.That (book.ListContactGroups (account.Id), Has.Count.EqualTo (2));
+				book.ClearContacts (account.Id);
+				Assert.That (book.ListContactGroups (account.Id), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// An omitted list snapshot retains Outlook routes, including cards outside the default folder.
+		/// </summary>
+		/// <remarks>
+		/// A later successful empty snapshot removes the lists but not the contacts or their categories.
+		/// </remarks>
+		[Test]
+		public void OutlookListsRetainProviderRecipientsAcrossPartialRefresh ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-outlook-groups-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Microsoft365, "user", "imap.example", 993);
+				var category = new ContactGroup (account.Id, "cat", "Team", true, "preset3");
+				var card = new ContactChange ("card", [new ContactAddress ("Ada", "other@example.org")]) { GroupKeys = [category.Key] };
+				var list = new ContactGroup (account.Id, "list", "Team", false) {
+					Version = "v1", Members = [
+						new ContactGroupMember ("card", "ada@example.org", "Ada", "contact", "routing-id"),
+						new ContactGroupMember ("outside", "external@example.org", "Guest", "contact", "other-id"),
+						new ContactGroupMember (string.Empty, "extra@example.org", string.Empty, "oneOff")
+					]
+				};
+				var batch = new ContactSyncBatch (true, [card], "first") { Lists = [list], Categories = [category] };
+
+				book.Save (account, []);
+				Assert.That (book.ApplyContactSync (account.Id, null, [], batch, default), Is.True);
+				var partial = new ContactSyncBatch (false, [card with { GroupKeys = null }], "second");
+
+				Assert.That (book.ApplyContactSync (account.Id, book.ReadContactGrant (account.Id), [], partial, default), Is.True);
+				var cached = book.SearchRecipientLists (account.Id, "Team").Single ();
+
+				Assert.That (list.Matches (cached.List), Is.True);
+				Assert.That (cached.Recipients.Select (recipient => recipient.Address), Is.EquivalentTo (list.Members.Select (member => member.Address)));
+				book.SaveContactGroup (cached.List, list with { Members = [list.Members[1]], Version = "v2" }, book.ReadContactGrant (account.Id));
+				Assert.That (book.GetContactListRecipients (account.Id, list.Key).Single ().Address, Is.EqualTo ("external@example.org"));
+
+				var empty = new ContactSyncBatch (false, [], "third") { Lists = [] };
+
+				Assert.That (book.ApplyContactSync (account.Id, book.ReadContactGrant (account.Id), [], empty, default), Is.True);
+				Assert.That (book.ListContactGroups (account.Id).Single ().Members.Single ().ContactId, Is.EqualTo (card.Id));
+				Assert.That (book.SearchRecipientLists (account.Id, "Team"), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		[TestCase (true)]
 		[TestCase (false)]
 		public void BulkFavoritesAddMixedSelectionThenRemoveIt (bool local)
@@ -119,6 +308,9 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = """
+						DROP TRIGGER remove_contact_links;
+						DROP TABLE group_links;
+						DROP TABLE contact_groups;
 						DROP TABLE photos;
 						DROP INDEX local_address_key;
 						ALTER TABLE people DROP COLUMN work_location;
@@ -130,6 +322,7 @@ namespace DoodleMail.Storage.Tests {
 
 				book = new AccountBook (root.FullName);
 				var person = book.ListLocalContacts ().Single ();
+				Assert.That (book.ListContactGroups (Guid.Empty), Is.Empty);
 				Assert.That ((person.WorkLocation, person.CompanyNamePronunciation), Is.EqualTo (("", "")));
 				Assert.That ((person.IsFavorite, person.Notes, person.AddedAt), Is.EqualTo ((true, "Original", original.AddedAt)));
 				Assert.That (person.Addresses, Is.EqualTo (original.Addresses));
@@ -445,7 +638,7 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (3));
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (5));
 				}
 				File.Delete (cachePath);
 
@@ -465,6 +658,7 @@ namespace DoodleMail.Storage.Tests {
 
 		[TestCase (1)]
 		[TestCase (2)]
+		[TestCase (3)]
 		public void UpgradingContactsKeepsFavoritesAndRefreshesMissingFields (int version)
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-contacts-upgrade-");
@@ -483,9 +677,12 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = """
-						ALTER TABLE details DROP COLUMN work_location;
-						ALTER TABLE details DROP COLUMN company_name_pronunciation;
+						DROP TRIGGER remove_contact_links;
+						DROP TABLE group_links;
+						DROP TABLE contact_groups;
 						""";
+					if (version < 3)
+						cmd.CommandText += "ALTER TABLE details DROP COLUMN work_location; ALTER TABLE details DROP COLUMN company_name_pronunciation;";
 					if (version == 1)
 						cmd.CommandText += "ALTER TABLE details DROP COLUMN anniversary; ALTER TABLE details DROP COLUMN significant_other;";
 					cmd.CommandText += $"PRAGMA user_version={version};";
@@ -493,6 +690,7 @@ namespace DoodleMail.Storage.Tests {
 				}
 
 				var person = book.ListContacts (account.Id).Single ();
+				Assert.That (book.ListContactGroups (account.Id), Is.Empty);
 				Assert.That ((person.Name, person.IsFavorite), Is.EqualTo (("Ada", true)));
 				Assert.That ((person.Anniversary, person.SignificantOther), Is.EqualTo (version == 1 ? ("", "") : ("--07-08", "William")));
 				Assert.That ((person.WorkLocation, person.CompanyNamePronunciation), Is.EqualTo (("", "")));

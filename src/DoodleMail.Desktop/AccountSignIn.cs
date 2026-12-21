@@ -86,7 +86,9 @@ namespace DoodleMail.Desktop {
 		const string GoogleContactsScope = "https://www.googleapis.com/auth/contacts";
 		const string GoogleDirectoryScope = "https://www.googleapis.com/auth/directory.readonly";
 		const string GraphContactsScope = "https://graph.microsoft.com/Contacts.ReadWrite";
+		const string GraphSettingsScope = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
 		static readonly string[] GraphPhotoScopes = [GraphContactsScope, "https://graph.microsoft.com/ProfilePhoto.Read.All"];
+		static readonly string[] GraphCategoryScopes = [GraphContactsScope, GraphSettingsScope];
 
 		/// <summary>
 		/// Signals a failed IMAP greeting on port 993 when implicit TLS was not selected.
@@ -170,8 +172,24 @@ namespace DoodleMail.Desktop {
 				!account.Login.EndsWith ("@googlemail.com", StringComparison.OrdinalIgnoreCase));
 		}
 
+		/// <summary>
+		/// Acquires an access token for a mailbox or contact operation.
+		/// </summary>
+		/// <remarks>
+		/// The requested service determines the token scopes. The caller must protect any reusable credential
+		/// it saves and clear the unprotected bytes after use.
+		/// </remarks>
+		/// <param name="account">The mailbox to authenticate.</param>
+		/// <param name="saved">The unprotected provider credential, or <see langword="null"/> for a new sign-in.</param>
+		/// <param name="interactive">True to allow a browser prompt when silent authorization fails.</param>
+		/// <param name="submission">True for outgoing mail rather than incoming mail.</param>
+		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <param name="contacts">True to request contact access instead of mail access.</param>
+		/// <param name="directory">True to request directory photo access.</param>
+		/// <param name="categories">True to include Outlook mailbox settings access for categories.</param>
+		/// <returns>The authenticated login, access token, reusable credential and token expiration.</returns>
 		static async Task<(string Login, string Token, byte[] Cache, DateTimeOffset Expires)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
-			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false)
+			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false, bool categories = false)
 		{
 			string login = account.Login;
 			byte[]? next = null;
@@ -242,17 +260,22 @@ namespace DoodleMail.Desktop {
 							next = args.TokenCache.SerializeMsalV3 ();
 					});
 
-					string[] scopes = directory ? GraphPhotoScopes : contacts ? [GraphContactsScope] : interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
+					string[] scopes = categories ? GraphCategoryScopes : directory ? GraphPhotoScopes : contacts ? [GraphContactsScope] : interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
 					AuthenticationResult result;
 
 					try {
-						if (interactive)
+						if (interactive && !contacts)
 							await app.AcquireTokenSilent (GraphPhotoScopes, login).ExecuteAsync (cancellationToken);
 
 						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (cancellationToken);
 					} catch (MsalUiRequiredException) when (interactive) {
-						// Consent to Graph alongside Exchange, but keep their access-token audiences separate.
-						result = await app.AcquireTokenInteractive (scopes).WithExtraScopesToConsent (GraphPhotoScopes).WithLoginHint (login).WithUseEmbeddedWebView (false)
+						var request = app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false);
+
+						// Only mailbox sign-in needs consent for a second token audience.
+						if (!contacts)
+							request.WithExtraScopesToConsent (GraphPhotoScopes);
+
+						result = await request
 							.WithSystemWebViewOptions (new SystemWebViewOptions { OpenBrowserAsync = OpenSystemBrowserAsync }).ExecuteAsync (cancellationToken);
 					}
 
@@ -278,16 +301,65 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Silently acquires contacts access, including directory photo access when requested, from the saved mailbox credential.
+		/// Silently acquires contacts access from the saved mailbox credential.
 		/// </summary>
-		internal static async Task<(string Token, DateTimeOffset Expires)> GetPeopleAccessAsync (AccountBook book, MailAccount account, bool directory, CancellationToken cancellationToken)
+		/// <remarks>
+		/// The caller may also request directory photos. Missing consent is reported without opening a
+		/// browser.
+		/// </remarks>
+		/// <param name="book">The account book that stores the mailbox credentials.</param>
+		/// <param name="account">The mailbox whose contacts are being accessed.</param>
+		/// <param name="directory">True to request directory photo access.</param>
+		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <returns>The access token and its expiration time.</returns>
+		internal static Task<(string Token, DateTimeOffset Expires)> GetPeopleAccessAsync (AccountBook book, MailAccount account, bool directory, CancellationToken cancellationToken)
+		{
+			return AcquirePeopleAccessAsync (book, account, directory, false, false, cancellationToken);
+		}
+
+		/// <summary>
+		/// Acquires a token for Outlook master categories.
+		/// </summary>
+		/// <remarks>
+		/// Only an explicit category command may open the consent page. Background refresh must use silent
+		/// authorization.
+		/// </remarks>
+		/// <param name="book">The account book that stores the mailbox credentials.</param>
+		/// <param name="account">The mailbox whose contacts are being accessed.</param>
+		/// <param name="interactive">True to allow a browser prompt when silent authorization fails.</param>
+		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <returns>The access token for the Outlook category operation.</returns>
+		internal static async Task<string> GetCategoryTokenAsync (AccountBook book, MailAccount account, bool interactive, CancellationToken cancellationToken)
+		{
+			return (await AcquirePeopleAccessAsync (book, account, false, true, interactive, cancellationToken).ConfigureAwait (false)).Token;
+		}
+
+		/// <summary>
+		/// Obtains access to the requested contact services and updates the saved credential if needed.
+		/// </summary>
+		/// <remarks>
+		/// The refreshed credential replaces the one read at the start of the operation. The temporary
+		/// unprotected credential buffers are cleared even if authorization is canceled.
+		/// </remarks>
+		/// <param name="book">The account book that stores the mailbox credentials.</param>
+		/// <param name="account">The mailbox whose contacts are being accessed.</param>
+		/// <param name="directory">True to request directory photo access.</param>
+		/// <param name="categories">True to request access to Outlook master categories.</param>
+		/// <param name="interactive">True to allow a browser prompt when silent authorization fails.</param>
+		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <returns>The access token and its expiration time.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// Microsoft requires additional consent and the token could not be acquired silently.
+		/// </exception>
+		static async Task<(string Token, DateTimeOffset Expires)> AcquirePeopleAccessAsync (AccountBook book, MailAccount account,
+			bool directory, bool categories, bool interactive, CancellationToken cancellationToken)
 		{
 			var previous = book.ReadCredential (account.Id);
 			var saved = CredentialProtection.Unprotect (previous, account.Id.ToByteArray ());
 			byte[]? next = null;
 
 			try {
-				var result = await AcquireOAuthAsync (account, saved, false, false, cancellationToken, contacts: true, directory: directory).ConfigureAwait (false);
+				var result = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken, contacts: true, directory: directory, categories: categories).ConfigureAwait (false);
 
 				next = result.Cache;
 
@@ -298,7 +370,7 @@ namespace DoodleMail.Desktop {
 
 				return (result.Token, result.Expires);
 			} catch (MsalUiRequiredException ex) {
-				throw new InvalidOperationException ("Reconnect this account to grant contacts access.", ex);
+				throw new InvalidOperationException (categories ? "Choose Add category > Sync Outlook categories to grant access." : "Reconnect this account to grant contacts access.", ex);
 			} finally {
 				CryptographicOperations.ZeroMemory (saved);
 

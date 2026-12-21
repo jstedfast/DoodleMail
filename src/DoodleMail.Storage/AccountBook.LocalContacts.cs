@@ -8,7 +8,9 @@ namespace DoodleMail.Storage {
 	{
 		const int LocalContactsApplicationId = 0x444D4C43; // "DMLC"
 
-		string LocalContactsPath => Path.Combine (directory, "local-contacts.db");
+		string LocalContactsPath {
+			get { return Path.Combine (directory, "local-contacts.db"); }
+		}
 
 		SqliteConnection OpenLocalContacts ()
 		{
@@ -42,7 +44,7 @@ namespace DoodleMail.Storage {
 
 			long version = (long) cmd.ExecuteScalar ()!;
 
-			if (version is 0 or 1 or 2) {
+			if (version is 0 or 1 or 2 or 3 or 4) {
 				using var transaction = cmd.Connection!.BeginTransaction ();
 
 				cmd.Transaction = transaction;
@@ -93,11 +95,26 @@ namespace DoodleMail.Storage {
 					version = 3;
 				}
 
+				if (version == 3) {
+					VerifyLocalApplicationId (cmd, schema);
+					CreateContactGroups (cmd, schema);
+					cmd.CommandText = $"PRAGMA {schema}.user_version=4";
+					cmd.ExecuteNonQuery ();
+					version = 4;
+				}
+
+				if (version == 4) {
+					VerifyLocalApplicationId (cmd, schema);
+					cmd.CommandText = $"ALTER TABLE {schema}.contact_groups ADD COLUMN description TEXT NOT NULL DEFAULT ''; PRAGMA {schema}.user_version=5;";
+					cmd.ExecuteNonQuery ();
+					version = 5;
+				}
+
 				transaction.Commit ();
 				cmd.Transaction = null;
 			}
 
-			if (version != 3)
+			if (version != 5)
 				throw new NotSupportedException ($"Unsupported local-contacts.db version {version}. Preserve the address book for recovery.");
 
 			VerifyLocalApplicationId (cmd, schema);
@@ -186,7 +203,8 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		/// <remarks>
 		/// Creates a new identity even for identical contacts. Editing preserves identity, creation time and favorite
-		/// status. An empty mailbox list is valid; deletion is a separate operation.
+		/// status. Removing the last mailbox also removes the contact from local recipient lists in the
+		/// same transaction. The contact, its categories and standalone list addresses are preserved.
 		/// </remarks>
 		/// <param name="change">The complete contact fields; its provider identity is ignored.</param>
 		/// <param name="original">The snapshot returned by <see cref="ListLocalContacts"/>, or null to create.</param>
@@ -246,6 +264,14 @@ namespace DoodleMail.Storage {
 			}
 
 			WriteLocalAddresses (cmd, change);
+
+			if (original?.HasEmailAddress == true && !change.Addresses.Any (mailbox => !string.IsNullOrWhiteSpace (mailbox.Address))) {
+				cmd.CommandText = """
+					DELETE FROM group_links WHERE contact=$id AND group_key IN
+						(SELECT group_key FROM contact_groups WHERE category=0)
+					""";
+				cmd.ExecuteNonQuery ();
+			}
 
 			if (change.Photo != null) {
 				cmd.CommandText = "INSERT OR REPLACE INTO photos (contact,image) VALUES ($id,$photo)";

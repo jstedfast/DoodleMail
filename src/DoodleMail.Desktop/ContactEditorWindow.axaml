@@ -143,6 +143,22 @@
           </StackPanel>
         </ScrollViewer>
       </TabItem>
+      <TabItem x:Name="MembershipTab" Header="_Lists and categories" Tag="{StaticResource PeopleOutlineGlyph}" IsVisible="False">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Classes="sectionBody" Spacing="10">
+            <StackPanel Spacing="8" IsVisible="{Binding #ListChoices.IsVisible}">
+              <TextBlock Classes="section" Text="Contact lists"/>
+              <WrapPanel x:Name="ListChoices" AutomationProperties.Name="Contact lists"/>
+              <TextBlock x:Name="ReadOnlyHint" IsVisible="False" Text="Google's built-in lists are read-only." TextWrapping="Wrap"
+                         Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+            </StackPanel>
+            <StackPanel Spacing="8" IsVisible="{Binding #CategoryChoices.IsVisible}">
+              <TextBlock Classes="section" Text="Categories"/>
+              <WrapPanel x:Name="CategoryChoices" AutomationProperties.Name="Categories"/>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
       <TabItem x:Name="NotesTab" Header="_Notes" Tag="{StaticResource Compose}">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
           <StackPanel Classes="sectionBody" Spacing="10">

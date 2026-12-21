@@ -12,6 +12,13 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Holds the exact destination fields shown during copy review and the local or provider snapshot guarding the write.
 	/// </summary>
+	/// <remarks>
+	/// The destination determines which snapshot to keep. The write must use the same snapshot that
+	/// supplied the reviewed fields, not a later read of the destination.
+	/// </remarks>
+	/// <param name="Fields">The contact details shown during review.</param>
+	/// <param name="Local">The saved local card, or <see langword="null"/> for a provider contact.</param>
+	/// <param name="Remote">The provider snapshot, or <see langword="null"/> for a local contact.</param>
 	internal sealed record ReviewedContact (ContactChange Fields, CachedContact? Local, ContactEditSnapshot? Remote);
 
 	/// <summary>
@@ -46,6 +53,21 @@ namespace DoodleMail.Desktop {
 		internal static IReadOnlyList<ContactAddress> Search (Guid accountId, string query)
 		{
 			return book.SearchRecipientContacts (accountId, query);
+		}
+
+		/// <summary>
+		/// Finds recipient lists in Local Contacts and the selected From account, without a network request.
+		/// </summary>
+		/// <remarks>
+		/// Each suggestion includes the expanded mailboxes so the composer can insert the recipients rather
+		/// than the list name.
+		/// </remarks>
+		/// <param name="accountId">The ID of the sending account.</param>
+		/// <param name="query">The list name fragment entered in a recipient field.</param>
+		/// <returns>Matching lists and their recipients.</returns>
+		internal static IReadOnlyList<(ContactGroup List, ContactAddress[] Recipients)> SearchLists (Guid accountId, string query)
+		{
+			return book.SearchRecipientLists (accountId, query);
 		}
 
 		/// <summary>
@@ -326,9 +348,107 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Downloads the initial snapshot or refreshes an OAuth mailbox silently, keeping cached contacts on failure.
+		/// Removes a provider contact from the reviewed lists after its last email address was deleted.
 		/// </summary>
-		internal static async Task RefreshAsync (MailAccount account, CancellationToken cancellationToken)
+		/// <remarks>
+		/// Each list is saved separately. A failure leaves previously confirmed removals in place. Local
+		/// contact edits remove memberships in the contact's own transaction instead.
+		/// </remarks>
+		/// <param name="store">The account book that owns the contact data.</param>
+		/// <param name="account">The mailbox whose contacts are being accessed.</param>
+		/// <param name="saved">The provider-confirmed contact after the edit.</param>
+		/// <param name="lists">The editable lists whose removal the user approved.</param>
+		/// <returns>A task that completes when all removals have been confirmed.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The provider still reports an address or did not confirm a removal.
+		/// </exception>
+		internal static async Task RemoveFromListsAsync (AccountBook store, MailAccount account, ContactChange saved, ContactGroup[] lists)
+		{
+			if (saved.Addresses.Count != 0)
+				throw new InvalidOperationException ("The provider still reports an email address. List memberships were not removed.");
+
+			var person = new CachedContact (saved.Id, saved.DisplayName, []) { AccountId = account.Id };
+
+			foreach (var list in lists) {
+				var replacement = ContactListRecipient.SetMembership (list, [person], account.Provider, false);
+				var updated = await SaveGroupAsync (store, account, list, replacement, CancellationToken.None).ConfigureAwait (false);
+
+				if (updated == null || updated.Members.Any (member => member.ContactId == saved.Id))
+					throw new InvalidOperationException ($"The provider did not confirm removal from \"{list.Name}\".");
+			}
+		}
+
+		/// <summary>
+		/// Saves a list or category in its owning address book.
+		/// </summary>
+		/// <remarks>
+		/// Writes are serialized with contact refreshes. Local groups, Google categories and description-only
+		/// edits do not require provider writes. A provider change may succeed even if the subsequent cache
+		/// update fails.
+		/// </remarks>
+		/// <param name="store">The account book that owns the contact data.</param>
+		/// <param name="account">The owning mailbox, or <see langword="null"/> for Local Contacts.</param>
+		/// <param name="original">The reviewed group, or <see langword="null"/> when creating one.</param>
+		/// <param name="replacement">The proposed group, or <see langword="null"/> to delete the original.</param>
+		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <returns>The committed group, or <see langword="null"/> after deletion.</returns>
+		/// <exception cref="ArgumentNullException">
+		/// Both <paramref name="original"/> and <paramref name="replacement"/> are <see langword="null"/>.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// The group belongs to another address book or the reviewed snapshot is no longer current.
+		/// </exception>
+		internal static async Task<ContactGroup?> SaveGroupAsync (AccountBook store, MailAccount? account, ContactGroup? original,
+			ContactGroup? replacement, CancellationToken cancellationToken)
+		{
+			var group = original ?? replacement ?? throw new ArgumentNullException (nameof (replacement));
+			var gate = syncLocks.GetOrAdd (group.AccountId, static _ => new SemaphoreSlim (1));
+
+			if (group.AccountId != (account?.Id ?? Guid.Empty) || (replacement != null && replacement.AccountId != group.AccountId))
+				throw new InvalidOperationException ("This group belongs to another address book.");
+
+			await gate.WaitAsync (cancellationToken).ConfigureAwait (false);
+
+			try {
+				(byte[] Credential, string Cursor)? grant = account == null ? null : RequireGrant (account);
+				var saved = replacement;
+				bool descriptionOnly = original != null && replacement != null && original.Matches (replacement with { Description = original.Description });
+
+				if (account != null && !descriptionOnly && !(account.Provider == MailHost.Gmail && group.IsCategory)) {
+					var token = group.IsCategory ? await AccountSignIn.GetCategoryTokenAsync (store, account, true, cancellationToken).ConfigureAwait (false) :
+						await GetContactTokenAsync (account, cancellationToken).ConfigureAwait (false);
+
+					var current = RequireGrant (account);
+
+					if (grant is not { } prior || current.Cursor != prior.Cursor || !current.Credential.AsSpan ().SequenceEqual (prior.Credential) ||
+						(original != null && !original.Matches (store.ListContactGroups (account.Id).FirstOrDefault (candidate => candidate.Key == original.Key))))
+						throw new InvalidOperationException ("The address book changed. Reopen the group before trying again.");
+
+					saved = await ProviderContactsApi.SaveGroupAsync (account.Provider, token, original, replacement, cancellationToken).ConfigureAwait (false);
+
+					if (saved != null && replacement != null)
+						saved = saved with { Description = replacement.Description };
+				}
+
+				return store.SaveContactGroup (original, saved, grant);
+			} finally {
+				gate.Release ();
+			}
+		}
+
+		/// <summary>
+		/// Downloads contacts and group snapshots, retaining previous lists or categories if that service
+		/// fails.
+		/// </summary>
+		/// <remarks>
+		/// Only the Sync Outlook categories command opts into interactive consent. Automatic refresh never
+		/// opens a browser.
+		/// </remarks>
+		/// <param name="account">The mailbox whose contacts are being accessed.</param>
+		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <param name="requestCategoryAccess">True to allow an Outlook category consent prompt.</param>
+		/// <returns>A warning for an unavailable group service, or <see langword="null"/> if everything refreshed.</returns>
+		internal static async Task<string?> RefreshAsync (MailAccount account, CancellationToken cancellationToken, bool requestCategoryAccess = false)
 		{
 			var gate = syncLocks.GetOrAdd (account.Id, static _ => new SemaphoreSlim (1));
 
@@ -338,10 +458,34 @@ namespace DoodleMail.Desktop {
 				var grant = book.ReadContactGrant (account.Id);
 				var token = await GetContactTokenAsync (account, cancellationToken).ConfigureAwait (false);
 				var batch = await ProviderContactsApi.FetchAsync (account.Provider, token, grant?.Cursor, cancellationToken).ConfigureAwait (false);
+				var warnings = new List<string> ();
+
+				try {
+					var lists = await ProviderContactsApi.FetchGroupsAsync (account.Id, account.Provider, token, false, cancellationToken).ConfigureAwait (false);
+
+					batch = batch with { Lists = lists };
+				} catch (Exception ex) when (IsSyncError (ex) && !cancellationToken.IsCancellationRequested) {
+					Trace.TraceWarning ("Contact list refresh failed ({0}).", ex.GetType ().Name);
+					warnings.Add ("Could not sync contact lists. " + ex.Message);
+				}
+
+				if (account.Provider == MailHost.Microsoft365) {
+					try {
+						var access = await AccountSignIn.GetCategoryTokenAsync (book, account, requestCategoryAccess, cancellationToken).ConfigureAwait (false);
+						var categories = await ProviderContactsApi.FetchGroupsAsync (account.Id, account.Provider, access, true, cancellationToken).ConfigureAwait (false);
+
+						batch = batch with { Categories = categories };
+					} catch (Exception ex) when (IsSyncError (ex) && !cancellationToken.IsCancellationRequested) {
+						Trace.TraceWarning ("Contact category refresh failed ({0}).", ex.GetType ().Name);
+						warnings.Add ("Could not sync Outlook categories. " + ex.Message);
+					}
+				}
 
 				// Keep only sync state here; the reusable credential belongs to the mailbox.
 				if (!book.ApplyContactSync (account.Id, grant, [], batch, cancellationToken))
 					throw new InvalidOperationException ("The account changed during contact synchronization.");
+
+				return warnings.Count == 0 ? null : string.Join ("\n", warnings);
 			} finally {
 				gate.Release ();
 			}

@@ -13,12 +13,13 @@ for the full terms. Third-party dependencies retain their own licenses.
   and the outgoing display name. Unrecognized pre-release layouts are
   not upgraded automatically. Back up existing data and verify the schema before
   converting it; a version number alone does not identify a compatible layout.
-- [x] Synced contacts and local Favorites live in `contacts.db`, versioned separately
-  from accounts. Upgrading to version 3 preserves contacts and Favorites and requests a full
-  sync to populate the expanded work details. To reset only contacts, close DoodleMail and move `contacts.db`
+- [x] Synced contacts, lists, categories and local Favorites live in `contacts.db`, versioned separately
+  from accounts. Upgrading from before version 4 preserves contacts and Favorites and requests a full
+  sync to populate group memberships. Version 5 adds device-only list descriptions.
+  To reset only contacts, close DoodleMail and move `contacts.db`
   aside. The next sync downloads a full contact list using the existing account
-  grant. Local Favorites are not restored by the provider. Keep `accounts.db`.
-- [x] **Local Contacts** and their favorites live in `local-contacts.db`. This is an
+  grant. Providers cannot restore local Favorites, list descriptions or device-only Google categories. Keep `accounts.db`.
+- [x] **Local Contacts** and their lists, categories and favorites live in `local-contacts.db`. This is an
   address book, not a sync cache: back it up rather than deleting it to troubleshoot sync.
 
 ## VCardKit
@@ -408,6 +409,74 @@ specific address, click its link in **Contact Info** or choose it on the card.
 On a narrow window, **Back to contacts** returns to
 the list. Browsing and autocomplete do not change provider contacts.
 
+Choose **New contact → New contact list** in People. Check contacts first to include
+them, or type a name or email in **Add recipients**. Choose a suggestion with the
+mouse or the arrow keys and Enter. Only contacts with email addresses can be
+added to lists. Local Contacts and Microsoft 365 also accept standalone addresses.
+When you remove a contact's last email address, People asks you to confirm removal
+from the affected editable lists before saving. Categories are unaffected.
+
+List descriptions stay on this device. Open **Your contact lists**
+to search by name or description, select a list to see its members, or use the
+row's **Email**, **Edit** and **Delete** actions. Deleting a list keeps its contacts.
+Expand **Your contact lists** and select a list in the sidebar to search and sort
+its members just like **Your contacts**. Select a standalone address to email it or
+choose **Add to contacts** in the details pane. Saving replaces that address in
+the current list with the new contact and keeps it selected.
+Drag the sidebar's right edge to resize it; People remembers the width. Right-click
+a checked contact or choose its **…** menu, then use **Add to list** or **Add category**
+to add or remove the selection from existing lists or categories.
+In **Add category**, a check mark means every selected contact has that category.
+Choose a checked category to remove it, or **Clear category** / **Clear categories**
+to remove all categories from the selected contacts without deleting the categories.
+Right-click a sidebar item or hover over it and choose **…** for its actions.
+Choose **Edit** on a category to change its name or color, then **Save**.
+Outlook category names are read-only. Choose **Edit members...** from the
+category's sidebar menu to see its members. Type a name or email address in
+**Add contacts**, then click a suggestion or press Enter or Tab to add it.
+Use **×** beside a name to remove the contact from the category. Choose **Save**
+to keep the changes.
+
+Use **Add category** on the People toolbar. Check contacts first, then
+choose a category to apply it or choose a checked category to remove it. Type a name
+to filter categories. For a new name, pick a color and click **Create** to apply
+the category to the checked contacts. Expand **Categories** under the address book
+to see each category with its chosen tag color. Select a category in the
+sidebar to filter contacts, edit its members or delete the group
+without deleting contacts. A contact can belong to multiple lists and categories.
+Colored labels below each contact show its categories. Choose **View → Columns → Categories**
+or use the **…** menu in the column header to move them into a separate column.
+People remembers your choice and puts the labels below the contact when space is tight.
+Drag one or more contacts
+onto a list or category in the same address book to add them. Existing members
+stay in the group. To change several memberships at once, open **Lists and categories**
+in the contact editor, toggle the names and save.
+
+Choose **Email list** from a list's sidebar menu to start a message to the
+whole list, regardless of the current search.
+You can also type a list name in To, Cc or Bcc and select the list to expand it into
+individual recipients. Suggestions come from Local Contacts and the From account only.
+Duplicate addresses appear once per list, and contacts without email are skipped.
+Use Bcc if recipients should not see one another's addresses. Categories are filters,
+not recipient lists.
+
+| Address book | Lists | Categories |
+|---|---|---|
+| Local Contacts | Saved contacts and standalone addresses, on this device | On this device |
+| Google | Synced Google Contacts labels; saved contacts only, using their primary email | On this device, scoped to the account |
+| Microsoft 365 | Synced personal distribution lists with saved contacts and standalone addresses | Synced Outlook master categories and contact assignments |
+
+Google's built-in **Family**, **Friends** and **Coworkers** labels appear as read-only
+lists when they have members. You can email them, but Google no longer lets apps
+add contacts back to these labels. Labels you create yourself remain editable.
+
+Outlook category colors can be changed, but names cannot. Deleting a master category
+affects the whole mailbox, including mail and calendar. Choose **Add category → Sync Outlook
+categories** to grant `MailboxSettings.ReadWrite` for the master list and colors. Saving
+an Outlook category can also prompt for this permission. Mail sign-in does not request it.
+**View → Sync** refreshes lists and categories along with contacts. A provider may
+accept some changes before an error; check the refreshed membership before retrying.
+
 To copy contacts, right-click a row or choose **… → Copy to…**, then pick another address book.
 You can also drag the rows onto that account or its **Your contacts** folder. If the row is checked,
 the copy includes the other checked rows. A shared email address or an exact name in the destination
@@ -754,7 +823,7 @@ For OAuth, mailbox users sign in through their default browser, not by pasting a
 
 | Provider | Registration |
 |---|---|
-| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permission `Contacts.ReadWrite`. Sign-in requests consent for both services; DoodleMail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
+| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permissions `Contacts.ReadWrite` and `MailboxSettings.ReadWrite` (Outlook categories). Sign-in requests consent for both services; DoodleMail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
 | Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to enable the People API and configure Gmail and contacts access. |
 | Other IMAP / POP3 | The server type selects the incoming settings from Thunderbird's provider profile, with DNS discovery as a fallback. Only the domain is sent for discovery. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
 

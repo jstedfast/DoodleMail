@@ -204,6 +204,7 @@ namespace DoodleMail.Storage {
 				DELETE FROM contact_grants WHERE id=$id;
 				DELETE FROM contacts.addresses WHERE id=$id;
 				DELETE FROM contacts.details WHERE id=$id;
+				DELETE FROM contacts.contact_groups WHERE id=$id;
 				DELETE FROM account_addresses WHERE id=$id;
 				DELETE FROM folder_status WHERE id=$id;
 				DELETE FROM inbox_status WHERE id=$id;

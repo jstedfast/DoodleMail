@@ -13,9 +13,14 @@ namespace DoodleMail.Desktop {
 		readonly RecipientContact recipient;
 
 		/// <summary>
-		/// Shows the People card for a saved contact or a display-only card for an unknown recipient.
-		/// Returns a mailbox only when the user chooses an email address to compose to.
+		/// Initializes the details window for a message recipient.
 		/// </summary>
+		/// <remarks>
+		/// An unknown recipient is displayed without saving a contact. The dialog returns a mailbox
+		/// only when the user chooses an email address to compose to.
+		/// </remarks>
+		/// <param name="book">The account book used to create or edit the contact.</param>
+		/// <param name="recipient">The mailbox, its matching card if known, and the associated account.</param>
 		internal ContactDetailsWindow (AccountBook book, RecipientContact recipient)
 		{
 			InitializeComponent ();
@@ -25,7 +30,7 @@ namespace DoodleMail.Desktop {
 
 			var (mailbox, person, account) = recipient;
 			var source = account?.Login ?? "Local Contacts";
-			var display = person ?? new CachedContact ("", SenderBadge.NameOf (mailbox), [mailbox.Address]) {
+			var display = person ?? new CachedContact (string.Empty, SenderBadge.NameOf (mailbox), [mailbox.Address]) {
 				EmailFields = [new ContactField ("Email", mailbox.Address)]
 			};
 
@@ -51,8 +56,7 @@ namespace DoodleMail.Desktop {
 		{
 			var person = recipient.Contact;
 			var initial = person == null ? recipient.Mailbox : null;
-			var editor = destination == null ? new ContactEditorWindow (book, person) { InitialRecipient = initial } :
-				new ContactEditorWindow (destination, person) { InitialRecipient = initial };
+			var editor = new ContactEditorWindow (book, destination, person) { InitialRecipient = initial };
 
 			if (await editor.ShowDialog<bool> (this))
 				Close ();

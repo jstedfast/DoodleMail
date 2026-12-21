@@ -44,6 +44,7 @@
                 Content="Edit" AutomationProperties.Name="Edit contact" HorizontalAlignment="Left" Padding="16,4"/>
       </StackPanel>
     </Grid>
+    <WrapPanel x:Name="Memberships" IsVisible="False" AutomationProperties.Name="Lists and categories"/>
     <StackPanel x:Name="WorkSection" Margin="0,16,0,0" Spacing="6">
       <TextBlock Text="Work" FontWeight="SemiBold"/>
       <Border Classes="detailCard" Padding="14,10">

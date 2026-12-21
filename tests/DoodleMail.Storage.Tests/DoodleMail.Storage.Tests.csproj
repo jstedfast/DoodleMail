@@ -36,6 +36,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\ComposerMessage.cs" Link="ComposerMessage.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ContactPictureCrop.cs" Link="ContactPictureCrop.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ContactMerge.cs" Link="ContactMerge.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ContactListRecipient.cs" Link="ContactListRecipient.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ReaderAttachment.cs" Link="ReaderAttachment.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\OutgoingSecureMimeContext.cs" Link="OutgoingSecureMimeContext.cs" />
     <ProjectReference Include="$(MailKitSourceRoot)\submodules\MimeKit\MimeKit.Cryptography\MimeKit.Cryptography.csproj" />
@@ -47,6 +48,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\GoogleOAuth.cs" Link="GoogleOAuth.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.cs" Link="ProviderContactsApi.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.Editor.cs" Link="ProviderContactsApi.Editor.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\ProviderContactsApi.Groups.cs" Link="ProviderContactsApi.Groups.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\SummaryBackfill.cs" Link="SummaryBackfill.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\InboxUidWindow.cs" Link="InboxUidWindow.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\InboxArrivalTracker.cs" Link="InboxArrivalTracker.cs" />

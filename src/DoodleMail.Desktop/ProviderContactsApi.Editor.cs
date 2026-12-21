@@ -15,6 +15,10 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Editable fields from one versioned contact read, without its access token.
 	/// </summary>
+	/// <remarks>
+	/// The document and version come from the same response. Edits preserve unmodified fields from
+	/// that document and use its version to detect intervening provider changes.
+	/// </remarks>
 	/// <param name="Provider">The service that issued the version.</param>
 	/// <param name="Id">The provider contact identifier, scoped to the signed-in mailbox.</param>
 	/// <param name="GivenName">The given name, or an empty string.</param>
@@ -292,7 +296,7 @@ namespace DoodleMail.Desktop {
 
 				email[google ? "value" : "address"] = addresses[i];
 
-				if (google && GoogleEmailTypeChange (details, i, addresses[i], i < original.Addresses.Count ? GoogleLabel (slots[i]) : "") is { } type) {
+				if (google && GoogleEmailTypeChange (details, i, addresses[i], i < original.Addresses.Count ? GoogleLabel (slots[i]) : string.Empty) is { } type) {
 					if (type.Length == 0)
 						email.Remove ("type");
 					else
@@ -331,10 +335,10 @@ namespace DoodleMail.Desktop {
 			if (saved.Provider == MailHost.Gmail) {
 				var changes = new List<ContactChange> ();
 				AddPerson (changes, saved.Document);
-				return changes[^1];
+				return changes[^1] with { GroupKeys = null };
 			}
 
-			return GraphChange (saved.Document);
+			return GraphChange (saved.Document) with { GroupKeys = null };
 		}
 
 		static DateOnly ParseContactDate (string value, bool google, string field)
@@ -424,7 +428,7 @@ namespace DoodleMail.Desktop {
 
 		static void UpdateAddressPart (JsonObject address, string key, string? old, string value)
 		{
-			if (value == (old ?? ""))
+			if (value == (old ?? string.Empty))
 				return;
 
 			if (value.Length > 0)
@@ -509,7 +513,7 @@ namespace DoodleMail.Desktop {
 
 		static void ApplyGoogleField (JsonObject entry, string property, ContactField? old, ContactField field)
 		{
-			if (field.Label != (old?.Label ?? "")) {
+			if (field.Label != (old?.Label ?? string.Empty)) {
 				entry.Remove ("formattedType");
 
 				if (field.Label.Length == 0)
@@ -522,7 +526,7 @@ namespace DoodleMail.Desktop {
 				var previous = old?.Parts;
 
 				if (parts == previous || (old != null && previous == null && field.Label != old.Label &&
-					parts == new ContactAddressParts (old.Value, "", "", "", "")))
+					parts == new ContactAddressParts (old.Value, string.Empty, string.Empty, string.Empty, string.Empty)))
 					return;
 
 				entry.Remove ("formattedValue");
@@ -531,7 +535,7 @@ namespace DoodleMail.Desktop {
 				UpdateAddressPart (entry, "region", previous?.Region, parts.Region);
 				UpdateAddressPart (entry, "postalCode", previous?.PostalCode, parts.PostalCode);
 
-				if (parts.Country != (previous?.Country ?? "")) {
+				if (parts.Country != (previous?.Country ?? string.Empty)) {
 					entry.Remove ("countryCode");
 					UpdateAddressPart (entry, "country", previous?.Country, parts.Country);
 				}
@@ -563,7 +567,7 @@ namespace DoodleMail.Desktop {
 		static IReadOnlyList<ContactField> ExpandRemovedRows (IReadOnlyList<ContactField> before, IReadOnlyList<ContactField> after)
 		{
 			// A compact list is safe only when each survivor can be identified without guessing at source metadata.
-			var rows = before.Select (field => field with { Value = "" }).ToArray ();
+			var rows = before.Select (field => field with { Value = string.Empty }).ToArray ();
 			int previous = -1;
 
 			foreach (var field in after) {
@@ -720,7 +724,7 @@ namespace DoodleMail.Desktop {
 
 		static void WriteDetails (JsonObject patch, MailHost provider, ContactEditSnapshot? original, ContactChange after)
 		{
-			var before = original != null ? CacheChange (original) : new ContactChange ("", []);
+			var before = original != null ? CacheChange (original) : new ContactChange (string.Empty, []);
 
 			if (provider == MailHost.Microsoft365) {
 				WriteGraphDetails (patch, original, before, after);
@@ -925,7 +929,7 @@ namespace DoodleMail.Desktop {
 		internal static Task<ContactChange> CreateContactAsync (HttpClient http, MailHost provider, string token, string givenName,
 			string familyName, IReadOnlyList<string> addresses, CancellationToken cancellationToken)
 		{
-			return CreateContactAsync (http, provider, token, givenName, familyName, addresses, new ContactChange ("", []), cancellationToken);
+			return CreateContactAsync (http, provider, token, givenName, familyName, addresses, new ContactChange (string.Empty, []), cancellationToken);
 		}
 
 		/// <summary>
@@ -975,7 +979,7 @@ namespace DoodleMail.Desktop {
 
 				var email = new JsonObject { [provider == MailHost.Gmail ? "value" : "address"] = address };
 
-				if (provider == MailHost.Gmail && GoogleEmailTypeChange (details, i, address, "") is { } type)
+				if (provider == MailHost.Gmail && GoogleEmailTypeChange (details, i, address, string.Empty) is { } type)
 					email["type"] = type;
 
 				emails.Add ((JsonNode) email);
@@ -1024,7 +1028,7 @@ namespace DoodleMail.Desktop {
 				original.Document.GetProperty ("metadata").GetProperty ("sources")[0].GetProperty ("id").GetString ())))
 				throw new HttpRequestException ("The contact has changed. Reopen it before deleting.", null, HttpStatusCode.PreconditionFailed);
 
-			var url = EditorUrl (provider, original.Id) + (provider == MailHost.Gmail ? ":deleteContact" : "");
+			var url = EditorUrl (provider, original.Id) + (provider == MailHost.Gmail ? ":deleteContact" : string.Empty);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 

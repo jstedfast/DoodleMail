@@ -3,15 +3,14 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
-using Avalonia.VisualTree;
 using DoodleMail.Storage;
 using SortField = DoodleMail.Desktop.ContactSortField;
 
@@ -21,12 +20,30 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	public partial class PeopleView : UserControl
 	{
+		/// <summary>
+		/// Identifies an address book in the People folder tree.
+		/// </summary>
+		/// <remarks>
+		/// The root and its child folders share the same source so an asynchronous load can tell whether the
+		/// tree already has group rows.
+		/// </remarks>
+		/// <param name="Account">The mailbox that owns the contacts, or <see langword="null"/> for Local Contacts.</param>
 		sealed record ContactSource (MailAccount? Account)
 		{
 			/// <summary>
 			/// Gets the contact owner, or the empty identifier for the device's address book.
 			/// </summary>
-			internal Guid Id => Account?.Id ?? Guid.Empty;
+			internal Guid Id {
+				get { return Account?.Id ?? Guid.Empty; }
+			}
+
+			/// <summary>
+			/// Gets or sets whether the current tree has received a group snapshot, including an empty one.
+			/// </summary>
+			/// <remarks>
+			/// An initial background read must not replace folders already populated by a newer selection.
+			/// </remarks>
+			internal bool GroupsLoaded { get; set; }
 		}
 
 		ContactSort sort = new ContactSort (SortField.FirstName, false);
@@ -34,18 +51,24 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? loading;
 		ContactSource? source;
 		AccountBook? book;
+		bool showCategoryColumn;
 		bool compactCard;
 		bool rebuilding;
 		int version;
 
 		/// <summary>
-		/// Initializes an empty address book; contacts are loaded when the workspace opens.
+		/// Initializes the People view.
 		/// </summary>
+		/// <remarks>
+		/// The view restores the saved sort order, category column preference and folder pane width.
+		/// Contacts are loaded when the workspace supplies the account book to <see cref="ShowAccounts"/>.
+		/// </remarks>
 		public PeopleView ()
 		{
 			InitializeComponent ();
 
 			EnableContactDragging ();
+			Folders.AddHandler (PointerPressedEvent, OnFolderPress, RoutingStrategies.Tunnel);
 			Card.EditContact.Click += OnEdit;
 			Card.AddressRequested += ComposeContactAddress;
 			Card.Notice += ShowNotice;
@@ -53,8 +76,61 @@ namespace DoodleMail.Desktop {
 			if (Preferences.User.Get<ContactSort> ("contactSort") is { } saved && Enum.IsDefined (saved.Field))
 				sort = saved;
 
+			showCategoryColumn = Preferences.User.Get<bool> ("contactCategoryColumn");
+
+			var folders = FolderLayout.ColumnDefinitions[0];
+
+			if (Preferences.User.Get<int?> ("contactFolderWidth") is int width && width >= folders.MinWidth)
+				folders.Width = new GridLength (width);
+
 			UpdateSortLabel ();
 			UpdateContactActions ();
+		}
+
+		/// <summary>
+		/// Limits the folder pane width when the workspace changes size.
+		/// </summary>
+		/// <remarks>
+		/// The limit reserves space for the splitter and the minimum width of the contact area.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnFolderLayoutChanged (object? sender, SizeChangedEventArgs e)
+		{
+			var columns = FolderLayout.ColumnDefinitions;
+
+			columns[0].MaxWidth = Math.Max (columns[0].MinWidth, e.NewSize.Width - columns[1].Width.Value - columns[2].MinWidth);
+		}
+
+		/// <summary>
+		/// Saves the folder width after a keyboard resize.
+		/// </summary>
+		/// <remarks>
+		/// Only horizontal arrow keys finish a keyboard adjustment of this splitter.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnFolderResizeKeyUp (object? sender, KeyEventArgs e)
+		{
+			if (e.Key is Key.Left or Key.Right)
+				OnFolderResized (sender, e);
+		}
+
+		/// <summary>
+		/// Stores the chosen folder pane width for the next session.
+		/// </summary>
+		/// <remarks>
+		/// A preferences write failure is logged without undoing the current layout.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnFolderResized (object? sender, RoutedEventArgs e)
+		{
+			try {
+				Preferences.User.Set ("contactFolderWidth", (int) Math.Round (FolderLayout.ColumnDefinitions[0].Width.Value));
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				Trace.TraceWarning ("Cannot save contact folder width: {0}", ex.Message);
+			}
 		}
 
 		bool FavoritesOnly {
@@ -72,14 +148,21 @@ namespace DoodleMail.Desktop {
 		internal event Action<MailAccount?, IReadOnlyList<CachedContact>>? ShareRequested;
 
 		/// <summary>
-		/// Gets a snapshot of the selected contacts in display order.
+		/// Gets the selected cards in display order. An empty ID denotes a display-only list recipient.
 		/// </summary>
-		internal CachedContact[] SelectedContacts => Contacts.Selection.SelectedIndexes.Order ().Select (i => (CachedContact) Contacts.Items[i]!).ToArray ();
+		internal CachedContact[] SelectedContacts {
+			get {
+				return Contacts.Selection.SelectedIndexes.Order ()
+					.Select (index => (CachedContact) Contacts.Items[index]!).ToArray ();
+			}
+		}
 
 		/// <summary>
 		/// Gets the account owning the current selection, or null for Local Contacts.
 		/// </summary>
-		internal MailAccount? SelectedAccount => source?.Account;
+		internal MailAccount? SelectedAccount {
+			get { return source?.Account; }
+		}
 
 		/// <summary>
 		/// Requests the People view settings page.
@@ -87,13 +170,22 @@ namespace DoodleMail.Desktop {
 		internal event Action? SettingsRequested;
 
 		/// <summary>
-		/// Rebuilds the supported account folders and reloads the selected folder's local snapshot.
+		/// Rebuilds the cached group folders for every address book and loads contacts for the selected
+		/// folder.
 		/// </summary>
-		internal void ShowAccounts (AccountBook accounts, Guid? preferred)
+		/// <remarks>
+		/// The current address book takes precedence over the preferred account. The selected folder loads
+		/// first; cached groups for other books are populated without switching the contact grid.
+		/// </remarks>
+		/// <param name="accounts">The account book used to read mailbox profiles and cached contacts.</param>
+		/// <param name="preferred">The initial address book ID, or <see langword="null"/> to default to Local Contacts.</param>
+		internal async void ShowAccounts (AccountBook accounts, Guid? preferred)
 		{
 			TreeViewItem? first = null, chosen = null;
 			var selected = source?.Id ?? preferred;
 			bool favorites = FavoritesOnly;
+			bool showingLists = ShowingLists;
+			var groupKey = showingLists ? SelectedList?.Key : CurrentGroup?.Key;
 
 			book = accounts;
 			rebuilding = true;
@@ -101,28 +193,32 @@ namespace DoodleMail.Desktop {
 			try {
 				Folders.Items.Clear ();
 
-				var sources = book.List ().Where (a => a.Provider is MailHost.Gmail or MailHost.Microsoft365)
-					.Select (a => new ContactSource (a)).Prepend (new ContactSource (null));
+				var sources = book.List ().Where (account => account.Provider is MailHost.Gmail or MailHost.Microsoft365)
+					.Select (account => new ContactSource (account)).Prepend (new ContactSource (null));
 
 				foreach (var item in sources) {
 					var profile = item.Account;
-					var root = new TreeViewItem {
-						Header = profile == null ? "Local Contacts" : string.IsNullOrEmpty (profile.Description) ? profile.Login : profile.Description,
-						HeaderTemplate = (IDataTemplate) Resources["AccountHeader"]!,
-						Tag = item, IsExpanded = true
-					};
-					var folder = new TreeViewItem { Header = "Your contacts", HeaderTemplate = (IDataTemplate) Resources["FolderHeader"]!, Tag = item };
-					var starred = new TreeViewItem { Header = "Favorites", HeaderTemplate = (IDataTemplate) Resources["FavoritesHeader"]!, Tag = item };
+					var name = profile == null ? "Local Contacts" : string.IsNullOrEmpty (profile.Description) ? profile.Login : profile.Description;
+					var root = FolderNode (name, "accountGlyph", item);
+					var folder = FolderNode ("Your contacts", "folderGlyph", item);
+					var starred = FolderNode ("Favorites", "starGlyph", item);
+					var lists = FolderNode ("Your contact lists", "listsGlyph", item);
+					var categories = FolderNode ("Categories", "categoryGlyph", null);
 
+					root.IsExpanded = categories.IsExpanded = true;
+					categories.IsVisible = categories.Focusable = false;
 					starred.Classes.Add ("favorites");
+					lists.Classes.Add ("lists");
 					ToolTip.SetTip (root, profile?.Login ?? "Stored only on this device");
 					root.Items.Add (folder);
 					root.Items.Add (starred);
+					root.Items.Add (lists);
+					root.Items.Add (categories);
 					Folders.Items.Add (root);
 					first ??= folder;
 
 					if (item.Id == selected)
-						chosen = favorites ? starred : folder;
+						chosen = showingLists ? lists : favorites ? starred : folder;
 				}
 
 				Folders.SelectedItem = chosen ?? first;
@@ -134,29 +230,42 @@ namespace DoodleMail.Desktop {
 				rebuilding = false;
 			}
 
-			LoadFolder ();
+			LoadFolder (groupKey: chosen != null ? groupKey : null);
+
+			foreach (var root in Folders.Items.Cast<TreeViewItem> ().ToArray ()) {
+				if (root.Tag is not ContactSource owner || owner.GroupsLoaded || owner == source)
+					continue;
+
+				try {
+					var snapshot = await Task.Run (() => accounts.ListContactGroups (owner.Id));
+
+					if (!Folders.Items.Contains (root))
+						return;
+
+					if (!owner.GroupsLoaded && owner != source)
+						PopulateGroupFolders (root, owner, snapshot, null);
+				} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+					Trace.TraceWarning ("Cannot read cached contact folders ({0}).", ex.GetType ().Name);
+				}
+			}
 		}
 
 		void ClearFolder ()
 		{
+			ToolbarCategories.Flyout?.Hide ();
 			version++;
 			loading?.Cancel ();
 			source = null;
 			people = [];
+			groups = [];
+			rowCategories.Clear ();
+			ListOverview.ItemsSource = null;
+			Card.Memberships.IsVisible = false;
 			Contacts.ItemsSource = null;
 			compactCard = false;
 			UpdateLayoutMode ();
 			ToolbarImport.IsEnabled = Search.IsEnabled = false;
 			UpdateContactActions ();
-		}
-
-		void OnAccountHeaderPressed (object? sender, PointerPressedEventArgs e)
-		{
-			if (sender is Grid header && e.GetCurrentPoint (header).Properties.IsLeftButtonPressed &&
-				header.FindAncestorOfType<TreeViewItem> () is { } root) {
-				root.IsExpanded = !root.IsExpanded;
-				e.Handled = true;
-			}
 		}
 
 		void OnFolderSelected (object? sender, SelectionChangedEventArgs e)
@@ -170,21 +279,54 @@ namespace DoodleMail.Desktop {
 			LoadFolder (refresh: true);
 		}
 
-		async void LoadFolder (string? selectId = null, bool refresh = false)
+		/// <summary>
+		/// Starts loading the selected folder in response to a view command.
+		/// </summary>
+		/// <remarks>
+		/// Commands that depend on a successful load should await <see cref="LoadFolderAsync"/> instead.
+		/// </remarks>
+		/// <param name="selectId">The saved contact ID to select, or <see langword="null"/> to use the current selection when possible.</param>
+		/// <param name="refresh">True to request a provider refresh even when the address book is cached.</param>
+		/// <param name="groupKey">The group key to restore, or <see langword="null"/> to follow the current folder.</param>
+		/// <param name="requestCategoryAccess">True to allow an Outlook category consent prompt.</param>
+		async void LoadFolder (string? selectId = null, bool refresh = false, string? groupKey = null, bool requestCategoryAccess = false)
 		{
-			var selected = (Folders.SelectedItem as TreeViewItem)?.Tag as ContactSource;
-			HashSet<string> previous = selectId != null ? [selectId] : selected?.Id == source?.Id ? SelectedContactIds () : [];
+			await LoadFolderAsync (selectId, refresh, groupKey, requestCategoryAccess);
+		}
 
-			if (selected?.Id != source?.Id)
-				Search.Text = "";
+		/// <summary>
+		/// Loads cached contacts and groups for the selected address book and refreshes them when needed.
+		/// </summary>
+		/// <remarks>
+		/// The cache is shown first. A new selection cancels the previous refresh and prevents its results
+		/// from replacing the current grid. A provider folder without a grant also triggers synchronization.
+		/// </remarks>
+		/// <param name="selectId">The saved contact ID to select, or <see langword="null"/> to use the current selection when possible.</param>
+		/// <param name="refresh">True to request a provider refresh even when the address book is cached.</param>
+		/// <param name="groupKey">The group key to restore, or <see langword="null"/> to follow the current folder.</param>
+		/// <param name="requestCategoryAccess">True to allow an Outlook category consent prompt.</param>
+		/// <returns>True if this request finished for the current folder; false if unavailable, superseded, canceled or unsuccessful.</returns>
+		async Task<bool> LoadFolderAsync (string? selectId = null, bool refresh = false, string? groupKey = null, bool requestCategoryAccess = false)
+		{
+			var tag = (Folders.SelectedItem as TreeViewItem)?.Tag;
+			var selected = tag is GroupFolder folder ? folder.Source : tag as ContactSource;
+			bool keepCard = compactCard && selectId != null && CurrentGroup is { IsCategory: false };
+
+			groupKey ??= CurrentGroup?.Key ?? (ShowingLists && selected?.Id == source?.Id ? SelectedList?.Key : null);
+
+			HashSet<(string Id, string? Address)> previous = selectId != null ? [(selectId, null)] :
+				selected?.Id == source?.Id && groupKey == activeGroupKey ? SelectedContactIds () : [];
+
+			if (selected?.Id != source?.Id || groupKey != activeGroupKey || ShowingLists != ListOverview.IsVisible)
+				Search.Text = string.Empty;
 
 			ClearFolder ();
 			source = selected;
-			FolderTitle.Text = FavoritesOnly ? "Favorites" : "Your contacts";
+			ShowFolderHeader ();
 
 			if (book is not { } store || selected == null) {
 				ShowNotice ("Select a contact folder.");
-				return;
+				return false;
 			}
 
 			int request = version;
@@ -195,49 +337,57 @@ namespace DoodleMail.Desktop {
 			ShowNotice ("Loading contacts...");
 
 			try {
-				if (selected.Account == null) {
-					var local = await Task.Run (store.ListLocalContacts);
+				var snapshot = await Task.Run (() => ReadFolder (store, selected));
 
-					if (request == version) {
-						people = local.ToList ();
-						ToolbarImport.IsEnabled = Search.IsEnabled = true;
-						Filter (previous);
-					}
-
-					return;
+				if (request != version) {
+					// Navigation supersedes the contact grid, not the initial folders for this book.
+					if (!selected.GroupsLoaded && selected != source &&
+						Folders.Items.OfType<TreeViewItem> ().FirstOrDefault (root => ReferenceEquals (root.Tag, selected)) is { } root)
+						PopulateGroupFolders (root, selected, snapshot.Groups, null);
+					return false;
 				}
 
-				var snapshot = await Task.Run (() => (HasGrant: store.ReadContactGrant (selected.Id) != null, Contacts: store.ListContacts (selected.Id)));
-
-				if (request != version)
-					return;
-
 				people = snapshot.Contacts.ToList ();
+				ShowGroups (selected, snapshot.Groups, groupKey);
 				Search.IsEnabled = snapshot.HasGrant || people.Count != 0;
 				ToolbarImport.IsEnabled = snapshot.HasGrant;
 				Filter (previous);
 
-				if (refresh || !snapshot.HasGrant) {
+				if (selectId != null && Contacts.SelectedItem is CachedContact person) {
+					Contacts.ScrollIntoView (person);
+					compactCard = keepCard;
+					UpdateLayoutMode ();
+				}
+
+				if (selected.Account != null && (refresh || !snapshot.HasGrant)) {
 					ShowNotice ("Syncing contacts...");
 
-					await AddressSuggestions.RefreshAsync (selected.Account, stop.Token);
+					var warning = await AddressSuggestions.RefreshAsync (selected.Account, stop.Token, requestCategoryAccess);
 
 					stop.Token.ThrowIfCancellationRequested ();
 
-					var contacts = await Task.Run (() => store.ListContacts (selected.Id));
+					snapshot = await Task.Run (() => ReadFolder (store, selected));
 
 					if (request != version)
-						return;
+						return false;
 
-					people = contacts.ToList ();
+					people = snapshot.Contacts.ToList ();
+					ShowGroups (selected, snapshot.Groups, ShowingLists ? SelectedList?.Key : groupKey);
 					ToolbarImport.IsEnabled = Search.IsEnabled = true;
 					Filter ();
+
+					if (warning != null)
+						ShowNotice (warning);
 				}
+
+				return true;
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// A different folder now owns the view.
+				return false;
 			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
 				if (request == version)
-					ShowNotice ("Cannot load contacts: " + ex.Message + (selected.Account == null ? "" : " If contact permissions are missing, reconnect this account in Mail."));
+					ShowNotice ("Cannot load contacts: " + ex.Message + (selected.Account == null ? string.Empty : " If contact permissions are missing, reconnect this account in Mail."));
+				return false;
 			} finally {
 				if (loading == stop) {
 					loading = null;
@@ -258,22 +408,61 @@ namespace DoodleMail.Desktop {
 				Filter ();
 		}
 
-		HashSet<string> SelectedContactIds ()
+		/// <summary>
+		/// Identifies a contact row across filtering and reloads.
+		/// </summary>
+		/// <remarks>
+		/// Saved cards follow their IDs even after an address edit. Display-only list members have no ID and
+		/// use the mailbox instead.
+		/// </remarks>
+		/// <param name="person">The row whose selection should be preserved.</param>
+		/// <returns>The card ID and, for a display-only row, its primary address.</returns>
+		static (string Id, string? Address) SelectionKey (CachedContact person)
 		{
-			return Contacts.Selection.SelectedItems.OfType<CachedContact> ().Select (p => p.Id).ToHashSet (StringComparer.Ordinal);
+			return (person.Id, person.Id.Length == 0 ? person.PrimaryAddress : null);
 		}
 
-		void Filter (HashSet<string>? selected = null)
+		/// <summary>
+		/// Captures the selection before the contacts grid is rebuilt.
+		/// </summary>
+		/// <remarks>
+		/// Keys refer to cards or standalone mailboxes, not positions in the sorted grid.
+		/// </remarks>
+		/// <returns>The distinct selection keys in the current address book.</returns>
+		HashSet<(string Id, string? Address)> SelectedContactIds ()
 		{
-			var query = Search.Text?.Trim () ?? "";
+			return Contacts.Selection.SelectedItems.OfType<CachedContact> ().Select (SelectionKey).ToHashSet ();
+		}
+
+		/// <summary>
+		/// Applies the current search and sort order to the selected folder.
+		/// </summary>
+		/// <remarks>
+		/// Contact selections are restored only for rows still visible. The list overview uses its own name
+		/// and description filter.
+		/// </remarks>
+		/// <param name="selected">The row keys to restore, or <see langword="null"/> to preserve the current selection.</param>
+		void Filter (HashSet<(string Id, string? Address)>? selected = null)
+		{
+			var query = Search.Text?.Trim () ?? string.Empty;
+
+			if (ShowingLists) {
+				FilterLists (query);
+				return;
+			}
+
 			bool favorites = FavoritesOnly;
-			var filtered = people.Where (p => (!favorites || p.IsFavorite) && (query.Length == 0 || p.Name.Contains (query, StringComparison.CurrentCultureIgnoreCase) ||
-				p.Addresses.Any (address => address.Contains (query, StringComparison.OrdinalIgnoreCase))));
+			var group = CurrentGroup;
+			var cards = group == null ? people : ContactListRecipient.MemberCards (group, people);
+			var filtered = cards.Where (contact => (!favorites || contact.IsFavorite) &&
+				(query.Length == 0 || contact.Name.Contains (query, StringComparison.CurrentCultureIgnoreCase) ||
+				contact.Addresses.Any (address => address.Contains (query, StringComparison.OrdinalIgnoreCase))));
 			var comparer = StringComparer.CurrentCultureIgnoreCase;
 			var byField = sort.Field == SortField.RecentlyAdded
-				? (sort.Descending ? filtered.OrderByDescending (p => p.AddedAt) : filtered.OrderBy (p => p.AddedAt))
+				? (sort.Descending ? filtered.OrderByDescending (contact => contact.AddedAt) : filtered.OrderBy (contact => contact.AddedAt))
 				: (sort.Descending ? filtered.OrderByDescending (SortKey, comparer) : filtered.OrderBy (SortKey, comparer));
-			var matches = new ObservableCollection<CachedContact> (byField.ThenBy (p => p.Name, comparer).ThenBy (p => p.Id, StringComparer.Ordinal));
+			var matches = new ObservableCollection<CachedContact> (byField.ThenBy (contact => contact.Name, comparer)
+				.ThenBy (contact => contact.Id, StringComparer.Ordinal));
 			bool wasInCard = compactCard;
 
 			selected ??= SelectedContactIds ();
@@ -284,7 +473,7 @@ namespace DoodleMail.Desktop {
 				Contacts.Selection.Clear ();
 
 				for (int i = 0; i < matches.Count && selected.Count > 0; i++) {
-					if (selected.Contains (matches[i].Id))
+					if (selected.Contains (SelectionKey (matches[i])))
 						Contacts.Selection.Select (i);
 				}
 			} finally {
@@ -294,26 +483,60 @@ namespace DoodleMail.Desktop {
 			compactCard = wasInCard && Contacts.Selection.Count == 1;
 			UpdateLayoutMode ();
 
-			ShowNotice (matches.Count > 0 ? "" : query.Length > 0 ? "No matching contacts." : favorites ? "No favorite contacts." : "No contacts in this address book.");
+			ShowNotice (matches.Count > 0 ? string.Empty : query.Length > 0 ? "No matching contacts." :
+				group is { IsCategory: false } ? "No members in this list." :
+				group != null ? "No contacts in this category." :
+				favorites ? "No favorite contacts." : "No contacts in this address book.");
 			UpdateContactActions ();
+		}
+
+		/// <summary>
+		/// Finds the editable standalone recipient represented by a contact row.
+		/// </summary>
+		/// <remarks>
+		/// Only an unlinked one-off mailbox in the current writable list can be converted to a saved card.
+		/// </remarks>
+		/// <param name="person">The selected row, or <see langword="null"/> if no single row is selected.</param>
+		/// <returns>The matching membership, or <see langword="null"/> when the row cannot be linked.</returns>
+		ContactGroupMember? StandaloneMember (CachedContact? person)
+		{
+			if (person is not { Id.Length: 0 } || CurrentGroup is not { IsCategory: false, IsReadOnly: false } list || person.AccountId != list.AccountId)
+				return null;
+
+			return list.Members.FirstOrDefault (member => member.Type == "oneOff" && member.ContactId.Length == 0 && member.Address == person.PrimaryAddress);
 		}
 
 		void UpdateContactActions ()
 		{
 			var selection = Contacts.Selection;
 			var target = selection.Count == 1 ? Contacts.SelectedItem as CachedContact : null;
+			bool add = StandaloneMember (target) != null;
+			bool saved = selection.SelectedItems.All (contact => contact is CachedContact { Id.Length: > 0 });
+			bool ready = Search.IsEnabled && loading == null;
+			bool listSelected = ShowingLists && SelectedList != null && ready;
+			bool canEditList = listSelected && SelectedList is { IsReadOnly: false };
 			bool multiple = selection.Count > 1;
-			bool allFavorites = selection.Count > 0 && selection.SelectedItems.All (p => p is CachedContact { IsFavorite: true });
+			bool allFavorites = selection.Count > 0 && selection.SelectedItems.All (contact => contact is CachedContact { IsFavorite: true });
 
 			SelectAllContacts.IsEnabled = Contacts.ItemCount > 0;
 			SelectAllContacts.IsChecked = Contacts.ItemCount > 0 && selection.Count == Contacts.ItemCount;
 			ContactActions.DataContext = target;
 			ToolbarNew.IsEnabled = Search.IsEnabled;
-			Card.EditContact.IsEnabled = ToolbarEdit.IsEnabled = target != null;
-			ToolbarShare.IsEnabled = ToolbarFavorite.IsEnabled = selection.Count > 0;
-			ToolbarEmail.IsEnabled = multiple ? selection.SelectedItems.All (p => p is CachedContact { HasEmailAddress: true }) : target?.HasEmailAddress == true;
+			Card.EditContact.IsVisible = add || target is { Id.Length: > 0 };
+			Card.EditContact.IsEnabled = !add || ready;
+			Card.EditContact.Content = add ? "Add to contacts" : "Edit";
+			Card.EditContact.Tag = App.Current.Resource (add ? "Person" : "Compose");
+			AutomationProperties.SetName (Card.EditContact, add ? "Add to contacts" : "Edit contact");
+			ToolbarEdit.IsEnabled = ShowingLists ? canEditList : target != null && saved;
+			ToolbarShare.IsEnabled = ToolbarFavorite.IsEnabled = saved && selection.Count > 0;
+			ToolbarEmail.IsEnabled = listSelected || (multiple
+				? selection.SelectedItems.All (contact => contact is CachedContact { HasEmailAddress: true })
+				: target?.HasEmailAddress == true);
 			PeopleSync.IsEnabled = source != null && loading == null;
-			ToolbarDelete.IsEnabled = multiple || target != null;
+			ListActions.IsEnabled = ListOverview.IsEnabled = ready;
+			NewContactList.IsEnabled = ready && saved;
+			ToolbarCategories.IsEnabled = !ShowingLists && ready && saved;
+			ToolbarDelete.IsEnabled = ShowingLists ? canEditList : saved && selection.Count > 0;
 			ToolbarFavorite.Content = allFavorites ? "Remove from Favorites" : "Add to Favorites";
 			ToolbarFavorite.Tag = App.Current.Resource (allFavorites ? "FilledStar" : "Star");
 		}
@@ -326,12 +549,12 @@ namespace DoodleMail.Desktop {
 			CachedContact[] targets = sender == ToolbarFavorite ? Contacts.Selection.SelectedItems.OfType<CachedContact> ().ToArray () :
 				sender is Control { DataContext: CachedContact person } ? [person] : [];
 
-			if (targets.Length == 0 || targets.Any (p => p.AccountId != source.Id))
+			if (targets.Length == 0 || targets.Any (contact => contact.Id.Length == 0 || contact.AccountId != source.Id))
 				return;
 
 			try {
-				bool favorite = targets.Any (p => !p.IsFavorite);
-				book.SetContactFavorites (source.Id, targets.Select (p => p.Id).ToArray (), favorite);
+				bool favorite = targets.Any (contact => !contact.IsFavorite);
+				book.SetContactFavorites (source.Id, targets.Select (contact => contact.Id).ToArray (), favorite);
 
 				people = (source.Account == null ? book.ListLocalContacts () : book.ListContacts (source.Id)).ToList ();
 				Filter ();
@@ -345,10 +568,15 @@ namespace DoodleMail.Desktop {
 
 		void OnEmail (object? sender, RoutedEventArgs e)
 		{
+			if (sender == ToolbarEmail && ShowingLists) {
+				OnEmailList (sender, e);
+				return;
+			}
+
 			if (sender == ToolbarEmail && Contacts.Selection.Count > 1 && source != null) {
-				var recipients = Contacts.Selection.SelectedIndexes.Order ().Select (i => (CachedContact) Contacts.Items[i]!)
-					.Where (p => p.AccountId == source.Id && p.HasEmailAddress)
-					.Select (p => new ContactAddress (p.Name, p.Addresses[0])).ToArray ();
+				var recipients = Contacts.Selection.SelectedIndexes.Order ().Select (index => (CachedContact) Contacts.Items[index]!)
+					.Where (contact => contact.AccountId == source.Id && contact.HasEmailAddress)
+					.Select (contact => new ContactAddress (contact.Name, contact.Addresses[0])).ToArray ();
 
 				if (recipients.Length == Contacts.Selection.Count)
 					ComposeRequested?.Invoke (source.Account, recipients);
@@ -411,20 +639,26 @@ namespace DoodleMail.Desktop {
 			if (!Contacts.Selection.IsSelected (index))
 				Contacts.SelectedIndex = index;
 
-			var menu = new ContextMenu { Placement = placement };
+			var menu = new ContextMenu { Placement = placement, Classes = { "contactActions" } };
 			var selected = SelectedContacts;
 			int request = version;
 			Func<bool> current = () => version == request && selected.SequenceEqual (SelectedContacts);
 
-			AddContactCommand (menu, ToolbarEdit, current);
-			AddContactCommand (menu, ToolbarFavorite, current);
-			menu.Items.Add (new Separator ());
-			menu.Items.Add (CopyMenu (selected, current));
-			AddContactCommand (menu, ToolbarShare, current);
-			menu.Items.Add (new Separator ());
-			AddContactCommand (menu, ToolbarEmail, current);
-			menu.Items.Add (new Separator ());
-			AddContactCommand (menu, ToolbarDelete, current);
+			if (selected.Any (contact => contact.Id.Length == 0)) {
+				AddContactCommand (menu, ToolbarEmail, current);
+			} else {
+				AddContactCommand (menu, ToolbarEdit, current);
+				AddContactCommand (menu, ToolbarFavorite, current);
+				menu.Items.Add (GroupMenu (false, selected, current));
+				menu.Items.Add (GroupMenu (true, selected, current));
+				menu.Items.Add (new Separator ());
+				menu.Items.Add (CopyMenu (selected, current));
+				AddContactCommand (menu, ToolbarShare, current);
+				menu.Items.Add (new Separator ());
+				AddContactCommand (menu, ToolbarEmail, current);
+				menu.Items.Add (new Separator ());
+				AddContactCommand (menu, ToolbarDelete, current);
+			}
 
 			anchor.ContextMenu = menu;
 			slot?.Classes.Add ("menu");
@@ -485,14 +719,15 @@ namespace DoodleMail.Desktop {
 
 		void UpdateSortLabel ()
 		{
-			var label = FieldLabel (sort.Field);
-			var description = $"Sort contacts by {label}, {(sort.Descending ? "descending" : "ascending")}";
+			bool descending = ShowingLists ? listsDescending : sort.Descending;
+			var label = ShowingLists ? "Name" : FieldLabel (sort.Field);
+			var description = $"Sort {(ShowingLists ? "contact lists" : "contacts")} by {label}, {(descending ? "descending" : "ascending")}";
 
 			SortLabel.Text = label;
-			DateGlyph.IsVisible = sort.Field == SortField.RecentlyAdded;
-			AlphabeticGlyph.IsVisible = !DateGlyph.IsVisible && !sort.Descending;
-			ReverseAlphabeticGlyph.IsVisible = !DateGlyph.IsVisible && sort.Descending;
-			SortGlyph.RenderTransform = DateGlyph.IsVisible && sort.Descending ? new ScaleTransform (1, -1) : null;
+			DateGlyph.IsVisible = !ShowingLists && sort.Field == SortField.RecentlyAdded;
+			AlphabeticGlyph.IsVisible = !DateGlyph.IsVisible && !descending;
+			ReverseAlphabeticGlyph.IsVisible = !DateGlyph.IsVisible && descending;
+			SortGlyph.RenderTransform = DateGlyph.IsVisible && descending ? new ScaleTransform (1, -1) : null;
 			AutomationProperties.SetName (SortButton, description);
 			ToolTip.SetTip (SortButton, description);
 		}
@@ -517,6 +752,14 @@ namespace DoodleMail.Desktop {
 
 		void OnSortMenu (object? sender, RoutedEventArgs e)
 		{
+			if (ShowingLists) {
+				listsDescending = !listsDescending;
+				UpdateSortLabel ();
+				if (Search.IsEnabled)
+					Filter ();
+				return;
+			}
+
 			var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedLeft };
 			bool byDate = sort.Field == SortField.RecentlyAdded;
 
@@ -560,9 +803,11 @@ namespace DoodleMail.Desktop {
 		{
 			var person = Contacts.Selection.Count == 1 ? Contacts.SelectedItem as CachedContact : null;
 
+			ToolbarCategories.Flyout?.Hide ();
 			UpdateContactActions ();
 
 			Card.ShowContact (person);
+			ShowMemberships (person);
 			Card.IsVisible = person != null;
 			DetailHint.IsVisible = person == null;
 			compactCard &= person != null;
@@ -572,7 +817,7 @@ namespace DoodleMail.Desktop {
 
 		void OnContactTapped (object? sender, TappedEventArgs e)
 		{
-			if (Contacts.Selection.Count == 1 && e.KeyModifiers == KeyModifiers.None) {
+			if (sender is ListBox { Selection.Count: 1 } && e.KeyModifiers == KeyModifiers.None) {
 				compactCard = true;
 				UpdateLayoutMode ();
 			}
@@ -580,7 +825,7 @@ namespace DoodleMail.Desktop {
 
 		void OnContactKey (object? sender, KeyEventArgs e)
 		{
-			if (e.Key == Key.Enter && Contacts.Selection.Count == 1 && Panes.Bounds.Width < 600) {
+			if (e.Key == Key.Enter && sender is ListBox { Selection.Count: 1 } && Panes.Bounds.Width < 600) {
 				compactCard = true;
 				UpdateLayoutMode ();
 				Back.Focus ();
@@ -590,14 +835,107 @@ namespace DoodleMail.Desktop {
 
 		void OnBack (object? sender, RoutedEventArgs e)
 		{
+			var rows = ShowingLists ? ListOverview : Contacts;
+
 			compactCard = false;
 			UpdateLayoutMode ();
-			Contacts.ContainerFromIndex (Contacts.SelectedIndex)?.Focus ();
+			rows.ContainerFromIndex (rows.SelectedIndex)?.Focus ();
 		}
 
 		void OnPaneSizeChanged (object? sender, SizeChangedEventArgs e)
 		{
 			UpdateLayoutMode ();
+		}
+
+		/// <summary>
+		/// Opens the column chooser from the header button.
+		/// </summary>
+		/// <remarks>
+		/// The menu is anchored to the invoking button rather than the pointer.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnColumnsMenu (object? sender, RoutedEventArgs e)
+		{
+			if (sender is Button button)
+				button.ContextMenu?.Open (button);
+		}
+
+		/// <summary>
+		/// Opens the column chooser from the contacts header.
+		/// </summary>
+		/// <remarks>
+		/// The list overview uses a different header and does not offer contact columns.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnHeaderContextRequested (object? sender, ContextRequestedEventArgs e)
+		{
+			if (ShowingLists)
+				return;
+
+			e.Handled = true;
+			HeaderColumns.ContextMenu?.Open (HeaderColumns);
+		}
+
+		/// <summary>
+		/// Synchronizes the Categories check mark with the user's column preference.
+		/// </summary>
+		/// <remarks>
+		/// The menu reflects the saved choice even when the pane is too narrow to show the column.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnColumnsMenuOpened (object? sender, RoutedEventArgs e)
+		{
+			if (sender is ContextMenu menu && menu.Items[0] is MenuItem item)
+				item.IsChecked = showCategoryColumn;
+		}
+
+		/// <summary>
+		/// Toggles the Categories column preference and updates the current layout.
+		/// </summary>
+		/// <remarks>
+		/// A failed preferences write is reported without reverting the visible choice.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnToggleCategoryColumn (object? sender, RoutedEventArgs e)
+		{
+			showCategoryColumn = !showCategoryColumn;
+			UpdateCategoryColumn ();
+
+			try {
+				Preferences.User.Set ("contactCategoryColumn", showCategoryColumn);
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				ShowNotice ($"Cannot save contact columns: {ex.Message}");
+			}
+		}
+
+		/// <summary>
+		/// Reconsiders the Categories column after the list pane changes size.
+		/// </summary>
+		/// <remarks>
+		/// Resizing can hide the column temporarily without changing the user's preference.
+		/// </remarks>
+		/// <param name="sender">The control that raised the event.</param>
+		/// <param name="e">The event arguments.</param>
+		void OnListPaneSizeChanged (object? sender, SizeChangedEventArgs e)
+		{
+			UpdateCategoryColumn ();
+		}
+
+		/// <summary>
+		/// Applies the Categories column layout when the pane has enough space.
+		/// </summary>
+		/// <remarks>
+		/// Only contact rows use this layout. A narrow pane reserves room for the name, address and quick
+		/// actions.
+		/// </remarks>
+		void UpdateCategoryColumn ()
+		{
+			// Keep room for the avatar, name, quick actions and address before moving the chips out of line.
+			ListPane.Classes.Set ("categoryColumn", showCategoryColumn && !ShowingLists && ListPane.Bounds.Width >= 560);
 		}
 
 		void UpdateLayoutMode ()
@@ -614,21 +952,60 @@ namespace DoodleMail.Desktop {
 
 		ContactEditorWindow OpenEditor (ContactSource selected, CachedContact? person = null, bool delete = false)
 		{
-			return selected.Account != null ? new ContactEditorWindow (selected.Account, person, delete) :
-				new ContactEditorWindow (book!, person, delete);
+			return new ContactEditorWindow (book!, selected.Account, person, delete);
 		}
 
 		async void OnEdit (object? sender, RoutedEventArgs e)
 		{
+			if (sender == ToolbarEdit && ShowingLists) {
+				OnEditGroup (sender, e);
+				return;
+			}
+
 			var person = (sender as Control)?.DataContext as CachedContact;
 
 			if (source is not { } selected || person?.AccountId != selected.Id || TopLevel.GetTopLevel (this) is not Window owner)
 				return;
 
+			if (person.Id.Length == 0) {
+				if (sender == Card.EditContact && CurrentGroup is { } list && StandaloneMember (person) is { } member)
+					await AddListMemberAsync (owner, selected, list, member);
+				return;
+			}
+
 			var editor = OpenEditor (selected, person);
 
 			if (await editor.ShowDialog<bool> (owner) && source?.Id == selected.Id)
 				LoadFolder ();
+		}
+
+		/// <summary>
+		/// Creates a contact from a standalone list recipient.
+		/// </summary>
+		/// <remarks>
+		/// If linking succeeds, the list reopens with the new card selected. If only the card was saved, the
+		/// view shows it in the address book instead.
+		/// </remarks>
+		/// <param name="owner">The window that owns the contact editor.</param>
+		/// <param name="selected">The address book containing the list.</param>
+		/// <param name="list">The reviewed list snapshot.</param>
+		/// <param name="member">The standalone recipient to replace.</param>
+		/// <returns>A task that completes after the editor closes and any necessary reload is requested.</returns>
+		async Task AddListMemberAsync (Window owner, ContactSource selected, ContactGroup list, ContactGroupMember member)
+		{
+			var request = version;
+			var editor = new ContactEditorWindow (book!, selected.Account, null) { InitialListMember = (list, member) };
+
+			if (!await editor.ShowDialog<bool> (owner) || request != version)
+				return;
+
+			if (!editor.LinkedToList) {
+				ShowCreatedContact (editor.SavedContactId);
+				return;
+			}
+
+			Search.Text = string.Empty;
+			LoadFolder (editor.SavedContactId);
 		}
 
 		async void OnNewContact (object? sender, RoutedEventArgs e)
@@ -646,17 +1023,17 @@ namespace DoodleMail.Desktop {
 		void ShowCreatedContact (string? id)
 		{
 			// A new contact is not automatically a favorite or a match for the current search.
-			if (FavoritesOnly && Folders.SelectedItem is TreeViewItem { Parent: TreeViewItem root }) {
+			if ((FavoritesOnly || ShowingLists || CurrentGroup != null) && source != null) {
 				rebuilding = true;
 
 				try {
-					Folders.SelectedItem = root.Items[0];
+					Folders.SelectedItem = AccountRoot (source).Items[0];
 				} finally {
 					rebuilding = false;
 				}
 			}
 
-			Search.Text = "";
+			Search.Text = string.Empty;
 			LoadFolder (id);
 		}
 
@@ -711,7 +1088,8 @@ namespace DoodleMail.Desktop {
 				}
 
 				var count = cards.Count == 1 ? "1 new contact" : $"{cards.Count} new contacts";
-				var photoNotice = selected.Account != null && cards.Any (c => c.Photo != null) ? " Embedded photos will also be uploaded to this account." : "";
+				var photoNotice = selected.Account != null && cards.Any (card => card.Photo != null)
+					? " Embedded photos will also be uploaded to this account." : string.Empty;
 
 				if (photoNotice.Length > 0 && selected.Account?.Provider == MailHost.Microsoft365)
 					photoNotice += " Microsoft only supports contact photos for work or school accounts.";
@@ -760,7 +1138,7 @@ namespace DoodleMail.Desktop {
 				}
 			} finally {
 				owner.Closed -= closed;
-				CheckedStatus.Text = "";
+				CheckedStatus.Text = string.Empty;
 				IsEnabled = true;
 
 				if (photosChanged)
@@ -773,7 +1151,12 @@ namespace DoodleMail.Desktop {
 
 		async void OnDelete (object? sender, RoutedEventArgs e)
 		{
-			if (source is not { } selected || TopLevel.GetTopLevel (this) is not Window owner)
+			if (sender == ToolbarDelete && ShowingLists) {
+				OnDeleteGroup (sender, e);
+				return;
+			}
+
+			if (source is not { } selected || TopLevel.GetTopLevel (this) is not Window owner || !ToolbarDelete.IsEnabled)
 				return;
 
 			if (sender == ToolbarDelete && Contacts.Selection.Count > 1) {
@@ -856,12 +1239,12 @@ namespace DoodleMail.Desktop {
 				if (owner.IsVisible) {
 					string result = attempted && selected.Account != null ? $"{deleted} of {targets.Length} deletions confirmed. Refresh contacts before trying again." : "No contacts were deleted.";
 
-					await MessageBox.ShowAsync (owner, result + "\n\n" + ex.Message + (selected.Account == null ? "" : " If contact permissions are missing, reconnect this account in Mail."),
+					await MessageBox.ShowAsync (owner, result + "\n\n" + ex.Message + (selected.Account == null ? string.Empty : " If contact permissions are missing, reconnect this account in Mail."),
 						"Cannot complete bulk delete", MessageBoxButton.OK, MessageBoxImage.Error);
 				}
 			} finally {
 				owner.Closed -= closed;
-				CheckedStatus.Text = "";
+				CheckedStatus.Text = string.Empty;
 				IsEnabled = true;
 
 				if (attempted && version == request && owner.IsVisible)

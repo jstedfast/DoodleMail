@@ -8,6 +8,7 @@ namespace DoodleMail.Storage {
 	/// </summary>
 	[JsonSerializable (typeof (string[]))]
 	[JsonSerializable (typeof (ContactField[]))]
+	[JsonSerializable (typeof (ContactGroupMember[]))]
 	internal sealed partial class StorageJson : JsonSerializerContext
 	{
 	}

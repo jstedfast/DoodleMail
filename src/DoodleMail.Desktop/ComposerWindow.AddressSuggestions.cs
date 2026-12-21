@@ -102,10 +102,11 @@ namespace DoodleMail.Desktop {
 			if (version != suggestionVersion)
 				return;
 
+			IReadOnlyList<(ContactGroup List, ContactAddress[] Recipients)> lists;
 			IReadOnlyList<ContactAddress> matches;
 
 			try {
-				matches = await Task.Run (() => AddressSuggestions.Search (account.Id, query));
+				(matches, lists) = await Task.Run (() => (AddressSuggestions.Search (account.Id, query), AddressSuggestions.SearchLists (account.Id, query)));
 			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
 				Trace.TraceWarning ("Local address suggestion lookup failed ({0}).", ex.GetType ().Name);
 
@@ -125,14 +126,14 @@ namespace DoodleMail.Desktop {
 
 				mailbox.Name = match.Name;
 
-				var label = new TextBlock { Text = mailbox.ToString (), TextTrimming = TextTrimming.CharacterEllipsis };
-				var button = new Button {
-					Content = label, Tag = mailbox, Focusable = false, MinHeight = 24,
-					HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left
-				};
+				string address = mailbox.ToString ();
+				AddSuggestion (address, address);
+			}
 
-				button.Click += OnRecipientSuggestionClick;
-				RecipientMatches.Children.Add (button);
+			foreach (var (list, recipients) in lists) {
+				var source = list.AccountId == Guid.Empty ? "Local Contacts" : account.Login;
+
+				AddSuggestion ($"List ({recipients.Length}): {list.Name} - {source}", recipients);
 			}
 
 			if (RecipientMatches.Children.Count == 0) {
@@ -144,6 +145,27 @@ namespace DoodleMail.Desktop {
 			RecipientPopup.PlacementTarget = field;
 			RecipientPopup.IsOpen = true;
 			HighlightRecipientSuggestion ();
+		}
+
+		/// <summary>
+		/// Adds a mailbox or contact list to the composer suggestions.
+		/// </summary>
+		/// <remarks>
+		/// The button retains the recipients separately from its label so a list can expand into multiple
+		/// mailboxes without moving focus out of the address field.
+		/// </remarks>
+		/// <param name="title">The text to display in the popup.</param>
+		/// <param name="addresses">A formatted mailbox string or the array of recipients in a list.</param>
+		void AddSuggestion (string title, object addresses)
+		{
+			var label = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis };
+			var button = new Button {
+				Content = label, Tag = addresses, Focusable = false, MinHeight = 24,
+				HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left
+			};
+
+			button.Click += OnRecipientSuggestionClick;
+			RecipientMatches.Children.Add (button);
 		}
 
 		void HighlightRecipientSuggestion ()
@@ -168,11 +190,27 @@ namespace DoodleMail.Desktop {
 
 		void AcceptRecipientSuggestion (Button button)
 		{
-			if (suggestionField is not { } field || field.Text is not { } text || button.Tag is not MailboxAddress mailbox)
+			if (suggestionField is not { } field || field.Text is not { } text)
 				return;
 
 			var (start, end) = RecipientToken (text, field.CaretIndex);
-			string address = mailbox.ToString ();
+			string address;
+
+			if (button.Tag is ContactAddress[] recipients) {
+				try {
+					using var message = ComposerMessage.CreateContactMessage (recipients);
+
+					address = message.To.ToString ();
+				} catch (FormatException ex) {
+					CloseRecipientSuggestions ();
+					_ = MessageBox.ShowAsync (this, ex.Message, "Cannot expand list", MessageBoxButton.OK, MessageBoxImage.Error);
+					return;
+				}
+			} else if (button.Tag is string single) {
+				address = single;
+			} else {
+				return;
+			}
 
 			field.Text = text[..start] + address + text[end..];
 

@@ -99,8 +99,14 @@
           <PathIcon Classes="MailActionGlyph" Width="16" Height="16" Margin="0,0,6,0" Focusable="False"
                     Data="{Binding $parent[Button].Tag}"/>
           <AccessText Text="{Binding}" VerticalAlignment="Center"/>
-          <Path Theme="{StaticResource ToolbarMenuChevron}"
-                IsVisible="{Binding $parent[Button].ContextMenu, Converter={x:Static ObjectConverters.IsNotNull}}"/>
+          <Path Theme="{StaticResource ToolbarMenuChevron}">
+            <Path.IsVisible>
+              <MultiBinding Converter="{x:Static BoolConverters.Or}">
+                <Binding Path="$parent[Button].ContextMenu" Converter="{x:Static ObjectConverters.IsNotNull}"/>
+                <Binding Path="$parent[Button].Flyout" Converter="{x:Static ObjectConverters.IsNotNull}"/>
+              </MultiBinding>
+            </Path.IsVisible>
+          </Path>
         </StackPanel>
       </DataTemplate>
     </Setter>

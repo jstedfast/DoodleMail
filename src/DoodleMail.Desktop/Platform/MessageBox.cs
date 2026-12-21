@@ -3,6 +3,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
@@ -14,13 +15,24 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	internal enum MessageBoxButton
 	{
-		/// <summary>A single OK button.</summary>
+		/// <summary>
+		/// A single OK button.
+		/// </summary>
 		OK,
-		/// <summary>OK and Cancel.</summary>
+
+		/// <summary>
+		/// OK and Cancel.
+		/// </summary>
 		OKCancel,
-		/// <summary>Yes, No and Cancel.</summary>
+
+		/// <summary>
+		/// Yes, No and Cancel.
+		/// </summary>
 		YesNoCancel,
-		/// <summary>Yes and No.</summary>
+
+		/// <summary>
+		/// Yes and No.
+		/// </summary>
 		YesNo,
 	}
 
@@ -29,15 +41,29 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	internal enum MessageBoxImage
 	{
-		/// <summary>No symbol.</summary>
+		/// <summary>
+		/// No symbol.
+		/// </summary>
 		None,
-		/// <summary>An error symbol.</summary>
+
+		/// <summary>
+		/// An error symbol.
+		/// </summary>
 		Error,
-		/// <summary>A question mark.</summary>
+
+		/// <summary>
+		/// A question mark.
+		/// </summary>
 		Question,
-		/// <summary>A warning triangle.</summary>
+
+		/// <summary>
+		/// A warning triangle.
+		/// </summary>
 		Warning,
-		/// <summary>An information symbol.</summary>
+
+		/// <summary>
+		/// An information symbol.
+		/// </summary>
 		Information,
 	}
 
@@ -46,15 +72,29 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	internal enum MessageBoxResult
 	{
-		/// <summary>No button: the box was closed some other way and has no Cancel button.</summary>
+		/// <summary>
+		/// No button: the box was closed some other way and has no Cancel button.
+		/// </summary>
 		None,
-		/// <summary>The OK button.</summary>
+
+		/// <summary>
+		/// The OK button.
+		/// </summary>
 		OK,
-		/// <summary>The Cancel button, Escape or the window's close button.</summary>
+
+		/// <summary>
+		/// The Cancel button, Escape or the window's close button.
+		/// </summary>
 		Cancel,
-		/// <summary>The Yes button.</summary>
+
+		/// <summary>
+		/// The Yes button.
+		/// </summary>
 		Yes,
-		/// <summary>The No button.</summary>
+
+		/// <summary>
+		/// The No button.
+		/// </summary>
 		No,
 	}
 
@@ -127,6 +167,7 @@ namespace DoodleMail.Desktop {
 			};
 
 			footer.Bind (Border.BackgroundProperty, footer.GetResourceObservable ("SolidBackgroundFillColorBaseBrush"));
+
 			if (Symbol (image) is { } glyph) {
 				var badge = new Border {
 					Width = 32, Height = 32, CornerRadius = new CornerRadius (16), Margin = new Thickness (0, 0, 14, 0),
@@ -140,7 +181,10 @@ namespace DoodleMail.Desktop {
 				DockPanel.SetDock (badge, Dock.Left);
 				body.Children.Add (badge);
 			}
-			body.Children.Add (message);
+
+			body.Children.Add (new ScrollViewer {
+				Content = message, MaxHeight = 400, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+			});
 
 			var layout = new DockPanel ();
 
@@ -148,11 +192,11 @@ namespace DoodleMail.Desktop {
 			layout.Children.Add (footer);
 			layout.Children.Add (body);
 			window.Content = layout;
-			window.KeyDown += (_, e) => {
-				if (e.Key == Key.C && e.KeyModifiers == KeyModifiers.Control && message.SelectedText.Length == 0) {
+			window.KeyDown += (_, args) => {
+				if (args.Key == Key.C && args.KeyModifiers == KeyModifiers.Control && message.SelectedText.Length == 0) {
 					// Like Windows message boxes, Ctrl+C copies the whole message when nothing is selected.
 					window.Clipboard?.SetTextAsync ($"{caption}\n\n{text}");
-					e.Handled = true;
+					args.Handled = true;
 				}
 			};
 
@@ -170,23 +214,30 @@ namespace DoodleMail.Desktop {
 
 			window.Closed += (_, _) => closed.TrySetResult ();
 			window.Show ();
+
 			return closed.Task;
 		}
 
-		static string Label (MessageBoxResult choice) => choice switch {
-			MessageBoxResult.OK => "OK",
-			MessageBoxResult.Cancel => "Cancel",
-			MessageBoxResult.Yes => "_Yes",
-			MessageBoxResult.No => "_No",
-			_ => choice.ToString ()
-		};
+		static string Label (MessageBoxResult choice)
+		{
+			return choice switch {
+				MessageBoxResult.OK => "OK",
+				MessageBoxResult.Cancel => "Cancel",
+				MessageBoxResult.Yes => "_Yes",
+				MessageBoxResult.No => "_No",
+				_ => choice.ToString ()
+			};
+		}
 
-		static (string Text, IBrush Fill)? Symbol (MessageBoxImage image) => image switch {
-			MessageBoxImage.Error => ("✕", new SolidColorBrush (Color.FromRgb (0xC4, 0x2B, 0x1C))),
-			MessageBoxImage.Warning => ("!", new SolidColorBrush (Color.FromRgb (0xC1, 0x7A, 0x00))),
-			MessageBoxImage.Question => ("?", new SolidColorBrush (Color.FromRgb (0x00, 0x67, 0xC0))),
-			MessageBoxImage.Information => ("i", new SolidColorBrush (Color.FromRgb (0x00, 0x67, 0xC0))),
-			_ => null
-		};
+		static (string Text, IBrush Fill)? Symbol (MessageBoxImage image)
+		{
+			return image switch {
+				MessageBoxImage.Error => ("✕", new SolidColorBrush (Color.FromRgb (0xC4, 0x2B, 0x1C))),
+				MessageBoxImage.Warning => ("!", new SolidColorBrush (Color.FromRgb (0xC1, 0x7A, 0x00))),
+				MessageBoxImage.Question => ("?", new SolidColorBrush (Color.FromRgb (0x00, 0x67, 0xC0))),
+				MessageBoxImage.Information => ("i", new SolidColorBrush (Color.FromRgb (0x00, 0x67, 0xC0))),
+				_ => null
+			};
+		}
 	}
 }
