@@ -110,6 +110,16 @@ namespace DoodleMail.Desktop {
 			public (uint Validity, int Count, UniqueId? Next)? DownloadWindow;
 
 			/// <summary>
+			/// Most recent mailbox window observed on the foreground connection, independent of the visible filter.
+			/// </summary>
+			public (uint Validity, int Count, UniqueId? Next)? ObservedWindow;
+
+			/// <summary>
+			/// List-bearing memberships published only after every UID in the download window has both list fields checked.
+			/// </summary>
+			public (Guid Folder, UniqueId[] Candidates)? ListCache;
+
+			/// <summary>
 			/// Releases conversation layout when core summaries finish, without waiting for snippets.
 			/// </summary>
 			public TaskCompletionSource CoreReady = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
@@ -851,9 +861,10 @@ namespace DoodleMail.Desktop {
 					cancellationToken.ThrowIfCancellationRequested ();
 
 					if (partiallyCached && folder.Count > FirstSummaryWindow)
-						StartSummaryDownload (state, folder);
+						StartSummaryDownload (state, (folder.UidValidity, folder.Count, folder.UidNext));
 
 					var selection = await ResolveRefreshAnchorAsync (state, folder, seed, cancellationToken);
+
 					cancellationToken.ThrowIfCancellationRequested ();
 
 					// Replacing the list may move the open message outside the new viewport.

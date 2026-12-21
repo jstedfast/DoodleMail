@@ -10,6 +10,7 @@ using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
 using MailKit.Search;
 using MailKit.Security;
+using MimeKit;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests
@@ -48,6 +49,64 @@ namespace DoodleMail.Storage.Tests
 			if (savedUnread)
 				marks.Observe (second, true);
 			Assert.That (marks.Complete (second, unread.Token), Is.EqualTo (savedUnread || !savedRead));
+		}
+
+		[TestCase (true)]
+		[TestCase (false)]
+		public async Task ListCleanupChecksCachedHeadersBeforeMovingImapUids (bool hasListId)
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, listIds: hasListId);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "lists", true);
+				var headers = new HeaderList ();
+
+				headers.Add (HeaderId.ListUnsubscribe, "<https://news.example.test/leave?token=AbC>");
+				if (hasListId)
+					headers.Add (HeaderId.ListId, "<news.example.test>");
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (folder => folder.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+				var inventory = page.Select (row => row.UniqueId).ToArray ();
+				var command = ListUnsubscribe.FromHeaders (headers)!;
+
+				cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["List-Id"])));
+				await cache.RefreshCachedPageExtrasAsync (client, key, inventory, stop.Token);
+				Assert.Throws<InvalidOperationException> (() => ListCleanup.FindCached (cache, key, inventory, command, stop.Token));
+
+				int before = wire.Count;
+				cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["List-Id", "List-Unsubscribe"])));
+				var candidates = await ListCleanup.CachePageAsync (cache, client, key, inventory, stop.Token);
+				var fetch = wire.Skip (before).Single ();
+
+				Assert.That (fetch, Does.StartWith ("UID FETCH ").And.Contain ("BODY.PEEK[HEADER.FIELDS (LIST-UNSUBSCRIBE)]"));
+				Assert.That (fetch, Does.Not.Contain ("token="));
+				before = wire.Count;
+				Assert.That (await ListCleanup.CachePageAsync (cache, client, key, inventory, stop.Token), Is.EqualTo (candidates));
+				var ids = ListCleanup.FindCached (cache, key, candidates, command, stop.Token);
+
+				Assert.That (ids.Select (uid => (uid.Validity, uid.Id)), Is.EquivalentTo (new[] { (17u, 1u), (17u, 3u) }));
+				Assert.Throws<InvalidOperationException> (() => ListCleanup.FindCached (cache, key, [.. candidates, new UniqueId (17, 4)], command, stop.Token));
+				Assert.Catch<InvalidOperationException> (() => ListCleanup.FindCached (cache, key, [new UniqueId (18, 1)], command, stop.Token));
+				cache.QueueAddFlags (page.Single (row => row.UniqueId.Id == 3).Key, MessageFlags.Deleted);
+				Assert.That (ListCleanup.FindCached (cache, key, candidates, command, stop.Token).Select (uid => uid.Id), Is.EqualTo (new uint[] { 1 }));
+				Assert.That (wire.Count, Is.EqualTo (before), "Neither a warm folder nor a cleanup scan should fetch headers again.");
+				await FolderActions.MoveSelectionAsync (client.Inbox, client.GetFolder (SpecialFolder.Trash), ids, stop.Token);
+				await client.DisconnectAsync (true, stop.Token);
+				Assert.That (wire, Does.Contain ("UID MOVE 1,3 Corbeille"));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
 		}
 
 		[TestCase (false, null, "Archives")]
@@ -1183,7 +1242,7 @@ namespace DoodleMail.Storage.Tests
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
-			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null)
+			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -1233,6 +1292,19 @@ namespace DoodleMail.Storage.Tests
 					await writer.WriteLineAsync ("* LSUB () \"/\" Spam");
 				} else if (command.StartsWith ("SELECT ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 3 EXISTS\r\n* FLAGS (\\Seen \\Flagged \\Deleted)\r\n* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)] flags\r\n* OK [UIDVALIDITY 17] valid");
+				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("LIST-UNSUBSCRIBE")) {
+					for (int uid = 1; uid <= 3; uid++) {
+						string token = uid == 2 ? "abc" : "AbC";
+						string header = $"List-Unsubscribe: <https://news.example.test/leave?token={token}>\r\n\r\n";
+
+						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (LIST-UNSUBSCRIBE)] {{{header.Length}}}\r\n{header})");
+					}
+				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("HEADER.FIELDS (LIST-ID)")) {
+					for (int uid = 1; uid <= 3; uid++) {
+						string header = !listIds ? "\r\n" : uid == 2 ? "List-Id: \"<news.example.test>\" <other.test>\r\n\r\n" : "List-Id: News <news.example.test>\r\n\r\n";
+
+						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (LIST-ID)] {{{header.Length}}}\r\n{header})");
+					}
 				} else if (command.StartsWith ("UID FETCH 2 ", StringComparison.Ordinal) && command.Contains ("BODY.PEEK[]", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 2 FETCH (UID 2 BODY[] {4}\r\ntest)");
 				} else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)")) {

@@ -102,7 +102,7 @@ namespace DoodleMail.Desktop {
 				row.PendingMove = move;
 		}
 
-		async void MoveSelection (SpecialFolder role, IFolderEntry? clicked = null)
+		async void MoveSelection (SpecialFolder role, IFolderEntry? clicked = null, List<UniqueId>? unsubscribeIds = null)
 		{
 			if (!CanMoveSelection (role, singleRow: clicked != null))
 				return;
@@ -121,7 +121,7 @@ namespace DoodleMail.Desktop {
 				ranges = [(0, result.Count)];
 
 			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
-			List<UniqueId>? replies = result == null ? Messages.CaptureCollapsedReplies (clicked) : [];
+			List<UniqueId>? replies = result == null && unsubscribeIds == null ? Messages.CaptureCollapsedReplies (clicked) : [];
 			var stop = deliveryStop.Token;
 			bool remote = IsRemote;
 
@@ -176,13 +176,17 @@ namespace DoodleMail.Desktop {
 					IMailFolder? destination = client == null ? localDestination! :
 						await FolderActions.ResolveMoveDestinationAsync (client, role, stop, target.Account!.Archive);
 
-					var ids = await ResolveMoveUidsAsync (folder, result, ranges, rows, stop);
+					// List cleanup targets only the confirmed memberships, never a collapsed thread or a later selection.
+					var ids = unsubscribeIds ?? await ResolveMoveUidsAsync (folder, result, ranges, rows, stop);
 
 					foreach (var reply in replies)
 						ids.Add (remote ? reply : new UniqueId (folder.UidValidity, reply.Id));
 
 					if (neighbor != null)
 						next = await neighbor (folder, stop);
+
+					if (unsubscribeIds != null && (search != state || location != target || FolderTree.SelectedLocation != target))
+						throw new InvalidOperationException ("The folder changed after the unsubscribe request was accepted. No messages were deleted.");
 
 					attempted = true;
 					timing.Mark ("move-start", requested: ids.Count);

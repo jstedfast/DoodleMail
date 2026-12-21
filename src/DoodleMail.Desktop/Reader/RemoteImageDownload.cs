@@ -32,8 +32,17 @@ namespace DoodleMail.Desktop {
 		internal const int MaxRedirects = 5;
 		const int MaxImageBytes = 4 * 1024 * 1024;
 
-		static readonly HttpClient client = new HttpClient (new SocketsHttpHandler {
+		/// <summary>
+		/// Gets the shared transport for reader requests to public addresses.
+		/// </summary>
+		/// <remarks>
+		/// Callers must check the URL with <see cref="IsEligible"/> and must not change the
+		/// default headers or dispose the client. Redirects and ambient credentials are disabled.
+		/// </remarks>
+		/// <value>The cookie-free client used for images and one-click unsubscribe.</value>
+		internal static HttpClient Client { get; } = new HttpClient (new SocketsHttpHandler {
 			ConnectCallback = ConnectAsync,
+			ActivityHeadersPropagator = null,
 			AllowAutoRedirect = false,
 			UseCookies = false,
 			UseProxy = false,
@@ -95,7 +104,7 @@ namespace DoodleMail.Desktop {
 			var targets = addresses.Where (IsPublic).ToArray ();
 
 			if (targets.Length == 0)
-				throw new HttpRequestException ("Image host has no public address.");
+				throw new HttpRequestException ("The host has no public address.");
 
 			var socket = new Socket (SocketType.Stream, ProtocolType.Tcp);
 
@@ -133,7 +142,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal static Task<ReaderImage> FetchAsync (Uri uri, Func<string, bool>? isTrusted, CancellationToken cancellationToken)
 		{
-			return FetchAsync (client, uri, isTrusted, cancellationToken);
+			return FetchAsync (Client, uri, isTrusted, cancellationToken);
 		}
 
 		/// <summary>

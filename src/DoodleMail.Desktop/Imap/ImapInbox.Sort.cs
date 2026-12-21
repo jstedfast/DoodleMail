@@ -29,7 +29,7 @@ namespace DoodleMail.Desktop {
 
 	internal static partial class ImapInbox
 	{
-		static readonly string[] CachedHeaders = [.. ImapSortCache.ImportanceHeaders, "List-Id"];
+		static readonly string[] CachedHeaders = [.. ImapSortCache.ImportanceHeaders, "List-Id", "List-Unsubscribe"];
 		const int MetadataBatchSize = 256;
 
 		// Keep just the selected sort value, not every fetched envelope/header list.

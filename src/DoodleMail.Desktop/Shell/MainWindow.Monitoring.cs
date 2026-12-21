@@ -187,19 +187,23 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? summaryStop;
 		const int FirstSummaryWindow = 200;
 
-		void StartSummaryDownload (FolderSearch state, IMailFolder folder)
+		void StartSummaryDownload (FolderSearch state, (uint Validity, int Count, UniqueId? Next) window)
 		{
-			state.DownloadWindow = (folder.UidValidity, folder.Count, folder.UidNext);
+			state.ListCache = null;
+			state.ObservedWindow = state.DownloadWindow = window;
+			UpdateUnsubscribeButtons ();
+
 			state.CoreReady = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 			state.FillingNewFolder = true;
 			summaryStop = new CancellationTokenSource ();
-			summaryWork = FillNewFolderAsync (summaryWork, state, folder.UidValidity, summaryStop);
+			summaryWork = FillNewFolderAsync (summaryWork, state, window.Validity, summaryStop);
 		}
 
 		async Task FillNewFolderAsync (Task previous, FolderSearch state, uint validity, CancellationTokenSource request)
 		{
 			var cancellationToken = request.Token;
 			var progress = new SummaryBackfill (state.Backfill.Descending);
+			var initial = state.ObservedWindow;
 			ActionTiming? attempt = null;
 
 			try {
@@ -235,6 +239,11 @@ namespace DoodleMail.Desktop {
 
 				request.Dispose ();
 			}
+
+			// The foreground watcher may have seen an arrival after the worker's last command.
+			if (state == search && !cancellationToken.IsCancellationRequested && state.ObservedWindow is { Count: > 0 } latest &&
+				latest != initial && latest != state.DownloadWindow)
+				StartSummaryDownload (state, latest);
 		}
 
 		async Task DownloadFolderAsync (FolderSearch state, ImapClient client, uint validity, SummaryBackfill progress, CancellationToken cancellationToken)
@@ -291,12 +300,50 @@ namespace DoodleMail.Desktop {
 				if (folder.UidValidity != validity || covered != folder.Count)
 					break;
 
+				state.ListCache = null;
 				state.DownloadWindow = (validity, folder.Count, folder.UidNext);
-				await FillFolderPreviewsAsync (state, account, client, folder, progress, validity, covered, cancellationToken);
+				UpdateUnsubscribeButtons ();
+
+				await FillListHeadersAsync (state, account, client, folder, progress, covered, cancellationToken);
+
+				if (!state.Query.IsFiltered)
+					await FillFolderPreviewsAsync (state, account, client, folder, progress, validity, covered, cancellationToken);
 			} while (progress.NeedsPage (folder));
 
 			if (!cancellationToken.IsCancellationRequested && folder.UidValidity == validity)
 				state.Backfill = progress;
+		}
+
+		async Task FillListHeadersAsync (FolderSearch state, MailAccount account, ImapClient client, IMailFolder folder,
+			SummaryBackfill progress, int total, CancellationToken cancellationToken)
+		{
+			const int batch = 256;
+			var candidates = new List<UniqueId> ();
+			Guid key = Guid.Empty;
+
+			for (int offset = 0; offset < total; offset += batch) {
+				await Messages.ViewportWork.WaitAsync (cancellationToken);
+
+				if (progress.NeedsPage (folder))
+					return;
+
+				int count = Math.Min (batch, total - offset);
+				var page = await Task.Run (() => ImapWatchRecovery.WithDeadlineAsync (stop =>
+					ImapInbox.CacheListPageAsync (account, client, folder, progress, offset, count, stop), cancellationToken), cancellationToken);
+
+				if (offset > 0 && key != page.Folder)
+					throw new MailboxPositionsChangedException ();
+
+				key = page.Folder;
+				candidates.AddRange (page.Candidates);
+			}
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			if (state == search && total > 0 && !progress.NeedsPage (folder)) {
+				state.ListCache = (key, candidates.ToArray ());
+				UpdateUnsubscribeButtons ();
+			}
 		}
 
 		async Task FillFolderPreviewsAsync (FolderSearch state, MailAccount account, ImapClient client, IMailFolder folder,
@@ -375,6 +422,16 @@ namespace DoodleMail.Desktop {
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			ShowCoverage (state, cached.Value, folder.Count);
+
+			var window = (folder.UidValidity, folder.Count, folder.UidNext);
+
+			if (state.ObservedWindow != window) {
+				state.ObservedWindow = window;
+				UpdateUnsubscribeButtons ();
+			}
+
+			if (state == search && !state.FillingNewFolder && folder.Count > 0 && state.DownloadWindow != window)
+				StartSummaryDownload (state, window);
 
 			return cached.Value;
 		}
@@ -600,9 +657,6 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			if (!state.FillingNewFolder && !state.Query.IsFiltered && folder.Count > 0 && state.DownloadWindow != (folder.UidValidity, folder.Count, folder.UidNext))
-				StartSummaryDownload (state, folder);
-
 			// The foreground queue has already published its first page. Discover stable selection
 			// identities now, independently of IDLE support or the slower envelope backfill.
 			if (!state.FillingNewFolder && !state.Query.IsFiltered && state.Query.Field == MailSortField.Index) {
@@ -624,8 +678,7 @@ namespace DoodleMail.Desktop {
 				if (folder.Count != checkedCount) {
 					checkedCount = folder.Count;
 
-					if (allowBackfill && !state.FillingNewFolder && checkedCount > 0 && state.DownloadWindow != (folder.UidValidity, checkedCount, folder.UidNext))
-						StartSummaryDownload (state, folder);
+					await UpdateCoverageAsync (state, folder, null, cancellationToken);
 
 					if (Messages.IsVirtual && state.Server?.AppendAsync != null && checkedCount > state.Server.Count &&
 						!await ShowInboxArrivalsAsync (state, folder, cancellationToken))

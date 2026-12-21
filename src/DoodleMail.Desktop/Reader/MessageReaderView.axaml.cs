@@ -191,7 +191,10 @@ namespace DoodleMail.Desktop {
 				sender == CardReplyAll ? ResponseKind.ReplyAll : ResponseKind.Reply, null);
 		}
 
-		void OnCardForwardMenu (object? sender, RoutedEventArgs e) => CardForward.ContextMenu?.Open (CardForward);
+		void OnCardForwardMenu (object? sender, RoutedEventArgs e)
+		{
+			CardForward.ContextMenu?.Open (CardForward);
+		}
 
 		/// <summary>
 		/// Shows summary cards around the active document; passing no subject restores single-message mode.
@@ -255,13 +258,18 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="entry">Folder entry identifying the requested card by membership key.</param>
 		/// <returns>The asynchronous stream factory, or null if no expanded frame is retained for the entry.</returns>
-		internal Func<Task<Stream>>? CardSource (IFolderEntry entry) => expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Source;
+		internal Func<Task<Stream>>? CardSource (IFolderEntry entry)
+		{
+			return expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Source;
+		}
 
 		/// <summary>
 		/// Gets the message whose body can be retained when a folder refresh changes only its grouping.
 		/// </summary>
 		/// <value>The current folder entry, or null if there is no active card or the document is not visible.</value>
-		internal IFolderEntry? VisibleCard => IsDocumentVisible ? currentCard : null;
+		internal IFolderEntry? VisibleCard {
+			get { return IsDocumentVisible ? currentCard : null; }
+		}
 
 		void RememberCard ()
 		{
@@ -434,9 +442,13 @@ namespace DoodleMail.Desktop {
 		/// Gets whether the reader is displaying the document rather than loading it or showing a notice.
 		/// </summary>
 		/// <value>True when the current message document is shown; a header preview alone does not qualify.</value>
-		internal bool IsDocumentVisible => PageVisible && pictures != null;
+		internal bool IsDocumentVisible {
+			get { return PageVisible && pictures != null; }
+		}
 
-		bool PageVisible => documentVisible && address != null;
+		bool PageVisible {
+			get { return documentVisible && address != null; }
+		}
 
 		/// <summary>
 		/// Creates the reading pane and its locked-down embedded browser.
@@ -839,14 +851,16 @@ namespace DoodleMail.Desktop {
 		/// Gets whether a browser is available for reader zoom.
 		/// </summary>
 		/// <value>True if the native view was created, even if no message is currently visible.</value>
-		internal bool SupportsZoom => browser != null;
+		internal bool SupportsZoom {
+			get { return browser != null; }
+		}
 
 		/// <summary>
 		/// Gets or sets the reader magnification as a percentage. It applies to each new document without changing its MIME content.
 		/// </summary>
 		/// <value>A positive percentage, with 100 representing the default magnification.</value>
 		internal int ZoomPercent {
-			get => zoomPercent;
+			get { return zoomPercent; }
 			set {
 				zoomPercent = value;
 
@@ -1044,8 +1058,13 @@ namespace DoodleMail.Desktop {
 			return currentExpanded && currentCard != null && CardToken (currentCard) == owner;
 		}
 
-		CardDetails? DetailsFor (string owner) => IsOpenActiveCard (owner) ? currentDetails : cardEntries.TryGetValue (owner, out var entry) ?
-			expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Details : null;
+		CardDetails? DetailsFor (string owner)
+		{
+			if (IsOpenActiveCard (owner))
+				return currentDetails;
+
+			return cardEntries.TryGetValue (owner, out var entry) ? expandedFrames.GetValueOrDefault (ConversationRow.Key (entry))?.Details : null;
+		}
 
 		Task ShowMessageDetailsAsync (CardDetails details)
 		{
@@ -1264,6 +1283,14 @@ namespace DoodleMail.Desktop {
 		/// <value>An asynchronous stream factory, or null when no original is available.</value>
 		internal Func<Task<Stream>>? OriginalSource {
 			get { return originalSource; }
+		}
+
+		/// <summary>
+		/// Gets the mailing list commands for the message open in the reader.
+		/// </summary>
+		/// <value>The advertised commands, or null while loading or when none are available.</value>
+		internal ListUnsubscribe? Unsubscribe {
+			get { return originalSource == null ? null : (ReaderAvatar.Content as MessageHeaders)?.Unsubscribe; }
 		}
 
 		/// <summary>
@@ -1494,7 +1521,10 @@ namespace DoodleMail.Desktop {
 			Display (content, openSource, timing, null, false, onRenderEnded);
 		}
 
-		async void OnUnlockMessage (object? sender, RoutedEventArgs e) => await UnlockMessageAsync ();
+		async void OnUnlockMessage (object? sender, RoutedEventArgs e)
+		{
+			await UnlockMessageAsync ();
+		}
 
 		async Task UnlockMessageAsync ()
 		{

@@ -571,6 +571,63 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Synchronizes the list headers of one page of the completed UID inventory before preview backfill.
+		/// </summary>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="client">Borrowed background client with the folder selected.</param>
+		/// <param name="remote">Selected folder defining the mailbox window.</param>
+		/// <param name="progress">Completed core summary cursor for this window.</param>
+		/// <param name="offset">Number of newest positions to skip.</param>
+		/// <param name="count">Positive number of positions to check.</param>
+		/// <param name="cancellationToken">Cancels cache acquisition or header download.</param>
+		/// <returns>The cached folder key and list-bearing UIDs for this page.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The folder changed or the page could not be fully cached.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// Synchronization was canceled.
+		/// </exception>
+		internal static async Task<(Guid Folder, UniqueId[] Candidates)> CacheListPageAsync (MailAccount account, ImapClient client,
+			IMailFolder remote, SummaryBackfill progress, int offset, int count, CancellationToken cancellationToken)
+		{
+			using var lease = Open (account, previews: false, cancellationToken: cancellationToken);
+			var cache = lease.Account;
+			var folder = Find (cache, remote.FullName) ?? throw new MailboxPositionsChangedException ();
+			var map = new MailboxPositions (DirectoryFor (account), folder.Key, remote.UidValidity, remote.Count, remote.UidNext?.Id ?? 0);
+			var ids = progress.ReadNewest (map, offset, count);
+			var candidates = await ListCleanup.CachePageAsync (cache, client, folder.Key, ids, cancellationToken).ConfigureAwait (false);
+
+			return (folder.Key, candidates);
+		}
+
+		/// <summary>
+		/// Finds matching mailing list messages without borrowing an IMAP client.
+		/// </summary>
+		/// <param name="account">Owner of the offline cache.</param>
+		/// <param name="name">Full mailbox name.</param>
+		/// <param name="folder">Cached folder key from the completed header inventory.</param>
+		/// <param name="candidates">List-bearing UIDs from the entire inventory, including filtered-out rows.</param>
+		/// <param name="command">List identity of the displayed message.</param>
+		/// <param name="cancellationToken">Cancels the local scan.</param>
+		/// <returns>Matching undeleted UIDs in this mailbox generation.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The folder changed or a candidate is no longer cached.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The local scan was canceled.
+		/// </exception>
+		internal static List<UniqueId> FindCachedList (MailAccount account, string name, Guid folder, UniqueId[] candidates,
+			ListUnsubscribe command, CancellationToken cancellationToken)
+		{
+			using var lease = Open (account, cancellationToken: cancellationToken);
+
+			if (Find (lease.Account, name)?.Key != folder)
+				throw new MailboxPositionsChangedException ();
+
+			return ListCleanup.FindCached (lease.Account, folder, candidates, command, cancellationToken);
+		}
+
+		/// <summary>
 		/// Finds missing extras in a newest-first page of the completed core inventory without issuing IMAP commands.
 		/// </summary>
 		/// <param name="account">The account owning the cached summaries.</param>

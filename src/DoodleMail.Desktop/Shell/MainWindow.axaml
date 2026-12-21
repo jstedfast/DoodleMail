@@ -8,6 +8,9 @@
         Title="Doodle Mail" Icon="/Assets/Icons/DoodleMail.ico" Height="680" Width="1150" MinWidth="700" MinHeight="400"
         Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" Loaded="OnLoaded">
   <Window.Resources>
+    <StreamGeometry x:Key="UnsubscribeGlyph">F0 M4.5,3 H15.5 Q18,3 18,5.5 V9.9 L17,9.4 V7 L10,11.5 L3,7 V13.5 Q3,15 4.5,15 H9 V16 H4.5 Q2,16 2,13.5 V5.5 Q2,3 4.5,3 Z
+      M3,5.8 L10,10.3 L17,5.8 V5.5 Q17,4 15.5,4 H4.5 Q3,4 3,5.5 Z
+      M19,14.5 A4.5,4.5 0 1 1 10,14.5 A4.5,4.5 0 1 1 19,14.5 Z M12,13.9 H17 V15.1 H12 Z</StreamGeometry>
     <ControlTheme x:Key="WorkspaceButton" TargetType="RadioButton">
       <Setter Property="Width" Value="40"/>
       <Setter Property="Height" Value="40"/>
@@ -204,7 +207,15 @@
     <Border DockPanel.Dock="Top" Background="{DynamicResource MailNavigationBackground}">
     <Border Classes="EditorToolbarSurface" Padding="6,3" Margin="8,0,8,6" BoxShadow="0 1 3 0 #18000000">
     <Grid>
-    <WrapPanel IsVisible="{Binding #HomeRibbon.IsSelected}" AutomationProperties.Name="Mail actions">
+    <WrapPanel IsVisible="{Binding #HomeRibbon.IsSelected}" AutomationProperties.Name="Mail actions" SizeChanged="OnMailActionsSizeChanged">
+      <WrapPanel.Styles>
+        <Style Selector="WrapPanel.compact Button.MailAction">
+          <Setter Property="Padding" Value="4,2"/>
+        </Style>
+        <Style Selector="WrapPanel.compact Border.ActionDivider">
+          <Setter Property="Margin" Value="2,0"/>
+        </Style>
+      </WrapPanel.Styles>
       <Button x:Name="NewMailButton" Classes="MailAction" Theme="{StaticResource AccentActionButton}" Tag="{StaticResource Compose}"
               Content="New mail" IsEnabled="False" Click="OnNewMail"/>
       <Button x:Name="EditDraftButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Compose}"
@@ -225,6 +236,21 @@
       </Button>
       <Button x:Name="JunkButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Junk}"
               Content="Junk" IsEnabled="False" Click="OnFileSelected" ToolTip.Tip="Move to local Junk Mail"/>
+      <StackPanel Orientation="Horizontal">
+        <Button x:Name="UnsubscribeButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource UnsubscribeGlyph}"
+                Content="Unsubscribe" Padding="8,2,4,2" IsEnabled="False" Click="OnUnsubscribe" ToolTip.Tip="Unsubscribe without deleting messages"/>
+        <Button x:Name="UnsubscribeOptions" Theme="{StaticResource EditorToolbarButton}" Width="20" MinHeight="32" Padding="0"
+                IsEnabled="False" AutomationProperties.Name="Unsubscribe options" ToolTip.Tip="Unsubscribe options">
+          <Path Theme="{StaticResource ToolbarMenuChevron}" Margin="0"/>
+          <Button.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+              <MenuItem Header="Unsubscribe" Click="OnUnsubscribe"/>
+              <MenuItem x:Name="UnsubscribeMessage" Header="Unsubscribe and delete" Click="OnUnsubscribe" ToolTip.Tip="Delete only the open message"/>
+              <MenuItem x:Name="UnsubscribeList" Header="Unsubscribe and delete all" Click="OnUnsubscribe" ToolTip.ShowOnDisabled="True"/>
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+      </StackPanel>
       <Border Classes="ActionDivider"/>
       <Button x:Name="ReplyButton" Classes="MailAction ReplyAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Reply}"
               Content="Reply" IsEnabled="False" Click="OnReply"/>

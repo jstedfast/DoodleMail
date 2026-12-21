@@ -260,6 +260,7 @@ namespace DoodleMail.Desktop {
 		void UpdateFilingButtons ()
 		{
 			UpdateConversationButton ();
+			UpdateUnsubscribeButtons ();
 			Messages.Resources["CanQuickMove"] = CanQuickMove;
 			Messages.Resources["CanQuickDelete"] = CanMoveSelection (SpecialFolder.Trash, singleRow: true);
 			Messages.Resources["CanQuickArchive"] = CanMoveSelection (SpecialFolder.Archive, singleRow: true);
@@ -358,6 +359,7 @@ namespace DoodleMail.Desktop {
 			FolderTotals.IsHitTestVisible = selected != null;
 			EmptyFolder.IsVisible = false;
 			ArchiveButton.IsEnabled = JunkButton.IsEnabled = DeleteButton.IsEnabled = false;
+			UnsubscribeButton.IsEnabled = UnsubscribeOptions.IsEnabled = false;
 			ReplyButton.IsEnabled = ReplyAllButton.IsEnabled = ForwardButton.IsEnabled = false;
 
 			if (archive == null)

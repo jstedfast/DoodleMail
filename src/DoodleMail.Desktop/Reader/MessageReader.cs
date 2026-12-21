@@ -40,6 +40,12 @@ namespace DoodleMail.Desktop {
 		internal Guid? AccountId { get; init; }
 
 		/// <summary>
+		/// Gets the mailing list actions supplied by the original message.
+		/// </summary>
+		/// <value>Unverified commands, or null for an envelope or a message without usable links.</value>
+		internal ListUnsubscribe? Unsubscribe { get; init; }
+
+		/// <summary>
 		/// Gets the sender label used for a mailbox badge.
 		/// </summary>
 		/// <remarks>
@@ -267,7 +273,9 @@ namespace DoodleMail.Desktop {
 			bool hasEmbeddedSignature = false, InlinePgpText? unlocked = null)
 		{
 			var headers = new MessageHeaders (message.Subject ?? "(no subject)", new HeaderAddresses (message.From, message.To, message.Cc),
-				message.Date == DateTimeOffset.MinValue ? null : message.Date);
+				message.Date == DateTimeOffset.MinValue ? null : message.Date) {
+				Unsubscribe = ListUnsubscribe.FromHeaders (message.Headers)
+			};
 			using var inline = unlocked == null ? InlineOpenPgp.Find (message, cancellationToken) : null;
 
 			if (inline?.IsEncrypted == true || message.Body is MultipartEncrypted encrypted && encrypted.ContentType.Parameters["protocol"]?.Trim () is { } protocol &&

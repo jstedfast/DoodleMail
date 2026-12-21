@@ -29,6 +29,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Folders\FolderActions.cs" Link="FolderActions.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Folders\FolderEmptying.cs" Link="FolderEmptying.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Folders\FolderQuery.cs" Link="FolderQuery.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Folders\ListCleanup.cs" Link="ListCleanup.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\CacheAgeSearch.cs" Link="CacheAgeSearch.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapCacheLease.cs" Link="ImapCacheLease.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapFlagChanges.cs" Link="ImapFlagChanges.cs" />
@@ -44,6 +45,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Outbox\OutboxDispatcher.cs" Link="OutboxDispatcher.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Reader\AutoReadTarget.cs" Link="AutoReadTarget.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Reader\HeaderAddresses.cs" Link="HeaderAddresses.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Reader\ListUnsubscribe.cs" Link="ListUnsubscribe.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Reader\ReaderAttachment.cs" Link="ReaderAttachment.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Reader\ReaderDocument.cs" Link="ReaderDocument.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Reader\ReaderLink.cs" Link="ReaderLink.cs" />

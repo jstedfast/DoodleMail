@@ -7,6 +7,12 @@ using Avalonia.Media;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
+		void OnMailActionsSizeChanged (object? sender, SizeChangedEventArgs e)
+		{
+			if (sender is WrapPanel toolbar)
+				toolbar.Classes.Set ("compact", e.NewSize.Width < 1210);
+		}
+
 		void OnViewSettings (object sender, RoutedEventArgs e)
 		{
 			ShowSettings (this, settings => settings.ShowMessageListSettings ());

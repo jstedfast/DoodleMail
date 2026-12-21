@@ -33,6 +33,28 @@ and embedded agents are represented separately. It reads legacy 2.1 transfer enc
 converting a 2.1 card. Both APIs leave the stream open. This is a content-line codec, not a validator
 for every registered vCard property or extension.
 
+## Mailing list unsubscribe
+
+Choose **Unsubscribe** next to **Junk** on the Home toolbar to leave existing mail alone. Opening a
+message does not contact the list. On click, DoodleMail checks that a valid DKIM
+signature covers both unsubscribe headers before sending the [one-click
+request](https://www.rfc-editor.org/rfc/rfc8058) over HTTPS. If the list requires
+a manual step or verification fails, you can open its web page or review an
+email in the composer instead. Neither option deletes mail.
+
+The arrow opens a menu with the same **Unsubscribe** action, **Unsubscribe and delete**
+for just the open message, and **Unsubscribe and delete all** for mail from the
+same list in **the current folder**. DoodleMail matches `List-Id` first. If both
+messages lack that header, the complete HTTPS unsubscribe links must match
+exactly, including query parameters. Lists that change the link with every
+message may match only the open message. For IMAP, DoodleMail syncs missing
+list headers in the background when you open a folder. **Unsubscribe and delete all**
+stays disabled until every message in the folder has been checked. Counting
+matches then uses only the local cache. Review the list, folder and count
+before confirming. The count includes messages hidden by a search or filter.
+DoodleMail uses the normal Delete action only after the list accepts the request,
+and only for the messages counted, not later arrivals.
+
 ## Folder search
 
 Type a word or phrase to search the current folder. To narrow the results without

@@ -107,6 +107,7 @@ namespace DoodleMail.Desktop {
 			Body.DocumentShown += OnReceiptDocumentShown;
 			Body.DocumentShown += PrefetchConversation;
 			Body.LinkActivated += OnReaderLink;
+			Body.OriginalChanged += UpdateUnsubscribeButtons;
 			Body.RecipientSelected += OnRecipientSelected;
 			Body.CardOpened += OpenConversationCard;
 			Body.CardResponse += async (kind, card) => await ComposeResponseAsync (kind, card);
