@@ -351,7 +351,10 @@ Hover over a sender badge to see whether Gravatar returned a photo, had no
 G-rated photo for that address, or could not complete the lookup.
 
 On the same page, **Remote images** controls which domains may load images
-automatically in message bodies. This permission is independent of sender photos.
+automatically in message bodies. The original image URL must match a listed
+domain exactly. Downloads may follow redirects to other sites without adding
+them to the list. Those sites can also learn when you open a message.
+This permission is independent of sender photos.
 
 The list and reader first check for an imported photo in **Local Contacts** by exact email
 address. That lookup works offline, even with Gravatar off. For a Microsoft or Google

@@ -22,7 +22,10 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class RemoteImageDownload
 	{
-		const int MaxRedirects = 5;
+		/// <summary>
+		/// The maximum number of redirects followed for a single image download.
+		/// </summary>
+		internal const int MaxRedirects = 5;
 		const int MaxImageBytes = 4 * 1024 * 1024;
 
 		static readonly HttpClient client = new HttpClient (new SocketsHttpHandler {
@@ -106,11 +109,12 @@ namespace DoodleMail.Desktop {
 		/// Downloads a reader image from an eligible remote URL.
 		/// </summary>
 		/// <remarks>
-		/// Redirects are checked before each request. HTTPS cannot downgrade to HTTP, even for an explicit download.
+		/// Permission for the original host covers eligible redirects to other domains for this download only.
+		/// HTTPS cannot downgrade to HTTP, even for an explicit download.
 		/// The response must fit the buffer limit and declare a supported image media type; the bytes are not decoded here.
 		/// </remarks>
 		/// <param name="uri">Address of the requested external image.</param>
-		/// <param name="isTrusted">Checks current permission for an exact DNS host, or null for a user-requested download.</param>
+		/// <param name="isTrusted">Checks permission for the original DNS host before each request, or null for a user-requested download.</param>
 		/// <param name="cancellationToken">Cancellation token for the HTTP request.</param>
 		/// <returns>The declared image type and response bytes.</returns>
 		/// <exception cref="HttpRequestException">
@@ -132,16 +136,18 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// The transport must disable automatic redirects, credentials, proxies and cookies and connect only to checked public addresses.
+		/// Each redirect must be eligible and the original host must still be trusted for an automatic download.
 		/// The entire chain shares one timeout. Redirect bodies are discarded without buffering.
 		/// </remarks>
 		/// <param name="http">The HTTP client, which remains owned by the caller.</param>
 		/// <param name="uri">Starting image URL.</param>
-		/// <param name="isTrusted">Checks current permission for each request and redirect, or null for a user-requested download.</param>
+		/// <param name="isTrusted">Checks permission for the original DNS host before each request, or null for a user-requested download.</param>
 		/// <param name="cancellationToken">Cancels the entire download.</param>
 		/// <returns>The final image's declared media type and encoded bytes.</returns>
 		internal static async Task<ReaderImage> FetchAsync (HttpClient http, Uri uri, Func<string, bool>? isTrusted, CancellationToken cancellationToken)
 		{
 			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+			var current = uri;
 
 			if (!IsEligible (uri) || (isTrusted != null && !isTrusted (uri.IdnHost)))
 				throw new HttpRequestException ("Unsupported remote image address.");
@@ -149,15 +155,19 @@ namespace DoodleMail.Desktop {
 			timeout.CancelAfter (TimeSpan.FromSeconds (10));
 
 			for (int redirects = 0; ; redirects++) {
-				using var response = await http.GetAsync (uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
+				using var response = await http.GetAsync (current, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
 
 				if ((int) response.StatusCode is 301 or 302 or 303 or 307 or 308) {
-					if (redirects >= MaxRedirects || response.Headers.Location is not { } location ||
-						!Uri.TryCreate (uri, location, out var next) || !IsEligible (next) ||
-						(uri.Scheme == "https" && next.Scheme != "https") || (isTrusted != null && !isTrusted (next.IdnHost)))
+					if (redirects >= MaxRedirects) {
+						throw new HttpRequestException (HttpRequestError.ConfigurationLimitExceeded,
+							$"Image download reached the limit of {MaxRedirects} redirects.", null, response.StatusCode);
+					}
+
+					if (response.Headers.Location is not { } location || !Uri.TryCreate (current, location, out var next) || !IsEligible (next) ||
+						(current.Scheme == "https" && next.Scheme != "https") || (isTrusted != null && !isTrusted (uri.IdnHost)))
 						throw new HttpRequestException ("Image redirect not followed.", null, response.StatusCode);
 
-					uri = next;
+					current = next;
 					continue;
 				}
 

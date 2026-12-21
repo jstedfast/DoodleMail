@@ -955,7 +955,7 @@
               <Border Classes="SectionDivider">
                 <TextBlock Classes="SectionTitle" Text="Remote images"/>
               </Border>
-              <TextBlock Text="Images download automatically from the domains listed here. This can let a site know when you open a message. Other domains, including subdomains, still need your permission."
+              <TextBlock Text="Images download automatically if the original domain matches a listed domain exactly. Downloads may redirect to other sites, which can also learn when you open a message."
                          TextWrapping="Wrap" Margin="0,0,0,8"/>
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                 <TextBox x:Name="ImageHostName" PlaceholderText="images.example.com" AutomationProperties.Name="Image domain to allow" KeyDown="OnImageHostKey"/>

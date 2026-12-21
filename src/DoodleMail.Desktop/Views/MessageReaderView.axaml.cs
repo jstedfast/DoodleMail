@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using Avalonia;
 using Avalonia.Automation;
@@ -57,9 +58,10 @@ namespace DoodleMail.Desktop {
 			/// </summary>
 			internal readonly Dictionary<string, ReaderImage> Images;
 			internal CancellationTokenSource? Loading;
+			internal bool AwaitingAutomaticDownload = true;
 			internal bool Requested, QueueAll;
 			internal int Bytes;
-			internal string Status = "";
+			internal string Status = string.Empty;
 
 			/// <summary>
 			/// Starts with only the embedded images; no request is made by constructing this state.
@@ -68,6 +70,23 @@ namespace DoodleMail.Desktop {
 			{
 				Content = content;
 				Images = new Dictionary<string, ReaderImage> (content.Images);
+			}
+
+			/// <summary>
+			/// Checks whether to offer a one-time download for this message.
+			/// </summary>
+			/// <remarks>
+			/// The first banner is rendered before automatic downloads start. Hide the prompt for trusted
+			/// images until that attempt finishes, then allow a retry if any are still missing.
+			/// </remarks>
+			/// <param name="trusted">The domains currently allowed to load images automatically.</param>
+			/// <returns>True if a missing image needs permission or can be retried.</returns>
+			internal bool CanDownloadImages (IReadOnlySet<string> trusted)
+			{
+				bool automatic = AwaitingAutomaticDownload || Loading != null;
+
+				return !Requested && Content.RemoteImages.Any (image => !Images.ContainsKey (image.Key) &&
+					(!automatic || !trusted.Contains (image.Value.IdnHost)));
 			}
 		}
 
@@ -220,7 +239,7 @@ namespace DoodleMail.Desktop {
 			cardEntries.Add (token, entry);
 
 			return ReaderDocument.Card (token, name, initials, $"#{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}",
-				item.Received?.ToString ("g", culture) ?? "", item.Preview, addresses, frame, details, activeDetailsOwner);
+				item.Received?.ToString ("g", culture) ?? string.Empty, item.Preview, addresses, frame, details, activeDetailsOwner);
 		}
 
 		string FormatCards (ItemsControl strip)
@@ -272,7 +291,7 @@ namespace DoodleMail.Desktop {
 				$"document.documentElement.style.setProperty('--signature-passed','{ReaderColor ("SystemFillColorSuccessBrush")}');" +
 				$"document.documentElement.style.setProperty('--signature-warning','{ReaderColor ("SystemFillColorCautionBrush")}');" +
 				$"document.documentElement.style.setProperty('--signature-failed','{ReaderColor ("SystemFillColorCriticalBrush")}');" +
-				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)},{ScriptJson.Quote (currentDetails?.Markup ?? "")}," +
+				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)},{ScriptJson.Quote (currentDetails?.Markup ?? string.Empty)}," +
 				$"{ScriptJson.Value (dark)},{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation && IsDocumentVisible)},{ScriptJson.Value (top)});" +
 				$"window.enableResponses({ScriptJson.Value (IsDocumentVisible && CardResponses.IsEnabled)});");
 
@@ -298,7 +317,7 @@ namespace DoodleMail.Desktop {
 			if (!IsDocumentVisible || !sharedDocument || state != PicturesFor (token))
 				return;
 
-			bool pending = !state.Requested && state.Content.RemoteImages.Keys.Any (key => !state.Images.ContainsKey (key));
+			bool pending = state.CanDownloadImages (trusted);
 			var hosts = state.Content.RemoteImages.Values.Select (uri => uri.IdnHost).Distinct (StringComparer.OrdinalIgnoreCase).Order ();
 			var options = string.Join (",", hosts.Select (host => $"[{ScriptJson.Quote (host)},{ScriptJson.Value (trusted.Contains (host))}]"));
 
@@ -662,7 +681,7 @@ namespace DoodleMail.Desktop {
 		{
 			ForgetExpandedCards ();
 			SetConversation (null, null, null);
-			ShowNotice ("");
+			ShowNotice (string.Empty);
 			EmptyState.IsVisible = true;
 		}
 
@@ -678,9 +697,9 @@ namespace DoodleMail.Desktop {
 			Attachments.ItemsSource = null;
 			originalSource = null;
 			OriginalChanged?.Invoke ();
-			Subject.Text = "";
+			Subject.Text = string.Empty;
 			Headers.Inlines = null;
-			Headers.Text = "";
+			Headers.Text = string.Empty;
 			ReaderAvatar.IsVisible = false;
 			ReaderAvatar.Content = null;
 			Reset (text);
@@ -749,7 +768,7 @@ namespace DoodleMail.Desktop {
 
 			Attachments.IsEnabled = false;
 			originalSource = null;
-			Reset ("", retain);
+			Reset (string.Empty, retain);
 
 			if (!retain && summary != null) {
 				Attachments.ItemsSource = null;
@@ -937,7 +956,7 @@ namespace DoodleMail.Desktop {
 			if (currentExpanded)
 				RememberCard ();
 
-			Notice.Text = "";
+			Notice.Text = string.Empty;
 			SetDocumentVisible (true);
 
 			if (rendering != null) {
@@ -1067,7 +1086,10 @@ namespace DoodleMail.Desktop {
 		static string ImageFailureReason (Exception error)
 		{
 			return error switch {
+				HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded, StatusCode: { } status } when (int) status is >= 300 and < 400 =>
+					$"limit of {RemoteImageDownload.MaxRedirects} redirects reached (HTTP {(int) status})",
 				HttpRequestException { StatusCode: { } status } when (int) status is >= 300 and < 400 => $"redirect not followed (HTTP {(int) status})",
+				HttpRequestException { StatusCode: HttpStatusCode.Forbidden } => "the server denied access (HTTP 403)",
 				HttpRequestException { StatusCode: { } status } => $"HTTP {(int) status}",
 				HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "secure connection failed",
 				HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError } => "host name lookup failed",
@@ -1096,7 +1118,9 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			var pending = state.Content.RemoteImages.Where (p => !state.Images.ContainsKey (p.Key) && (once || trusted.Contains (p.Value.IdnHost))).ToArray ();
+			state.AwaitingAutomaticDownload = false;
+
+			var pending = state.Content.RemoteImages.Where (image => !state.Images.ContainsKey (image.Key) && (once || trusted.Contains (image.Value.IdnHost))).ToArray ();
 
 			if (pending.Length == 0)
 				return;
@@ -1109,7 +1133,7 @@ namespace DoodleMail.Desktop {
 
 			state.Loading = stop;
 			state.Requested |= once;
-			state.Status = "";
+			state.Status = string.Empty;
 			RefreshPictureState (state);
 
 			try {
@@ -1166,7 +1190,7 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				state.Status = failed == 0 ? "" :
+				state.Status = failed == 0 ? string.Empty :
 					$"{failed} remote {(failed == 1 ? "image" : "images")} could not be loaded: {string.Join ("; ", reasons.Order ())}.";
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 			} finally {
@@ -1372,7 +1396,7 @@ namespace DoodleMail.Desktop {
 			var source = originalSource ?? throw new InvalidOperationException ("The message is not ready to save.");
 			var file = await owner.StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
 				Title = "Save message as",
-				SuggestedFileName = ReaderAttachment.MessageFileName (Subject.Text ?? ""),
+				SuggestedFileName = ReaderAttachment.MessageFileName (Subject.Text ?? string.Empty),
 				DefaultExtension = "eml",
 				ShowOverwritePrompt = true,
 				FileTypeChoices = [new FilePickerFileType ("Email messages") { Patterns = ["*.eml"], MimeTypes = ["message/rfc822"] }],
@@ -1481,7 +1505,7 @@ namespace DoodleMail.Desktop {
 
 		void Display (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, byte[]? attachmentMessage, bool unlocked, Action? onRenderEnded = null)
 		{
-			Reset (Notice.Text ?? "", retainDisplay: !content.IsLocked && browser != null);
+			Reset (Notice.Text ?? string.Empty, retainDisplay: !content.IsLocked && browser != null);
 
 			rendering = timing;
 			renderEnded = onRenderEnded;
@@ -1498,7 +1522,7 @@ namespace DoodleMail.Desktop {
 				ShowHeaders (content.Headers);
 				originalSource = openSource;
 
-				var markup = currentCard == null ? "" : ReaderDocument.MessageDetails (CardToken (currentCard), content.Attachments, signature, encryption, content.IsLocked);
+				var markup = currentCard == null ? string.Empty : ReaderDocument.MessageDetails (CardToken (currentCard), content.Attachments, signature, encryption, content.IsLocked);
 				currentDetails = new CardDetails (markup, content.Signatures, encryption, content.IsLocked, content.Attachments, files);
 
 				DetailsButton.IsVisible = true;
