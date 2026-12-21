@@ -27,22 +27,8 @@
       <Popup x:Name="RecipientPopup" PlacementTarget="{Binding #Address}" Placement="Bottom" Focusable="False">
         <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
                 BorderThickness="1" Width="{Binding #Address.Bounds.Width}">
-          <ListBox x:Name="Suggestions" MaxHeight="240" Focusable="False" AutomationProperties.Name="Recipient suggestions"
-                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-            <ListBox.Styles>
-              <Style Selector="ListBoxItem">
-                <Setter Property="Focusable" Value="False"/>
-                <Setter Property="Padding" Value="0"/>
-              </Style>
-            </ListBox.Styles>
-            <ListBox.ItemTemplate>
-              <DataTemplate x:DataType="local:ContactListRecipient">
-                <Button Focusable="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="4,0"
-                        Theme="{StaticResource EditorToolbarButton}" ContentTemplate="{StaticResource RecipientRow}"
-                        Content="{Binding}" Click="OnSuggestion" AutomationProperties.Name="{Binding Label}"/>
-              </DataTemplate>
-            </ListBox.ItemTemplate>
-          </ListBox>
+          <ListBox x:Name="Suggestions" Classes="recipient-suggestions" AutomationProperties.Name="Recipient suggestions"
+                   ItemTemplate="{StaticResource RecipientSuggestionRow}"/>
         </Border>
       </Popup>
     </Grid>

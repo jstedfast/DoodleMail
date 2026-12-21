@@ -5,8 +5,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Layout;
-using Avalonia.Media;
 using DoodleMail.Storage;
 using MimeKit;
 
@@ -15,7 +13,19 @@ namespace DoodleMail.Desktop {
 	{
 		TextBox? suggestionField;
 		int suggestionVersion;
-		int selectedSuggestion;
+
+		/// <summary>
+		/// Displays a suggested mailbox or contact list in a recipient field.
+		/// </summary>
+		/// <remarks>
+		/// The display lines are never parsed as addresses. A list expands only when it is accepted.
+		/// </remarks>
+		/// <param name="Label">The name or address on the first line.</param>
+		/// <param name="Subtitle">The distinct email address or the list's size and source.</param>
+		/// <param name="Avatar">The identity used for the photo or initials.</param>
+		/// <param name="Mailbox">The formatted mailbox to insert, or an empty string for a list.</param>
+		/// <param name="Members">The recipients to expand for a list, or <see langword="null"/> for a mailbox.</param>
+		sealed record RecipientSuggestion (string Label, string Subtitle, object Avatar, string Mailbox, ContactAddress[]? Members = null) : IRecipientRow;
 
 		static (int Start, int End) RecipientToken (string text, int caret)
 		{
@@ -71,7 +81,7 @@ namespace DoodleMail.Desktop {
 			suggestionVersion++;
 			suggestionField = null;
 			RecipientPopup.IsOpen = false;
-			RecipientMatches.Children.Clear ();
+			RecipientMatches.ItemsSource = null;
 		}
 
 		void OnRecipientInputChanged (object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -119,6 +129,8 @@ namespace DoodleMail.Desktop {
 			if (version != suggestionVersion || !field.IsFocused || account.Id != (AccountList.SelectedItem as MailAccount)?.Id)
 				return;
 
+			var suggestions = new List<RecipientSuggestion> (matches.Count + lists.Count);
+
 			foreach (var match in matches) {
 				if (!MailboxAddress.TryParse (match.Address, out var mailbox) || mailbox.Domain.Length == 0 ||
 					match.Name?.IndexOfAny (['\r', '\n']) >= 0)
@@ -126,77 +138,63 @@ namespace DoodleMail.Desktop {
 
 				mailbox.Name = match.Name;
 
-				string address = mailbox.ToString ();
-				AddSuggestion (address, address);
+				var label = SenderBadge.NameOf (mailbox);
+				var subtitle = label == mailbox.Address ? string.Empty : mailbox.Address;
+				var avatar = SenderBadge.ForRecipient (label, mailbox.Address, account.Id);
+
+				suggestions.Add (new RecipientSuggestion (label, subtitle, avatar, mailbox.ToString ()));
 			}
 
 			foreach (var (list, recipients) in lists) {
 				var source = list.AccountId == Guid.Empty ? "Local Contacts" : account.Login;
+				var avatar = SenderBadge.ForRecipient (list.Name, null, account.Id);
 
-				AddSuggestion ($"List ({recipients.Length}): {list.Name} - {source}", recipients);
+				suggestions.Add (new RecipientSuggestion (list.Name, $"List ({recipients.Length}) - {source}", avatar, string.Empty, recipients));
 			}
 
-			if (RecipientMatches.Children.Count == 0) {
+			if (suggestions.Count == 0) {
 				CloseRecipientSuggestions ();
 				return;
 			}
 
-			selectedSuggestion = 0;
+			RecipientMatches.ItemsSource = suggestions;
+			RecipientMatches.SelectedIndex = 0;
 			RecipientPopup.PlacementTarget = field;
 			RecipientPopup.IsOpen = true;
-			HighlightRecipientSuggestion ();
+			RecipientMatches.ScrollIntoView (0);
 		}
 
 		/// <summary>
-		/// Adds a mailbox or contact list to the composer suggestions.
+		/// Accepts the recipient clicked in the suggestion list.
 		/// </summary>
 		/// <remarks>
-		/// The button retains the recipients separately from its label so a list can expand into multiple
-		/// mailboxes without moving focus out of the address field.
+		/// The clicked row can differ from the keyboard selection.
 		/// </remarks>
-		/// <param name="title">The text to display in the popup.</param>
-		/// <param name="addresses">A formatted mailbox string or the array of recipients in a list.</param>
-		void AddSuggestion (string title, object addresses)
-		{
-			var label = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis };
-			var button = new Button {
-				Content = label, Tag = addresses, Focusable = false, MinHeight = 24,
-				HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left
-			};
-
-			button.Click += OnRecipientSuggestionClick;
-			RecipientMatches.Children.Add (button);
-		}
-
-		void HighlightRecipientSuggestion ()
-		{
-			for (int i = 0; i < RecipientMatches.Children.Count; i++) {
-				var button = (Button) RecipientMatches.Children[i];
-
-				if (i == selectedSuggestion) {
-					button.Bind (BackgroundProperty, button.GetResourceObservable ("SubtleFillColorTertiaryBrush"));
-					button.BringIntoView ();
-				} else {
-					button.ClearValue (BackgroundProperty);
-				}
-			}
-		}
-
+		/// <param name="sender">The suggestion list.</param>
+		/// <param name="e">The click routed from the chosen row.</param>
 		void OnRecipientSuggestionClick (object? sender, RoutedEventArgs e)
 		{
-			if (sender is Button button && RecipientMatches.Children.Contains (button))
-				AcceptRecipientSuggestion (button);
+			if (e.Source is Button { Content: RecipientSuggestion suggestion })
+				AcceptRecipientSuggestion (suggestion);
 		}
 
-		void AcceptRecipientSuggestion (Button button)
+		/// <summary>
+		/// Replaces the address at the caret with a mailbox or the members of a contact list.
+		/// </summary>
+		/// <remarks>
+		/// Invalid list members leave the field unchanged. Incomplete input elsewhere in the field
+		/// keeps the expanded addresses editable until all recipients can be committed.
+		/// </remarks>
+		/// <param name="suggestion">The row chosen with the keyboard or pointer.</param>
+		void AcceptRecipientSuggestion (RecipientSuggestion suggestion)
 		{
 			if (suggestionField is not { } field || field.Text is not { } text)
 				return;
 
 			var (start, end) = RecipientToken (text, field.CaretIndex);
-			string address;
+			string address = suggestion.Mailbox;
 
-			if (button.Tag is ContactAddress[] recipients) {
+			if (suggestion.Members is { } recipients) {
 				try {
 					using var message = ComposerMessage.CreateContactMessage (recipients);
 
@@ -206,10 +204,6 @@ namespace DoodleMail.Desktop {
 					_ = MessageBox.ShowAsync (this, ex.Message, "Cannot expand list", MessageBoxButton.OK, MessageBoxImage.Error);
 					return;
 				}
-			} else if (button.Tag is string single) {
-				address = single;
-			} else {
-				return;
 			}
 
 			field.Text = text[..start] + address + text[end..];
@@ -229,13 +223,13 @@ namespace DoodleMail.Desktop {
 				CloseRecipientSuggestions ();
 			} else if (!RecipientPopup.IsOpen) {
 				return false;
-			} else if (e.Key is Key.Enter or Key.Tab) {
-				AcceptRecipientSuggestion ((Button) RecipientMatches.Children[selectedSuggestion]);
+			} else if (e.Key is Key.Enter or Key.Tab && RecipientMatches.SelectedItem is RecipientSuggestion suggestion) {
+				AcceptRecipientSuggestion (suggestion);
 			} else if (e.Key is Key.Up or Key.Down) {
-				int count = RecipientMatches.Children.Count;
+				int count = RecipientMatches.ItemCount;
 
-				selectedSuggestion = (selectedSuggestion + (e.Key == Key.Down ? 1 : -1) + count) % count;
-				HighlightRecipientSuggestion ();
+				RecipientMatches.SelectedIndex = (RecipientMatches.SelectedIndex + (e.Key == Key.Down ? 1 : -1) + count) % count;
+				RecipientMatches.ScrollIntoView (RecipientMatches.SelectedIndex);
 			} else {
 				return false;
 			}

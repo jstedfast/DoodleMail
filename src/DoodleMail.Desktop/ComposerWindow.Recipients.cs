@@ -3,6 +3,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -135,7 +136,7 @@ namespace DoodleMail.Desktop {
 					bool verified = pgp && members.All (m => plan!.Recipients[m.Address].Verified);
 					var distrusted = members.FirstOrDefault (m => plan?.Distrusted.Contains (m.Address) == true);
 					bool warning = distrusted != null;
-					var indicator = (RecipientLock) ((StackPanel) chip.Child!).Children[1];
+					var indicator = ((StackPanel) chip.Child!).Children.OfType<RecipientLock> ().Single ();
 					var description = address.ToString ();
 
 					if (pgp) {
@@ -273,8 +274,16 @@ namespace DoodleMail.Desktop {
 			var row = RecipientRow (field);
 
 			foreach (var address in addresses) {
+				var name = address is MailboxAddress mailbox ? SenderBadge.NameOf (mailbox) : address.Name ?? string.Empty;
+				var avatar = new ContentControl {
+					ContentTemplate = (IDataTemplate) App.Current.Resources["SenderAvatar"]!,
+					Width = 20, Height = 20,
+					VerticalAlignment = VerticalAlignment.Center,
+					Margin = new Thickness (0, 0, 5, 0),
+					IsHitTestVisible = false
+				};
 				var label = new TextBlock {
-					Text = string.IsNullOrEmpty (address.Name) ? address.ToString () : address.Name,
+					Text = name.Length > 0 ? name : address.ToString (),
 					TextTrimming = TextTrimming.CharacterEllipsis,
 					VerticalAlignment = VerticalAlignment.Center,
 					MaxWidth = 240
@@ -287,11 +296,13 @@ namespace DoodleMail.Desktop {
 					Classes = { "recipient-chip" },
 					BorderThickness = new Thickness (1),
 					CornerRadius = new CornerRadius (3),
-					Padding = new Thickness (5, 0, 0, 0),
+					Padding = new Thickness (2, 0, 0, 0),
 					Margin = new Thickness (2),
 					Child = contents
 				};
 
+				avatar.Bind (ContentControl.ContentProperty, AccountList.GetObservable (ComboBox.SelectedItemProperty,
+					account => SenderBadge.ForRecipient (name, (address as MailboxAddress)?.Address, (account as MailAccount)?.Id)));
 				icon.Bind (Avalonia.Controls.Shapes.Path.DataProperty, icon.GetResourceObservable ("CloseGlyph"));
 				ToolTip.SetTip (chip, address.ToString ());
 				chip.Bind (Border.BorderBrushProperty, chip.GetResourceObservable ("SurfaceStrokeColorDefaultBrush"));
@@ -304,6 +315,7 @@ namespace DoodleMail.Desktop {
 					field.Focus ();
 				};
 
+				contents.Children.Add (avatar);
 				contents.Children.Add (label);
 				contents.Children.Add (new RecipientLock ());
 				contents.Children.Add (remove);

@@ -123,7 +123,7 @@
           </Grid>
         </Viewbox>
       </DataTemplate>
-      <DataTemplate x:Key="RecipientRow" x:DataType="local:ContactListRecipient">
+      <DataTemplate x:Key="RecipientRow" x:DataType="local:IRecipientRow">
         <Grid ColumnDefinitions="32,*" ColumnSpacing="10" Margin="4">
           <ContentControl Width="32" Height="32" Content="{Binding Avatar}" ContentTemplate="{StaticResource SenderAvatar}"/>
           <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -132,6 +132,11 @@
                        ToolTip.Tip="{Binding Subtitle}" IsVisible="{Binding Subtitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
           </StackPanel>
         </Grid>
+      </DataTemplate>
+      <DataTemplate x:Key="RecipientSuggestionRow" x:DataType="local:IRecipientRow">
+        <Button Focusable="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="4,0"
+                Theme="{StaticResource EditorToolbarButton}" ContentTemplate="{StaticResource RecipientRow}"
+                Content="{Binding}" AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Subtitle}"/>
       </DataTemplate>
     </ResourceDictionary>
   </Application.Resources>

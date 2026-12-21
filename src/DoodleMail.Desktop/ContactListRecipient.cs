@@ -5,6 +5,30 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// Supplies the content of a recipient row in the contact editors and composer.
+	/// </summary>
+	/// <remarks>
+	/// Display text is independent of the membership or mailbox that the caller accepts.
+	/// </remarks>
+	internal interface IRecipientRow
+	{
+		/// <summary>
+		/// Gets the identity used to display a photo or initials.
+		/// </summary>
+		object Avatar { get; }
+
+		/// <summary>
+		/// Gets the name or address shown on the first line.
+		/// </summary>
+		string Label { get; }
+
+		/// <summary>
+		/// Gets the address or list details, or an empty string to hide the second line.
+		/// </summary>
+		string Subtitle { get; }
+	}
+
+	/// <summary>
 	/// A display row for a list recipient or category member.
 	/// </summary>
 	/// <remarks>
@@ -14,7 +38,7 @@ namespace DoodleMail.Desktop {
 	/// <param name="Member">The membership to save.</param>
 	/// <param name="Name">The name to display, if available.</param>
 	/// <param name="Address">The address shown in the row, or an empty string for a card without email.</param>
-	internal sealed record ContactListRecipient (ContactGroupMember Member, string Name, string Address)
+	internal sealed record ContactListRecipient (ContactGroupMember Member, string Name, string Address) : IRecipientRow
 	{
 		/// <summary>
 		/// Gets the saved card for the avatar, or the display label for a standalone recipient.

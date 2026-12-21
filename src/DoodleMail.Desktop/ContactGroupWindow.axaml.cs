@@ -65,6 +65,7 @@ namespace DoodleMail.Desktop {
 			AddRecipient.IsVisible = MemberScroll.IsVisible = DescriptionRow.IsVisible = !group.IsCategory;
 			Palette.IsVisible = CategoryMembers.IsVisible = group.IsCategory;
 			Address.AddHandler (KeyDownEvent, OnRecipientKey, RoutingStrategies.Tunnel);
+			Suggestions.AddHandler (Button.ClickEvent, OnSuggestion);
 			Deactivated += (_, _) => RecipientPopup.IsOpen = false;
 			Opened += (_, _) => GroupName.Focus ();
 
@@ -324,11 +325,11 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// The clicked row supplies the membership even when another suggestion has keyboard focus.
 		/// </remarks>
-		/// <param name="sender">The control that raised the event.</param>
-		/// <param name="e">The event arguments.</param>
+		/// <param name="sender">The suggestion list.</param>
+		/// <param name="e">The click routed from the chosen row.</param>
 		void OnSuggestion (object? sender, RoutedEventArgs e)
 		{
-			if (sender is Button { Content: ContactListRecipient recipient })
+			if (e.Source is Button { Content: ContactListRecipient recipient })
 				AddAddress (recipient);
 		}
 

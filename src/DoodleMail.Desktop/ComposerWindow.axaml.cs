@@ -208,6 +208,8 @@ namespace DoodleMail.Desktop {
 			if (BccField.Text.Length > 0 || Preferences.User.AlwaysShowBcc)
 				ShowBcc ();
 
+			RecipientMatches.AddHandler (Button.ClickEvent, OnRecipientSuggestionClick);
+
 			foreach (var field in new[] { ToField, CcField, BccField }) {
 				CommitRecipients (field, true);
 

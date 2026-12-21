@@ -30,6 +30,21 @@ namespace DoodleMail.Desktop {
 
 		sealed record Recipient (string Header, string Label, Display Badge, Guid? AccountId);
 
+		/// <summary>
+		/// Creates an avatar for a recipient in the composer.
+		/// </summary>
+		/// <remarks>
+		/// Use the parsed mailbox rather than interpreting a list or group name as an email address.
+		/// </remarks>
+		/// <param name="label">The name or address to use for initials.</param>
+		/// <param name="address">The mailbox address, or <see langword="null"/> for a list or group.</param>
+		/// <param name="accountId">The sending account whose photo permissions apply, if selected.</param>
+		/// <returns>The identity to display with the sender avatar template.</returns>
+		internal static object ForRecipient (string label, string? address, Guid? accountId)
+		{
+			return new Recipient (address ?? label, label, new Display (label, address), accountId);
+		}
+
 		static Recipient ParseRecipient (IFolderEntry entry)
 		{
 			var header = entry is InboxRow inbox ? inbox.Headers.To : ((ArchiveRow) entry).To;
