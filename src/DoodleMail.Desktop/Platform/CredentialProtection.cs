@@ -38,6 +38,16 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <param name="data">The secret to protect.</param>
 		/// <param name="entropy">Extra bytes that must be supplied again to decrypt, or <see langword="null"/>.</param>
+		/// <returns>A new array containing the protected value to persist in the account book.</returns>
+		/// <exception cref="CryptographicException">
+		/// The current user's protection key is invalid or encryption fails.
+		/// </exception>
+		/// <exception cref="IOException">
+		/// The fallback key file cannot be read or created.
+		/// </exception>
+		/// <exception cref="UnauthorizedAccessException">
+		/// Access to the fallback key file or its directory is denied.
+		/// </exception>
 		internal static byte[] Protect (byte[] data, byte[]? entropy)
 		{
 			if (OperatingSystem.IsWindows ())
@@ -61,8 +71,15 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <param name="data">The protected bytes.</param>
 		/// <param name="entropy">The entropy passed to <see cref="Protect"/>.</param>
+		/// <returns>A new array containing the original secret. The caller should clear it after use.</returns>
 		/// <exception cref="CryptographicException">
-		/// The data is damaged, belongs to another user or account, or the keyring's master key changed.
+		/// The format is unsupported, the data is damaged, the entropy differs, or the current key cannot decrypt the value.
+		/// </exception>
+		/// <exception cref="IOException">
+		/// The fallback key file cannot be read or created.
+		/// </exception>
+		/// <exception cref="UnauthorizedAccessException">
+		/// Access to the fallback key file or its directory is denied.
 		/// </exception>
 		internal static byte[] Unprotect (byte[] data, byte[]? entropy)
 		{
@@ -126,16 +143,35 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Stores and retrieves DoodleMail's master key through libsecret's non-variadic API.
 		/// </summary>
+		/// <remarks>
+		/// Only a successful lookup with no matching entry permits creating a new key in the keyring.
+		/// A failed lookup instead lets the caller fall back to the private key file.
+		/// </remarks>
 		static class SecretService
 		{
 			const string Library = "libsecret-1.so.0", GLib = "libglib-2.0.so.0";
 			const string SchemaName = "org.doodlemail.CredentialKey", Attribute = "purpose", AttributeValue = "credential-master-key";
 
+			/// <summary>
+			/// Describes a native error returned by GLib.
+			/// </summary>
+			/// <remarks>
+			/// The marshalled copy borrows the message until the native error is freed.
+			/// </remarks>
 			[StructLayout (LayoutKind.Sequential)]
 			struct GError
 			{
+				/// <summary>
+				/// Identifies the GLib error domain that defines the error codes.
+				/// </summary>
 				public uint Domain;
+				/// <summary>
+				/// Identifies the failure within <see cref="Domain"/>.
+				/// </summary>
 				public int Code;
+				/// <summary>
+				/// Points to the error's NUL-terminated UTF-8 diagnostic.
+				/// </summary>
 				public IntPtr Message;
 			}
 
@@ -160,6 +196,16 @@ namespace DoodleMail.Desktop {
 			[DllImport (GLib)]
 			static extern void g_error_free (IntPtr error);
 
+			/// <summary>
+			/// Looks up the credential master key in the desktop keyring.
+			/// </summary>
+			/// <returns>The stored Base64 text, or <see langword="null"/> if no matching entry exists.</returns>
+			/// <exception cref="DllNotFoundException">
+			/// A native library is unavailable or the Secret Service reports a lookup error.
+			/// </exception>
+			/// <exception cref="EntryPointNotFoundException">
+			/// A required GLib or libsecret function is missing.
+			/// </exception>
 			internal static string? Lookup ()
 			{
 				using var call = new Call ();
@@ -178,6 +224,17 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
+			/// <summary>
+			/// Saves the credential master key in the default Secret Service collection.
+			/// </summary>
+			/// <param name="secret">The Base64-encoded master key.</param>
+			/// <returns><see langword="true"/> if the service confirms the save; <see langword="false"/> if it fails.</returns>
+			/// <exception cref="DllNotFoundException">
+			/// GLib or libsecret cannot be loaded.
+			/// </exception>
+			/// <exception cref="EntryPointNotFoundException">
+			/// A required GLib or libsecret function is missing.
+			/// </exception>
 			internal static bool Store (string secret)
 			{
 				using var call = new Call ();
@@ -204,6 +261,10 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// Owns the unmanaged schema and attribute table for one libsecret call.
 			/// </summary>
+			/// <remarks>
+			/// Both structures refer to the same attribute name. Keep them and their backing strings alive
+			/// until the synchronous lookup or save completes.
+			/// </remarks>
 			sealed class Call : IDisposable
 			{
 				// SecretSchema: name, flags, 32 × {name, type}, reserved int, 7 reserved pointers. Over-allocate and zero.
@@ -211,6 +272,18 @@ namespace DoodleMail.Desktop {
 
 				readonly Utf8 name = new Utf8 (SchemaName), attribute = new Utf8 (Attribute), value = new Utf8 (AttributeValue);
 
+				/// <summary>
+				/// Allocates the credential key schema and populates its lookup attributes.
+				/// </summary>
+				/// <remarks>
+				/// The purpose attribute identifies the same master key for every account in the desktop session.
+				/// </remarks>
+				/// <exception cref="DllNotFoundException">
+				/// GLib cannot be loaded.
+				/// </exception>
+				/// <exception cref="EntryPointNotFoundException">
+				/// GLib lacks a required string or hash table function.
+				/// </exception>
 				internal Call ()
 				{
 					var glib = NativeLibrary.Load (GLib);
@@ -226,10 +299,24 @@ namespace DoodleMail.Desktop {
 					g_hash_table_insert (Attributes, attribute.Pointer, value.Pointer);
 				}
 
+				/// <summary>
+				/// Gets the schema describing DoodleMail's keyring entry.
+				/// </summary>
+				/// <value>A borrowed pointer to the native <c>SecretSchema</c>, valid until disposal.</value>
 				internal IntPtr Schema { get; }
 
+				/// <summary>
+				/// Gets the attributes used to locate or store the master key.
+				/// </summary>
+				/// <value>A borrowed pointer to the GLib hash table, valid until disposal.</value>
 				internal IntPtr Attributes { get; }
 
+				/// <summary>
+				/// Releases the attribute table and schema before clearing and freeing their backing strings.
+				/// </summary>
+				/// <remarks>
+				/// Dispose exactly once after the native call returns.
+				/// </remarks>
 				public void Dispose ()
 				{
 					g_hash_table_unref (Attributes);
@@ -243,15 +330,35 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// A NUL-terminated UTF-8 copy of a string in unmanaged memory.
 			/// </summary>
+			/// <remarks>
+			/// Disposing the copy clears its native bytes but does not erase the original managed string.
+			/// </remarks>
 			sealed class Utf8 : IDisposable
 			{
+				/// <summary>
+				/// Encodes a managed string for use by GLib or libsecret.
+				/// </summary>
+				/// <remarks>
+				/// The caller must keep this instance alive until native code has finished reading the copy.
+				/// </remarks>
+				/// <param name="text">The text to copy, without embedded NUL characters.</param>
 				internal Utf8 (string text)
 				{
 					Pointer = Marshal.StringToCoTaskMemUTF8 (text);
 				}
 
+				/// <summary>
+				/// Gets the address of the encoded string.
+				/// </summary>
+				/// <value>A borrowed pointer to the first UTF-8 byte, valid until disposal.</value>
 				internal IntPtr Pointer { get; }
 
+				/// <summary>
+				/// Clears and frees the unmanaged string.
+				/// </summary>
+				/// <remarks>
+				/// Dispose exactly once, after the last use of <see cref="Pointer"/>.
+				/// </remarks>
 				public void Dispose ()
 				{
 					Marshal.ZeroFreeCoTaskMemUTF8 (Pointer);

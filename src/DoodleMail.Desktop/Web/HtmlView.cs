@@ -17,11 +17,21 @@ namespace DoodleMail.Desktop.Web {
 	/// <summary>
 	/// A string or serialized JSON value sent by an application-owned page.
 	/// </summary>
+	/// <remarks>
+	/// The bridge decodes posted strings but preserves the JSON representation of all other
+	/// values. A string containing JSON is still a string, not a structured command.
+	/// </remarks>
 	internal sealed class HtmlMessageEventArgs : EventArgs
 	{
 		/// <summary>
 		/// Wraps the posted value without interpreting application-specific commands.
 		/// </summary>
+		/// <remarks>
+		/// The caller supplies the message kind from the bridge envelope. The payload is
+		/// neither parsed nor validated by this constructor.
+		/// </remarks>
+		/// <param name="payload">Decoded string or raw JSON for a non-string value.</param>
+		/// <param name="isJson">True if the payload is still serialized as JSON.</param>
 		internal HtmlMessageEventArgs (string payload, bool isJson)
 		{
 			Payload = payload;
@@ -31,16 +41,19 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Gets the string or serialized JSON payload.
 		/// </summary>
+		/// <value>The posted value without its document identifier or enclosing bridge object.</value>
 		internal string Payload { get; }
 
 		/// <summary>
 		/// Gets whether the payload is a serialized value rather than a posted string.
 		/// </summary>
+		/// <value>True for a JSON object, array, number, Boolean or null; false for a string.</value>
 		internal bool IsJson { get; }
 
 		/// <summary>
-		/// Returns a string message, or null for a posted object.
+		/// Reads a posted string without converting structured messages to text.
 		/// </summary>
+		/// <returns>The decoded string, or null for any non-string value.</returns>
 		internal string? TryGetString () => IsJson ? null : Payload;
 	}
 
@@ -56,8 +69,20 @@ namespace DoodleMail.Desktop.Web {
 	{
 		sealed class WindowsWebView : NativeWebView
 		{
+			/// <summary>
+			/// Selects the standard native web view styles for the Windows subclass.
+			/// </summary>
+			/// <value>The <see cref="NativeWebView"/> type used for Avalonia style matching.</value>
 			protected override Type StyleKeyOverride => typeof (NativeWebView);
 
+			/// <summary>
+			/// Forwards keyboard focus to the native adapter when the Avalonia control gains focus.
+			/// </summary>
+			/// <remarks>
+			/// During modal window reactivation, WebView2 may reject the focus move before the
+			/// owner window is enabled. Only that adapter's invalid-argument failure is logged and ignored.
+			/// </remarks>
+			/// <param name="e">The Avalonia focus change being forwarded.</param>
 			protected override void OnGotFocus (FocusChangedEventArgs e)
 			{
 				try {
@@ -95,6 +120,10 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Creates the native host and restricts navigation before any document is loaded.
 		/// </summary>
+		/// <remarks>
+		/// The host blocks popups and allows only the bootstrap page, blank document and inline frames.
+		/// On Linux it uses offscreen WebKitGTK so Avalonia retains control of focus and keyboard input.
+		/// </remarks>
 		internal HtmlView ()
 		{
 			browser.Background = Brushes.Transparent;
@@ -125,6 +154,7 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Gets the engine and version reported by the last initialized native adapter.
 		/// </summary>
+		/// <value>Adapter information shared across views, or null before an adapter has reported its details.</value>
 		internal static WebViewAdapterInfo? Runtime { get; private set; }
 
 		bool UnsupportedRuntime => browser.AdapterInfo is { Type: not (WebViewAdapterType.WebView2 or WebViewAdapterType.WebKitGtk or WebViewAdapterType.WkWebView) };
@@ -135,6 +165,7 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Gets the content security policy nonce for packaged application scripts.
 		/// </summary>
+		/// <value>A random Base64 string generated once for this view, not for each document load.</value>
 		internal string ScriptNonce { get; } = Convert.ToBase64String (RandomNumberGenerator.GetBytes (24));
 
 		/// <summary>
@@ -175,6 +206,15 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Replaces the document. A later load invalidates pending script results and completion messages.
 		/// </summary>
+		/// <remarks>
+		/// Loading is asynchronous. Wait for <see cref="DocumentLoaded"/> before using the new page;
+		/// <see cref="DocumentFailed"/> reports unavailable runtimes and load failures.
+		/// </remarks>
+		/// <param name="address">Logical identifier returned on successful load, not a URL to navigate to.</param>
+		/// <param name="html">Complete application-built document to install in memory.</param>
+		/// <exception cref="ObjectDisposedException">
+		/// The view has been closed.
+		/// </exception>
 		internal void LoadHtml (string address, string html)
 		{
 			ObjectDisposedException.ThrowIf (closed, this);
@@ -294,6 +334,10 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Gets or sets reader magnification in steps of 1.2, with zero representing 100 percent.
 		/// </summary>
+		/// <remarks>
+		/// The setting is applied to the current document when ready and reapplied after each successful load.
+		/// </remarks>
+		/// <value>The exponent used to calculate the zoom factor as 1.2 raised to this power.</value>
 		internal double ZoomLevel {
 			get => zoom;
 			set {
@@ -311,15 +355,21 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Runs a command in order with other editor commands; reports failures through DocumentFailed.
 		/// </summary>
+		/// <param name="script">Trusted JavaScript statements to execute without waiting for the result.</param>
 		internal async void ExecuteScript (string script)
 		{
 			await ExecuteScriptAsync (script);
 		}
 
 		/// <summary>
-		/// Runs a command with the same document lifetime and error handling as <see cref="ExecuteScript"/>,
-		/// allowing input producers to wait before submitting the next command.
+		/// Runs a command against the current document so input producers can wait before submitting the next command.
 		/// </summary>
+		/// <remarks>
+		/// A command for a closed or superseded document is discarded. Browser errors affecting
+		/// the current document are reported through <see cref="DocumentFailed"/>.
+		/// </remarks>
+		/// <param name="script">Trusted JavaScript statements that need not return a value.</param>
+		/// <returns>A task that completes after execution, dismissal of a stale command or reporting a browser error.</returns>
 		internal async Task ExecuteScriptAsync (string script)
 		{
 			var id = loadId;
@@ -336,6 +386,32 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Runs a function body in the current document and decodes its return value, preserving command order.
 		/// </summary>
+		/// <remarks>
+		/// The timeout starts after earlier commands release the view. Timing out stops the wait,
+		/// not the native script. A result from a previous document is never returned to the caller.
+		/// </remarks>
+		/// <typeparam name="T">Result type registered with <see cref="ScriptJson"/>.</typeparam>
+		/// <param name="script">Trusted JavaScript function body returning a JSON-serializable value.</param>
+		/// <param name="timeout">Maximum wait for the native invocation, or null for ten seconds.</param>
+		/// <returns>A task yielding the function's return value deserialized as <typeparamref name="T"/>.</returns>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The supplied timeout is outside the range supported by the task wait.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// No load is active, the view was closed, or the current document changed before the result was accepted.
+		/// </exception>
+		/// <exception cref="TimeoutException">
+		/// The native invocation did not complete within the allotted time.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// The web view did not return a result for the expected document.
+		/// </exception>
+		/// <exception cref="JsonException">
+		/// The returned value is not valid JSON for the requested type.
+		/// </exception>
+		/// <exception cref="NotSupportedException">
+		/// No serialization metadata is available for <typeparamref name="T"/>.
+		/// </exception>
 		internal async Task<T> EvaluateAsync<T> (string script, TimeSpan? timeout = null)
 		{
 			var id = loadId;
@@ -373,6 +449,10 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Sends a JSON value to the packaged page's message listeners.
 		/// </summary>
+		/// <param name="json">One serialized JSON value to deliver as the message data.</param>
+		/// <exception cref="JsonException">
+		/// The input does not contain a single valid JSON value.
+		/// </exception>
 		internal void PostMessageAsJson (string json)
 		{
 			using var data = JsonDocument.Parse (json);
@@ -387,6 +467,10 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Opens the platform print dialog for the loaded document.
 		/// </summary>
+		/// <remarks>
+		/// Completion indicates that the dialog was requested, not that the user printed the document.
+		/// </remarks>
+		/// <returns>A completed task yielding true if printing was requested, or false if the view is closed or not ready.</returns>
 		internal Task<bool> PrintAsync ()
 		{
 			if (!ready || closed)

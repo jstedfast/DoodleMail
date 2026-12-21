@@ -27,6 +27,9 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Carries a badge image and the explanation displayed in its tooltip.
 		/// </summary>
+		/// <remarks>
+		/// Multiple badges may share the cached bitmap. A badge must not dispose it when the sender changes.
+		/// </remarks>
 		/// <param name="Source">Decoded photo, or null to keep the initials badge.</param>
 		/// <param name="Status">Identifies the photo source or explains why no image was displayed.</param>
 		internal sealed record PhotoResult (Bitmap? Source, string Status);
@@ -34,6 +37,9 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Caches access tokens for a mailbox's contact and directory photo lookups.
 		/// </summary>
+		/// <remarks>
+		/// Concurrent lookups share one renewal task. A token with a minute or less remaining is renewed before use.
+		/// </remarks>
 		sealed class PhotoGrant
 		{
 			/// <summary>
@@ -64,6 +70,9 @@ namespace DoodleMail.Desktop
 			/// <summary>
 			/// Associates the mailbox with its credential store without acquiring a token until a badge needs it.
 			/// </summary>
+			/// <remarks>
+			/// The grant retains the caller's account book for later renewals and does not take ownership of it.
+			/// </remarks>
 			/// <param name="book">Store for renewed credentials.</param>
 			/// <param name="account">Mailbox that authorized photo access.</param>
 			internal PhotoGrant (AccountBook book, MailAccount account)
@@ -137,6 +146,7 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Tracks an avatar while it is in the visual tree and starts its lookup.
 		/// </summary>
+		/// <param name="image">The badge to refresh when photo permissions change.</param>
 		internal void AttachPhoto (SenderPhoto image)
 		{
 			badges.Add (image);
@@ -146,6 +156,7 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Stops refreshing an avatar that left the visual tree.
 		/// </summary>
+		/// <param name="image">The departing badge. Other badges can still use its shared lookup.</param>
 		internal void DetachPhoto (SenderPhoto image)
 		{
 			badges.Remove (image);
@@ -154,6 +165,7 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Restarts the lookup after an avatar's sender or visibility changed.
 		/// </summary>
+		/// <param name="image">The badge whose current sender key and visibility determine whether to load a photo.</param>
 		internal void RefreshPhoto (SenderPhoto image)
 		{
 			UpdatePhoto (image);
@@ -179,8 +191,14 @@ namespace DoodleMail.Desktop
 
 		/// <summary>
 		/// Looks up a visible sender using the mailbox's permissions and shared cache.
-		/// Returns null if the badge or permission changes while waiting.
 		/// </summary>
+		/// <remarks>
+		/// Requests for the same key share a task cached for up to fifteen minutes. Restarting the photo session
+		/// cancels pending lookups and clears the cache. A badge becoming stale does not cancel another badge's request.
+		/// </remarks>
+		/// <param name="address">The sender key identifying the mailbox, address and optional contact.</param>
+		/// <param name="current">Checks whether the badge may still display a result for this key.</param>
+		/// <returns>The photo or fallback status, or null if the badge is stale or the photo session was canceled.</returns>
 		internal async Task<PhotoResult?> ReadBadgeAsync (SenderPhotoKey address, Func<bool> current)
 		{
 			var grant = address.AccountId.HasValue ? grants.GetValueOrDefault (address.AccountId.Value) : null;
@@ -242,6 +260,12 @@ namespace DoodleMail.Desktop
 		/// <summary>
 		/// Decodes a saved contact picture with its longer edge limited to the requested pixel size.
 		/// </summary>
+		/// <param name="bytes">The encoded image from the contact record.</param>
+		/// <param name="size">The maximum width or height in pixels. Smaller images are not enlarged.</param>
+		/// <returns>A new bitmap owned by the caller.</returns>
+		/// <exception cref="InvalidDataException">
+		/// No image decoder could open the saved photo.
+		/// </exception>
 		internal static Bitmap DecodeContactThumbnail (byte[] bytes, int size)
 		{
 			using var stream = new MemoryStream (bytes, false);

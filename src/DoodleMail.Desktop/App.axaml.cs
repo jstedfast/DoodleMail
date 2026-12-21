@@ -30,15 +30,17 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the running application.
 		/// </summary>
+		/// <value>The DoodleMail instance registered with Avalonia during startup.</value>
 		internal static new App Current => (App) Application.Current!;
 
 		/// <summary>
 		/// Gets the main window, or <see langword="null"/> before it is created.
 		/// </summary>
+		/// <value>The window assigned to the classic desktop lifetime, or null if the lifetime or window is unavailable.</value>
 		internal static Window? MainWindow => (Current.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
 
 		/// <summary>
-		/// Loads the application resources declared in App.axaml.
+		/// Initializes MimeKit's cryptography module and loads the application resources declared in App.axaml.
 		/// </summary>
 		public override void Initialize ()
 		{
@@ -49,6 +51,8 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Looks up an application resource for the current theme variant, or returns <see langword="null"/>.
 		/// </summary>
+		/// <param name="key">The application resource name.</param>
+		/// <returns>The value resolved for the active theme, or null when the resource is missing.</returns>
 		internal object? Resource (string key)
 		{
 			return TryGetResource (key, ActualThemeVariant, out var value) ? value : null;
@@ -57,6 +61,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Updates the accent for primary actions, navigation, dropdown selections, checkboxes and radio buttons. High contrast uses the desktop's selection colors.
 		/// </summary>
+		/// <param name="choice">The accent preference to retain across theme changes.</param>
 		internal void ApplyAccent (AccentColorChoice choice)
 		{
 			bool contrast = SystemTheme.HighContrast;
@@ -145,6 +150,10 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Applies the saved interface mode to all windows, deferring to the desktop in high contrast.
 		/// </summary>
+		/// <param name="mode">The preferred system, light or dark theme.</param>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// High contrast is off and the mode is not a recognized appearance preference.
+		/// </exception>
 		internal void ApplyAppearance (AppearanceMode mode)
 		{
 			bool contrast = SystemTheme.HighContrast;
@@ -202,6 +211,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Starts the close timer on the first request and keeps it alive through application exit.
 		/// </summary>
+		/// <returns>The application-owned timing shared by all stages of shutdown.</returns>
 		internal ActionTiming BeginClose ()
 		{
 			return closeTiming ??= ActionTiming.Start ("MainWindow.CloseWindow");
@@ -210,6 +220,10 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Updates the font and spacing resources used by both message list layouts and the folder tree.
 		/// </summary>
+		/// <param name="density">The relative size of list text, row spacing and contact pictures.</param>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The density is not small, medium or large.
+		/// </exception>
 		internal void ApplyListDensity (ListDensity density)
 		{
 			const double point = 96d / 72d;
@@ -246,6 +260,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Applies the saved preview choice to card and table rows without reloading messages.
 		/// </summary>
+		/// <param name="layout">The selected preview style. Pane-based previews use one line on cards and inline text in tables.</param>
 		internal void ApplyPreviewLayout (PreviewLayout layout)
 		{
 			Resources["CardPreviewLayout"] = layout == PreviewLayout.PaneBased ? PreviewLayout.OneLine : layout;
@@ -259,6 +274,8 @@ namespace DoodleMail.Desktop {
 		/// The resource keys are <c>ReadQuickActionVisible</c>, <c>MoveQuickActionVisible</c>, <c>DeleteQuickActionVisible</c>
 		/// and <c>ArchiveQuickActionVisible</c>; views bind <c>IsVisible</c> to them with <c>DynamicResource</c>.
 		/// </remarks>
+		/// <param name="key">The visibility resource for the selected action.</param>
+		/// <param name="visible">True to show the action on message rows; false to hide it.</param>
 		internal void SetQuickActionVisible (string key, bool visible)
 		{
 			Resources[key] = visible;

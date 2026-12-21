@@ -4,8 +4,12 @@ using System.Text.Json.Serialization;
 
 namespace DoodleMail.Storage {
 	/// <summary>
-	/// Generates the serialization code for JSON stored in the message cache, so it works without runtime reflection.
+	/// Supplies generated JSON metadata for the message cache and address books.
 	/// </summary>
+	/// <remarks>
+	/// The stores serialize arrays of strings, labeled contact fields and group members without
+	/// runtime reflection. Their serialized shape is shared by readers and writers across sessions.
+	/// </remarks>
 	[JsonSerializable (typeof (string[]))]
 	[JsonSerializable (typeof (ContactField[]))]
 	[JsonSerializable (typeof (ContactGroupMember[]))]

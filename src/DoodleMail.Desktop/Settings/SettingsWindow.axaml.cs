@@ -1,0 +1,1508 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using System.Globalization;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Platform.Storage;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using DoodleMail.Desktop.Web;
+using DoodleMail.Storage;
+using Microsoft.Data.Sqlite;
+using MimeKit.Text;
+
+namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Manages saved accounts and reading-pane preferences.
+	/// </summary>
+	/// <remarks>
+	/// Account changes are handed back to the host; the settings window also lets the user
+	/// choose the remote folders used for sent mail and drafts.
+	/// </remarks>
+	internal partial class SettingsWindow : Window
+	{
+		/// <summary>
+		/// Pairs an editable account with the labels and provider icon shown in the account list.
+		/// </summary>
+		/// <remarks>
+		/// The address, service label and icon are presentation values. Account operations use the underlying profile rather than matching the displayed address.
+		/// </remarks>
+		/// <param name="Account">The account selected for editing or removal.</param>
+		/// <param name="Address">Address label displayed for the account.</param>
+		/// <param name="Service">Provider label, or the protocol and host for other accounts.</param>
+		/// <param name="Icon">Provider image loaded from the application's Avalonia resources.</param>
+		internal sealed record AccountRow (MailAccount Account, string Address, string Service, IImage Icon)
+		{
+			/// <summary>
+			/// Gets the account description followed by its address, or just the address when no distinct description is set.
+			/// </summary>
+			/// <value>The address alone or a label of the form <c>description (address)</c>.</value>
+			public string Title {
+				get {
+					var description = Account.Description.Trim ();
+
+					return description.Length == 0 || StringComparer.OrdinalIgnoreCase.Equals (description, Address) ?
+						Address : $"{description} ({Address})";
+				}
+			}
+		}
+
+		/// <summary>
+		/// Identifies a searchable setting and the existing control to focus when it is chosen.
+		/// </summary>
+		/// <remarks>
+		/// The page and control belong to this settings window. Search results navigate to those
+		/// instances so the user can continue editing the same pending values.
+		/// </remarks>
+		/// <param name="Label">The navigation path displayed in search results.</param>
+		/// <param name="Keywords">Additional terms that match this setting without appearing in its label.</param>
+		/// <param name="Page">The tab to select before navigating to the setting.</param>
+		/// <param name="Target">The control to bring into view and focus.</param>
+		internal sealed record SearchEntry (string Label, string Keywords, TabItem Page, Control Target);
+
+		/// <summary>
+		/// Pairs a date or time pattern with its formatted example.
+		/// </summary>
+		/// <remarks>
+		/// Only the pattern is persisted. The example can change without changing the saved choice.
+		/// </remarks>
+		/// <param name="Key">The date or time format string stored in preferences.</param>
+		/// <param name="Value">The sample timestamp displayed by the picker.</param>
+		internal sealed record FormatChoice (string Key, string Value);
+
+		SearchEntry[] searchEntries = [];
+
+		readonly Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount;
+		readonly Func<Window, MailAccount, Task<List<MailAccount>>> deleteAccount;
+		readonly Func<Window, Task<List<MailAccount>?>> addAccount;
+		readonly Action<bool> setGravatar;
+		readonly Action<bool> setLayout;
+		readonly AccountBook book;
+
+		MailSignature[] savedSignatures = [];
+		string[] savedImageHosts = [];
+		bool showingTypography;
+		bool smtpPrefilled;
+
+		static readonly Dictionary<string, Bitmap> providerLogos = [];
+
+		bool closeConfirmed;
+		bool removingAccount;
+		TranslateTransform footerSlide = new TranslateTransform ();
+
+		void OnSettingsOpened (object? sender, EventArgs e)
+		{
+			ThemePalette.ApplySettingsSurfaces (this);
+		}
+
+		void OnThemeVariantChanged (object? sender, EventArgs e)
+		{
+			// Includes system mode: the window's actual variant follows the platform when the app uses the default variant.
+			Dispatcher.UIThread.Post (() => ThemePalette.ApplySettingsSurfaces (this));
+		}
+
+		/// <summary>
+		/// Initializes account, reading pane, and composition preferences.
+		/// </summary>
+		/// <remarks>
+		/// Account changes run through the host callbacks so the settings list can reflect the resulting profiles.
+		/// </remarks>
+		/// <param name="book">Account book used to populate the initial list.</param>
+		/// <param name="below">Whether the reader starts below the list.</param>
+		/// <param name="setLayout">Applies the chosen reading pane position.</param>
+		/// <param name="setGravatar">Updates sender photo lookups after the preference is saved.</param>
+		/// <param name="addAccount">Runs account setup with the dialog as owner.</param>
+		/// <param name="saveAccount">Saves profile and credential changes and returns the refreshed account list.</param>
+		/// <param name="deleteAccount">Removes a confirmed account and returns the resulting list.</param>
+		internal SettingsWindow (AccountBook book, bool below, Action<bool> setLayout, Action<bool> setGravatar, Func<Window, Task<List<MailAccount>?>> addAccount,
+			Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount, Func<Window, MailAccount, Task<List<MailAccount>>> deleteAccount)
+		{
+			InitializeComponent ();
+
+			searchEntries = [
+				new SearchEntry ("People → View → Display contacts as", "contact list name order first last given family", PeopleTab, ContactFirstName),
+				new SearchEntry ("Accounts → Your accounts", "email add manage mailbox", AccountsTab, AddAccountButton),
+				new SearchEntry ("General → Display language", "language and time English", GeneralTab, DisplayLanguage),
+				new SearchEntry ("General → Date format", "language and time received message list date", GeneralTab, DateFormat),
+				new SearchEntry ("General → Time format", "language and time received message list 12-hour 24-hour clock AM PM", GeneralTab, TimeFormat),
+				new SearchEntry ("General → Time zone", "language and time local timezone", GeneralTab, WindowsTimeZone),
+				new SearchEntry ("General → Appearance", "choose mode theme light dark use system settings accent color swatches Windows", GeneralTab, AppearanceNav),
+				new SearchEntry ("General → Accessibility", "keyboard shortcuts view supported shortcuts hotkeys", GeneralTab, AccessibilityNav),
+				new SearchEntry ("General → About DoodleMail", "app version build Avalonia MailKit MimeKit WebView2 WebKit native browser copy all", GeneralTab, AppVersion),
+				new SearchEntry ("General → Notifications", "mail new email notification style desktop none show envelope badge taskbar choose sound test Windows", GeneralTab, NotificationsNav),
+				new SearchEntry ("Mail → Reading Pane → Layout", "position right bottom below", MailTab, RightPane),
+				new SearchEntry ("Mail → Folder Pane → Show favorites", "layout favorite folders shortcuts hide", MailTab, ShowFavorites),
+				new SearchEntry ("Mail → Folder Pane → Sort folders", "alphabetical A to Z custom order move up down", MailTab, AlphabeticalFolders),
+				new SearchEntry ("Mail → Compose → Always show Bcc", "message format blind carbon copy recipients field", MailTab, AlwaysShowBcc),
+				new SearchEntry ("Mail → Compose → Always show From", "message format sending account sender field", MailTab, AlwaysShowFrom),
+				new SearchEntry ("Mail → Reading Pane → After moving or deleting a message", "move delete archive open next previous none", MailTab, OpenNeither),
+				new SearchEntry ("Mail → Message handling → Mark as read", "automatic delay seconds unread", MailTab, ImmediateRead),
+				new SearchEntry ("Mail → Message handling → In the unread filter", "always keep items unread explicitly mark read", MailTab, KeepUnreadInFilter),
+				new SearchEntry ("Mail → Message handling → Read receipts", "ask always never send response", MailTab, AskReceipt),
+				new SearchEntry ("Mail → Message handling → Action confirmations", "move delete archive successful status", MailTab, ActionConfirmations),
+				new SearchEntry ("Mail → S/MIME → Encrypt new messages", "email security outgoing encryption certificate attachments", MailTab, EncryptByDefault),
+				new SearchEntry ("Mail → S/MIME → Digitally sign new messages", "email security signing digital signature private key certificate", MailTab, SignByDefault),
+				new SearchEntry ("Mail → S/MIME → Import Digital ID", "certificate private key pfx p12", MailTab, OpenDigitalIdImport),
+				new SearchEntry ("Mail → S/MIME → Export Digital ID", "certificate backup private key pfx", MailTab, OpenDigitalIdExport),
+				new SearchEntry ("Mail → OpenPGP → Automatic encryption", "email security autocrypt automatic encrypt pgp signing encryption", MailTab, AutoEncryptOpenPgp),
+				new SearchEntry ("Mail → OpenPGP → Keys", "key manager personal public private import export backup fingerprint verification trust publish keyserver", MailTab, KeysHeading),
+				new SearchEntry ("Mail → Message List → Text size and spacing", "density small medium large folder tree", MailTab, MediumDensity),
+				new SearchEntry ("Mail → Message List → Message organization", "message list threaded group messages by conversation do not group", MailTab, GroupConversations),
+				new SearchEntry ("Mail → Message List → Group messages by thread", "classic indented view indentation replies depth conversation", MailTab, GroupThreads),
+				new SearchEntry ("Mail → Reading Pane → Conversation display", "reader show all messages only selected message", MailTab, ReaderShowAll),
+				new SearchEntry ("Mail → Reading Pane → Message order", "conversation reader newest on top bottom", MailTab, ReaderNewestTop),
+				new SearchEntry ("Mail → Message List → Layout", "sender images initials checkboxes name only", MailTab, SenderImages),
+				new SearchEntry ("Mail → Message List → Preview text", "layout snippet off inline one two lines", MailTab, PreviewChoice),
+				new SearchEntry ("Mail → Message List → Display order", "layout sender name first subject first", MailTab, SenderFirstChoice),
+				new SearchEntry ("Mail → Message List → Show date headers", "day headings today yesterday", MailTab, DateHeaders),
+				new SearchEntry ("Mail → Images and privacy → Sender photos", "gravatar initials pictures", MailTab, GravatarPhotos),
+				new SearchEntry ("Mail → Images and privacy → Remote images", "automatic download pictures allowed trusted domains hosts privacy block", MailTab, ImageHostName),
+				new SearchEntry ("Mail → Search → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
+				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
+				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
+				new SearchEntry ("Mail → Compose → Default paste in HTML messages", "cut copy clipboard text only merge keep source formatting", MailTab, HtmlPasteChoice),
+				new SearchEntry ("Mail → Attachments → Missing attachment reminder", "warn forgotten file before sending", MailTab, WarnMissingAttachment),
+				new SearchEntry ("Mail → Customize actions → Mark as read or unread", "quick action envelope message row", MailTab, ReadQuickAction),
+				new SearchEntry ("Mail → Customize actions → Move to folder", "quick action file message row", MailTab, MoveQuickAction),
+				new SearchEntry ("Mail → Customize actions → Flag for follow-up", "quick action message row hover", MailTab, FlagQuickAction),
+				new SearchEntry ("Mail → Customize actions → Delete", "quick action trash message row hover", MailTab, DeleteQuickAction),
+				new SearchEntry ("Mail → Customize actions → Archive", "quick action file message row hover", MailTab, ArchiveQuickAction),
+				new SearchEntry ("Mail → Compose → Recipient separators", "comma semicolon addresses To Cc Bcc", MailTab, CommaRecipientSeparator),
+				new SearchEntry ("Accounts → Signatures", "email signature", AccountsTab, SignatureList),
+				new SearchEntry ("Accounts → Default for new messages", "signature compose", AccountsTab, NewSignatureDefault),
+				new SearchEntry ("Accounts → Default for replies and forwards", "signature reply forward", AccountsTab, ResponseSignatureDefault),
+				new SearchEntry ("Mail → Compose → Default composition font", "family size points typography preview", MailTab, ComposeFamily)
+			];
+
+			WindowSizePreference.Attach (this, "settingsWindowSize");
+
+			ThemePalette.ApplySettingsSurfaces (this);
+			Opened += OnSettingsOpened;
+			ActualThemeVariantChanged += OnThemeVariantChanged;
+			FooterButtons.RenderTransform = footerSlide;
+			ChangeTimeZone.IsVisible = OperatingSystem.IsWindows ();
+
+			SettingsSearch.AddHandler (KeyDownEvent, OnSearchKey, RoutingStrategies.Tunnel);
+			SearchResults.AddHandler (KeyDownEvent, OnSearchKey, RoutingStrategies.Tunnel);
+			SearchResults.Tapped += OnSearchResultClick;
+
+			foreach (var page in SubpageButtons ()) {
+				if (page.IsChecked == true && page.Parent is Panel panel)
+					selectedPages[panel] = page;
+
+				page.IsCheckedChanged += OnSubpageCheckedChanged;
+			}
+
+			SecureMailNav.IsCheckedChanged += (_, _) => CheckDigitalIdVisibility ();
+			ComposeFamily.SelectionChanged += (_, _) => UpdateComposePreview ();
+
+			AppVersion.Text = DisplayVersion (typeof (App).Assembly);
+			AvaloniaVersion.Text = DisplayVersion (typeof (Avalonia.Application).Assembly);
+			MailKitVersion.Text = DisplayVersion (typeof (MailKit.IMailFolder).Assembly);
+			MimeKitVersion.Text = DisplayVersion (typeof (MimeKit.MimeMessage).Assembly);
+
+			Servers.SmtpHost.TextChanged += OnOutgoingIdentityChanged;
+			Servers.SmtpUser.TextChanged += OnOutgoingIdentityChanged;
+			this.book = book;
+			Closed += (_, _) => ClearPasswords ();
+			this.setLayout = setLayout;
+			savedBelow = below;
+			this.setGravatar = setGravatar;
+			GravatarPhotos.IsChecked = Preferences.User.Get<bool> ("gravatarPhotos");
+			ShowSearchSyntax (Preferences.User.SearchSyntax);
+			this.addAccount = addAccount;
+			this.saveAccount = saveAccount;
+			this.deleteAccount = deleteAccount;
+			SetAccounts (book.List ());
+			BelowPane.IsChecked = below;
+			RightPane.IsChecked = !below;
+			ShowAfterMove ();
+			ShowListDensity (Preferences.User.Density);
+			ShowMessageGrouping (Preferences.User.ListGrouping);
+			(Preferences.User.ShowReaderConversation ? ReaderShowAll : ReaderSelectedOnly).IsChecked = true;
+			(Preferences.User.ReaderNewestOnTop ? ReaderNewestTop : ReaderNewestBottom).IsChecked = true;
+			ShowSenderDisplay (Preferences.User.ListSenderDisplay);
+			(Preferences.User.SubjectFirst ? SubjectFirstChoice : SenderFirstChoice).IsChecked = true;
+			(Preferences.User.ContactLastNameFirst ? ContactLastName : ContactFirstName).IsChecked = true;
+			DateHeaders.IsChecked = Preferences.User.ShowDateHeaders;
+			ShowFavorites.IsChecked = Preferences.User.ShowFavorites;
+			AlwaysShowBcc.IsChecked = Preferences.User.AlwaysShowBcc;
+			AlwaysShowFrom.IsChecked = Preferences.User.AlwaysShowFrom;
+			WarnMissingAttachment.IsChecked = Preferences.User.WarnMissingAttachment;
+			ReadQuickAction.IsChecked = Preferences.User.ShowReadQuickAction;
+			MoveQuickAction.IsChecked = Preferences.User.ShowMoveQuickAction;
+			FlagQuickAction.IsChecked = Preferences.User.ShowFlagQuickAction;
+			DeleteQuickAction.IsChecked = Preferences.User.ShowDeleteQuickAction;
+			ArchiveQuickAction.IsChecked = Preferences.User.ShowArchiveQuickAction;
+			UpdateQuickActionAvailability ();
+			CommaRecipientSeparator.IsChecked = Preferences.User.UseCommaRecipientSeparator;
+			HtmlPasteChoice.SelectedValue = Preferences.User.DefaultHtmlPaste;
+			HtmlPasteChoice.SelectionChanged += OnHtmlPasteChanged;
+			(Preferences.User.SortFoldersAlphabetically ? AlphabeticalFolders : CustomFolders).IsChecked = true;
+			ShowPreviewLayout ();
+			SelectMode (Preferences.User.Appearance);
+			InitializeAccentSwatches ();
+			(Preferences.User.DesktopMailNotifications ? DesktopNotification : NoNotification).IsChecked = true;
+			TaskbarEnvelope.IsChecked = Preferences.User.TaskbarEnvelope;
+			MailSound.SelectedIndex = Preferences.User.PlayMailSound ? 1 : 0;
+			MailSound.SelectionChanged += OnMailSoundChanged;
+
+			var sampleDate = new DateTime (2027, 9, 1);
+			var selectedPattern = Preferences.User.ReceivedDatePattern;
+			DateFormat.ItemsSource = Preferences.ReceivedDatePatterns.Append (selectedPattern).Distinct ()
+				.Select (p => new FormatChoice (p, sampleDate.ToString (p, CultureInfo.InvariantCulture))).ToArray ();
+			DateFormat.SelectedValue = selectedPattern;
+
+			var morning = new TimeOnly (1, 1);
+			var evening = new TimeOnly (23, 59);
+
+			TimeFormat.ItemsSource = Preferences.ReceivedTimePatterns.Select (p => new FormatChoice (p,
+				morning.ToString (p, CultureInfo.InvariantCulture) + " - " + evening.ToString (p, CultureInfo.InvariantCulture))).ToArray ();
+			TimeFormat.SelectedValue = Preferences.User.ReceivedTimePattern;
+			DateFormat.SelectionChanged += OnTimestampFormatChanged;
+			TimeFormat.SelectionChanged += OnTimestampFormatChanged;
+			Activated += (_, _) => {
+				TimeZoneInfo.ClearCachedData ();
+				WindowsTimeZone.Text = TimeZoneInfo.Local.DisplayName;
+			};
+
+			int delay = Preferences.User.AutoReadSeconds;
+
+			AutoReadDelay.ItemsSource = new[] { 1, 2, 3, 5, 10, 15, 30, 60, delay }.Distinct ().Order ().ToArray ();
+			ShowAutoRead ();
+			ShowReadReceipts ();
+			savedImageHosts = Preferences.User.TrustedImageHosts;
+			ShowImageHosts (savedImageHosts);
+			ImageHostName.TextChanged += (_, _) => ImageHostError.Text = null;
+			ActionConfirmations.IsChecked = Preferences.User.ShowActionConfirmations;
+			EncryptByDefault.IsChecked = Preferences.User.EncryptByDefault;
+			SignByDefault.IsChecked = Preferences.User.SignByDefault;
+			AutoEncryptOpenPgp.IsChecked = Preferences.User.AutoEncryptOpenPgp;
+			AutoReadDelay.SelectionChanged += OnAutoReadDelay;
+			ShowComposeFormat ();
+			LoadSignatures ();
+			ReadingFamily.ItemsSource = ComposeFamily.ItemsSource = MailFontChoices.Families;
+			ReadingPoints.ItemsSource = ComposePoints.ItemsSource = MailFont.Sizes;
+			ShowTypography ();
+
+			foreach (var list in new[] { ReadingFamily, ReadingPoints, ComposeFamily, ComposePoints })
+				list.SelectionChanged += OnTypography;
+
+			Categories.SelectionChanged += OnCategoryChanged;
+			Closing += OnClosingWindow;
+			KeyDown += (_, e) => {
+				if (e.Key == Key.Escape) {
+					e.Handled = true;
+					Close ();
+				}
+			};
+		}
+
+		IEnumerable<RadioButton> SubpageButtons ()
+		{
+			return [
+				YourAccounts, SignaturesNav, LanguageNav, AppearanceNav, NotificationsNav, AccessibilityNav, AboutNav,
+				MessageListNav, ReadingPaneNav, FolderPaneNav, ComposeNav, AttachmentsNav, CustomizeActionsNav, MessageHandlingNav,
+				SecureMailNav, OpenPgpKeysNav, ImagesAndPrivacyNav, MailSearchNav, PeopleViewNav
+			];
+		}
+
+		void OnAboutSelected (object? sender, RoutedEventArgs e)
+		{
+			if (AboutNav.IsChecked != true)
+				return;
+
+			RuntimeVersion.Text = HtmlView.Runtime is { } info ? $"{info.Type} {info.Version}".TrimEnd () : "Not initialized";
+		}
+
+		async void OnCopyVersionDetails (object? sender, RoutedEventArgs e)
+		{
+			var details = string.Join (Environment.NewLine,
+				$"{AppVersionLabel.Content} {AppVersion.Text}", $"{AvaloniaVersionLabel.Content} {AvaloniaVersion.Text}",
+				$"{MailKitVersionLabel.Content} {MailKitVersion.Text}",
+				$"{MimeKitVersionLabel.Content} {MimeKitVersion.Text}", $"{RuntimeVersionLabel.Content} {RuntimeVersion.Text}",
+				$"NativeWebView binding version: {DisplayVersion (typeof (NativeWebView).Assembly)}");
+
+			if (Clipboard is { } clipboard) {
+				await clipboard.SetTextAsync (details);
+				return;
+			}
+
+			await MessageBox.ShowAsync (this, "Cannot copy version details to the clipboard.", "About DoodleMail",
+				MessageBoxButton.OK, MessageBoxImage.Error);
+		}
+
+		static string DisplayVersion (Assembly assembly)
+		{
+			return assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute> ()?.InformationalVersion
+				?? assembly.GetName ().Version?.ToString () ?? "Unavailable";
+		}
+
+		void OnSearchSettings (object? sender, TextChangedEventArgs e)
+		{
+			var terms = (SettingsSearch.Text ?? "").Split (' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+			if (terms.Length == 0) {
+				SearchPopup.IsOpen = false;
+				return;
+			}
+
+			var matches = searchEntries.Where (entry => entry.Page.IsEnabled &&
+				(entry.Target != AddAccountButton || (YourAccounts.IsEnabled && AccountListPage.IsVisible)) &&
+				terms.All (term => (entry.Label + " " + entry.Keywords).Contains (term, StringComparison.OrdinalIgnoreCase))).ToArray ();
+
+			SearchResults.ItemsSource = matches;
+			SearchResults.SelectedIndex = matches.Length > 0 ? 0 : -1;
+			NoSearchResults.IsVisible = matches.Length == 0;
+			SearchPopup.IsOpen = true;
+		}
+
+		void OnSearchKey (object? sender, KeyEventArgs e)
+		{
+			string text = SettingsSearch.Text ?? "";
+
+			if (e.Key == Key.Escape && text.Length > 0) {
+				SettingsSearch.Clear ();
+				SettingsSearch.Focus ();
+			} else if (e.Key == Key.Enter && SearchPopup.IsOpen) {
+				OpenSearchResult ();
+			} else if (e.Key == Key.Down && sender == SettingsSearch && SearchResults.ItemCount > 0 && text.Trim ().Length > 0) {
+				SearchPopup.IsOpen = true;
+				SearchResults.ContainerFromIndex (0)?.Focus ();
+			} else {
+				return;
+			}
+			e.Handled = true;
+		}
+
+		void OnSearchResultClick (object? sender, TappedEventArgs e)
+		{
+			if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem> (true) is { DataContext: SearchEntry entry }) {
+				SearchResults.SelectedItem = entry;
+				OpenSearchResult ();
+				e.Handled = true;
+			}
+		}
+
+		async void OpenSearchResult ()
+		{
+			if (SearchResults.SelectedItem is not SearchEntry entry)
+				return;
+
+			RadioButton page;
+
+			if (entry.Page == AccountsTab) {
+				page = entry.Target != AddAccountButton ? SignaturesNav : YourAccounts;
+			} else if (entry.Page == PeopleTab) {
+				page = PeopleViewNav;
+			} else if (entry.Page == GeneralTab) {
+				if (entry.Target == AppearanceNav)
+					page = AppearanceNav;
+				else if (entry.Target == NotificationsNav)
+					page = NotificationsNav;
+				else if (entry.Target == AccessibilityNav)
+					page = AccessibilityNav;
+				else if (entry.Target == AppVersion)
+					page = AboutNav;
+				else
+					page = LanguageNav;
+			} else {
+				if (entry.Target == RightPane || entry.Target == OpenNeither || entry.Target == ReadingFamily ||
+					entry.Target == ReaderShowAll || entry.Target == ReaderNewestTop)
+					page = ReadingPaneNav;
+				else if (entry.Target == ShowFavorites || entry.Target == AlphabeticalFolders)
+					page = FolderPaneNav;
+				else if (entry.Target == WarnMissingAttachment)
+					page = AttachmentsNav;
+				else if (entry.Target == ReadQuickAction || entry.Target == MoveQuickAction || entry.Target == FlagQuickAction ||
+					entry.Target == DeleteQuickAction || entry.Target == ArchiveQuickAction)
+					page = CustomizeActionsNav;
+				else if (entry.Target == EncryptByDefault || entry.Target == SignByDefault ||
+					entry.Target == OpenDigitalIdImport || entry.Target == OpenDigitalIdExport)
+					page = SecureMailNav;
+				else if (entry.Target == KeysHeading || entry.Target == AutoEncryptOpenPgp)
+					page = OpenPgpKeysNav;
+				else if (entry.Target == ImmediateRead || entry.Target == KeepUnreadInFilter || entry.Target == AskReceipt || entry.Target == ActionConfirmations)
+					page = MessageHandlingNav;
+				else if (entry.Target == AlwaysShowBcc || entry.Target == AlwaysShowFrom || entry.Target == HtmlFormat ||
+					entry.Target == ComposeFamily || entry.Target == HtmlPasteChoice || entry.Target == CommaRecipientSeparator)
+					page = ComposeNav;
+				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
+					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
+					page = MessageListNav;
+				else if (entry.Target == GmailSearch)
+					page = MailSearchNav;
+				else
+					page = ImagesAndPrivacyNav;
+			}
+
+			SearchPopup.IsOpen = false;
+
+			if ((!entry.Page.IsSelected || page.IsChecked != true) && !await CanLeavePage ())
+				return;
+
+			// Navigation was confirmed above, so the page and category handlers must not prompt again.
+			restoring = true;
+
+			try {
+				SettingsSearch.Clear ();
+				page.IsChecked = true;
+				entry.Page.IsSelected = true;
+
+				if (page.Parent is Panel panel)
+					selectedPages[panel] = page;
+			} finally {
+				restoring = false;
+			}
+
+			if (page == SecureMailNav && DigitalIdPage.IsEnabled)
+				CloseDigitalIdImport ();
+
+			UpdateLayout ();
+			entry.Target.Focus ();
+			entry.Target.BringIntoView ();
+		}
+
+		/// <summary>
+		/// Notifies the main window when a change to conversation grouping has been saved.
+		/// </summary>
+		internal event Action<MessageGrouping>? ConversationGroupingChanged;
+
+		/// <summary>
+		/// Notifies the host when a reading-pane conversation preference has been saved.
+		/// </summary>
+		internal event Action? ReaderConversationChanged;
+
+		/// <summary>
+		/// Notifies the reader after changes to automatic image downloads have been saved.
+		/// </summary>
+		internal event Action<string[]>? TrustedImageHostsChanged;
+
+		void ShowImageHosts (string[] hosts)
+		{
+			ImageHosts.ItemsSource = hosts;
+			EmptyImageHosts.IsVisible = hosts.Length == 0;
+			ImageHostError.Text = null;
+		}
+
+		void EditImageHosts (string[] hosts)
+		{
+			var comparer = StringComparer.OrdinalIgnoreCase;
+			var saved = savedImageHosts;
+			var committed = saved;
+
+			if (hosts.SequenceEqual (saved, comparer))
+				hosts = saved;
+
+			Edit (saved, hosts, (p, value) => committed = p.ChangeTrustedImageHosts (value.Except (saved, comparer), saved.Except (value, comparer)),
+				ShowImageHosts, _ => {
+					savedImageHosts = committed;
+					ShowImageHosts (committed);
+					TrustedImageHostsChanged?.Invoke (committed);
+				});
+			ShowImageHosts (hosts);
+		}
+
+		void AddImageHost ()
+		{
+			var host = RemoteImageDownload.ParseHost (ImageHostName.Text ?? "");
+			var hosts = (string[]) ImageHosts.ItemsSource!;
+			var comparer = StringComparer.OrdinalIgnoreCase;
+
+			if (host == null) {
+				ImageHostError.Text = "Enter an exact domain such as images.example.com, not a URL or wildcard.";
+				ImageHostName.Focus ();
+			} else if (hosts.Contains (host, comparer)) {
+				ImageHostError.Text = "This domain is already on the list.";
+				ImageHosts.SelectedIndex = Array.FindIndex (hosts, item => comparer.Equals (item, host));
+			} else {
+				EditImageHosts (hosts.Append (host).Order (comparer).ToArray ());
+				ImageHosts.SelectedItem = host;
+				ImageHostName.Clear ();
+				ImageHostName.Focus ();
+			}
+		}
+
+		void OnAddImageHost (object? sender, RoutedEventArgs e) => AddImageHost ();
+
+		void OnImageHostKey (object? sender, KeyEventArgs e)
+		{
+			if (e.Key == Key.Enter) {
+				e.Handled = true;
+				AddImageHost ();
+			}
+		}
+
+		void OnRemoveImageHost (object? sender, RoutedEventArgs e)
+		{
+			if (sender is Button { DataContext: string host } && ImageHosts.ItemsSource is string[] hosts)
+				EditImageHosts (hosts.Where (item => item != host).ToArray ());
+		}
+
+		/// <summary>
+		/// Notifies the folder tree when the visibility preference for favorite shortcuts has been saved.
+		/// </summary>
+		internal event Action<bool>? FavoritesVisibilityChanged;
+
+		/// <summary>
+		/// Notifies the folder tree when the mailbox sort mode has been saved.
+		/// </summary>
+		internal event Action<bool>? FolderSortChanged;
+
+		/// <summary>
+		/// Notifies the main window after the folder search syntax has been saved.
+		/// </summary>
+		internal event Action<SearchSyntax>? SearchSyntaxChanged;
+
+		void ShowSearchSyntax (SearchSyntax syntax)
+		{
+			(syntax == SearchSyntax.Outlook ? OutlookSearch : GmailSearch).IsChecked = true;
+		}
+
+		void OnSearchSyntax (object? sender, RoutedEventArgs e)
+		{
+			var syntax = sender == OutlookSearch ? SearchSyntax.Outlook : SearchSyntax.Gmail;
+
+			Edit (Preferences.User.SearchSyntax, syntax, (p, v) => p.SearchSyntax = v,
+				ShowSearchSyntax, v => SearchSyntaxChanged?.Invoke (v));
+		}
+
+				void OnFolderSort (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.SortFoldersAlphabetically, sender == AlphabeticalFolders, (p, v) => p.SortFoldersAlphabetically = v,
+				v => (v ? AlphabeticalFolders : CustomFolders).IsChecked = true, v => FolderSortChanged?.Invoke (v));
+		}
+
+		void OnCommaRecipientSeparator (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.UseCommaRecipientSeparator, CommaRecipientSeparator.IsChecked == true, (p, v) => p.UseCommaRecipientSeparator = v,
+				v => CommaRecipientSeparator.IsChecked = v);
+		}
+
+		void UpdateQuickActionAvailability ()
+		{
+			var choices = new[] { MoveQuickAction, ReadQuickAction, FlagQuickAction, ArchiveQuickAction, DeleteQuickAction };
+			bool canAdd = choices.Count (choice => choice.IsChecked == true) < 4;
+
+			foreach (var choice in choices)
+				choice.IsEnabled = canAdd || choice.IsChecked == true;
+		}
+
+		void OnFlagQuickAction (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ShowFlagQuickAction, FlagQuickAction.IsChecked == true, (p, v) => p.ShowFlagQuickAction = v,
+				v => FlagQuickAction.IsChecked = v, v => App.Current.Resources["ShowFlagQuickAction"] = v);
+			UpdateQuickActionAvailability ();
+		}
+
+		void OnQuickAction (object? sender, RoutedEventArgs e)
+		{
+			var check = (CheckBox) sender!;
+			bool show = check.IsChecked == true;
+			Action<bool> restore = v => check.IsChecked = v;
+			Action<bool> apply = v => App.Current.SetQuickActionVisible (check.Name + "Visible", v);
+
+			if (check == MoveQuickAction)
+				Edit (Preferences.User.ShowMoveQuickAction, show, (p, v) => p.ShowMoveQuickAction = v, restore, apply, check.Name!);
+			else if (check == DeleteQuickAction)
+				Edit (Preferences.User.ShowDeleteQuickAction, show, (p, v) => p.ShowDeleteQuickAction = v, restore, apply, check.Name!);
+			else if (check == ArchiveQuickAction)
+				Edit (Preferences.User.ShowArchiveQuickAction, show, (p, v) => p.ShowArchiveQuickAction = v, restore, apply, check.Name!);
+			else
+				Edit (Preferences.User.ShowReadQuickAction, show, (p, v) => p.ShowReadQuickAction = v, restore, apply, check.Name!);
+
+			UpdateQuickActionAvailability ();
+		}
+
+		void OnWarnMissingAttachment (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.WarnMissingAttachment, WarnMissingAttachment.IsChecked == true, (p, v) => p.WarnMissingAttachment = v,
+				v => WarnMissingAttachment.IsChecked = v);
+		}
+
+		void OnAlwaysShowBcc (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AlwaysShowBcc, AlwaysShowBcc.IsChecked == true, (p, v) => p.AlwaysShowBcc = v,
+				v => AlwaysShowBcc.IsChecked = v);
+		}
+
+		void OnAlwaysShowFrom (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AlwaysShowFrom, AlwaysShowFrom.IsChecked == true, (p, v) => p.AlwaysShowFrom = v,
+				v => AlwaysShowFrom.IsChecked = v);
+		}
+
+		void OnShowFavorites (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ShowFavorites, ShowFavorites.IsChecked == true, (p, v) => p.ShowFavorites = v,
+				v => ShowFavorites.IsChecked = v, v => FavoritesVisibilityChanged?.Invoke (v));
+		}
+
+		void ShowMessageGrouping (MessageGrouping grouping)
+		{
+			(grouping switch {
+				MessageGrouping.Conversation => GroupConversations,
+				MessageGrouping.Thread => GroupThreads,
+				_ => UngroupMessages
+			}).IsChecked = true;
+		}
+
+		void OnConversationGrouping (object? sender, RoutedEventArgs e)
+		{
+			var grouping = sender == GroupConversations ? MessageGrouping.Conversation : sender == GroupThreads ? MessageGrouping.Thread : MessageGrouping.None;
+
+			Edit (Preferences.User.ListGrouping, grouping, (p, v) => p.ListGrouping = v,
+				ShowMessageGrouping, v => ConversationGroupingChanged?.Invoke (v));
+		}
+
+		void OnReaderOrder (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ReaderNewestOnTop, sender == ReaderNewestTop, (p, v) => p.ReaderNewestOnTop = v,
+				v => (v ? ReaderNewestTop : ReaderNewestBottom).IsChecked = true, _ => ReaderConversationChanged?.Invoke ());
+		}
+
+		void OnReaderConversation (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ShowReaderConversation, sender == ReaderShowAll, (p, v) => p.ShowReaderConversation = v,
+				v => (v ? ReaderShowAll : ReaderSelectedOnly).IsChecked = true, _ => ReaderConversationChanged?.Invoke ());
+		}
+
+		void ShowAfterMove ()
+		{
+			(Preferences.User.AfterMovingMessage switch {
+				AfterMove.Next => OpenNext,
+				AfterMove.Previous => OpenPrevious,
+				_ => OpenNeither
+			}).IsChecked = true;
+		}
+
+		void OnAfterMove (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AfterMovingMessage, sender == OpenNext ? AfterMove.Next : sender == OpenPrevious ? AfterMove.Previous : AfterMove.None, (p, v) => p.AfterMovingMessage = v,
+				_ => ShowAfterMove ());
+		}
+
+		void OnDateHeaders (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ShowDateHeaders, DateHeaders.IsChecked == true, (p, v) => p.ShowDateHeaders = v,
+				v => DateHeaders.IsChecked = v, v => App.Current.Resources["ShowDateHeaders"] = v);
+		}
+
+		void OnMessageDisplayOrder (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.SubjectFirst, sender == SubjectFirstChoice, (p, v) => p.SubjectFirst = v,
+				v => (v ? SubjectFirstChoice : SenderFirstChoice).IsChecked = true, v => App.Current.Resources["SubjectFirst"] = v);
+		}
+
+		void OnContactNameOrder (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ContactLastNameFirst, sender == ContactLastName, (p, v) => p.ContactLastNameFirst = v,
+				v => (v ? ContactLastName : ContactFirstName).IsChecked = true, v => App.Current.Resources["ContactLastNameFirst"] = v);
+		}
+
+		void OnHtmlPasteChanged (object? sender, SelectionChangedEventArgs e)
+		{
+			if (HtmlPasteChoice.SelectedValue is not HtmlPasteMode mode)
+				return;
+
+			Edit (Preferences.User.DefaultHtmlPaste, mode, (p, v) => p.DefaultHtmlPaste = v,
+				v => HtmlPasteChoice.SelectedValue = v);
+		}
+
+		void ShowPreviewLayout ()
+		{
+			var layout = Preferences.User.ListPreviewLayout;
+			PreviewTiles.Children.OfType<RadioButton> ().Single (tile => Equals (tile.CommandParameter, layout)).IsChecked = true;
+		}
+
+		void OnPreviewLayoutChanged (object? sender, RoutedEventArgs e)
+		{
+			if (sender is not RadioButton { CommandParameter: PreviewLayout layout })
+				return;
+
+			Edit (Preferences.User.ListPreviewLayout, layout, (p, v) => p.ListPreviewLayout = v,
+				_ => ShowPreviewLayout (), App.Current.ApplyPreviewLayout);
+		}
+
+		void ShowSenderDisplay (SenderDisplay display)
+		{
+			(display == SenderDisplay.NameOnly ? SenderNameOnly : display == SenderDisplay.Checkboxes ? SenderCheckboxes : SenderImages).IsChecked = true;
+		}
+
+		void OnSenderDisplay (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ListSenderDisplay, sender == SenderNameOnly ? SenderDisplay.NameOnly : sender == SenderCheckboxes ? SenderDisplay.Checkboxes : SenderDisplay.SenderImages, (p, v) => p.ListSenderDisplay = v,
+				ShowSenderDisplay, v => App.Current.Resources["ListSenderDisplay"] = v);
+		}
+
+		void OnNotificationStyleClick (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.DesktopMailNotifications, sender == DesktopNotification, (p, v) => p.DesktopMailNotifications = v,
+				v => (v ? DesktopNotification : NoNotification).IsChecked = true);
+		}
+
+		void OnMailSoundChanged (object? sender, SelectionChangedEventArgs e)
+		{
+			Edit (Preferences.User.PlayMailSound, WindowsMailSound.IsSelected, (p, v) => p.PlayMailSound = v,
+				v => MailSound.SelectedIndex = v ? 1 : 0);
+		}
+
+		async void OnTestMailSound (object? sender, RoutedEventArgs e)
+		{
+			// The platform plays the new-mail sound together with a sample new-mail notification.
+			if (MailAlert.Show (App.MainWindow ?? this, true) is { } failure)
+				await MessageBox.ShowAsync (this, failure + " Check your sound settings and audio output.",
+					"Test mail sound", MessageBoxButton.OK, MessageBoxImage.Information);
+		}
+
+		void OnTaskbarEnvelopeClick (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.TaskbarEnvelope, TaskbarEnvelope.IsChecked == true, (p, v) => p.TaskbarEnvelope = v,
+				v => TaskbarEnvelope.IsChecked = v, _ => TaskbarEnvelopeChanged?.Invoke ());
+		}
+
+		/// <summary>
+		/// Signals that the taskbar envelope preference was saved.
+		/// </summary>
+		internal event Action? TaskbarEnvelopeChanged;
+
+		void InitializeAccentSwatches ()
+		{
+			var selected = Preferences.User.AccentColor;
+			var theme = (ControlTheme) this.FindResource ("AccentTile")!;
+
+			foreach (var color in Enum.GetValues<AccentColorChoice> ()) {
+				var name = color.ToString ();
+				var tile = new RadioButton { Content = name, Tag = color, Theme = theme, IsChecked = selected == color };
+
+				ToolTip.SetTip (tile, name);
+				tile.Background = ThemePalette.Swatch (color);
+				tile.Click += OnAccentClick;
+				AccentSwatches.Children.Add (tile);
+			}
+		}
+
+		void OnAccentClick (object? sender, RoutedEventArgs e)
+		{
+			var choice = (AccentColorChoice) ((RadioButton) sender!).Tag!;
+			var app = App.Current;
+
+			Edit (Preferences.User.AccentColor, choice, (p, v) => p.AccentColor = v, v => {
+				foreach (RadioButton tile in AccentSwatches.Children)
+					tile.IsChecked = Equals (tile.Tag, v);
+				app.ApplyAccent (v);
+			});
+
+			app.ApplyAccent (choice);
+		}
+
+		void SelectMode (AppearanceMode mode)
+		{
+			(mode == AppearanceMode.Dark ? DarkMode : mode == AppearanceMode.Light ? LightMode : SystemMode).IsChecked = true;
+		}
+
+		void OnModeClick (object? sender, RoutedEventArgs e)
+		{
+			var mode = sender == DarkMode ? AppearanceMode.Dark : sender == LightMode ? AppearanceMode.Light : AppearanceMode.System;
+			var app = App.Current;
+
+			Edit (Preferences.User.Appearance, mode, (p, v) => p.Appearance = v, v => {
+				SelectMode (v);
+				app.ApplyAppearance (v);
+			});
+
+			app.ApplyAppearance (mode);
+		}
+
+		async void OnChangeWindowsTimeZone (object? sender, RoutedEventArgs e)
+		{
+			// Only shown on Windows: other desktops have no portable URI for their date and time settings.
+			if (!DesktopLauncher.Open ("ms-settings:dateandtime"))
+				await MessageBox.ShowAsync (this, "Cannot open Windows Date & time settings.", "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
+		}
+
+		void OnTimestampFormatChanged (object? sender, SelectionChangedEventArgs e)
+		{
+			if (sender is not ComboBox picker || picker.SelectedValue is not string pattern)
+				return;
+
+			if (picker == TimeFormat)
+				Edit (Preferences.User.ReceivedTimePattern, pattern, (p, v) => p.ReceivedTimePattern = v, v => picker.SelectedValue = v,
+					v => App.Current.Resources["ReceivedTimePattern"] = v, picker.Name!);
+			else
+				Edit (Preferences.User.ReceivedDatePattern, pattern, (p, v) => p.ReceivedDatePattern = v, v => picker.SelectedValue = v,
+					v => App.Current.Resources["ReceivedDatePattern"] = v, picker.Name!);
+		}
+
+		void ShowListDensity (ListDensity density)
+		{
+			SmallDensity.IsChecked = density == ListDensity.Small;
+			MediumDensity.IsChecked = density == ListDensity.Medium;
+			LargeDensity.IsChecked = density == ListDensity.Large;
+		}
+
+		/// <summary>
+		/// Notifies the reader when the automatic read mode or its delay has been saved.
+		/// </summary>
+		internal event Action? AutoReadChanged;
+
+		void ShowAutoRead ()
+		{
+			var mode = Preferences.User.AutomaticRead;
+
+			ImmediateRead.IsChecked = mode == AutoReadMode.Immediately;
+			DelayedRead.IsChecked = mode == AutoReadMode.AfterDelay;
+			ReadOnLeave.IsChecked = mode == AutoReadMode.OnSelectionChange;
+			NeverRead.IsChecked = mode == AutoReadMode.Never;
+			KeepUnreadInFilter.IsChecked = Preferences.User.KeepUnreadInFilter;
+			AutoReadDelay.SelectedItem = Preferences.User.AutoReadSeconds;
+		}
+
+		void ShowReadReceipts ()
+		{
+			(Preferences.User.ReadReceipts switch {
+				ReadReceiptPolicy.Always => AlwaysReceipt,
+				ReadReceiptPolicy.Never => NeverReceipt,
+				_ => AskReceipt
+			}).IsChecked = true;
+		}
+
+		void OnReadReceipts (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ReadReceipts, sender == NeverReceipt ? ReadReceiptPolicy.Never : sender == AlwaysReceipt ? ReadReceiptPolicy.Always : ReadReceiptPolicy.Ask, (p, v) => p.ReadReceipts = v,
+				_ => ShowReadReceipts ());
+		}
+
+		void OnEncryptByDefault (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.EncryptByDefault, EncryptByDefault.IsChecked == true, (p, v) => p.EncryptByDefault = v,
+				v => EncryptByDefault.IsChecked = v);
+		}
+
+		async void OnOpenDigitalIdExport (object? sender, RoutedEventArgs e)
+		{
+			var dialog = new ExportDigitalIdWindow ();
+
+			DigitalIdConfirmation.Text = await dialog.ShowDialog<bool?> (this) == true ? "Digital ID exported. The original remains in your personal certificate store." : "";
+		}
+
+		void OnKeyPageSelected (object? sender, RoutedEventArgs e)
+		{
+			if (sender is RadioButton { IsChecked: true } && KeyPageHost.Child == null)
+				KeyPageHost.Child = new OpenPgpKeysPage (IncomingAutocrypt.Keys, book, this);
+		}
+
+		void OnOpenDigitalIdImport (object? sender, RoutedEventArgs e)
+		{
+			DigitalIdConfirmation.Text = "";
+			SecurityOverview.IsVisible = false;
+			DigitalIdPage.IsVisible = true;
+			DigitalIdPath.Focus ();
+		}
+
+		void CloseDigitalIdImport ()
+		{
+			DigitalIdPassword.Clear ();
+			DigitalIdPath.Clear ();
+			DigitalIdStatus.Text = "";
+			ImportDigitalId.IsEnabled = false;
+			DigitalIdPage.IsVisible = false;
+			SecurityOverview.IsVisible = true;
+		}
+
+		void CheckDigitalIdVisibility ()
+		{
+			// Leaving the S/MIME page (or the Mail category) abandons an import in progress instead of leaving it half filled in.
+			if ((SecureMailNav.IsChecked != true || !MailTab.IsSelected) && DigitalIdPage.IsVisible && DigitalIdPage.IsEnabled)
+				CloseDigitalIdImport ();
+		}
+
+		void OnDiscardDigitalId (object? sender, RoutedEventArgs e)
+		{
+			CloseDigitalIdImport ();
+			OpenDigitalIdImport.Focus ();
+		}
+
+		async void OnBrowseDigitalId (object? sender, RoutedEventArgs e)
+		{
+			var files = await StorageProvider.OpenFilePickerAsync (new FilePickerOpenOptions {
+				Title = "Choose a digital ID",
+				FileTypeFilter = [new FilePickerFileType ("Digital IDs (*.pfx;*.p12)") { Patterns = ["*.pfx", "*.p12"] }]
+			});
+
+			if (files.Count > 0 && files[0].TryGetLocalPath () is { } path) {
+				DigitalIdPath.Text = path;
+				DigitalIdPassword.Clear ();
+				DigitalIdStatus.Text = "";
+				ImportDigitalId.IsEnabled = true;
+				DigitalIdPassword.Focus ();
+			}
+		}
+
+		async void OnImportDigitalId (object? sender, RoutedEventArgs e)
+		{
+			var path = DigitalIdPath.Text ?? "";
+			var password = DigitalIdPassword.Password;
+
+			DigitalIdPassword.Clear ();
+			DigitalIdPage.IsEnabled = false;
+			DigitalIdStatus.Text = "Importing digital ID...";
+
+			try {
+				await Task.Run (() => {
+					using var context = MailSecurity.CreateContext ();
+					MailSecurity.ImportDigitalId (context, path, password);
+				});
+
+				CloseDigitalIdImport ();
+				DigitalIdConfirmation.Text = "Digital ID imported into your personal certificate store.";
+				OpenDigitalIdImport.Focus ();
+			} catch (Exception ex) when (ex is IOException or InvalidDataException or CryptographicException or UnauthorizedAccessException) {
+				DigitalIdStatus.Text = "Cannot import the digital ID: " + ex.Message;
+				DigitalIdPassword.Focus ();
+			} finally {
+				DigitalIdPage.IsEnabled = true;
+			}
+		}
+
+		void OnAutoEncryptOpenPgp (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AutoEncryptOpenPgp, AutoEncryptOpenPgp.IsChecked == true, (p, v) => p.AutoEncryptOpenPgp = v,
+				v => AutoEncryptOpenPgp.IsChecked = v);
+		}
+
+		void OnSignByDefault (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.SignByDefault, SignByDefault.IsChecked == true, (p, v) => p.SignByDefault = v,
+				v => SignByDefault.IsChecked = v);
+		}
+
+		void OnActionConfirmations (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.ShowActionConfirmations, ActionConfirmations.IsChecked == true, (p, v) => p.ShowActionConfirmations = v,
+				v => ActionConfirmations.IsChecked = v);
+		}
+
+		void OnKeepUnreadInFilter (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.KeepUnreadInFilter, KeepUnreadInFilter.IsChecked == true, (p, v) => p.KeepUnreadInFilter = v,
+				v => KeepUnreadInFilter.IsChecked = v, _ => AutoReadChanged?.Invoke ());
+		}
+
+		void OnAutoReadMode (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AutomaticRead, sender == ImmediateRead ? AutoReadMode.Immediately : sender == NeverRead ? AutoReadMode.Never : sender == ReadOnLeave ? AutoReadMode.OnSelectionChange : AutoReadMode.AfterDelay, (p, v) => p.AutomaticRead = v,
+				_ => ShowAutoRead (), _ => AutoReadChanged?.Invoke ());
+		}
+
+		void OnAutoReadDelay (object? sender, RoutedEventArgs e)
+		{
+			if (AutoReadDelay.SelectedItem is not int seconds)
+				return;
+
+			Edit (Preferences.User.AutoReadSeconds, seconds, (p, v) => p.AutoReadSeconds = v,
+				v => AutoReadDelay.SelectedItem = v, _ => AutoReadChanged?.Invoke ());
+		}
+
+		void OnListDensity (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.Density, sender == SmallDensity ? ListDensity.Small : sender == LargeDensity ? ListDensity.Large : ListDensity.Medium, (p, v) => p.Density = v,
+				ShowListDensity, App.Current.ApplyListDensity);
+		}
+
+		void OnGravatar (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.Get<bool> ("gravatarPhotos"), GravatarPhotos.IsChecked == true, (p, v) => p.Set ("gravatarPhotos", v),
+				v => GravatarPhotos.IsChecked = v, setGravatar);
+		}
+
+		void ShowTypography ()
+		{
+			showingTypography = true;
+
+			var settings = Preferences.User.Typography;
+
+			ReadingFamily.SelectedItem = MailFontChoices.Families.Contains (settings.Reading.Family) ? settings.Reading.Family : Preferences.User.DefaultTypography.Reading.Family;
+			ComposeFamily.SelectedItem = MailFontChoices.Families.Contains (settings.Composing.Family) ? settings.Composing.Family : Preferences.User.DefaultTypography.Composing.Family;
+			ReadingPoints.SelectedItem = settings.Reading.Points;
+			ComposePoints.SelectedItem = settings.Composing.Points;
+			ComposeFontPreview.FontSize = settings.Composing.Points * 96 / 72;
+			UpdateComposePreview ();
+			HtmlFamily.IsChecked = settings.OverrideHtmlFamily;
+			HtmlSize.IsChecked = settings.OverrideHtmlSize;
+
+			showingTypography = false;
+		}
+
+		void OnTypography (object? sender, RoutedEventArgs e)
+		{
+			if (showingTypography || ReadingFamily.SelectedItem is not string reading || ReadingPoints.SelectedItem is not double readSize ||
+				ComposeFamily.SelectedItem is not string composing || ComposePoints.SelectedItem is not double composeSize)
+				return;
+
+			var value = new MailTypography (new MailFont (reading, readSize), new MailFont (composing, composeSize), HtmlFamily.IsChecked == true, HtmlSize.IsChecked == true);
+
+			Edit (Preferences.User.Typography, value, (p, v) => p.Typography = v, _ => ShowTypography ());
+			ComposeFontPreview.FontSize = composeSize * 96 / 72;
+		}
+
+		void UpdateComposePreview ()
+		{
+			if (ComposeFamily.SelectedItem is string family)
+				ComposeFontPreview.FontFamily = new FontFamily (family);
+		}
+
+		void ShowComposeFormat ()
+		{
+			bool html = Preferences.User.DefaultComposeFormat == TextFormat.Html;
+
+			HtmlFormat.IsChecked = html;
+			PlainFormat.IsChecked = !html;
+		}
+
+		/// <summary>
+		/// Selects the compose or signatures page without allowing changes to the open composer's accounts.
+		/// </summary>
+		/// <remarks>
+		/// Call before showing the window. The signature list receives focus after the window opens and layout completes.
+		/// </remarks>
+		/// <param name="signatures">True to focus the signatures list; false to select composing preferences.</param>
+		internal void ShowComposerMailSettings (bool signatures)
+		{
+			YourAccounts.IsEnabled = false;
+			SignaturesNav.IsChecked = true;
+			(signatures ? AccountsTab : MailTab).IsSelected = true;
+
+			if (!signatures) {
+				ComposeNav.IsChecked = true;
+				return;
+			}
+
+			Opened += (_, _) => Dispatcher.UIThread.Post (() => {
+				SignatureList.Focus ();
+				SignatureList.BringIntoView ();
+			}, DispatcherPriority.Loaded);
+		}
+
+		/// <summary>
+		/// Selects the message list preferences on the Mail tab of this window.
+		/// </summary>
+		internal void ShowMessageListSettings ()
+		{
+			MailTab.IsSelected = true;
+			MessageListNav.IsChecked = true;
+		}
+
+		async void OnOpenMessageGrouping (object? sender, RoutedEventArgs e)
+		{
+			if (!await CanLeavePage ())
+				return;
+
+			ShowMessageListSettings ();
+			UpdateLayout ();
+			GroupConversations.Focus ();
+			GroupConversations.BringIntoView ();
+		}
+
+		/// <summary>
+		/// Selects the View page on the People tab of this window.
+		/// </summary>
+		internal void ShowPeopleSettings ()
+		{
+			PeopleTab.IsSelected = true;
+			PeopleViewNav.IsChecked = true;
+		}
+
+		/// <summary>
+		/// Selects the About DoodleMail page on the General tab of this window.
+		/// </summary>
+		internal void ShowAboutPage ()
+		{
+			GeneralTab.IsSelected = true;
+			AboutNav.IsChecked = true;
+		}
+
+		void LoadSignatures ()
+		{
+			try {
+				savedSignatures = Preferences.User.Signatures;
+				ShowSignatures (savedSignatures);
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				// The window is not shown yet while the constructor runs; report the error once it opens.
+				Opened += async (_, _) => await MessageBox.ShowAsync (this, ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		async void OnEditSignature (object? sender, RoutedEventArgs e)
+		{
+			var original = (sender as Button)?.DataContext as MailSignature;
+
+			try {
+				var signatures = SignatureList.ItemsSource as MailSignature[] ?? Preferences.User.Signatures;
+				var others = signatures.Where (s => s.Name != original?.Name).ToList ();
+				var editor = new SignatureWindow (original, others.Select (s => s.Name));
+
+				if (await editor.ShowDialog<bool?> (this) != true || editor.Signature is not { } signature)
+					return;
+
+				for (int i = 0; i < others.Count; i++) {
+					var other = others[i];
+
+					others[i] = other with {
+						DefaultForNewMessages = other.DefaultForNewMessages && !signature.DefaultForNewMessages,
+						DefaultForResponses = other.DefaultForResponses && !signature.DefaultForResponses
+					};
+				}
+
+				others.Insert (original == null ? others.Count : Array.FindIndex (signatures, s => s.Name == original.Name), signature);
+				EditSignatures (others.ToArray ());
+				SignatureList.SelectedItem = signature;
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) {
+				await MessageBox.ShowAsync (this, "Cannot edit signature: " + ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		async void OnDeleteSignature (object? sender, RoutedEventArgs e)
+		{
+			if (sender is not Button { DataContext: MailSignature signature } ||
+				await MessageBox.ShowAsync (this, $"Delete the signature \"{signature.Name}\"?", "Signatures", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+				return;
+
+			try {
+				var current = (MailSignature[]) SignatureList.ItemsSource!;
+				EditSignatures (current.Where (s => s.Name != signature.Name).ToArray ());
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				await MessageBox.ShowAsync (this, "Cannot delete signature: " + ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		void ShowSignatures (MailSignature[] signatures)
+		{
+			SignatureList.ItemsSource = signatures;
+
+			var names = signatures.Select (s => s.Name).Prepend ("(No signature)").ToArray ();
+
+			foreach (var combo in new[] { NewSignatureDefault, ResponseSignatureDefault }) {
+				combo.SelectionChanged -= OnSignatureDefault;
+				combo.ItemsSource = names;
+				combo.SelectedIndex = Array.FindIndex (signatures, s => combo == NewSignatureDefault ? s.DefaultForNewMessages : s.DefaultForResponses) + 1;
+				combo.SelectionChanged += OnSignatureDefault;
+			}
+
+		}
+
+		void EditSignatures (MailSignature[] signatures)
+		{
+			if (signatures.SequenceEqual (savedSignatures))
+				signatures = savedSignatures;
+
+			Edit (savedSignatures, signatures, (p, v) => p.Signatures = v, ShowSignatures, v => savedSignatures = v);
+			ShowSignatures (signatures);
+		}
+
+		async void OnSignatureDefault (object? sender, SelectionChangedEventArgs e)
+		{
+			if (SignatureList.ItemsSource is not MailSignature[] current || sender is not ComboBox combo || combo.SelectedIndex < 0)
+				return;
+
+			int index = combo.SelectedIndex - 1;
+			var updated = current.Select ((s, i) => combo == NewSignatureDefault ?
+				s with { DefaultForNewMessages = i == index } : s with { DefaultForResponses = i == index }).ToArray ();
+			int selection = SignatureList.SelectedIndex;
+
+			try {
+				EditSignatures (updated);
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				ShowSignatures (current);
+				SignatureList.SelectedIndex = selection;
+				await MessageBox.ShowAsync (this, "Cannot save the default signature: " + ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
+				return;
+			}
+
+			SignatureList.SelectedIndex = selection;
+		}
+
+		void OnComposeFormat (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.DefaultComposeFormat, HtmlFormat.IsChecked == true ? TextFormat.Html : TextFormat.Plain, (p, v) => p.DefaultComposeFormat = v,
+				_ => ShowComposeFormat ());
+		}
+
+		void SetAccounts (IReadOnlyList<MailAccount> accounts)
+		{
+			AccountsList.ItemsSource = accounts.Select (Row).ToArray ();
+			EmptyNotice.IsVisible = accounts.Count == 0;
+		}
+
+		async void OnAddAccount (object? sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("SettingsWindow.AddAccount");
+
+			if (await addAccount (this) is { } accounts)
+				SetAccounts (accounts);
+		}
+
+		static AccountRow Row (MailAccount account)
+		{
+			string address = account.EmailAddress ?? account.Login;
+			string host = account.Host.TrimEnd ('.').ToLowerInvariant ();
+			bool outlook = address.Split ('@').Last ().ToLowerInvariant () is "outlook.com" or "hotmail.com" or "live.com" or "msn.com";
+			string service, logo;
+
+			switch (account.Provider, host) {
+			case (MailHost.Gmail, _):
+			case (_, "imap.gmail.com" or "imap.googlemail.com" or "pop.gmail.com"):
+				(service, logo) = ("Gmail", "google");
+				break;
+			case (MailHost.Microsoft365, _):
+			case (_, "outlook.office365.com" or "imap-mail.outlook.com"):
+				(service, logo) = outlook ? ("Outlook.com", "outlook") : ("Microsoft 365", "office365");
+				break;
+			case (_, "imap.mail.yahoo.com" or "pop.mail.yahoo.com" or "imap.mail.yahoo.co.jp" or "pop.mail.yahoo.co.jp"):
+				(service, logo) = ("Yahoo! Mail", "yahoo");
+				break;
+			default:
+				var protocol = account.Provider == MailHost.Pop3 ? "POP3" : "IMAP";
+				(service, logo) = ($"{protocol} · {account.Host}", "other");
+				break;
+			}
+
+			return new AccountRow (account, address, service, ProviderLogo (logo));
+		}
+
+		static Bitmap ProviderLogo (string name)
+		{
+			if (!providerLogos.TryGetValue (name, out var logo)) {
+				using var stream = AssetLoader.Open (new Uri ($"avares://DoodleMail.Desktop/Assets/Providers/{name}.png"));
+
+				logo = new Bitmap (stream);
+				providerLogos[name] = logo;
+			}
+
+			return logo;
+		}
+
+		async void OnManage (object? sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("SettingsWindow.Manage");
+
+			if (sender is not Control { DataContext: AccountRow row })
+				return;
+
+			ManagePage.DataContext = row;
+
+			var account = row.Account;
+
+			EmailAddress.Text = row.Address;
+			AccountDescription.Text = account.Description;
+			SenderIdentity.IsVisible = account.Provider is MailHost.Other or MailHost.Pop3;
+			SenderName.Text = account.DisplayName;
+			ServerSection.IsExpanded = false;
+			ServerSection.IsVisible = account.Provider != MailHost.Gmail;
+
+			// Gmail-hosted IMAP keeps a collapsible section; every other provider shows the server fields inline.
+			bool inline = row.Service != "Gmail";
+
+			ServerSection.Classes.Set ("Inline", inline);
+			ServerSection.Margin = inline ? new Thickness (0) : new Thickness (0, 10, 0, 0);
+
+			try {
+				if (account.Provider != MailHost.Gmail) {
+					Servers.LoadAccount (account);
+
+					// OAuth profiles store a token cache rather than an incoming password.
+					if (Servers.IncomingPassword.IsEnabled)
+						Servers.IncomingPassword.Password = AccountSignIn.UnprotectPassword (book.ReadCredential (account.Id), account.Id);
+
+					if (book.ReadSmtpCredential (account.Id) is { } smtp) {
+						Servers.SmtpPassword.Password = AccountSignIn.UnprotectPassword (smtp, account.Id);
+						smtpPrefilled = true;
+					}
+				}
+			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
+				CryptographicException or KeyNotFoundException) {
+				ClearPasswords ();
+				await MessageBox.ShowAsync (this, "Cannot load the saved passwords: " + ex.Message, "Manage account", MessageBoxButton.OK, MessageBoxImage.Error);
+
+				return;
+			}
+
+			EditError.Text = "";
+			FilingSection.IsVisible = account.Provider != MailHost.Pop3;
+
+			if (FilingSection.IsVisible)
+				LoadFilingFolders (account);
+
+			AccountListPage.IsVisible = false;
+			ManagePage.IsVisible = true;
+			EditScroll.ScrollToHome ();
+			AccountDescription.Focus ();
+		}
+
+		void LoadFilingFolders (MailAccount account)
+		{
+			try {
+				var choices = MailDiscovery.CachedFolders (account);
+
+				FilingFolders.LoadAccount (account, choices);
+				EditError.Text = choices.Names.Length == 0 ? "No folders have been synced. Reconnect to this account to refresh the folder list." : "";
+			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
+				InvalidOperationException or JsonException) {
+				FilingSection.IsVisible = false;
+				EditError.Text = "Cannot load the saved folder list: " + ex.Message;
+			}
+		}
+
+		async void OnDeleteAccount (object? sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("SettingsWindow.DeleteAccount");
+
+			if (!ManageActions.IsEnabled || ManagePage.DataContext is not AccountRow row)
+				return;
+
+			ManageActions.IsEnabled = false;
+			EditError.Text = "";
+			DeleteStatus.Text = "Checking for unsynced changes...";
+			DeleteStatus.IsVisible = true;
+
+			try {
+				var account = row.Account;
+				bool pending = await Task.Run (() => ImapInbox.HasPendingChanges (account));
+				if (!IsVisible)
+					return;
+
+				string warning = $"Remove {account.EmailAddress ?? account.Login} ({account.Host}) from DoodleMail and permanently delete its offline cache?";
+				if (pending)
+					warning += "\n\nThis cache contains unsynced changes. Deleting it will discard those changes permanently.";
+				warning += "\n\nMail on the server, messages in Local Inbox, and queued Outbox messages will not be deleted.";
+
+				DeleteStatus.IsVisible = false;
+				if (await MessageBox.ShowAsync (this, warning, "Delete account", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				DeleteStatus.Text = "Removing account and clearing its offline cache...";
+				DeleteStatus.IsVisible = true;
+				removingAccount = true;
+				SetAccounts (await deleteAccount (this, account));
+				OnBackToList (sender, e);
+			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
+				KeyNotFoundException or InvalidOperationException or NotSupportedException or FormatException or JsonException) {
+				EditError.Text = "Cannot delete account: " + ex.Message;
+			} finally {
+				removingAccount = false;
+				DeleteStatus.IsVisible = false;
+				ManageActions.IsEnabled = true;
+			}
+		}
+
+		void OnOutgoingIdentityChanged (object? sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("SettingsWindow.OutgoingIdentityChanged");
+
+			if (!smtpPrefilled || ManagePage.DataContext is not AccountRow { Account.Smtp: { } smtp })
+				return;
+
+			if (StringComparer.OrdinalIgnoreCase.Equals (smtp.Host, (Servers.SmtpHost.Text ?? "").Trim ()) && smtp.Username == (Servers.SmtpUser.Text ?? "").Trim ())
+				return;
+
+			Servers.SmtpPassword.Clear ();
+			smtpPrefilled = false;
+		}
+
+		void ClearPasswords ()
+		{
+			smtpPrefilled = false;
+			Servers.IncomingPassword.Clear ();
+			Servers.SmtpPassword.Clear ();
+		}
+
+		void OnBackToList (object? sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("SettingsWindow.BackToList");
+
+			ClearPasswords ();
+
+			ManagePage.IsVisible = false;
+			ManagePage.DataContext = null;
+			AccountListPage.IsVisible = true;
+			Dispatcher.UIThread.Post (() => AddAccountButton.Focus ());
+		}
+
+		async void OnSaveAccount (object? sender, RoutedEventArgs e)
+		{
+			using var action = ActionTiming.Begin ("SettingsWindow.SaveAccount");
+
+			if (ManagePage.DataContext is not AccountRow row)
+				return;
+
+			var account = row.Account;
+			var updated = FilingSection.IsVisible && FilingFolders.HasChanges ? FilingFolders.Apply (account) : account;
+
+			updated = updated with { Description = (AccountDescription.Text ?? "").Trim () };
+
+			if (account.Provider is MailHost.Other or MailHost.Pop3)
+				updated = updated with { DisplayName = (SenderName.Text ?? "").Trim () };
+
+			string password = "", outgoing = "";
+			bool clear = false;
+
+			if (account.Provider != MailHost.Gmail) {
+				if (Servers.ValidateFields (requireSmtp: account.Smtp != null) is { } error) {
+					ServerSection.IsExpanded = true;
+					EditError.Text = error;
+
+					return;
+				}
+
+				var smtp = Servers.ReadSmtp ();
+				var security = (ConnectionSecurity) Servers.IncomingSecurity.SelectedIndex;
+
+				if ((security == ConnectionSecurity.None && account.Security != security ||
+					smtp?.Security == ConnectionSecurity.None && account.Smtp?.Security != smtp.Security) &&
+					await MessageBox.ShowAsync (this, "Without TLS, someone on the network may read your mail and password. Save anyway?",
+						"Unencrypted connection", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				updated = updated with { Port = int.Parse (Servers.IncomingPort.Text ?? ""), Security = security, Smtp = smtp };
+				password = Servers.IncomingPassword.Password;
+				outgoing = Servers.SmtpPassword.Password;
+				clear = outgoing.Length == 0;
+			}
+
+			IsEnabled = false;
+
+			try {
+				var accounts = await saveAccount (updated, password.Length == 0 ? null : AccountSignIn.ProtectPassword (password, account.Id),
+					outgoing.Length == 0 ? null : AccountSignIn.ProtectPassword (outgoing, account.Id), clear);
+
+				SetAccounts (accounts);
+				OnBackToList (sender, e);
+			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
+				CryptographicException or KeyNotFoundException or InvalidOperationException) {
+				EditError.Text = "Cannot save account settings: " + ex.Message;
+			} finally {
+				IsEnabled = true;
+			}
+		}
+
+		void OnLayout (object? sender, RoutedEventArgs e)
+		{
+			Edit (savedBelow, BelowPane.IsChecked == true, (p, v) => p.Set ("readingPaneBelow", v),
+				v => (v ? BelowPane : RightPane).IsChecked = true, v => {
+					savedBelow = v;
+					setLayout (v);
+				});
+		}
+	}
+}

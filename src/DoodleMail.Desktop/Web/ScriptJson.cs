@@ -25,16 +25,20 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Encodes a string as a JavaScript string literal.
 		/// </summary>
+		/// <param name="text">Text to include in a script, or null for a missing value.</param>
+		/// <returns>The escaped text including its surrounding quotes, or the unquoted literal <c>null</c>.</returns>
 		internal static string Quote (string? text)
 		{
 			return JsonSerializer.Serialize (text, Default.String);
 		}
 
 		/// <summary>
-		/// Encodes null, a string, a Boolean or a number as a JavaScript literal.
+		/// Encodes a value using the script bridge's generated JSON metadata.
 		/// </summary>
+		/// <param name="value">A supported value to pass to a page script, or null.</param>
+		/// <returns>A JSON literal suitable for use as a JavaScript argument without additional quoting.</returns>
 		/// <exception cref="NotSupportedException">
-		/// <paramref name="value"/> has another type.
+		/// No serialization metadata is available for the runtime type of <paramref name="value"/>.
 		/// </exception>
 		internal static string Value (object? value)
 		{
@@ -44,6 +48,8 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Gets the generated metadata for a script result type.
 		/// </summary>
+		/// <typeparam name="T">The .NET type expected from the page script.</typeparam>
+		/// <returns>The serialization metadata used to decode the result as <typeparamref name="T"/>.</returns>
 		/// <exception cref="NotSupportedException">
 		/// <typeparamref name="T"/> is not listed on this context.
 		/// </exception>

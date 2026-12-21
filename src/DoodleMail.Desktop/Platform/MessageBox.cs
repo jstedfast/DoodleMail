@@ -13,6 +13,9 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// The buttons a <see cref="MessageBox"/> offers.
 	/// </summary>
+	/// <remarks>
+	/// The first button in each set is the default unless the caller specifies another result.
+	/// </remarks>
 	internal enum MessageBoxButton
 	{
 		/// <summary>
@@ -39,6 +42,9 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// The symbol a <see cref="MessageBox"/> shows beside its text.
 	/// </summary>
+	/// <remarks>
+	/// The symbol does not determine the available choices or the default button.
+	/// </remarks>
 	internal enum MessageBoxImage
 	{
 		/// <summary>
@@ -57,7 +63,7 @@ namespace DoodleMail.Desktop {
 		Question,
 
 		/// <summary>
-		/// A warning triangle.
+		/// An exclamation mark.
 		/// </summary>
 		Warning,
 
@@ -70,20 +76,24 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// The button that closed a <see cref="MessageBox"/>.
 	/// </summary>
+	/// <remarks>
+	/// Closing the window without choosing a button returns Cancel when available, OK for a single
+	/// acknowledgment button, and None for a Yes/No question.
+	/// </remarks>
 	internal enum MessageBoxResult
 	{
 		/// <summary>
-		/// No button: the box was closed some other way and has no Cancel button.
+		/// A Yes/No question was dismissed without an answer.
 		/// </summary>
 		None,
 
 		/// <summary>
-		/// The OK button.
+		/// The OK button or dismissal of an OK-only message.
 		/// </summary>
 		OK,
 
 		/// <summary>
-		/// The Cancel button, Escape or the window's close button.
+		/// The Cancel button or dismissal of a message offering Cancel.
 		/// </summary>
 		Cancel,
 
@@ -110,12 +120,20 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Shows a message box and returns the button the user chose.
 		/// </summary>
+		/// <remarks>
+		/// If no visible owner is available, the message appears as a standalone window.
+		/// In either case the task completes only when the window closes.
+		/// </remarks>
 		/// <param name="owner">The window to center on and block; <see langword="null"/> uses the main window.</param>
 		/// <param name="text">The message.</param>
 		/// <param name="caption">The title bar text.</param>
 		/// <param name="button">Which buttons to offer.</param>
 		/// <param name="image">Which symbol to show.</param>
 		/// <param name="defaultResult">The button activated by Enter; <see cref="MessageBoxResult.None"/> picks the first.</param>
+		/// <returns>A task yielding the chosen button or the dismissal result for the offered choices.</returns>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// <paramref name="button"/> does not identify a supported set of choices.
+		/// </exception>
 		internal static async Task<MessageBoxResult> ShowAsync (Window? owner, string text, string caption = "DoodleMail",
 			MessageBoxButton button = MessageBoxButton.OK, MessageBoxImage image = MessageBoxImage.None,
 			MessageBoxResult defaultResult = MessageBoxResult.None)

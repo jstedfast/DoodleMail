@@ -10,6 +10,10 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Reports the desktop's appearance settings in place of WPF's <c>SystemParameters</c>, <c>SystemColors</c> and <c>SystemFonts</c>.
 	/// </summary>
+	/// <remarks>
+	/// Contrast and accent come from the platform, while the application theme determines the window palette.
+	/// Subscribe to <see cref="Changed"/> to refresh any colors cached by a control.
+	/// </remarks>
 	internal static class SystemTheme
 	{
 		/// <summary>
@@ -20,24 +24,28 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets whether the desktop asks applications for high contrast.
 		/// </summary>
+		/// <value><see langword="true"/> only when the platform explicitly requests high contrast.</value>
 		internal static bool HighContrast => Application.Current?.PlatformSettings?.GetColorValues ().ContrastPreference == ColorContrastPreference.High;
 
 		/// <summary>
 		/// Gets whether the application currently resolves to the dark theme variant.
 		/// </summary>
+		/// <value><see langword="true"/> for the dark variant; <see langword="false"/> if light or unavailable.</value>
 		internal static bool IsDark => Application.Current?.ActualThemeVariant == ThemeVariant.Dark;
 
 		/// <summary>
 		/// Gets whether the desktop allows decorative animations.
 		/// </summary>
 		/// <remarks>
-		/// Avalonia exposes no reduced-motion setting, so animations stay on unless <c>DOODLEMAIL_REDUCE_MOTION</c> is set.
+		/// Avalonia exposes no reduced-motion setting, so DoodleMail checks <c>DOODLEMAIL_REDUCE_MOTION</c> instead.
 		/// </remarks>
+		/// <value><see langword="true"/> if the variable is absent, empty or <c>0</c>; otherwise <see langword="false"/>.</value>
 		internal static bool ClientAreaAnimation => Environment.GetEnvironmentVariable ("DOODLEMAIL_REDUCE_MOTION") is null or "" or "0";
 
 		/// <summary>
 		/// Gets the user interface font family, replacing <c>SystemFonts.MessageFontFamily</c>.
 		/// </summary>
+		/// <value>Avalonia's default font family.</value>
 		internal static FontFamily MessageFontFamily => FontFamily.Default;
 
 		/// <summary>
@@ -47,41 +55,49 @@ namespace DoodleMail.Desktop {
 		/// Windows reports 12 (9 pt Segoe UI). Linux desktops usually run unscaled with larger default fonts, so 13 keeps
 		/// the message list readable while preserving the WPF layout proportions.
 		/// </remarks>
+		/// <value>13 device-independent pixels on every platform.</value>
 		internal static double MessageFontSize => 13;
 
 		/// <summary>
 		/// Gets the desktop's accent color, used for selection in high contrast.
 		/// </summary>
+		/// <value>The primary platform accent, or blue (<c>#0078D4</c>) if platform settings are unavailable.</value>
 		internal static Color AccentColor => Application.Current?.PlatformSettings?.GetColorValues ().AccentColor1 ?? Color.FromRgb (0x00, 0x78, 0xD4);
 
 		/// <summary>
 		/// Gets the window background color (<c>SystemColors.WindowColor</c>).
 		/// </summary>
+		/// <value>Dark gray (<c>#202020</c>) in the dark theme, otherwise white.</value>
 		internal static Color WindowColor => IsDark ? Color.FromRgb (0x20, 0x20, 0x20) : Colors.White;
 
 		/// <summary>
 		/// Gets the window text color (<c>SystemColors.WindowTextColor</c>).
 		/// </summary>
+		/// <value>White in the dark theme, otherwise black.</value>
 		internal static Color WindowTextColor => IsDark ? Colors.White : Colors.Black;
 
 		/// <summary>
 		/// Gets the selection background (<c>SystemColors.HighlightColor</c>).
 		/// </summary>
+		/// <value>The current <see cref="AccentColor"/>.</value>
 		internal static Color HighlightColor => AccentColor;
 
 		/// <summary>
 		/// Gets the selected text color (<c>SystemColors.HighlightTextColor</c>).
 		/// </summary>
+		/// <value>White in both light and dark themes.</value>
 		internal static Color HighlightTextColor => Colors.White;
 
 		/// <summary>
 		/// Gets the disabled text color (<c>SystemColors.GrayTextColor</c>).
 		/// </summary>
+		/// <value>Light gray (<c>#9E9E9E</c>) in the dark theme, otherwise dark gray (<c>#6D6D6D</c>).</value>
 		internal static Color GrayTextColor => IsDark ? Color.FromRgb (0x9E, 0x9E, 0x9E) : Color.FromRgb (0x6D, 0x6D, 0x6D);
 
 		/// <summary>
 		/// Subscribes to platform and theme-variant changes; called once at start-up.
 		/// </summary>
+		/// <param name="application">The running Avalonia application whose appearance changes raise <see cref="Changed"/>.</param>
 		internal static void Watch (Application application)
 		{
 			if (application.PlatformSettings is { } settings)
@@ -103,6 +119,10 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Opens files and web links with the desktop's default application.
 	/// </summary>
+	/// <remarks>
+	/// Capture the session before starting Avalonia so Linux applications launched later can connect
+	/// to the original Wayland display even after the web view initializes GTK.
+	/// </remarks>
 	internal static class DesktopLauncher
 	{
 		static string? waylandDisplay;
@@ -130,6 +150,9 @@ namespace DoodleMail.Desktop {
 		/// to start. It also gets back the session's <c>WAYLAND_DISPLAY</c>, which Avalonia's GTK helper replaces with a
 		/// placeholder when the web view starts GTK; Qt-based launchers such as KDE's then failed to reach the compositor.
 		/// </remarks>
+		/// <param name="target">The file path or URL whose scheme the caller has already checked.</param>
+		/// <returns><see langword="true"/> if the launch request succeeded without waiting for the application to open the target;
+		/// <see langword="false"/> if the launcher could not be started.</returns>
 		internal static bool Open (string target)
 		{
 			try {

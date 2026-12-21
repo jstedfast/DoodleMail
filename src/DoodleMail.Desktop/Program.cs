@@ -6,6 +6,9 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Entry point: configures Avalonia for the current platform.
 	/// </summary>
+	/// <remarks>
+	/// The desktop process and XAML previewer share the application builder. Only the entry point starts the desktop lifetime.
+	/// </remarks>
 	internal static class Program
 	{
 		/// <summary>
@@ -22,6 +25,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Builds the Avalonia application. Also used by the XAML previewer.
 		/// </summary>
+		/// <returns>A builder configured for platform detection, Wayland with X11 fallback on Linux, and trace logging.</returns>
 		public static AppBuilder BuildAvaloniaApp ()
 		{
 			DesktopLauncher.CaptureSessionEnvironment ();

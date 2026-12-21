@@ -34,6 +34,11 @@ namespace DoodleMail.Desktop.Web {
 		/// <summary>
 		/// Routes the view's key events through <see cref="Send"/> once its adapter is WebKitGTK.
 		/// </summary>
+		/// <remarks>
+		/// Attach once when creating the view. If the package's scan-code table is unavailable,
+		/// the view keeps its normal key handling without installing any event handlers.
+		/// </remarks>
+		/// <param name="view">Offscreen native web view that receives Avalonia key presses and releases.</param>
 		internal static void Attach (NativeWebView view)
 		{
 			if (scanCode == null)
@@ -153,15 +158,45 @@ namespace DoodleMail.Desktop.Web {
 		[StructLayout (LayoutKind.Sequential)]
 		struct GdkEventKey
 		{
+			/// <summary>
+			/// GDK event kind selected when allocating a key press or release.
+			/// </summary>
 			public int type;
+			/// <summary>
+			/// Target GDK window whose reference is released with the event.
+			/// </summary>
 			public IntPtr window;
+			/// <summary>
+			/// Nonzero to identify the event as explicitly sent rather than delivered by the window system.
+			/// </summary>
 			public sbyte send_event;
+			/// <summary>
+			/// Event timestamp in milliseconds, left at zero for synthesized input.
+			/// </summary>
 			public uint time;
+			/// <summary>
+			/// GDK modifier mask combining keyboard state with the modifiers reported by Avalonia.
+			/// </summary>
 			public uint state;
+			/// <summary>
+			/// Key symbol resolved from the typed character or the active GTK keymap.
+			/// </summary>
 			public uint keyval;
+			/// <summary>
+			/// Byte count for the legacy text buffer, left at zero because the event uses a key symbol.
+			/// </summary>
 			public int length;
+			/// <summary>
+			/// Pointer to the unused legacy key string, retained for native field alignment.
+			/// </summary>
 			public IntPtr text;
+			/// <summary>
+			/// Native keycode corresponding to the physical key, independent of the character it produces.
+			/// </summary>
 			public ushort hardware_keycode;
+			/// <summary>
+			/// Effective keyboard layout group returned by GDK's keymap translation.
+			/// </summary>
 			public byte group;
 		}
 
