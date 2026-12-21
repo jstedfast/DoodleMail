@@ -59,6 +59,7 @@ namespace DoodleMail.Desktop {
 		{
 			updatingFont = true;
 			FormatMenu.UpdateFormatButtons (BoldButton, ItalicButton, UnderlineButton, StrikeButton);
+			RemoveLink.IsEnabled = state.Link;
 			FontList.SelectedItem = MailFontChoices.Families.FirstOrDefault (name => string.Equals (name, state.Family, StringComparison.OrdinalIgnoreCase));
 			SizeList.SelectedItem = MailFont.Sizes.Contains (state.Size) ? state.Size : null;
 			updatingFont = false;
@@ -99,11 +100,6 @@ namespace DoodleMail.Desktop {
 		{
 			if (sender is MenuItem { Header: string style })
 				FormatMenu.ApplyStyle (style);
-		}
-
-		void OnLinkOptionsOpening (object? sender, System.ComponentModel.CancelEventArgs e)
-		{
-			RemoveLink.IsEnabled = HtmlField.State?.Link == true;
 		}
 
 		void OnRemoveLink (object? sender, RoutedEventArgs e)

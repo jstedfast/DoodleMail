@@ -431,9 +431,9 @@ namespace DoodleMail.Desktop {
 			bool html = FormatList.SelectedIndex == 0;
 
 			if (html)
-				HtmlField.SetText (BodyField.Text ?? "");
+				HtmlField.SetText (BodyField.Text ?? string.Empty);
 
-			HtmlField.IsVisible = Formatting.IsVisible = html;
+			HtmlField.IsVisible = html;
 			BodyField.IsVisible = !html;
 		}
 
@@ -443,7 +443,7 @@ namespace DoodleMail.Desktop {
 
 			// Converting back unchanged text would discard the formatting it was converted from.
 			if (html && BodyField.Text != plainSnapshot) {
-				HtmlField.SetText (BodyField.Text ?? "");
+				HtmlField.SetText (BodyField.Text ?? string.Empty);
 			} else if (!html && HtmlField.IsVisible) {
 				try {
 					BodyField.Text = plainSnapshot = await HtmlField.GetTextAsync ();
@@ -452,7 +452,7 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			HtmlField.IsVisible = Formatting.IsVisible = html;
+			HtmlField.IsVisible = html;
 			BodyField.IsVisible = !html;
 			FocusBody ();
 		}
@@ -537,8 +537,8 @@ namespace DoodleMail.Desktop {
 			EncryptionTipText.Text = encrypt ? "Encrypt with S/MIME." : pgpRequired ? "Encrypt with OpenPGP." : "Automatically encrypt with OpenPGP.";
 			SigningTipText.Text = sign ? "Digitally sign using S/MIME." : "Digitally sign using OpenPGP.";
 
-			var description = "Message security:" + (EncryptionTipRow.IsVisible ? " " + EncryptionTipText.Text : "") +
-				(SigningTipRow.IsVisible ? " " + SigningTipText.Text : "") + (NoSecurityTip.IsVisible ? " " + NoSecurityTip.Text : "");
+			var description = "Message security:" + (EncryptionTipRow.IsVisible ? " " + EncryptionTipText.Text : string.Empty) +
+				(SigningTipRow.IsVisible ? " " + SigningTipText.Text : string.Empty) + (NoSecurityTip.IsVisible ? " " + NoSecurityTip.Text : string.Empty);
 			Avalonia.Automation.AutomationProperties.SetName (SecurityButton, description);
 		}
 
@@ -606,9 +606,8 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnSignatureMenuOpening (object? sender, System.ComponentModel.CancelEventArgs e)
+		void OnPrepareSignatures (object? sender, ItemsControl menu)
 		{
-			var menu = (ContextMenu) sender!;
 			menu.Items.Clear ();
 
 			try {
@@ -831,9 +830,9 @@ namespace DoodleMail.Desktop {
 				string text;
 
 				try {
-					text = HtmlField.IsVisible ? await HtmlField.GetTextAsync (true) : BodyField.Text ?? "";
+					text = HtmlField.IsVisible ? await HtmlField.GetTextAsync (true) : BodyField.Text ?? string.Empty;
 				} catch (Exception ex) when (ex is OperationCanceledException or TimeoutException) {
-					text = "";
+					text = string.Empty;
 				}
 
 				if (ComposerMessage.MentionsAttachment (text)) {
@@ -895,7 +894,7 @@ namespace DoodleMail.Desktop {
 			var account = AccountList.SelectedItem as MailAccount;
 
 			return new ComposerMessage (account, RecipientText (ToField), RecipientText (CcField),
-				RecipientText (BccField), SubjectField.Text ?? "", content?.Text ?? BodyField.Text ?? "", html ? TextFormat.Html : TextFormat.Plain,
+				RecipientText (BccField), SubjectField.Text ?? string.Empty, content?.Text ?? BodyField.Text ?? string.Empty, html ? TextFormat.Html : TextFormat.Plain,
 				attachments.ToArray (), initial) {
 				DraftHtml = html && !bodyEdited ? draftHtml : null,
 				Html = content == null ? null : DraftDocument (content.Html),
@@ -926,7 +925,7 @@ namespace DoodleMail.Desktop {
 			try {
 				var file = await StorageProvider.SaveFilePickerAsync (new FilePickerSaveOptions {
 					Title = "Save message as",
-					SuggestedFileName = ReaderAttachment.MessageFileName (SubjectField.Text ?? ""),
+					SuggestedFileName = ReaderAttachment.MessageFileName (SubjectField.Text ?? string.Empty),
 					DefaultExtension = "eml",
 					ShowOverwritePrompt = true,
 					FileTypeChoices = [new FilePickerFileType ("Email messages (*.eml)") { Patterns = ["*.eml"] }]

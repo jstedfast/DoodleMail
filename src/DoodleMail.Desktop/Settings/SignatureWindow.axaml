@@ -91,7 +91,7 @@
                 ItemContainerTheme="{StaticResource RibbonTab}">
       <TabItem Header="Format text">
         <Border x:Name="FormatToolbar" Classes="EditorToolbarSurface" TextElement.FontSize="14">
-          <WrapPanel>
+          <local:ResponsiveToolbar AutomationProperties.Name="Format text">
             <StackPanel Orientation="Horizontal">
               <Button Classes="tool" Click="OnUndo" ToolTip.Tip="Undo (Ctrl+Z)" AutomationProperties.Name="Undo" Padding="4,5,2,5">
                 <Path Classes="glyph" Data="{StaticResource UndoGlyph}"/>
@@ -120,8 +120,9 @@
               </Button>
             </StackPanel>
             <ComboBox x:Name="FontList" Width="{StaticResource FontFamilyPickerWidth}" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font"
-                      AutomationProperties.Name="Font" ItemContainerTheme="{StaticResource FontPreviewItem}"/>
-            <ComboBox x:Name="SizeList" Width="104" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font size (points)" AutomationProperties.Name="Font size in points"/>
+                      Tag="{StaticResource FontFamilyIcon}" AutomationProperties.Name="Font" ItemContainerTheme="{StaticResource FontPreviewItem}"/>
+            <ComboBox x:Name="SizeList" Width="104" Margin="2" VerticalAlignment="Center" ToolTip.Tip="Font size (points)"
+                      Tag="{StaticResource FontSizeIcon}" AutomationProperties.Name="Font size in points"/>
             <Button x:Name="IncreaseSize" Classes="tool" Click="OnSizeStep" Width="30" ToolTip.Tip="Increase font size" AutomationProperties.Name="Increase font size">
               <Grid Width="18">
                 <Path Classes="glyph" Data="{StaticResource FontGlyph}" HorizontalAlignment="Left"/>
@@ -159,43 +160,45 @@
               <PathIcon Data="{StaticResource More}" Width="16" Height="16"/>
               <Button.ContextMenu><local:FormattingOptionsMenu x:Name="FormatMenu"/></Button.ContextMenu>
             </Button>
-          </WrapPanel>
+          </local:ResponsiveToolbar>
         </Border>
       </TabItem>
       <TabItem x:Name="InsertTab" Header="Insert">
         <Border Classes="EditorToolbarSurface" TextElement.FontSize="14" MinHeight="{Binding #FormatToolbar.Bounds.Height}">
-          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <Button x:Name="InsertLinkButton" Classes="tool" Click="OnInsertLink"
-                    Padding="4,5,2,5" ToolTip.Tip="Insert or edit link (Ctrl+K)" AutomationProperties.Name="Insert or edit link">
-              <StackPanel Orientation="Horizontal">
-                <Path Classes="glyph" Data="{StaticResource LinkGlyph}" Margin="0,0,4,0"/>
-                <TextBlock Text="Link" VerticalAlignment="Center"/>
-              </StackPanel>
-            </Button>
-            <Button Classes="tool" Click="OnOptions" Padding="2,5,4,5" ToolTip.Tip="Link options" AutomationProperties.Name="Link options">
-              <Path Classes="caret"/>
-              <Button.ContextMenu>
-                <ContextMenu Opening="OnLinkOptionsOpening">
-                  <MenuItem Header="Insert hyperlink" Click="OnInsertLink" InputGesture="Ctrl+K"/>
-                  <MenuItem x:Name="RemoveLink" Header="Remove hyperlink" Click="OnRemoveLink"/>
-                </ContextMenu>
-              </Button.ContextMenu>
-            </Button>
+          <local:ResponsiveToolbar VerticalAlignment="Center" AutomationProperties.Name="Insert">
+            <StackPanel Orientation="Horizontal">
+              <Button x:Name="InsertLinkButton" Classes="tool" Click="OnInsertLink"
+                      Padding="4,5,2,5" ToolTip.Tip="Insert or edit link (Ctrl+K)" AutomationProperties.Name="Insert or edit link">
+                <StackPanel Orientation="Horizontal">
+                  <Path Classes="glyph" Data="{StaticResource LinkGlyph}"/>
+                  <TextBlock Classes="toolbarLabel" Margin="4,0,0,0" Text="Link" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Button>
+              <Button Classes="tool" Click="OnOptions" Padding="2,5,4,5" ToolTip.Tip="Link options" AutomationProperties.Name="Link options">
+                <Path Classes="caret"/>
+                <Button.ContextMenu>
+                  <ContextMenu>
+                    <MenuItem Header="Insert hyperlink" Click="OnInsertLink" InputGesture="Ctrl+K"/>
+                    <MenuItem x:Name="RemoveLink" Header="Remove hyperlink" Click="OnRemoveLink" IsEnabled="False"/>
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
+            </StackPanel>
             <Button Classes="tool" Click="OnInsertPicture" Padding="6,5" ToolTip.Tip="Insert a picture from this device" AutomationProperties.Name="Insert picture">
               <StackPanel Orientation="Horizontal">
-                <Path Classes="glyph" Width="18" Data="{StaticResource PictureGlyph}" Margin="0,0,4,0"/>
-                <TextBlock Text="Pictures" VerticalAlignment="Center"/>
+                <Path Classes="glyph" Width="18" Data="{StaticResource PictureGlyph}"/>
+                <TextBlock Classes="toolbarLabel" Margin="4,0,0,0" Text="Pictures" VerticalAlignment="Center"/>
               </StackPanel>
             </Button>
             <Button Classes="tool" Click="OnOptions" Padding="6,5" ToolTip.Tip="Insert table" AutomationProperties.Name="Insert table">
               <StackPanel Orientation="Horizontal">
-                <Path Classes="glyph" Data="{StaticResource InsertTableGlyph}" Margin="0,0,4,0"/>
-                <TextBlock Text="Table" VerticalAlignment="Center"/>
+                <Path Classes="glyph" Data="{StaticResource InsertTableGlyph}"/>
+                <TextBlock Classes="toolbarLabel" Margin="4,0,0,0" Text="Table" VerticalAlignment="Center"/>
                 <Path Classes="caret" Margin="4,0,0,0"/>
               </StackPanel>
               <Button.ContextMenu><local:TablePickerMenu x:Name="TableMenu"/></Button.ContextMenu>
             </Button>
-          </StackPanel>
+          </local:ResponsiveToolbar>
         </Border>
       </TabItem>
     </TabControl>

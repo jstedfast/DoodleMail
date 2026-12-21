@@ -67,20 +67,18 @@ namespace DoodleMail.Desktop {
 			MoveToMenu.Open (MoveToButton);
 		}
 
-		void OnMoveToOpened (object? sender, RoutedEventArgs e)
+		void OnPrepareMoveTo (object? sender, ItemsControl menu)
 		{
-			MoveToMenu.Items.Clear ();
+			menu.Items.Clear ();
 
-			if (!CanTransferSelection || location.Kind == Destination.Outbox) {
-				MoveToMenu.Close ();
+			if (!CanTransferSelection || location.Kind == Destination.Outbox)
 				return;
-			}
 
 			var source = location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location;
 			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
 			var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
 
-			BuildFilingMenu (MoveToMenu, true, source, folders, recent);
+			BuildFilingMenu (menu, true, source, folders, recent);
 		}
 
 		void BuildFilingMenu (ItemsControl menu, bool move, Location source, (Location Target, string Key, string Name, string Path)[] folders, string[] recent)
@@ -88,7 +86,7 @@ namespace DoodleMail.Desktop {
 			var filter = new TextBox { PlaceholderText = "Search folders", Height = 30, InnerLeftContent = SearchGlyph () };
 			filter.Classes.Add ("FilingSearch");
 			AutomationProperties.SetName (filter, "Search folders");
-			var field = new MenuItem { Header = filter, Width = 260, StaysOpenOnClick = true, Theme = (ControlTheme?) Resources["FilingSearchRow"] };
+			var field = new MenuItem { Header = filter, Width = 260, Focusable = false, StaysOpenOnClick = true, Theme = (ControlTheme?) Resources["FilingSearchRow"] };
 			var heading = new MenuItem { IsEnabled = false };
 			var browse = new MenuItem { Header = "Select a different folder..." };
 

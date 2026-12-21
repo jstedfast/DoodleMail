@@ -102,12 +102,15 @@
   <Style Selector="Button.MailAction">
     <Setter Property="Padding" Value="8,2"/>
     <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="ToolTip.Tip" Value="{Binding $self.Content}"/>
+    <Setter Property="ToolTip.ShowOnDisabled" Value="True"/>
+    <Setter Property="AutomationProperties.Name" Value="{Binding $self.Content}"/>
     <Setter Property="ContentTemplate">
       <DataTemplate>
         <StackPanel Orientation="Horizontal">
-          <PathIcon Classes="MailActionGlyph" Width="16" Height="16" Margin="0,0,6,0" Focusable="False"
+          <PathIcon Classes="MailActionGlyph" Width="16" Height="16" Focusable="False"
                     Data="{Binding $parent[Button].Tag}"/>
-          <AccessText Text="{Binding}" VerticalAlignment="Center"/>
+          <AccessText Classes="toolbarLabel" Text="{Binding}" Margin="6,0,0,0" VerticalAlignment="Center"/>
           <Path Theme="{StaticResource ToolbarMenuChevron}">
             <Path.IsVisible>
               <MultiBinding Converter="{x:Static BoolConverters.Or}">
@@ -119,6 +122,17 @@
         </StackPanel>
       </DataTemplate>
     </Setter>
+  </Style>
+  <Style Selector="local|ResponsiveToolbar.compact :is(TextBlock).toolbarLabel">
+    <Setter Property="IsVisible" Value="False"/>
+  </Style>
+  <Style Selector="local|ResponsiveToolbar > :is(Control).overflowed">
+    <Setter Property="Opacity" Value="0"/>
+    <Setter Property="IsHitTestVisible" Value="False"/>
+  </Style>
+  <Style Selector="local|ResponsiveToolbar > :is(Control).overflowed, local|ResponsiveToolbar > StackPanel.overflowed Button">
+    <Setter Property="IsTabStop" Value="False"/>
+    <Setter Property="AutomationProperties.AccessibilityView" Value="Raw"/>
   </Style>
   <Style Selector="PathIcon.MailActionGlyph">
     <Setter Property="Foreground" Value="{Binding $parent[Button].Foreground}"/>

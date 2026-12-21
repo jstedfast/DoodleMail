@@ -238,6 +238,7 @@ namespace DoodleMail.Desktop {
 
 			MessageMenu.Close ();
 			MoveToMenu.Close ();
+			MailActions.CloseOverflow ();
 
 			ShowSubmission ();
 			UpdateFilingButtons ();

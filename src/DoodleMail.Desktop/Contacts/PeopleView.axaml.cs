@@ -894,10 +894,10 @@ namespace DoodleMail.Desktop {
 		/// The menu reflects the saved choice even when the pane is too narrow to show the column.
 		/// </remarks>
 		/// <param name="sender">The control that raised the event.</param>
-		/// <param name="e">The event arguments.</param>
-		void OnColumnsMenuOpened (object? sender, RoutedEventArgs e)
+		/// <param name="menu">The column menu or its submenu in More.</param>
+		void OnPrepareColumnsMenu (object? sender, ItemsControl menu)
 		{
-			if (sender is ContextMenu menu && menu.Items[0] is MenuItem item)
+			if (menu.Items[0] is MenuItem item)
 				item.IsChecked = showCategoryColumn;
 		}
 

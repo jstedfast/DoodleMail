@@ -2,7 +2,7 @@
 <ContextMenu x:Class="DoodleMail.Desktop.PasteOptionsMenu"
              xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             Placement="BottomEdgeAlignedLeft" Opening="OnPasteOpening">
+             Placement="BottomEdgeAlignedLeft" Opened="OnPasteOpened">
   <ContextMenu.Styles>
     <Style Selector="Path.paste">
       <Setter Property="Width" Value="16"/>

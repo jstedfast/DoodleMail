@@ -7,12 +7,6 @@ using Avalonia.Media;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
-		void OnMailActionsSizeChanged (object? sender, SizeChangedEventArgs e)
-		{
-			if (sender is WrapPanel toolbar)
-				toolbar.Classes.Set ("compact", e.NewSize.Width < 1210);
-		}
-
 		void OnViewSettings (object sender, RoutedEventArgs e)
 		{
 			ShowSettings (this, settings => settings.ShowMessageListSettings ());
@@ -24,26 +18,23 @@ namespace DoodleMail.Desktop {
 				button.ContextMenu?.Open (button);
 		}
 
-		void OnViewMenuOpened (object? sender, RoutedEventArgs e)
+		void OnPrepareViewMenu (object? sender, ItemsControl menu)
 		{
-			if (sender is not ContextMenu menu)
-				return;
-
 			menu.Items.Clear ();
 
-			if (menu == ZoomMenu) {
+			if (sender == ZoomMenu) {
 				foreach (int percent in new[] { 75, 90, 100, 110, 125, 150, 200 })
 					AddViewChoice (menu, $"{percent}%", Body.ZoomPercent == percent, () => {
 						Preferences.User.Set ("readerZoomPercent", percent);
 						Body.ZoomPercent = percent;
 					});
-			} else if (menu == FolderPaneMenu) {
+			} else if (sender == FolderPaneMenu) {
 				bool alphabetical = Preferences.User.SortFoldersAlphabetically;
 
 				menu.Items.Add (new MenuItem { Header = "Sort folders", FontWeight = FontWeight.SemiBold, IsEnabled = false });
 				AddViewChoice (menu, "Order folders A to Z", alphabetical, () => SetFolderOrder (true));
 				AddViewChoice (menu, "Custom folder order", !alphabetical, () => SetFolderOrder (false));
-			} else if (menu == DensityMenu || menu == PeopleWorkspace.PeopleDensityMenu) {
+			} else if (sender == DensityMenu || sender == PeopleWorkspace.PeopleDensityMenu) {
 				var current = Preferences.User.Density;
 
 				foreach (var (label, density) in new[] { ("Roomy", ListDensity.Large), ("Cozy", ListDensity.Medium), ("Compact", ListDensity.Small) })
@@ -54,11 +45,8 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void OnMessagesMenuOpened (object? sender, RoutedEventArgs e)
+		void OnPrepareMessagesMenu (object? sender, ItemsControl menu)
 		{
-			if (sender is not ContextMenu menu)
-				return;
-
 			var preferences = Preferences.User;
 			var grouping = preferences.ListGrouping;
 

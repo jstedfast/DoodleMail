@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.ComponentModel;
 using System.IO;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -146,6 +145,7 @@ namespace DoodleMail.Desktop {
 			updatingFont = true;
 
 			FormatMenu.UpdateFormatButtons (BoldButton, ItalicButton, UnderlineButton, StrikeButton);
+			RemoveLink.IsEnabled = state.Link;
 			FontList.SelectedItem = MailFontChoices.Families.FirstOrDefault (name => string.Equals (name, state.Family, StringComparison.OrdinalIgnoreCase));
 
 			double points = state.Size;
@@ -198,11 +198,6 @@ namespace DoodleMail.Desktop {
 				PasteMenu.Target = TopLevel.GetTopLevel (this)?.FocusManager?.GetFocusedElement ();
 
 			menu.Open (button);
-		}
-
-		void OnLinkOptionsOpening (object? sender, CancelEventArgs e)
-		{
-			RemoveLink.IsEnabled = Body.State?.Link == true;
 		}
 
 		void OnRemoveLink (object? sender, RoutedEventArgs e)

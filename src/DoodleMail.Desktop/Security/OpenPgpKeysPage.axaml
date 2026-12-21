@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <UserControl x:Class="DoodleMail.Desktop.OpenPgpKeysPage" x:ClassModifier="internal"
              xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:DoodleMail.Desktop"
              xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage"
              Loaded="OnLoaded">
   <UserControl.Styles><StyleInclude Source="KeyListStyles.axaml"/></UserControl.Styles>
@@ -12,11 +13,11 @@
       <TextBlock TextWrapping="Wrap" Text="Keys are shared across your accounts. Each account can have its own preferred personal key. Importing a key does not verify its owner."/>
       <TextBlock TextWrapping="Wrap" FontWeight="SemiBold" Text="Key changes take effect immediately. Discarding settings does not undo them."/>
       <Border Classes="EditorToolbarSurface" TextElement.FontSize="14" AutomationProperties.Name="OpenPGP key actions">
-        <WrapPanel>
-          <Button Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="Add key">
+        <local:ResponsiveToolbar>
+          <Button Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="Add key" ToolTip.Tip="Add key">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <PathIcon Width="16" Height="16" Data="M7,1 H9 V7 H15 V9 H9 V15 H7 V9 H1 V7 H7 Z"/>
-              <AccessText Text="_Add key"/>
+              <AccessText Classes="toolbarLabel" Text="_Add key"/>
               <PathIcon Width="10" Height="6" Data="{StaticResource MenuChevron}"/>
             </StackPanel>
             <Button.Flyout>
@@ -31,10 +32,10 @@
               </MenuFlyout>
             </Button.Flyout>
           </Button>
-          <Button x:Name="SelectedKey" Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="Selected key" IsEnabled="False">
+          <Button x:Name="SelectedKey" Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="Selected key" ToolTip.Tip="Selected key" IsEnabled="False">
             <StackPanel Orientation="Horizontal" Spacing="6">
               <PathIcon Width="16" Height="16" Data="{StaticResource KeyGlyph}"/>
-              <AccessText Text="_Selected key"/>
+              <AccessText Classes="toolbarLabel" Text="_Selected key"/>
               <PathIcon Width="10" Height="6" Data="{StaticResource MenuChevron}"/>
             </StackPanel>
             <Button.Flyout>
@@ -60,7 +61,7 @@
               </MenuFlyout>
             </Button.Flyout>
           </Button>
-        </WrapPanel>
+        </local:ResponsiveToolbar>
       </Border>
       <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
         <Grid MinWidth="700" RowDefinitions="Auto,Auto">

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.ComponentModel;
 using System.Text;
 using AngleSharp.Html.Parser;
 using Avalonia.Controls;
@@ -69,7 +68,12 @@ namespace DoodleMail.Desktop {
 
 		HtmlEditor? EditorTarget => TextTarget == null && editor is { IsVisible: true } ? editor : null;
 
-		async void OnPasteOpening (object? sender, CancelEventArgs e)
+		/// <summary>
+		/// Checks clipboard formats when the paste menu opens directly or as a submenu of More.
+		/// </summary>
+		/// <param name="sender">The paste menu or its submenu in More.</param>
+		/// <param name="e">The menu opening event.</param>
+		internal async void OnPasteOpened (object? sender, RoutedEventArgs e)
 		{
 			bool formatted = false, text = false;
 

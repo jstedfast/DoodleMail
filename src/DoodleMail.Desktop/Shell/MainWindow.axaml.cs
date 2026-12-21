@@ -59,7 +59,7 @@ namespace DoodleMail.Desktop {
 			PeopleWorkspace.ToolbarExport.Click += OnSaveContact;
 			PeopleWorkspace.SettingsRequested += () => ShowSettings (this, settings => settings.ShowPeopleSettings ());
 			PeopleWorkspace.PeopleDensityButton.Click += OnViewMenu;
-			PeopleWorkspace.PeopleDensityMenu.Opened += OnViewMenuOpened;
+			PeopleWorkspace.PeopleDensityMenu.Preparing += OnPrepareViewMenu;
 
 			// Tunnel handlers see keys before the focused control, including the off-screen reader.
 			AddHandler (KeyDownEvent, OnWindowPreviewKeyDown, RoutingStrategies.Tunnel);

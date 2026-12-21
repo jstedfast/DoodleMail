@@ -207,15 +207,7 @@
     <Border DockPanel.Dock="Top" Background="{DynamicResource MailNavigationBackground}">
     <Border Classes="EditorToolbarSurface" Padding="6,3" Margin="8,0,8,6" BoxShadow="0 1 3 0 #18000000">
     <Grid>
-    <WrapPanel IsVisible="{Binding #HomeRibbon.IsSelected}" AutomationProperties.Name="Mail actions" SizeChanged="OnMailActionsSizeChanged">
-      <WrapPanel.Styles>
-        <Style Selector="WrapPanel.compact Button.MailAction">
-          <Setter Property="Padding" Value="4,2"/>
-        </Style>
-        <Style Selector="WrapPanel.compact Border.ActionDivider">
-          <Setter Property="Margin" Value="2,0"/>
-        </Style>
-      </WrapPanel.Styles>
+    <local:ResponsiveToolbar x:Name="MailActions" IsVisible="{Binding #HomeRibbon.IsSelected}" AutomationProperties.Name="Mail actions">
       <Button x:Name="NewMailButton" Classes="MailAction" Theme="{StaticResource AccentActionButton}" Tag="{StaticResource Compose}"
               Content="New mail" IsEnabled="False" Click="OnNewMail"/>
       <Button x:Name="EditDraftButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Compose}"
@@ -231,7 +223,7 @@
       <Button x:Name="MoveToButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource FolderArrowRight}"
               Content="Move to" IsEnabled="False" Click="OnMoveToMenu" ToolTip.Tip="Move selected messages to a folder">
         <Button.ContextMenu>
-          <ContextMenu x:Name="MoveToMenu" Placement="BottomEdgeAlignedLeft" Opened="OnMoveToOpened"/>
+          <local:ToolbarMenu x:Name="MoveToMenu" Placement="BottomEdgeAlignedLeft" Preparing="OnPrepareMoveTo"/>
         </Button.ContextMenu>
       </Button>
       <Button x:Name="JunkButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Junk}"
@@ -273,13 +265,13 @@
       <Border Classes="ActionDivider"/>
       <Button x:Name="PrintButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Tag="{StaticResource Print}"
               Content="Print" IsEnabled="False" Click="OnPrintMessage" ToolTip.Tip="Print the displayed message"/>
-    </WrapPanel>
-    <WrapPanel IsVisible="{Binding #ViewRibbon.IsSelected}" AutomationProperties.Name="View actions">
+    </local:ResponsiveToolbar>
+    <local:ResponsiveToolbar IsVisible="{Binding #ViewRibbon.IsSelected}" AutomationProperties.Name="View actions">
       <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="View settings" Tag="{StaticResource Settings}" Click="OnViewSettings"/>
       <Border Classes="ActionDivider"/>
       <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Messages" Tag="{StaticResource Mail}" Click="OnViewMenu">
         <Button.ContextMenu>
-          <ContextMenu Placement="BottomEdgeAlignedLeft" Opened="OnMessagesMenuOpened">
+          <local:ToolbarMenu Placement="BottomEdgeAlignedLeft" Preparing="OnPrepareMessagesMenu">
             <MenuItem Header="Conversations" FontWeight="SemiBold" IsEnabled="False"/>
             <MenuItem x:Name="GroupConversations" Header="_Group messages by conversation" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnMessageGrouping"/>
             <MenuItem x:Name="GroupThreads" Header="Group messages by _thread" ToggleType="Radio" GroupName="ConversationGrouping" Click="OnMessageGrouping"/>
@@ -298,19 +290,19 @@
             <MenuItem Header="Inline" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.Inline}" Click="OnMessagePreview"/>
             <MenuItem Header="1 Line" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.OneLine}" Click="OnMessagePreview"/>
             <MenuItem Header="2 Lines" ToggleType="Radio" GroupName="MessagePreview" CommandParameter="{x:Static local:PreviewLayout.TwoLines}" Click="OnMessagePreview"/>
-          </ContextMenu>
+          </local:ToolbarMenu>
         </Button.ContextMenu>
       </Button>
       <Button x:Name="CollapseConversation" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Collapse conversation"
               Tag="{StaticResource Chat}" Click="OnCollapseConversation" IsEnabled="False"/>
       <Button x:Name="ZoomButton" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Zoom" Tag="{StaticResource ZoomIn}" Click="OnViewMenu">
-        <Button.ContextMenu><ContextMenu x:Name="ZoomMenu" Placement="BottomEdgeAlignedLeft" Opened="OnViewMenuOpened"/></Button.ContextMenu>
+        <Button.ContextMenu><local:ToolbarMenu x:Name="ZoomMenu" Placement="BottomEdgeAlignedLeft" Preparing="OnPrepareViewMenu"/></Button.ContextMenu>
       </Button>
       <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Sync" Tag="{StaticResource ArrowSync}" Click="OnRefreshFolder" ToolTip.Tip="Refresh the current folder"/>
       <Button x:Name="Reconnect" Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Reconnect..." Tag="{StaticResource PlugConnected}" Click="OnCheck" IsVisible="False"/>
       <Border Classes="ActionDivider"/>
       <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Folder pane" Tag="{StaticResource FolderPaneGlyph}" Click="OnViewMenu">
-        <Button.ContextMenu><ContextMenu x:Name="FolderPaneMenu" Placement="BottomEdgeAlignedLeft" Opened="OnViewMenuOpened"/></Button.ContextMenu>
+        <Button.ContextMenu><local:ToolbarMenu x:Name="FolderPaneMenu" Placement="BottomEdgeAlignedLeft" Preparing="OnPrepareViewMenu"/></Button.ContextMenu>
       </Button>
       <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Reading pane" Tag="{StaticResource ReadingPaneGlyph}" Click="OnViewMenu">
         <Button.ContextMenu>
@@ -321,9 +313,9 @@
         </Button.ContextMenu>
       </Button>
       <Button Classes="MailAction" Theme="{StaticResource EditorToolbarButton}" Content="Density" Tag="{StaticResource DensityGlyph}" Click="OnViewMenu">
-        <Button.ContextMenu><ContextMenu x:Name="DensityMenu" Placement="BottomEdgeAlignedLeft" Opened="OnViewMenuOpened"/></Button.ContextMenu>
+        <Button.ContextMenu><local:ToolbarMenu x:Name="DensityMenu" Placement="BottomEdgeAlignedLeft" Preparing="OnPrepareViewMenu"/></Button.ContextMenu>
       </Button>
-    </WrapPanel>
+    </local:ResponsiveToolbar>
     </Grid>
     </Border>
     </Border>
