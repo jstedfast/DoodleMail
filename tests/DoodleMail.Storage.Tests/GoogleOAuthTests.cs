@@ -82,6 +82,81 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// A downloaded desktop registration supplies a matching pair, including after a file replacement.
+		/// </summary>
+		[Test]
+		public void RegistrationLoadsTheCurrentDesktopClient ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var folder = root.CreateSubdirectory ("DoodleMail");
+				var path = Path.Combine (folder.FullName, "gmail_secret.json");
+
+				Assert.That (GoogleOAuth.LoadRegistration (null, null, root.FullName), Is.Null);
+				File.WriteAllText (path, """{"installed":{"client_id":"custom","client_secret":"first","project_id":"example"}}""");
+				Assert.That (GoogleOAuth.LoadRegistration (null, null, root.FullName), Is.EqualTo (("custom", "first")));
+
+				File.WriteAllText (path, """{"installed":{"client_id":"custom","client_secret":"second"}}""");
+				Assert.That (GoogleOAuth.LoadRegistration ("custom", null, root.FullName), Is.EqualTo (("custom", "second")));
+				var error = Assert.Throws<InvalidOperationException> (() => GoogleOAuth.LoadRegistration ("other", null, root.FullName));
+
+				Assert.That (error!.Message, Does.Contain ("DOODLEMAIL_GOOGLE_CLIENT_ID").And.Not.Contain ("second"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// The environment secret works with either client ID even if the file cannot be parsed.
+		/// </summary>
+		[Test]
+		public void EnvironmentSecretBypassesTheRegistrationFile ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var folder = root.CreateSubdirectory ("DoodleMail");
+				var path = Path.Combine (folder.FullName, "gmail_secret.json");
+
+				File.WriteAllText (path, "not JSON");
+				Assert.That (GoogleOAuth.LoadRegistration (ClientId, "override", root.FullName), Is.EqualTo ((ClientId, "override")));
+				var registration = GoogleOAuth.LoadRegistration (null, "override", root.FullName);
+
+				Assert.That (registration?.ClientId, Does.EndWith (".apps.googleusercontent.com"));
+				Assert.That (registration?.ClientSecret, Is.EqualTo ("override"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Diagnose an invalid registration without including file contents in the error.
+		/// </summary>
+		[TestCase ("""{"installed":{"client_secret":"private-value"}""")]
+		[TestCase ("""{"web":{"client_id":"custom","client_secret":"private-value"}}""")]
+		[TestCase ("""{"installed":{"client_secret":"private-value"}}""")]
+		[TestCase ("""{"installed":{"client_id":"custom","client_secret":" "}}""")]
+		[TestCase ("""{"installed":{"client_id":"custom","client_secret":123}}""")]
+		public void InvalidRegistrationDoesNotExposeItsContents (string json)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var folder = root.CreateSubdirectory ("DoodleMail");
+				var path = Path.Combine (folder.FullName, "gmail_secret.json");
+
+				File.WriteAllText (path, json);
+				var error = Assert.Throws<InvalidOperationException> (() => GoogleOAuth.LoadRegistration (null, null, root.FullName));
+
+				Assert.That (error!.Message, Does.Contain ("gmail_secret.json"));
+				Assert.That (error.ToString (), Does.Not.Contain ("private-value"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// A refresh posts the stored refresh token and keeps it when Google does not rotate it.
 		/// </summary>
 		[Test]

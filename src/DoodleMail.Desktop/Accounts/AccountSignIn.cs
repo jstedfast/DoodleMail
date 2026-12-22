@@ -78,7 +78,6 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static partial class AccountSignIn
 	{
-		const string DefaultGoogleClientId = "169516573745-her7m8lfdnc9lf1qtqpld4bbg0lh02j6.apps.googleusercontent.com";
 		const string DefaultMicrosoftClientId = "bdf68de0-bedd-4122-8893-28157a0b9a60";
 		const string ExchangeScope = "https://outlook.office.com/IMAP.AccessAsUser.All";
 		const string SubmissionScope = "https://outlook.office.com/SMTP.Send";
@@ -129,11 +128,13 @@ namespace DoodleMail.Desktop {
 			if (!string.IsNullOrWhiteSpace (value))
 				return value;
 
-			return suffix switch {
-				"MICROSOFT_CLIENT_ID" => DefaultMicrosoftClientId,
-				"GOOGLE_CLIENT_ID" => DefaultGoogleClientId,
-				_ => null
-			};
+			return suffix == "MICROSOFT_CLIENT_ID" ? DefaultMicrosoftClientId : null;
+		}
+
+		static (string ClientId, string ClientSecret)? GoogleRegistration ()
+		{
+			return GoogleOAuth.LoadRegistration (RegistrationSetting ("GOOGLE_CLIENT_ID"), RegistrationSetting ("GOOGLE_CLIENT_SECRET"),
+				Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData));
 		}
 
 		/// <summary>
@@ -141,11 +142,14 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <param name="provider">The incoming mail provider selected during setup.</param>
 		/// <returns>True for Microsoft with a client ID or Google with both a client ID and secret; otherwise false.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The Google desktop registration file is unreadable, invalid or for a different client.
+		/// </exception>
 		internal static bool HasRegistration (MailHost provider)
 		{
 			return provider switch {
 				MailHost.Microsoft365 => RegistrationSetting ("MICROSOFT_CLIENT_ID") != null,
-				MailHost.Gmail => RegistrationSetting ("GOOGLE_CLIENT_ID") != null && RegistrationSetting ("GOOGLE_CLIENT_SECRET") != null,
+				MailHost.Gmail => GoogleRegistration ().HasValue,
 				_ => false
 			};
 		}
@@ -204,9 +208,8 @@ namespace DoodleMail.Desktop {
 			try {
 				switch (account.Provider) {
 				case MailHost.Gmail:
+					var (clientId, clientSecret) = GoogleRegistration () ?? throw new InvalidOperationException (GoogleOAuth.MissingRegistration);
 					bool requestDirectory = CanRequestDirectoryPhotos (account);
-
-					string clientId = Setting ("GOOGLE_CLIENT_ID"), clientSecret = Setting ("GOOGLE_CLIENT_SECRET");
 					GoogleTokens? tokens = null;
 
 					if (saved != null) {

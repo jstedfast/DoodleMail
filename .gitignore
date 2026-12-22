@@ -17,6 +17,7 @@ archive.db*
 ReaderWebView/
 *.eml
 client_secret*.json
+gmail_secret.json
 
 # User-specific files
 *.rsuser

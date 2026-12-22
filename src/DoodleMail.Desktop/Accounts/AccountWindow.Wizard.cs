@@ -213,7 +213,8 @@ namespace DoodleMail.Desktop {
 				var provider = sender == GoogleProvider ? MailHost.Gmail : MailHost.Microsoft365;
 
 				if (!await TryBrowserSignInAsync (address, provider))
-					SetErrorText ("Browser sign-in is not configured for this provider. Check the desktop app registration or choose Other mail provider.");
+					SetErrorText (provider == MailHost.Gmail ? GoogleOAuth.MissingRegistration :
+						"Browser sign-in is not configured for this provider. Check the desktop app registration or choose Other mail provider.");
 			}
 		}
 

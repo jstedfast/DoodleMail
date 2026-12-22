@@ -929,10 +929,10 @@ or Google IMAP host and browser sign-in is configured, it starts automatically.
 
 If the lookup fails or returns no usable profile, choose **Gmail** (including
 Google Workspace), **Microsoft 365** (including Office 365 and Outlook.com),
-or **Other mail provider** for IMAP or POP3. For Google, set
-`DOODLEMAIL_GOOGLE_CLIENT_SECRET` to the secret for the built-in Google desktop
-client. To use your own registration, also set `DOODLEMAIL_GOOGLE_CLIENT_ID`
-to its matching client ID.
+or **Other mail provider** for IMAP or POP3. For Google, save the downloaded
+[Desktop app registration](#register-a-google-oauth-desktop-client) as
+`gmail_secret.json` beside `settings.json`, or set
+`DOODLEMAIL_GOOGLE_CLIENT_SECRET` for the built-in Google desktop client.
 
 For missing server settings, DoodleMail looks up IMAP and SMTP
 submission SRV records and checks the services without sending credentials.
@@ -1032,9 +1032,22 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    name it `DoodleMail Development`. The browser redirects back to the desktop
    app on a local port; no hosted redirect URL is needed. Download the client
    JSON when Google displays the credentials and keep it outside the repository.
-3. **Launch DoodleMail.** From the repository root, run the following in
-   PowerShell, replacing the path with your downloaded file. The variables
-   apply to this shell and the app it launches.
+3. **Configure DoodleMail.** Rename the downloaded file to `gmail_secret.json`
+   and place it beside `settings.json`:
+
+   - Windows: `%LOCALAPPDATA%\DoodleMail\gmail_secret.json`
+   - Linux: `$XDG_DATA_HOME/DoodleMail/gmail_secret.json` (normally
+     `~/.local/share/DoodleMail/gmail_secret.json`)
+
+   DoodleMail reads `installed.client_id` and `installed.client_secret` at
+   sign-in and token renewal. The file is plaintext; keep it readable only
+   by your user. DoodleMail does not copy these values into `settings.json`.
+
+   **Environment override:** A nonblank `DOODLEMAIL_GOOGLE_CLIENT_SECRET`
+   skips the file entirely. It uses `DOODLEMAIL_GOOGLE_CLIENT_ID` if set,
+   otherwise the built-in client ID. If you set only the client ID, it must
+   match the file. To use both variables for one session instead of installing
+   the file, run the following from the repository root:
 
    ```powershell
    $client = (Get-Content -Raw 'C:\path\to\doodlemail-client.json' | ConvertFrom-Json).installed

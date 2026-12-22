@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Buffers.Text;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -73,6 +74,14 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class GoogleOAuth
 	{
+		const string DefaultClientId = "169516573745-her7m8lfdnc9lf1qtqpld4bbg0lh02j6.apps.googleusercontent.com";
+		const string RegistrationFile = "gmail_secret.json";
+
+		/// <summary>
+		/// Explains how to configure browser sign-in when no Google desktop registration is available.
+		/// </summary>
+		internal const string MissingRegistration = $"Save Google's Desktop app JSON as {RegistrationFile} beside settings.json, or set DOODLEMAIL_GOOGLE_CLIENT_SECRET and restart DoodleMail.";
+
 		/// <summary>
 		/// The browser endpoint where the user grants access to Google services.
 		/// </summary>
@@ -94,6 +103,58 @@ namespace DoodleMail.Desktop {
 		static readonly HttpClient client = new HttpClient (new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) {
 			Timeout = TimeSpan.FromSeconds (30)
 		};
+
+		/// <summary>
+		/// Resolves the Google desktop client for browser sign-in and token renewal.
+		/// </summary>
+		/// <remarks>
+		/// An environment secret bypasses the file and uses the configured or built-in client ID.
+		/// Otherwise read the downloaded registration as a pair, ignoring any endpoint URLs in it.
+		/// </remarks>
+		/// <param name="clientId">The nonblank client ID override, or null.</param>
+		/// <param name="clientSecret">The nonblank secret override, or null.</param>
+		/// <param name="localAppData">The current user's local application data directory.</param>
+		/// <returns>The client ID and secret, or null if neither source is configured.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The registration file is unreadable, invalid or does not match the configured client ID.
+		/// </exception>
+		internal static (string ClientId, string ClientSecret)? LoadRegistration (string? clientId, string? clientSecret, string localAppData)
+		{
+			if (clientSecret != null)
+				return (clientId ?? DefaultClientId, clientSecret);
+
+			if (!Path.IsPathFullyQualified (localAppData))
+				return null;
+
+			var path = Path.Combine (localAppData, "DoodleMail", RegistrationFile);
+
+			try {
+				using var file = File.OpenRead (path);
+				using var document = JsonDocument.Parse (file);
+				var root = document.RootElement;
+
+				if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty ("installed", out var installed) ||
+					installed.ValueKind != JsonValueKind.Object)
+					throw new InvalidOperationException ($"Use the JSON for a Google Desktop app in {path}.");
+
+				var id = Text (installed, "client_id");
+				var secret = Text (installed, "client_secret");
+
+				if (string.IsNullOrWhiteSpace (id) || string.IsNullOrWhiteSpace (secret))
+					throw new InvalidOperationException ($"The Google Desktop app in {path} needs both client_id and client_secret.");
+
+				if (clientId != null && clientId != id)
+					throw new InvalidOperationException ($"DOODLEMAIL_GOOGLE_CLIENT_ID does not match the Google Desktop app in {path}.");
+
+				return (id, secret);
+			} catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) {
+				return null;
+			} catch (JsonException) {
+				throw new InvalidOperationException ($"Invalid JSON in {path}. Download the Google Desktop app registration again.");
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				throw new InvalidOperationException ($"Cannot read the Google Desktop app registration in {path}. Check file permissions.", ex);
+			}
+		}
 
 		/// <summary>
 		/// Renews an access token; Google keeps the refresh token unless it returns a new one.
