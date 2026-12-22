@@ -196,6 +196,45 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets whether any account lacks a folder listing and therefore cannot contribute to an all-account search.
+		/// </summary>
+		internal bool HasUnlistedAccounts {
+			get { return roots.Values.Any (root => root.ItemCount == 0); }
+		}
+
+		/// <summary>
+		/// Lists each searchable mailbox once, including collapsed branches but not favorites or POP aliases.
+		/// </summary>
+		/// <remarks>
+		/// Walk the actual parents, not display-name prefixes. A local folder can contain a hierarchy
+		/// delimiter used by a different account. The submission queue is not an ordinary mailbox.
+		/// </remarks>
+		/// <returns>Captured mailbox locations with account-qualified display paths.</returns>
+		internal IEnumerable<(Location Target, string Path)> SearchFolders (Location selected, SearchArea area)
+		{
+			if (selected.Account?.Provider == MailHost.Pop3)
+				selected = new Location (Destination.Inbox);
+
+			nodes.TryGetValue (selected, out var root);
+
+			foreach (var (target, _, _, path) in FilingDestinations ()) {
+				var row = nodes[target];
+				var attributes = Details (row).Attributes;
+				bool descendant = false;
+
+				for (var parent = row.Parent as TreeViewItem; parent != null; parent = parent.Parent as TreeViewItem) {
+					descendant |= parent == root;
+
+					if (parent.Tag is Location)
+						attributes |= Details (parent).Attributes;
+				}
+
+				if (area.Includes (target == selected, descendant, target.Account?.Id == selected.Account?.Id, attributes))
+					yield return (target, path);
+			}
+		}
+
+		/// <summary>
 		/// Lists canonical filing destinations, including collapsed folders but not favorites,
 		/// the submission queue, or POP aliases of the local Inbox.
 		/// </summary>

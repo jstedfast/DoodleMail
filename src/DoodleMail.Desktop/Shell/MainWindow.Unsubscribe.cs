@@ -22,7 +22,7 @@ namespace DoodleMail.Desktop {
 			var command = Body.Unsubscribe;
 			bool enabled = !unsubscribing && command != null && ReaderEntry != null &&
 				search?.Target == location && FolderTree.SelectedLocation == location;
-			bool ready = !IsRemote || search is { } state && HasListCache (state);
+			bool ready = search is { Combined: false } state && (!IsRemote || HasListCache (state));
 
 			UnsubscribeButton.IsEnabled = UnsubscribeOptions.IsEnabled = enabled;
 			UnsubscribeMessage.IsEnabled = enabled && command?.OneClick != null && CanMoveSelection (SpecialFolder.Trash, singleRow: true);
@@ -123,7 +123,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var stop = deliveryStop.Token;
-			var target = state.Target;
+			var target = (row as SearchHit)?.Folder ?? state.Target;
 			List<UniqueId>? ids = null;
 			string problem = "Could not check the mailing list signature";
 			bool posting = false;
@@ -157,7 +157,8 @@ namespace DoodleMail.Desktop {
 					if (!CanMoveSelection (SpecialFolder.Trash, singleRow: true))
 						throw new InvalidOperationException ("Deletion is not available in this folder.");
 
-					var uid = row is InboxRow inbox ? inbox.Uid : new UniqueId (GetLocalFolder (target).UidValidity, checked ((uint) ((ArchiveRow) row).Uid));
+					var entry = Membership (row);
+					var uid = entry is InboxRow inbox ? inbox.Uid : new UniqueId (GetLocalFolder (target).UidValidity, checked ((uint) ((ArchiveRow) entry).Uid));
 
 					if (!uid.IsValid || uid.Validity == 0)
 						throw new InvalidOperationException ("Refresh the folder before deleting this message.");

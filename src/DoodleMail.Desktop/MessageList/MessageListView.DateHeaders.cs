@@ -72,11 +72,15 @@ namespace DoodleMail.Desktop {
 			return date.Value.ToString (ReceivedDatePattern, CultureInfo.InvariantCulture);
 		}
 
-		static DateTime? LocalDay (object? item) => item switch {
-			ArchiveRow row => row.Received.LocalDateTime.Date,
-			InboxRow row => row.Received?.LocalDateTime.Date,
-			_ => null
-		};
+		static DateTime? LocalDay (object? item)
+		{
+			return item switch {
+				ArchiveRow row => row.Received.LocalDateTime.Date,
+				InboxRow row => row.Received?.LocalDateTime.Date,
+				SearchHit hit => hit.Received?.LocalDateTime.Date,
+				_ => null
+			};
+		}
 
 		// The row template shows the item status above the row, so assistive technology and the display share one heading.
 		static void SetDayHeading (ListBoxItem row, string? heading)

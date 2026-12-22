@@ -22,7 +22,7 @@ namespace DoodleMail.Desktop {
 			Body.SetCardResponsesEnabled (enabled);
 			ContextReply.IsEnabled = ContextReplyAll.IsEnabled = ContextForward.IsEnabled = singleContextMessage && enabled;
 			ContextSave.IsEnabled = singleContextMessage && Body.CanSave;
-			EditDraftButton.IsVisible = ContextEditDraft.IsVisible = IsDraftFolder (location);
+			EditDraftButton.IsVisible = ContextEditDraft.IsVisible = IsDraftFolder (MessageFolder);
 			EditDraftButton.IsEnabled = selected;
 			ContextEditDraft.IsEnabled = singleContextMessage && selected;
 		}
@@ -72,7 +72,7 @@ namespace DoodleMail.Desktop {
 				FolderTree.SetUnread (new Location (Destination.Local, Folder: drafts.Name, LocalId: drafts.Id), drafts.UnreadCount);
 				FolderTree.SetUnread (new Location (Destination.Outbox), archive.GetFolder (LocalMailbox.Outbox).UnreadCount);
 
-				if (location.Kind == Destination.Outbox || IsDraftFolder (location))
+				if (location.Kind == Destination.Outbox || IsDraftFolder (MessageFolder))
 					OnRefreshFolder (this, new RoutedEventArgs ());
 			} catch (Exception ex) when (IsConnectionError (ex)) {
 				ShowTemporaryStatus ("Cannot refresh Drafts and Outbox: " + ex.Message);
@@ -153,11 +153,13 @@ namespace DoodleMail.Desktop {
 
 		async void OnEditDraft (object? sender, RoutedEventArgs e)
 		{
-			var folder = location;
+			var folder = MessageFolder;
 
-			if (preparingResponse || !IsDraftFolder (folder) || FolderTree.SelectedLocation != folder ||
-				Messages.SelectedItem is not IFolderEntry row)
+			if (preparingResponse || !IsDraftFolder (folder) || FolderTree.SelectedLocation != location ||
+				Messages.SelectedItem is not IFolderEntry display)
 				return;
+
+			var row = Membership (display);
 
 			e.Handled = true;
 
@@ -178,8 +180,8 @@ namespace DoodleMail.Desktop {
 				using var stream = await OpenDraftSourceAsync (GetFolderSource (folder), row);
 				using var draft = await Task.Run (() => MimeMessage.Load (stream, MimeContentStorage.Source));
 
-				if (!IsVisible || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != folder ||
-					Messages.SelectedItem is not IFolderEntry current || ConversationRow.Key (current) != ConversationRow.Key (row))
+				if (!IsVisible || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location || MessageFolder != folder ||
+					Messages.SelectedItem is not IFolderEntry current || ConversationRow.Key (current) != ConversationRow.Key (display))
 					return;
 
 				var revision = row switch {
@@ -210,8 +212,8 @@ namespace DoodleMail.Desktop {
 					if (!await DecryptDraftAsync (draft, preferred, pgp, deliveryStop.Token))
 						return;
 
-					if (!IsVisible || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != folder ||
-						Messages.SelectedItem is not IFolderEntry selected || ConversationRow.Key (selected) != ConversationRow.Key (row))
+					if (!IsVisible || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location || MessageFolder != folder ||
+						Messages.SelectedItem is not IFolderEntry selected || ConversationRow.Key (selected) != ConversationRow.Key (display))
 						return;
 
 					originalDraftUsesPgp = pgp;
@@ -345,10 +347,10 @@ namespace DoodleMail.Desktop {
 		async Task ComposeResponseAsync (ResponseKind kind, IFolderEntry? card = null)
 		{
 			var source = card == null ? Body.OriginalSource : Body.CardSource (card);
-			var folder = location;
+			var folder = MessageFolder;
 			var row = card ?? ReaderEntry;
 
-			if (source == null || preparingResponse || row == null || FolderTree.SelectedLocation != folder)
+			if (source == null || preparingResponse || row == null || FolderTree.SelectedLocation != location)
 				return;
 
 			bool preparing = true;
@@ -358,13 +360,13 @@ namespace DoodleMail.Desktop {
 
 			try {
 				bool replying = kind is ResponseKind.Reply or ResponseKind.ReplyAll;
-				var target = replying ? CaptureReplyTarget (folder, row) : null;
+				var target = replying ? CaptureReplyTarget (folder, Membership (row)) : null;
 				var selection = replying ? await Body.SelectedTextAsync (card) : null;
 
 				using var stream = await source ();
 				using var original = await Task.Run (() => MimeMessage.Load (stream, MimeContentStorage.Source));
 
-				if ((card == null ? Body.OriginalSource : Body.CardSource (card)) != source || FolderTree.SelectedLocation != folder || Messages.SelectedItem is not IFolderEntry)
+				if ((card == null ? Body.OriginalSource : Body.CardSource (card)) != source || FolderTree.SelectedLocation != location || MessageFolder != folder || Messages.SelectedItem is not IFolderEntry)
 					return;
 
 				var accounts = book.List ();
@@ -375,7 +377,7 @@ namespace DoodleMail.Desktop {
 
 				using var initial = await Task.Run (() => MessageResponse.Create (original, kind, selection, identities));
 
-				if (IsVisible && (card == null ? Body.OriginalSource : Body.CardSource (card)) == source && FolderTree.SelectedLocation == folder &&
+				if (IsVisible && (card == null ? Body.OriginalSource : Body.CardSource (card)) == source && FolderTree.SelectedLocation == location && MessageFolder == folder &&
 					(card != null || ReaderEntry is { } current && ConversationRow.Key (current) == ConversationRow.Key (row)) && !deliveryStop.IsCancellationRequested) {
 					preparing = preparingResponse = false;
 					UpdateResponseButtons ();

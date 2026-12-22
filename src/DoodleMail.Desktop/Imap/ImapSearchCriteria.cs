@@ -25,7 +25,9 @@ namespace DoodleMail.Desktop {
 		/// Gets whether a message's body structure can change the outcome.
 		/// </summary>
 		/// <value>True when the two attachment branches differ.</value>
-		internal bool NeedsAttachmentCheck => With != Without;
+		internal bool NeedsAttachmentCheck {
+			get { return With != Without; }
+		}
 
 		/// <summary>
 		/// Gets the single clock reading used to evaluate relative INTERNALDATE predicates without WITHIN.
@@ -37,7 +39,9 @@ namespace DoodleMail.Desktop {
 		/// Gets whether the candidate UIDs need local age or attachment checks.
 		/// </summary>
 		/// <value>True if the candidate list alone is not guaranteed to be exact.</value>
-		internal bool NeedsRefinement => NeedsAttachmentCheck || AgeReference.HasValue;
+		internal bool NeedsRefinement {
+			get { return NeedsAttachmentCheck || AgeReference.HasValue; }
+		}
 
 		/// <summary>
 		/// Gets a server predicate that includes every possible match without relying on MIME metadata.
@@ -173,6 +177,61 @@ namespace DoodleMail.Desktop {
 				if (page.Count < BatchSize)
 					return;
 			}
+		}
+
+		/// <summary>
+		/// Finds definite matches and determines whether the index could decide every membership in a known inventory.
+		/// </summary>
+		/// <remarks>
+		/// For locally refined predicates, count definite nonmatches by evaluating the complement.
+		/// Missing body structures or dates may leave both predicates undecided, even under negation.
+		/// </remarks>
+		/// <param name="cache">The caller's offline account.</param>
+		/// <param name="folder">The persistent mailbox key.</param>
+		/// <param name="expected">Verified inventory size, or null if the inventory is incomplete.</param>
+		/// <param name="progress">Receives the number examined and newly matched membership keys.</param>
+		/// <param name="cancellationToken">Stops the scan without withdrawing earlier matches.</param>
+		/// <returns>Whether all expected memberships were classified.</returns>
+		internal bool SearchCached (OfflineImapAccount cache, Guid folder, int? expected, Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			if (!NeedsRefinement) {
+				var index = cache.SearchIndex (folder, Candidates, (count, keys, _) => progress (count, keys), cancellationToken);
+
+				return index.Examined == expected && index.UnknownCount == 0;
+			}
+
+			var decided = new HashSet<Guid> ();
+			int examined = 0;
+
+			ScanCache (cache, folder, (count, keys) => {
+				examined = count;
+				decided.UnionWith (keys);
+				progress (count, keys);
+			}, cancellationToken);
+
+			if (examined != expected)
+				return false;
+
+			var with = Negate (With);
+			var inverse = this with { With = with, Without = With == Without ? with : Negate (Without) };
+			int checkedAgain = 0;
+
+			inverse.ScanCache (cache, folder, (count, keys) => {
+				checkedAgain = count;
+				decided.UnionWith (keys);
+			}, cancellationToken);
+
+			return checkedAgain == examined && decided.Count == examined;
+		}
+
+		static SearchQuery? Negate (SearchQuery? query)
+		{
+			if (query == null)
+				return SearchQuery.All;
+
+			return query == SearchQuery.All ? null : SearchQuery.Not (query);
 		}
 
 		static async Task<HashSet<UniqueId>?> ServerBranchAsync (IMailFolder folder, SearchQuery? branch, SearchQuery? other, CancellationToken cancellationToken)

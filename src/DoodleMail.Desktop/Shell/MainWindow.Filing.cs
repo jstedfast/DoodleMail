@@ -38,8 +38,26 @@ namespace DoodleMail.Desktop {
 		bool CanTransferSelection {
 			get {
 				return !movingSelection && emptyingFolder == null && !changingFolder && CanMarkSelection &&
-					(!IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
+					(search is { Combined: true } ? SearchHitsReady : !IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
 			}
+		}
+
+		bool SearchHitsReady {
+			get {
+				return search is { Combined: true, Busy: false, Cached: { } result } && ReferenceEquals (result, Messages.SelectableResult);
+			}
+		}
+
+		bool CanMoveFromView {
+			get { return location.Kind != Destination.Outbox || SearchHitsReady; }
+		}
+
+		HashSet<Location> FilingSources ()
+		{
+			if (SearchHitsReady)
+				return SelectedHits ().Select (hit => hit.Folder).ToHashSet ();
+
+			return [location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location];
 		}
 
 		void PopulateFilingActions (MenuItem copy, MenuItem move)
@@ -47,19 +65,19 @@ namespace DoodleMail.Desktop {
 			copy.Items.Clear ();
 			move.Items.Clear ();
 			copy.IsEnabled = CanTransferSelection;
-			move.IsEnabled = copy.IsEnabled && location.Kind != Destination.Outbox;
+			move.IsEnabled = copy.IsEnabled && CanMoveFromView;
 
 			if (!copy.IsEnabled)
 				return;
 
 			var all = FolderTree.FilingDestinations ().ToArray ();
 			var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
-			var source = location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location;
+			var sources = FilingSources ();
 
-			BuildFilingMenu (copy, false, source, all, recent);
+			BuildFilingMenu (copy, false, MessageFolder, all, recent);
 
 			if (move.IsEnabled)
-				BuildFilingMenu (move, true, source, all.Where (item => item.Target != source).ToArray (), recent);
+				BuildFilingMenu (move, true, MessageFolder, all.Where (item => !sources.Contains (item.Target)).ToArray (), recent);
 		}
 
 		void OnMoveToMenu (object sender, RoutedEventArgs e)
@@ -71,21 +89,23 @@ namespace DoodleMail.Desktop {
 		{
 			menu.Items.Clear ();
 
-			if (!CanTransferSelection || location.Kind == Destination.Outbox)
+			if (!CanTransferSelection || !CanMoveFromView)
 				return;
 
-			var source = location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location;
-			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
+			var sources = FilingSources ();
+			var folders = FolderTree.FilingDestinations ().Where (item => !sources.Contains (item.Target)).ToArray ();
 			var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
 
-			BuildFilingMenu (menu, true, source, folders, recent);
+			BuildFilingMenu (menu, true, MessageFolder, folders, recent);
 		}
 
 		void BuildFilingMenu (ItemsControl menu, bool move, Location source, (Location Target, string Key, string Name, string Path)[] folders, string[] recent)
 		{
 			var filter = new TextBox { PlaceholderText = "Search folders", Height = 30, InnerLeftContent = SearchGlyph () };
+
 			filter.Classes.Add ("FilingSearch");
 			AutomationProperties.SetName (filter, "Search folders");
+
 			var field = new MenuItem { Header = filter, Width = 260, Focusable = false, StaysOpenOnClick = true, Theme = (ControlTheme?) Resources["FilingSearchRow"] };
 			var heading = new MenuItem { IsEnabled = false };
 			var browse = new MenuItem { Header = "Select a different folder..." };
@@ -208,8 +228,8 @@ namespace DoodleMail.Desktop {
 		bool CanQuickMove {
 			get {
 				return archive != null && !movingSelection && emptyingFolder == null && !changingFolder &&
-					manualMarks.Count == 0 && FolderTree.SelectedLocation == location && location.Kind != Destination.Outbox &&
-					(!IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
+					manualMarks.Count == 0 && FolderTree.SelectedLocation == location && CanMoveFromView &&
+					(search is { Combined: true } ? SearchHitsReady : !IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
 			}
 		}
 
@@ -218,13 +238,14 @@ namespace DoodleMail.Desktop {
 			if (!CanQuickMove)
 				return;
 
-			var origin = location;
+			var state = search;
+			var origin = (row as SearchHit)?.Folder ?? location;
 			var source = origin.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : origin;
 			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
 			var tree = FolderTree.FilingTree (folders.Select (item => item.Target).ToHashSet ());
 			var dialog = new MoveFolderWindow (tree, moveMessages: true);
 
-			if (await dialog.ShowDialog<bool?> (this) == true && dialog.Choice.Parent is { } destination && location == origin)
+			if (await dialog.ShowDialog<bool?> (this) == true && dialog.Choice.Parent is { } destination && search == state)
 				FileSelection (folders.First (item => item.Target == destination), move: true, clicked: row);
 		}
 
@@ -233,6 +254,11 @@ namespace DoodleMail.Desktop {
 
 		FilingSelection CaptureFilingSelection (IFolderEntry? clicked)
 		{
+			if (SearchHitsReady) {
+				return new FilingSelection (location, Messages.SelectableResult, null, [], clicked == null ? SelectedHits () : [clicked],
+					clicked == null && Messages.SelectedResult != null, []);
+			}
+
 			var result = clicked == null ? Messages.SelectedResult : null;
 			bool whole = result != null;
 			var ranges = clicked == null ? Messages.SelectedRanges.ToArray () : [];
@@ -259,11 +285,11 @@ namespace DoodleMail.Desktop {
 			if (count == 0)
 				return;
 
-			var source = location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location;
+			var sources = FilingSources ();
 			var folders = FolderTree.FilingDestinations ().ToDictionary (item => item.Target);
 			var drop = await FolderTree.DragMessagesAsync (e, count, (target, move) =>
 				CanTransferSelection && selection.Source == location && ReferenceEquals (selection.View, Messages.SelectableResult) &&
-				folders.ContainsKey (target) && (!move || (target != source && location.Kind != Destination.Outbox)));
+				folders.ContainsKey (target) && (!move || (!sources.Contains (target) && CanMoveFromView)));
 
 			if (drop is { } accepted && FolderTree.FilingDestinations ().Any (item => item.Target == accepted.Target && item.Key == folders[accepted.Target].Key))
 				FileSelection (folders[accepted.Target], accepted.Move, captured: selection);
@@ -277,7 +303,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var selection = captured ?? CaptureFilingSelection (clicked);
-			var (target, view, result, ranges, rows, whole, preview) = selection;
+			var (target, view, result, _, rows, whole, preview) = selection;
 
 			if (target != location || !ReferenceEquals (view, Messages.SelectableResult))
 				return;
@@ -285,13 +311,17 @@ namespace DoodleMail.Desktop {
 			var state = search;
 			var verb = move ? "Move" : "Copy";
 
-			if (whole && (await MessageBox.ShowAsync (this, $"{verb} all {result!.Count:N0} messages to {choice.Path}?",
+			if (whole && (await MessageBox.ShowAsync (this, $"{verb} all {result?.Count ?? rows.Length:N0} messages to {choice.Path}?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
 				target != location || !ReferenceEquals (view, Messages.SelectableResult) || !CanTransferSelection))
 				return;
 
+			if (state is { Combined: true }) {
+				FileSearchHits (state, rows.Cast<SearchHit> ().ToArray (), verb, choice.Target, move, choice.Key);
+				return;
+			}
+
 			bool remote = IsRemote;
-			bool separate = destination.Account?.Id != (remote ? target.Account!.Id : (Guid?) null);
 			var stop = deliveryStop.Token;
 
 			if (!move)
@@ -324,63 +354,24 @@ namespace DoodleMail.Desktop {
 
 					stop.ThrowIfCancellationRequested ();
 
-					var client = remote ? await SearchClientAsync (target, stop) : null;
+					var transfer = await TransferSelectionAsync (selection, destination, move, () => attempted = true, stop, neighbor);
+					var ids = transfer.Ids;
 
-					if (move && client != null)
-						client = await SynchronizeFlagChangesAsync (target, client, stop, deferCounts: true);
+					next = transfer.Next;
 
-					IMailFolder source = client != null ? await client.GetFolderAsync (target.Folder, stop) : GetLocalFolder (target);
-					using var other = separate && destination.Account != null ? ImapDiagnostics.CreateClient () : null;
-
-					if (other != null)
-						await AccountSignIn.ConnectIndependentClientAsync (book, destination.Account!, other, stop);
-
-					var receiver = other ?? client;
-					IMailFolder folder = destination.Account == null ? GetLocalFolder (destination) : await receiver!.GetFolderAsync (destination.Folder, stop);
-					var ids = await ResolveMoveUidsAsync (source, result, ranges, rows, stop);
-
-					if (move && client != null && (separate ? !client.Capabilities.Contains (ImapCapability.UidPlus) :
-						!client.Capabilities.Contains (ImapCapability.Move) && (FolderActions.MarksDeletedInPlace (client) || client.Capabilities.Contains (ImapCapability.GMailExt1))))
-						throw new InvalidOperationException ("This server cannot safely remove just the selected messages for this move. Use Copy instead.");
-
-					if (neighbor != null)
-						next = await neighbor (source, stop);
-
-					attempted = true;
-
-					if (move && !separate) {
-						if (client != null) {
-							await MoveRemoteUidsAsync (target, client, source, folder, ids, stop);
-							removed = ids;
-						} else {
-							if (folder.Access == FolderAccess.ReadOnly)
-								await folder.OpenAsync (FolderAccess.ReadWrite, stop);
-
-							await FolderActions.MoveSelectionAsync (source, folder, ids, stop);
-						}
-					} else {
-						bool append = separate || client != null && !client.Capabilities.Contains (ImapCapability.UidPlus);
-
-						await FolderActions.TransferAsync (source, folder, ids, move, append, move && client != null ?
-							batch => Task.Run (() => ImapInbox.UpdateDeletedBatchAsync (target.Account!, client, source.FullName, batch, true, stop), stop) : null, stop);
-					}
+					if (move && remote && destination.Account?.Id == target.Account?.Id)
+						removed = ids;
 
 					moved = move;
 
 					if (move) {
-						Status.Text = "";
+						Status.Text = string.Empty;
 						ShowActionConfirmation ($"Moved {ids.Count:N0} to {choice.Path}.");
 					} else {
 						ShowTemporaryStatus ($"Copied {ids.Count:N0} to {choice.Path}.");
 					}
 
-					try {
-						var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
-
-						Preferences.User.Set (RecentFilingFolders, recent.Prepend (choice.Key).Distinct ().Take (5).ToArray ());
-					} catch (Exception ex) when (IsMailError (ex)) {
-						Status.Text = $"Could not save recent folders: {ex.Message}";
-					}
+					RememberFilingFolder (choice.Key);
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
 					SetMovePreview (preview, null);
@@ -423,6 +414,172 @@ namespace DoodleMail.Desktop {
 					}
 				}
 			});
+		}
+
+		void RememberFilingFolder (string key)
+		{
+			try {
+				var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
+
+				Preferences.User.Set (RecentFilingFolders, recent.Prepend (key).Distinct ().Take (5).ToArray ());
+			} catch (Exception ex) when (IsMailError (ex)) {
+				Status.Text = $"Could not save recent folders: {ex.Message}";
+			}
+		}
+
+		void FileSearchHits (FolderSearch state, SearchHit[] hits, string verb, Location? destination, bool move,
+			string? recent = null, SpecialFolder? role = null)
+		{
+			if (hits.Length == 0)
+				return;
+
+			if (move && hits.Any (hit => hit.Folder == destination)) {
+				Status.Text = "Some selected messages are already in the destination folder.";
+				return;
+			}
+
+			if (destination == null && role == null)
+				throw new ArgumentNullException (nameof (destination));
+
+			var stop = deliveryStop.Token;
+
+			CancelAutoRead ();
+			movingSelection = true;
+			UpdateFilingButtons ();
+			Status.Text = $"{verb}: {hits.Length:N0} messages...";
+
+			QueueFolderWork (async previous => {
+				var changed = new HashSet<Location> ();
+				int completed = 0;
+
+				try {
+					await previous;
+
+					foreach (var group in hits.GroupBy (hit => hit.Folder, hit => hit.Entry)) {
+						stop.ThrowIfCancellationRequested ();
+
+						var target = group.Key;
+						var rows = group.ToArray ();
+
+						if (destination != null) {
+							var selection = new FilingSelection (target, null, null, [], rows, false, []);
+
+							await TransferSelectionAsync (selection, destination, move, () => {
+								changed.Add (destination);
+
+								if (move)
+									changed.Add (target);
+							}, stop);
+						} else if (role is { } special) {
+							changed.Add (target);
+							await MoveSearchGroupAsync (target, rows, special, changed, stop);
+						}
+
+						completed += rows.Length;
+					}
+
+					if (recent != null)
+						RememberFilingFolder (recent);
+
+					ShowActionConfirmation ($"{verb} completed for {completed:N0} messages.");
+				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
+					await MessageBox.ShowAsync (this, $"{verb} stopped after {completed:N0} confirmed messages. Check the affected folders before retrying. {ex.Message}",
+						$"{verb} messages", MessageBoxButton.OK, MessageBoxImage.Error);
+				} finally {
+					movingSelection = false;
+					UpdateFilingButtons ();
+
+					if (!stop.IsCancellationRequested && changed.Count != 0) {
+						foreach (var folder in changed) {
+							if (folder.Account != null)
+								PollFolderCounts (folder);
+							else
+								FolderTree.SetUnread (folder, GetLocalFolder (folder).UnreadCount);
+						}
+
+						UpdateLocalCounts ();
+
+						if (search == state && FolderTree.SelectedLocation == state.Target)
+							StartSortedList (state.Text, changedFolders: changed);
+						else if (changed.Contains (location) && FolderTree.SelectedLocation == location)
+							OnRefreshFolder (this, new RoutedEventArgs ());
+					}
+				}
+			});
+		}
+
+		async Task MoveSearchGroupAsync (Location target, IFolderEntry[] rows, SpecialFolder role, HashSet<Location> changed, CancellationToken stop)
+		{
+			if (target.Account == null) {
+				var source = GetLocalFolder (target);
+				var local = (role == SpecialFolder.Archive ? archiveTarget : trashTarget) ?? throw new InvalidOperationException ($"No local {role} folder was found.");
+				var ids = await ResolveMoveUidsAsync (source, null, [], rows, stop);
+
+				changed.Add (new Location (Destination.Local, Folder: local.Name, LocalId: local.Id));
+				await FolderActions.MoveSelectionAsync (source, local, ids, stop);
+			} else {
+				var client = await SearchClientAsync (target, stop);
+
+				client = await SynchronizeFlagChangesAsync (target, client, stop, deferCounts: true);
+
+				var source = await client.GetFolderAsync (target.Folder, stop);
+				var folder = await FolderActions.ResolveMoveDestinationAsync (client, role, stop, target.Account.Archive);
+				var ids = await ResolveMoveUidsAsync (source, null, [], rows, stop);
+
+				if (folder != null)
+					changed.Add (target with { Folder = folder.FullName });
+
+				await MoveRemoteUidsAsync (target, client, source, folder, ids, stop);
+			}
+		}
+
+		async Task<(List<UniqueId> Ids, UniqueId? Next)> TransferSelectionAsync (FilingSelection selection, Location destination, bool move,
+			Action starting, CancellationToken stop, Func<IMailFolder, CancellationToken, Task<UniqueId?>>? neighbor = null)
+		{
+			var target = selection.Source;
+			bool remote = target is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 };
+			bool separate = destination.Account?.Id != (remote ? target.Account!.Id : (Guid?) null);
+			var client = remote ? await SearchClientAsync (target, stop) : null;
+
+			if (move && client != null)
+				client = await SynchronizeFlagChangesAsync (target, client, stop, deferCounts: true);
+
+			IMailFolder source = client != null ? await client.GetFolderAsync (target.Folder, stop) : GetLocalFolder (target);
+			using var other = separate && destination.Account != null ? ImapDiagnostics.CreateClient () : null;
+
+			if (other != null)
+				await AccountSignIn.ConnectIndependentClientAsync (book, destination.Account!, other, stop);
+
+			var receiver = other ?? client;
+			IMailFolder folder = destination.Account == null ? GetLocalFolder (destination) : await receiver!.GetFolderAsync (destination.Folder, stop);
+			var ids = await ResolveMoveUidsAsync (source, selection.Result, selection.Ranges, selection.Rows, stop);
+
+			if (move && client != null && (separate ? !client.Capabilities.Contains (ImapCapability.UidPlus) :
+				!client.Capabilities.Contains (ImapCapability.Move) && (FolderActions.MarksDeletedInPlace (client) || client.Capabilities.Contains (ImapCapability.GMailExt1))))
+				throw new InvalidOperationException ("This server cannot safely remove just the selected messages for this move. Use Copy instead.");
+
+			var next = neighbor == null ? null : await neighbor (source, stop);
+
+			starting ();
+
+			if (move && !separate) {
+				if (client != null) {
+					await MoveRemoteUidsAsync (target, client, source, folder, ids, stop);
+				} else {
+					if (folder.Access == FolderAccess.ReadOnly)
+						await folder.OpenAsync (FolderAccess.ReadWrite, stop);
+
+					await FolderActions.MoveSelectionAsync (source, folder, ids, stop);
+				}
+			} else {
+				bool append = separate || client != null && !client.Capabilities.Contains (ImapCapability.UidPlus);
+
+				await FolderActions.TransferAsync (source, folder, ids, move, append, move && client != null ?
+					batch => Task.Run (() => ImapInbox.UpdateDeletedBatchAsync (target.Account!, client, source.FullName, batch, true, stop), stop) : null, stop);
+			}
+
+			return (ids, next);
 		}
 	}
 }

@@ -292,6 +292,47 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Checks that all cached UIDs match the last fully seeded mailbox inventory, including gaps.
+		/// </summary>
+		/// <remarks>
+		/// Matching counts or highest UIDs alone do not rule out a stale membership replacing a missing one.
+		/// This verifies the last synchronized snapshot, not changes that have not yet reached the client.
+		/// </remarks>
+		/// <returns>True only for an exact match in the supplied mailbox generation.</returns>
+		internal static bool HasCompleteInventory (string directory, Guid folder, uint validity, IList<UniqueId> cached)
+		{
+			if (validity == 0 || !File.Exists (Path.Combine (directory, "positions.db")))
+				return false;
+
+			if (cached.Count == 0) {
+				var probe = new MailboxPositions (directory, folder, validity, 0, 0);
+				using var db = probe.Open ();
+				using var cmd = db.CreateCommand ();
+
+				cmd.CommandText = "SELECT 1 FROM uid_snapshots WHERE folder=$folder AND validity=$validity AND total=$total AND next>$next AND length(uids)=0";
+				probe.BindWindow (cmd);
+
+				return cmd.ExecuteScalar () != null;
+			}
+
+			var map = FindSeededPreview (directory, folder, validity, cached.Count, cached[^1]);
+			var snapshot = map?.ReadSnapshot (0, cached.Count, false);
+
+			if (snapshot == null)
+				return false;
+
+			// SequenceEqual indexes both lists. Each UniqueIdSet index walks the preceding UID ranges.
+			int index = 0;
+
+			foreach (var uid in cached) {
+				if (uid.Validity != validity || uid != snapshot[index++])
+					return false;
+			}
+
+			return true;
+		}
+
+		/// <summary>
 		/// Reads how many ascending snapshot positions have durable membership keys for this exact window.
 		/// </summary>
 		/// <returns>The length of the committed prefix, or zero if no matching checkpoint can be used.</returns>

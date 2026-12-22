@@ -12,8 +12,11 @@ namespace DoodleMail.Desktop {
 
 		bool CanMoveSelection (SpecialFolder role, bool singleRow = false)
 		{
-			if (singleRow ? !CanQuickMove : movingSelection || emptyingFolder != null || changingFolder || !CanMarkSelection || location.Kind == Destination.Outbox)
+			if (singleRow ? !CanQuickMove : movingSelection || emptyingFolder != null || changingFolder || !CanMarkSelection || !CanMoveFromView)
 				return false;
+
+			if (search is { Combined: true })
+				return SearchHitsReady && (singleRow || SelectedHits ().Any (hit => CanMoveHit (hit.Folder, role)));
 
 			if (!IsRemote)
 				return (role == SpecialFolder.Trash ? trashTarget : archiveTarget) is { } local && GetLocalFolder (location).Id != local.Id;
@@ -31,6 +34,22 @@ namespace DoodleMail.Desktop {
 
 			return !attributes.HasFlag (FolderAttributes.Archive) && !(attributes.HasFlag (FolderAttributes.All) &&
 				connection.For (location.Account.Id)?.Capabilities.Contains (ImapCapability.GMailExt1) == true);
+		}
+
+		bool CanMoveHit (Location folder, SpecialFolder role)
+		{
+			if (folder.Account == null)
+				return (role == SpecialFolder.Trash ? trashTarget : archiveTarget) is { } local && folder.LocalId != local.Id;
+
+			var attributes = FolderTree.AccountFolderAttributes (folder);
+
+			if (role == SpecialFolder.Trash)
+				return !attributes.HasFlag (FolderAttributes.Trash);
+
+			if (folder.Account.Archive is { } configured)
+				return folder.Folder != configured;
+
+			return !attributes.HasFlag (FolderAttributes.Archive) && !(attributes.HasFlag (FolderAttributes.All) && folder.Account.Provider == MailHost.Gmail);
 		}
 
 		void OnTrashSelection (object sender, RoutedEventArgs e)
@@ -114,6 +133,25 @@ namespace DoodleMail.Desktop {
 			var ranges = clicked == null ? Messages.SelectedRanges : [];
 			var target = location;
 			var state = search;
+
+			if (state is { Combined: true }) {
+				SearchHit[] hits = clicked is SearchHit hit ? [hit] : SelectedHits ();
+				var movable = hits.Where (item => CanMoveHit (item.Folder, role)).ToArray ();
+
+				if (movable.Length == 0) {
+					Status.Text = $"The selected messages are already in {role}.";
+					return;
+				}
+
+				if (clicked == null && result != null && await MessageBox.ShowAsync (this, $"{verb} {movable.Length:N0} messages across folders?",
+					$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				if (search == state && SearchHitsReady && !movingSelection)
+					FileSearchHits (state, movable, verb, null, true, role: role);
+
+				return;
+			}
 
 			if (ranges.Length > 0)
 				result = Messages.SelectableResult;

@@ -36,6 +36,18 @@ namespace DoodleMail.Desktop {
 			public readonly FolderQuery Query;
 
 			/// <summary>
+			/// Gets the scope captured at submission, independent of later changes in the search bar.
+			/// </summary>
+			public SearchArea Area { get; init; }
+
+			/// <summary>
+			/// Gets whether result positions span multiple possible source mailboxes.
+			/// </summary>
+			public bool Combined {
+				get { return Area.Scope != SearchScope.CurrentFolder; }
+			}
+
+			/// <summary>
 			/// Records milestones from queueing the initial query through displaying its results.
 			/// </summary>
 			public readonly ActionTiming Timing;
@@ -202,6 +214,23 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? loadingExtras;
 		int foregroundRequests;
 		FolderSearch? search;
+		SearchArea searchArea;
+
+		void OnSearchScope (object? sender, RoutedEventArgs e)
+		{
+			if (sender is Avalonia.Controls.MenuItem { CommandParameter: SearchScope scope } item) {
+				ScopeLabel.Text = item.Header?.ToString ();
+				IncludeJunkAndTrash.IsEnabled = scope != SearchScope.CurrentFolder;
+				searchArea = new SearchArea (scope, IncludeJunkAndTrash.IsChecked);
+			} else {
+				searchArea = searchArea with { IncludeJunkAndTrash = IncludeJunkAndTrash.IsChecked };
+			}
+
+			if (search is { Text.Length: > 0 } active && active.Area != searchArea)
+				StartSortedList (active.Text);
+
+			SearchBox.Focus ();
+		}
 
 		void ResetSearch ()
 		{
@@ -238,7 +267,7 @@ namespace DoodleMail.Desktop {
 
 			if (search is { Text.Length: > 0 }) {
 				reading?.Cancel ();
-				StartSortedList ("");
+				StartSortedList (string.Empty);
 			} else if (search is { Busy: false } state) {
 				Messages.SetSearchFeedback (null);
 				Status.Text = FolderListStatus (state);
@@ -247,7 +276,7 @@ namespace DoodleMail.Desktop {
 
 		void OnSearchOptions (object? sender, RoutedEventArgs e)
 		{
-			OpenSearchOptions (SearchBox.Text ?? "");
+			OpenSearchOptions (SearchBox.Text ?? string.Empty);
 		}
 
 		async void OpenSearchOptions (string text, FolderSearchOptions? seed = null)
@@ -280,7 +309,7 @@ namespace DoodleMail.Desktop {
 
 		void OnSearch (object? sender, RoutedEventArgs e)
 		{
-			var text = (SearchBox.Text ?? "").Trim ();
+			var text = (SearchBox.Text ?? string.Empty).Trim ();
 
 			if (text.Length == 0) {
 				OnClearSearch (sender, e);
@@ -320,7 +349,7 @@ namespace DoodleMail.Desktop {
 
 		void StartSortedList (string text, ActionTiming? timing = null, bool retryingMailboxWindow = false, MovePreview? movePreview = null,
 			bool retainDraftRows = false, UniqueId? neighbor = null, SearchSyntax? submittedSyntax = null, object[]? sortPreview = null,
-			bool preserveViewport = false)
+			bool preserveViewport = false, IReadOnlySet<Location>? changedFolders = null)
 		{
 			findingSimilar?.Cancel ();
 			jumping?.Cancel ();
@@ -331,10 +360,11 @@ namespace DoodleMail.Desktop {
 			}
 
 			var syntax = submittedSyntax ?? (search?.Text == text ? search.Query.Syntax : Preferences.User.SearchSyntax);
+			var area = text.Length == 0 ? default : searchArea;
 			FolderQuery query;
 
 			try {
-				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, IsRemote);
+				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, IsRemote || area.Scope == SearchScope.AllAccounts);
 			} catch (FormatException ex) {
 				Status.Text = $"Search not applied. {ex.Message}";
 				Messages.SetSearchFeedback (Status.Text);
@@ -370,11 +400,20 @@ namespace DoodleMail.Desktop {
 				.Where (row => row.Flagged && row.PendingMove != true && (!hideDeleted || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
 
 			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
+				Area = area,
 				FolderPreview = query.IsFiltered ? preview : null,
 				RetriedMailboxWindow = retryingMailboxWindow,
 				ShowingSortPreview = sortPreview is { Length: > 0 } || preserveViewport,
 				PreserveViewport = preserveViewport
 			};
+
+			if (state.Combined) {
+				reading?.Cancel ();
+				Messages.ItemsSource = null;
+				Body.ShowEmpty ();
+				QueueCombinedSearch (state, changedFolders);
+				return;
+			}
 
 			if (movePreview != null || retainDraftRows || preserveViewport) {
 				reading?.Cancel ();
@@ -1087,9 +1126,12 @@ namespace DoodleMail.Desktop {
 				previewIdle.Start ();
 		}
 
-		bool CanFetchPreviews (FolderSearch state) => search == state && !state.Busy && foregroundRequests == 0 &&
-			reading == null && pendingRead == null && queryReaderWork.IsCompleted &&
-			IsActive && MailWorkspace.IsVisible && !deliveryStop.IsCancellationRequested;
+		bool CanFetchPreviews (FolderSearch state)
+		{
+			return search == state && !state.Busy && foregroundRequests == 0 &&
+				reading == null && pendingRead == null && queryReaderWork.IsCompleted &&
+				IsActive && MailWorkspace.IsVisible && !deliveryStop.IsCancellationRequested;
+		}
 
 		void OnPreviewIdle (object? sender, EventArgs e)
 		{
@@ -1244,6 +1286,9 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		static string FolderListStatus (FolderSearch state)
 		{
+			if (state.Combined)
+				return $"{state.Count:N0} matches across folders.";
+
 			if (state.Server == null && state.Folder is ImapFolderSource)
 				return $"{state.Count:N0} cached {(state.Query.IsFiltered ? "matches" : "messages")} (partial) in {state.Folder.Name}.";
 

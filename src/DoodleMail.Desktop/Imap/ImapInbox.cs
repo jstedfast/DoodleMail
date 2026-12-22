@@ -245,6 +245,11 @@ namespace DoodleMail.Desktop {
 		public long? Size { get; init; }
 
 		/// <summary>
+		/// Gets the cached priority for comparing matches across mailboxes.
+		/// </summary>
+		internal int Importance { get; init; }
+
+		/// <summary>
 		/// Gets the ancestor message identifiers used to build the conversation.
 		/// </summary>
 		/// <remarks>
@@ -437,7 +442,7 @@ namespace DoodleMail.Desktop {
 				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
 				ExtrasLoaded = HasExtras (summary),
 				ListIdHeader = CachedListIdHeader (summary),
-				Size = summary.Size, MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
+				Size = summary.Size, Importance = MailImportance.Parse (summary.Headers), MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
 				ThreadReferences = References (summary.References, summary.Envelope)
 			};
 		}
@@ -871,6 +876,73 @@ namespace DoodleMail.Desktop {
 				return;
 
 			query.ScanCache (cache, folder.Key, progress, cancellationToken);
+		}
+
+		/// <summary>
+		/// Searches the last synchronized mailbox inventory without borrowing an IMAP client.
+		/// </summary>
+		/// <remarks>
+		/// A missing UID inventory, unknown predicate or missing matching envelope requires server completion.
+		/// </remarks>
+		/// <returns>True if every match was reported and a server search can be skipped.</returns>
+		internal static bool SearchCachedFolder (MailAccount account, string name, ImapSearchCriteria query, Action<int, InboxRow[]> progress, CancellationToken token)
+		{
+			var directory = DirectoryFor (account);
+
+			if (!File.Exists (Path.Combine (directory, "account.db")))
+				return false;
+
+			using var lease = Open (account, cancellationToken: token);
+			var cache = lease.Account;
+			var folder = Find (cache, name);
+
+			if (folder == null || folder.UidValidity == 0)
+				return false;
+
+			int? expected = null;
+			bool resolved = true;
+
+			using (ActionTiming.Measure ("cache.inventory")) {
+				var uids = cache.GetCachedServerUids (folder.Key, folder.UidValidity, token);
+
+				if (MailboxPositions.HasCompleteInventory (directory, folder.Key, folder.UidValidity, uids))
+					expected = uids.Count;
+			}
+
+			using var phase = ActionTiming.Measure ("cache.search", expected);
+			bool complete = query.SearchCached (cache, folder.Key, expected, (examined, keys) => {
+				token.ThrowIfCancellationRequested ();
+
+				if (keys.Count == 0) {
+					progress (examined, []);
+					return;
+				}
+
+				var ids = new Dictionary<UniqueId, Guid> ();
+				var rows = new List<InboxRow> (keys.Count);
+
+				foreach (var key in keys) {
+					if (cache.GetCachedMembership (key) is { Uid: > 0 } item && item.FolderKey == folder.Key)
+						ids.TryAdd (new UniqueId (folder.UidValidity, item.Uid), key);
+				}
+
+				if (ids.Count != 0) {
+					var snapshot = cache.CreateQuerySnapshot (folder.Key, folder.UidValidity, ids.Keys.ToArray ());
+					var page = snapshot.GetCachedPage (cache, 0, ids.Count, token);
+
+					foreach (var hit in page.Rows) {
+						var summary = hit.Summary;
+
+						if (summary.Envelope != null && ids[summary.UniqueId] == summary.Key)
+							rows.Add (Row (account, summary));
+					}
+				}
+
+				resolved &= rows.Count == keys.Count;
+				progress (examined, rows.ToArray ());
+			}, token);
+
+			return complete && resolved;
 		}
 
 		/// <summary>

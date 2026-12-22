@@ -22,7 +22,7 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Defaults to Gmail syntax. Supply the active expression and dialect when opening the dialog for a folder.
 		/// </remarks>
-		public SearchOptionsWindow () : this ("", SearchSyntax.Gmail)
+		public SearchOptionsWindow () : this (string.Empty, SearchSyntax.Gmail)
 		{
 		}
 
@@ -42,8 +42,9 @@ namespace DoodleMail.Desktop {
 			InitializeComponent ();
 
 			BaseQuery.Text = text;
-			SenderText.Text = seed?.From ?? "";
-			ListIdText.Text = seed?.ListId ?? "";
+			SenderText.Text = seed?.From ?? string.Empty;
+			ListIdText.Text = seed?.ListId ?? string.Empty;
+
 			if (seed is { From.Length: 0, ListId.Length: 0 } && text.Length == 0)
 				ErrorText.Text = "No mailing list ID or sender address was found. Enter your own search criteria.";
 
@@ -54,11 +55,11 @@ namespace DoodleMail.Desktop {
 		/// Gets the expression to submit when the dialog is accepted.
 		/// </summary>
 		/// <value>The current-folder query in the selected dialect.</value>
-		internal string Query { get; private set; } = "";
+		internal string Query { get; private set; } = string.Empty;
 
 		async void OnInvalidDate (object? sender, CalendarDatePickerDateValidationErrorEventArgs e)
 		{
-			await MessageBox.ShowAsync (this, "Enter a valid received date or choose one from the calendar.", Title ?? "", MessageBoxButton.OK, MessageBoxImage.Warning);
+			await MessageBox.ShowAsync (this, "Enter a valid received date or choose one from the calendar.", Title ?? string.Empty, MessageBoxButton.OK, MessageBoxImage.Warning);
 		}
 
 		void OnCancel (object? sender, RoutedEventArgs e)
@@ -70,9 +71,10 @@ namespace DoodleMail.Desktop {
 		{
 			var unit = (ComboBoxItem) SizeUnit.SelectedItem!;
 			var interval = (ComboBoxItem) DateWindow.SelectedItem!;
-			var options = new FolderSearchOptions (SenderText.Text ?? "", RecipientText.Text ?? "", SubjectText.Text ?? "", IncludeText.Text ?? "", ExcludeText.Text ?? "",
-				Unread.IsChecked == true, Attachments.IsChecked == true, SizeText.Text ?? "", (string) unit.Content!, SizeComparison.SelectedIndex == 1,
-				ReceivedDate.SelectedDate, int.Parse ((string) interval.Tag!, CultureInfo.InvariantCulture), ListIdText.Text ?? "");
+			var options = new FolderSearchOptions (SenderText.Text ?? string.Empty, RecipientText.Text ?? string.Empty, SubjectText.Text ?? string.Empty,
+				IncludeText.Text ?? string.Empty, ExcludeText.Text ?? string.Empty, Unread.IsChecked == true, Attachments.IsChecked == true,
+				SizeText.Text ?? string.Empty, (string) unit.Content!, SizeComparison.SelectedIndex == 1, ReceivedDate.SelectedDate,
+				int.Parse ((string) interval.Tag!, CultureInfo.InvariantCulture), ListIdText.Text ?? string.Empty);
 
 			if (options.Days != 0 && !options.Date.HasValue) {
 				ErrorText.Text = "Choose a received date for the selected interval.";
@@ -81,7 +83,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				Query = FolderQuery.AddFilters (BaseQuery.Text ?? "", options, syntax);
+				Query = FolderQuery.AddFilters (BaseQuery.Text ?? string.Empty, options, syntax);
 				MailSearchPlan.Parse (Query.Trim (), syntax);
 			} catch (UnsupportedSearchOperatorException) {
 				// The folder's capabilities decide whether this native Gmail expression can run.

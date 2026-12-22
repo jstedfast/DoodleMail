@@ -408,7 +408,7 @@ namespace DoodleMail.Desktop {
 
 			var timing = selected is IFolderEntry ? ActionTiming.Start ("message.open") : null;
 
-			if (selected is InboxRow summary) {
+			if (selected is IFolderEntry display && Membership (display) is InboxRow summary) {
 				timing?.Mark ("selected", requested: 1, messageBytes: summary.Size);
 				Body.BeginMessageLoad (summary);
 			} else if (Messages.SelectedResult is { } result) {
@@ -433,9 +433,9 @@ namespace DoodleMail.Desktop {
 			readTimer.Interval = TimeSpan.FromMilliseconds (300);
 			readTimer.Start ();
 
-			var target = location;
+			var target = entry is SearchHit hit ? hit.Folder : location;
 
-			if (IsRemote && search is { Busy: true } active && active.Target == target) {
+			if (entry is SearchHit || IsRemote && search is { Busy: true } active && active.Target == target) {
 				var previous = queryReaderWork;
 				var independent = ReadSelectedAsync (target, entry, request, timing!, progress, previous, queryReader);
 
@@ -479,7 +479,8 @@ namespace DoodleMail.Desktop {
 				stop.ThrowIfCancellationRequested ();
 
 				var source = GetFolderSource (target, reader);
-				var content = await source.ReadAsync (selected, stop, timing, progress, connectionReady);
+				var row = Membership (selected);
+				var content = await source.ReadAsync (row, stop, timing, progress, connectionReady);
 				timing.Mark ("body-ready");
 
 				stop.ThrowIfCancellationRequested ();
@@ -489,12 +490,12 @@ namespace DoodleMail.Desktop {
 					return;
 				}
 
-				if (selected is InboxRow remote)
+				if (row is InboxRow remote)
 					content = content with { Headers = content.Headers with { AccountId = remote.Headers.AccountId } };
 
 				pendingReceipt = content.Receipt is { } receipt ? (target, selected, receipt) : null;
 				progress.Update ("Rendering message");
-				Body.ShowMessage (content, () => OpenAttachmentSourceAsync (source, selected), timing, () => {
+				Body.ShowMessage (content, () => OpenAttachmentSourceAsync (source, row), timing, () => {
 					if (readProgress == progress)
 						HideReadProgress ();
 				});
@@ -533,7 +534,7 @@ namespace DoodleMail.Desktop {
 		async void ProcessReadReceipt ((Location Folder, IFolderEntry Row, ReadReceiptRequest Request) item)
 		{
 			if (archive == null || !Body.IsVisible || !Body.IsDocumentVisible || deliveryStop.IsCancellationRequested ||
-				location != item.Folder || FolderTree.SelectedLocation != location || ReaderEntry is not { } current ||
+				MessageFolder != item.Folder || FolderTree.SelectedLocation != location || ReaderEntry is not { } current ||
 				ConversationRow.Key (current) != ConversationRow.Key (item.Row))
 				return;
 
@@ -545,21 +546,22 @@ namespace DoodleMail.Desktop {
 			try {
 				var policy = Preferences.User.ReadReceipts;
 				var request = item.Request;
+				var folder = item.Folder;
 
-				if (policy == ReadReceiptPolicy.Never || location.Kind == Destination.Outbox || IsDraftFolder (location))
+				if (policy == ReadReceiptPolicy.Never || folder.Kind == Destination.Outbox || IsDraftFolder (folder))
 					return;
 
-				if (IsRemote) {
+				if (folder is { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 }) {
 					var excluded = FolderAttributes.Junk | FolderAttributes.Trash | FolderAttributes.Drafts | FolderAttributes.Sent;
 
-					if ((FolderTree.AccountFolderAttributes (location) & excluded) != 0 || location.Folder == location.Account!.Sent)
+					if ((FolderTree.AccountFolderAttributes (folder) & excluded) != 0 || folder.Folder == folder.Account.Sent)
 						return;
-				} else if (location.LocalId == LocalMailbox.Sent || location.LocalId == junkTarget?.Id || location.LocalId == trashTarget?.Id) {
+				} else if (folder.LocalId == LocalMailbox.Sent || folder.LocalId == junkTarget?.Id || folder.LocalId == trashTarget?.Id) {
 					return;
 				}
 
 				var accounts = book.List ();
-				var matches = accounts.Where (a => (location.Account == null || location.Account.Id == a.Id) &&
+				var matches = accounts.Where (a => (folder.Account == null || folder.Account.Id == a.Id) &&
 					request.Recipients.Contains (a.EmailAddress ?? a.Login, StringComparer.OrdinalIgnoreCase)).ToArray ();
 
 				if (matches.Length != 1 || !MailboxAddress.TryParse (matches[0].EmailAddress ?? matches[0].Login, out var identity) ||
@@ -567,7 +569,7 @@ namespace DoodleMail.Desktop {
 					return;
 
 				var account = matches[0].Id;
-				var key = request.MessageId != null ? "mid:" + request.MessageId : "row:" + ConversationRow.Key (current).Id.ToString ("N");
+				var key = request.MessageId != null ? "mid:" + request.MessageId : "row:" + ConversationRow.Key (Membership (current)).Id.ToString ("N");
 				bool confirm = policy == ReadReceiptPolicy.Ask || !request.MatchesReturnPath;
 
 				if (archive.HasReadReceiptDecision (account, key))

@@ -483,7 +483,7 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				if (stop.IsCancellationRequested || search is not { } state || !IsVisible || target.Account == null || !IsRemote ||
+				if (stop.IsCancellationRequested || search is not { Combined: false } state || !IsVisible || target.Account == null || !IsRemote ||
 					!Equals (location, target))
 					return;
 

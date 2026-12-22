@@ -43,6 +43,12 @@ namespace DoodleMail.Desktop {
 			static text => text?.ReplaceLineEndings (" ").Replace ('\v', ' '));
 
 		/// <summary>
+		/// Supplies a folder label only for results from a multi-folder search.
+		/// </summary>
+		public static readonly IValueConverter SearchPath = new FuncValueConverter<object, string?> (
+			static item => (item as SearchHit)?.Path);
+
+		/// <summary>
 		/// Identifies the full-date pattern observed by realized message rows.
 		/// </summary>
 		public static readonly StyledProperty<string> ReceivedDatePatternProperty =
@@ -149,6 +155,7 @@ namespace DoodleMail.Desktop {
 		FolderSortPreference sortFolder = FolderSortPreference.Local (LocalMailbox.Inbox);
 		HashSet<(uint Generation, uint Uid)>? filterUids;
 		HashSet<(Guid Id, long Uid)>? filterSelection;
+		HashSet<(Location Folder, (Guid Id, long Uid) Key)>? filterHits;
 		(double From, double Received)? proportions;
 		bool threaded, belowLayout, rebuildPending;
 		bool previewingMove;
@@ -376,7 +383,7 @@ namespace DoodleMail.Desktop {
 			row.Classes.Set ("answered", (display & ConversationStatus.Answered) != 0);
 			row.Classes.Set ("messageUnread", (own & ConversationStatus.Unread) != 0);
 			row.Classes.Set ("messageFlagged", (own & ConversationStatus.Flagged) != 0);
-			row.Classes.Set ("struck", message is InboxRow { Deleted: true } or InboxRow { PendingMove: false });
+			row.Classes.Set ("struck", message is InboxRow { Deleted: true } or InboxRow { PendingMove: false } or SearchHit { Entry: InboxRow { Deleted: true } });
 			// Collapsing a pending row changes the virtualizing panel's height estimate
 			// and shifts the viewport before the refreshed result can capture it.
 			row.Classes.Set ("pendingMove", message is InboxRow { PendingMove: true });
@@ -724,6 +731,7 @@ namespace DoodleMail.Desktop {
 		{
 			filterSelection = null;
 			filterUids = null;
+			filterHits = null;
 			ForgetFilterViewport ();
 			filterQueryText = null;
 			queryFilter = FolderFilter.All;
@@ -775,6 +783,7 @@ namespace DoodleMail.Desktop {
 			} else {
 				filterSelection = null;
 				filterUids = null;
+				filterHits = null;
 			}
 
 			AbortRestore ();
@@ -800,7 +809,8 @@ namespace DoodleMail.Desktop {
 		{
 			var selected = CaptureSelectedMessages ();
 
-			filterSelection = selected.Where (item => item is not InboxRow { Uid.Validity: not 0 }).Select (ConversationRow.Key).ToHashSet ();
+			filterHits = source is SearchHit[] ? selected.OfType<SearchHit> ().Select (hit => hit.Identity).ToHashSet () : null;
+			filterSelection = selected.Where (item => item is not SearchHit and not InboxRow { Uid.Validity: not 0 }).Select (ConversationRow.Key).ToHashSet ();
 			filterUids = selected.OfType<InboxRow> ().Where (row => row.Uid.Validity != 0)
 				.Select (row => (row.Uid.Validity, row.Uid.Id)).ToHashSet ();
 			filterIntervals.Clear ();
@@ -847,7 +857,7 @@ namespace DoodleMail.Desktop {
 
 		void RestoreFilterSelection (IEnumerable items)
 		{
-			if (filterSelection == null || (filterSelection.Count == 0 && filterUids?.Count == 0 && filterIntervals.Count == 0))
+			if (filterSelection == null || (filterSelection.Count == 0 && filterUids?.Count == 0 && filterIntervals.Count == 0 && filterHits is not { Count: > 0 }))
 				return;
 
 			int before = Messages.Selection.Count;
@@ -860,6 +870,7 @@ namespace DoodleMail.Desktop {
 					var message = item is ConversationRow thread ? thread.Message : item;
 
 					if (message is IFolderEntry && (filterSelection.Contains (ConversationRow.Key (message)) ||
+						(message is SearchHit hit && filterHits?.Contains (hit.Identity) == true) ||
 						(message is InboxRow row && MatchesFilterSelection (row.Uid.Validity, row.Uid.Id)) ||
 						(message is ArchiveRow local && MatchesFilterSelection (0, checked ((uint) local.Uid)))))
 						SelectPresentRow (item);
@@ -1273,7 +1284,7 @@ namespace DoodleMail.Desktop {
 				markRead |= item.Unread;
 				markUnread |= !item.Unread;
 
-				if (item is InboxRow { Flagged: true } or ArchiveRow { Flagged: true })
+				if ((ConversationRow.StatusOf (item) & ConversationStatus.Flagged) != 0)
 					clear = true;
 				else
 					flag = true;
@@ -1368,6 +1379,7 @@ namespace DoodleMail.Desktop {
 		{
 			filterSelection = null;
 			filterUids = null;
+			filterHits = null;
 			ranges = [];
 			anchor = -1;
 
@@ -1696,7 +1708,8 @@ namespace DoodleMail.Desktop {
 					if (!IsVirtual && source is INotifyCollectionChanged current)
 						current.CollectionChanged += OnRowsChanged;
 
-					Messages.ItemsSource = threaded && source != null && !IsVirtual ? ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst, openRoots: []) : source;
+					// A collapsed thread must never turn a single-folder UID action into a multi-folder edit.
+					Messages.ItemsSource = threaded && source != null && source is not SearchHit[] && !IsVirtual ? ConversationRow.Build (source.Cast<object> ().ToArray (), collapsed, IndentConversations, NewestRepliesFirst, openRoots: []) : source;
 
 					if (source is VirtualMessageList list)
 						list.CollectionChanged += OnVirtualRowChanged;
@@ -1713,6 +1726,17 @@ namespace DoodleMail.Desktop {
 				if (filterSelection != null && !updatingReadRow)
 					MessageSelected?.Invoke ();
 			}
+		}
+
+		/// <summary>
+		/// Replaces cached cross-folder hits with the merged result, retaining selected copies by source and membership.
+		/// </summary>
+		internal void ShowSearchHits (SearchHit[] matches)
+		{
+			if (source is SearchHit[] && filterSelection == null && Messages.Selection.Count > 0)
+				RememberFilterSelection ();
+
+			ItemsSource = matches;
 		}
 
 		/// <summary>
@@ -2078,7 +2102,7 @@ namespace DoodleMail.Desktop {
 			updatingReadRow = true;
 
 			try {
-				if (threaded && source != null) {
+				if (threaded && source != null && source is not SearchHit[]) {
 					var selectedKeys = CaptureSelectedMessages ().Select (item => ConversationRow.Key (item)).ToHashSet ();
 					var roots = summariesChanged && collapsed.Count > 0 ? Messages.Items.OfType<ConversationRow> ()
 						.Where (row => row.Depth == 0 && !row.Expanded).Select (row => ConversationRow.Key (row.Message)).ToHashSet () : null;

@@ -79,6 +79,9 @@ namespace DoodleMail.Desktop {
 		/// <returns>The cached recipient presentation in recipient mode, otherwise the first input or null if absent.</returns>
 		object? IMultiValueConverter.Convert (IList<object?> values, Type targetType, object? parameter, CultureInfo culture)
 		{
+			if (values.FirstOrDefault () is SearchHit hit)
+				return hit.Entry;
+
 			return values is [IFolderEntry entry, true] ? recipients.GetValue (entry, ParseRecipient) : values.FirstOrDefault ();
 		}
 
@@ -192,6 +195,9 @@ namespace DoodleMail.Desktop {
 		/// <returns>The label, header, initials, background brush or photo key. An unavailable photo key yields an empty string.</returns>
 		public object? Convert (object? value, Type targetType, object? parameter, CultureInfo culture)
 		{
+			if (value is SearchHit hit)
+				value = hit.Entry;
+
 			if (value is VirtualMessageList.Placeholder placeholder)
 				return Equals (parameter, "background") ? Brushes.DimGray : Equals (parameter, "address") ? "" : placeholder.Sender;
 

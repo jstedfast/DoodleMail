@@ -9,6 +9,27 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class MailboxPositionsTests
 	{
+		/// <summary>
+		/// An empty cache alone cannot distinguish an unopened mailbox from a verified empty one.
+		/// </summary>
+		[Test]
+		public void EmptySearchRequiresAnEmptyInventoryInTheRightGeneration ()
+		{
+			var dir = Directory.CreateTempSubdirectory ();
+			var folder = Guid.NewGuid ();
+			var map = new MailboxPositions (dir.FullName, folder, 7, 0, 11);
+
+			try {
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, []), Is.False);
+				map.SaveSnapshot ([]);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, []), Is.True);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 8, []), Is.False);
+			} finally {
+				MailboxPositions.ReleasePool (dir.FullName);
+				dir.Delete (true);
+			}
+		}
+
 		[TestCase (false)]
 		[TestCase (true)]
 		public void SummaryRestartSkipsOnlyVerifiedPagesInTheSameWindow (bool descending)
@@ -90,6 +111,7 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (await indexed.Task.WaitAsync (TimeSpan.FromSeconds (5)), Is.EqualTo (seeded.Count));
 				Assert.That (map.ReadSeedProgress (), Is.EqualTo (seeded.Count));
 				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, ids[^1]), Is.Null);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, ids), Is.False);
 
 				for (int i = 0; i < 2; i++) {
 					var reopened = new SummaryBackfill ();
@@ -99,6 +121,18 @@ namespace DoodleMail.Storage.Tests {
 				}
 
 				Assert.That (seeded, Is.EqualTo (ids));
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, ids), Is.True);
+				var ranges = new UniqueIdSet (7, MailKit.Search.SortOrder.Ascending);
+				ranges.AddRange (ids);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, ranges), Is.True);
+				var replaced = ids.ToArray ();
+
+				replaced[1] = new UniqueId (7, 2);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, replaced), Is.False);
+				replaced[1] = new UniqueId (8, ids[1].Id);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, replaced), Is.False);
+				replaced[1] = new UniqueId (8, ids[1].Id);
+				Assert.That (MailboxPositions.HasCompleteInventory (dir.FullName, folder, 7, replaced), Is.False);
 				var preview = MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, ids[^1]);
 				Assert.That (preview?.ReadSnapshot (225, 2, false), Is.EqualTo (ids[225..227]));
 				Assert.That (MailboxPositions.FindSeededPreview (dir.FullName, folder, 7, ids.Length, new UniqueId (7, 5005)), Is.Null);

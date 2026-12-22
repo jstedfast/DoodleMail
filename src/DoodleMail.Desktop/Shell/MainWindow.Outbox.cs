@@ -118,7 +118,12 @@ namespace DoodleMail.Desktop {
 			if (deliveryStop.IsCancellationRequested || location != FolderTree.SelectedLocation)
 				return;
 
-			if (!IsRemote && target.LocalMailboxId == (location.Kind == Destination.Outbox ? LocalMailbox.Outbox : location.LocalId)) {
+			if (Messages.ItemsSource is SearchHit[] hits) {
+				foreach (var hit in hits) {
+					if (CaptureReplyTarget (hit.Folder, hit.Entry) == target)
+						hit.UpdateFlags (answered: true);
+				}
+			} else if (!IsRemote && target.LocalMailboxId == (location.Kind == Destination.Outbox ? LocalMailbox.Outbox : location.LocalId)) {
 				Messages.SetArchiveRowAnswered (target.Uid);
 			} else if (IsRemote && target.AccountId == location.Account!.Id && target.Folder == location.Folder) {
 				Messages.UpdateConversationStatus (new UniqueId (target.UidValidity, target.Uid), answered: true);

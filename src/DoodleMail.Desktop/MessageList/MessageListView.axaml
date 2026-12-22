@@ -131,10 +131,15 @@
 
     <!-- Subject and preview snippet; the view's preview classes choose the arrangement. -->
     <DataTemplate x:Key="SubjectWithPreview" x:DataType="storage:IMessageListItem">
-      <DockPanel Classes="preview" VerticalAlignment="Center">
-        <TextBlock Classes="subject" Text="{Binding Subject, Converter={x:Static local:MessageListView.ListText}}" TextTrimming="CharacterEllipsis"/>
-        <TextBlock Classes="snippet" Text="{Binding Preview, Converter={x:Static local:MessageListView.ListText}}"/>
-      </DockPanel>
+      <Grid RowDefinitions="Auto,Auto" VerticalAlignment="Center">
+        <DockPanel Classes="preview" VerticalAlignment="Center">
+          <TextBlock Classes="subject" Text="{Binding Subject, Converter={x:Static local:MessageListView.ListText}}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Classes="snippet" Text="{Binding Preview, Converter={x:Static local:MessageListView.ListText}}"/>
+        </DockPanel>
+        <TextBlock Grid.Row="1" FontSize="{DynamicResource ListSecondarySize}" Opacity=".8" TextTrimming="CharacterEllipsis"
+                   Text="{Binding Converter={x:Static local:MessageListView.SearchPath}}" ToolTip.Tip="{Binding $self.Text}"
+                   IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+      </Grid>
     </DataTemplate>
 
     <DataTemplate x:Key="Card" x:DataType="storage:IMessageListItem">

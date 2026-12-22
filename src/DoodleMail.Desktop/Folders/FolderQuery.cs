@@ -2,11 +2,72 @@
 
 using System.Globalization;
 using DoodleMail.Storage;
+using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Search;
 using MimeKit;
 
 namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Specifies which folders to search relative to the selected folder.
+	/// </summary>
+	/// <remarks>
+	/// Scopes broader than <see cref="CurrentFolder"/> exclude Junk, Trash and their descendants
+	/// unless <see cref="SearchArea.IncludeJunkAndTrash"/> is enabled.
+	/// </remarks>
+	internal enum SearchScope
+	{
+		/// <summary>
+		/// Search only the selected folder, even if it is in Junk or Trash.
+		/// </summary>
+		CurrentFolder,
+
+		/// <summary>
+		/// Search the selected folder and all its descendants, including collapsed branches.
+		/// </summary>
+		Subfolders,
+
+		/// <summary>
+		/// Search all folders in the selected folder's account. Local Folders counts as one account.
+		/// </summary>
+		CurrentAccount,
+
+		/// <summary>
+		/// Search Local Folders and all listed IMAP folders without counting favorites or POP Inbox aliases twice.
+		/// </summary>
+		AllAccounts
+	}
+
+	/// <summary>
+	/// Captures the scope and special-folder policy independently of the query language.
+	/// </summary>
+	internal readonly record struct SearchArea (SearchScope Scope, bool IncludeJunkAndTrash)
+	{
+		/// <summary>
+		/// Tests a canonical mailbox against the selected tree branch and account.
+		/// </summary>
+		/// <remarks>
+		/// Local Folders is one account. POP Inbox aliases share its canonical Inbox.
+		/// Special-folder attributes include those inherited from parent folders.
+		/// </remarks>
+		/// <returns>True when this mailbox should be searched.</returns>
+		internal bool Includes (bool current, bool descendant, bool sameAccount, FolderAttributes attributes)
+		{
+			if (Scope == SearchScope.CurrentFolder)
+				return current;
+
+			if (!IncludeJunkAndTrash && (attributes & (FolderAttributes.Junk | FolderAttributes.Trash)) != 0)
+				return false;
+
+			return Scope switch {
+				SearchScope.Subfolders => current || descendant,
+				SearchScope.CurrentAccount => sameAccount,
+				SearchScope.AllAccounts => true,
+				_ => throw new ArgumentOutOfRangeException (nameof (Scope))
+			};
+		}
+	}
+
 	/// <summary>
 	/// Captures optional criteria that narrow an existing folder search.
 	/// </summary>
@@ -52,7 +113,7 @@ namespace DoodleMail.Desktop {
 		{
 			if (MailingListId.FromHeader (listIdHeader) is { } id) {
 				lists.Add (id);
-			} else if (InternetAddressList.TryParse (fromHeader ?? "", out var from)) {
+			} else if (InternetAddressList.TryParse (fromHeader ?? string.Empty, out var from)) {
 				foreach (var mailbox in from.Mailboxes)
 					senders.Add (mailbox.Address);
 			}
@@ -68,8 +129,8 @@ namespace DoodleMail.Desktop {
 			var options = lists.Select (id => new FolderSearchOptions (ListId: id))
 				.Concat (senders.Select (address => new FolderSearchOptions (From: address))).ToArray ();
 
-			return options.Length == 1 ? ("", options[0]) :
-				(string.Join (" OR ", options.Select (option => FolderQuery.AddFilters ("", option, syntax))), new FolderSearchOptions ());
+			return options.Length == 1 ? (string.Empty, options[0]) :
+				(string.Join (" OR ", options.Select (option => FolderQuery.AddFilters (string.Empty, option, syntax))), new FolderSearchOptions ());
 		}
 	}
 
@@ -103,7 +164,9 @@ namespace DoodleMail.Desktop {
 		/// Gets whether the text or the active membership filter can exclude rows.
 		/// </summary>
 		/// <value>True when the submitted text is nonempty or a flag filter is active.</value>
-		internal bool IsFiltered => Text.Length != 0 || Filter != FolderFilter.All;
+		internal bool IsFiltered {
+			get { return Text.Length != 0 || Filter != FolderFilter.All; }
+		}
 
 		static string Quote (string value)
 		{
@@ -167,7 +230,7 @@ namespace DoodleMail.Desktop {
 					throw new FormatException ("The message size is outside the supported range.");
 
 				var quantity = gmail && options.Unit == "GB" ? size * unit : size;
-				var suffix = gmail ? (options.Unit is "KB" or "MB" ? options.Unit[..1] : "") : options.Unit;
+				var suffix = gmail ? (options.Unit is "KB" or "MB" ? options.Unit[..1] : string.Empty) : options.Unit;
 
 				terms.Add (prefix + quantity.ToString (CultureInfo.InvariantCulture) + suffix);
 			}

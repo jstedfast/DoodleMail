@@ -253,6 +253,9 @@ namespace DoodleMail.Desktop {
 
 		bool CanFileSelected (LocalFolder? target)
 		{
+			if (search is { Combined: true })
+				return target != null && CanTransferSelection && SelectedHits ().All (hit => hit.Entry is ArchiveRow && hit.Folder.LocalId != target.Id);
+
 			return target != null && FolderTree.SelectedLocation == location && !IsRemote &&
 				location.Kind != Destination.Outbox && Messages.SelectedItem is ArchiveRow && location.LocalId != target.Id;
 		}
@@ -265,7 +268,7 @@ namespace DoodleMail.Desktop {
 			Messages.Resources["CanQuickDelete"] = CanMoveSelection (SpecialFolder.Trash, singleRow: true);
 			Messages.Resources["CanQuickArchive"] = CanMoveSelection (SpecialFolder.Archive, singleRow: true);
 			ArchiveButton.IsEnabled = CanMoveSelection (SpecialFolder.Archive);
-			MoveToButton.IsEnabled = CanTransferSelection && location.Kind != Destination.Outbox;
+			MoveToButton.IsEnabled = CanTransferSelection && CanMoveFromView;
 			ReadToggleButton.IsEnabled = FlagToggleButton.IsEnabled = !movingSelection && !changingFolder && CanMarkSelection;
 			JunkButton.IsEnabled = CanFileSelected (junkTarget);
 			DeleteButton.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
@@ -273,6 +276,11 @@ namespace DoodleMail.Desktop {
 
 		void OnFileSelected (object sender, RoutedEventArgs e)
 		{
+			if (search is { Combined: true } state && junkTarget != null && CanFileSelected (junkTarget)) {
+				FileSearchHits (state, SelectedHits (), "Move to Junk", new Location (Destination.Local, Folder: junkTarget.Name, LocalId: junkTarget.Id), true);
+				return;
+			}
+
 			if (junkTarget != null && CanFileSelected (junkTarget) && Messages.SelectedItem is ArchiveRow row)
 				FileLocalMessage (null, row, junkTarget, move: true);
 		}
@@ -301,7 +309,9 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MainWindow.DeleteLocalMessage");
 
-			if (IsRemote || Messages.SelectedItem is not ArchiveRow row)
+			var folder = MessageFolder;
+
+			if (Messages.SelectedItem is not IFolderEntry selected || Membership (selected) is not ArchiveRow row)
 				return;
 
 			if (await MessageBox.ShowAsync (this, $"Permanently remove “{row.Subject}” from this local folder?", "Delete local message",
@@ -309,7 +319,8 @@ namespace DoodleMail.Desktop {
 				return;
 
 			try {
-				GetLocalFolder (location).Delete (row.Uid);
+				GetLocalFolder (folder).Delete (row.Uid);
+				FolderTree.SetUnread (folder, GetLocalFolder (folder).UnreadCount);
 				UpdateLocalCounts ();
 				OnRefreshFolder (sender, e);
 			} catch (Exception ex) when (IsConnectionError (ex)) {
@@ -402,7 +413,7 @@ namespace DoodleMail.Desktop {
 			if (IsRemote) {
 				Import.IsEnabled = false;
 
-				StartSortedList ("", timing, preserveViewport: refreshing);
+				StartSortedList (string.Empty, timing, preserveViewport: refreshing);
 
 				try {
 					if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))

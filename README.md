@@ -110,7 +110,23 @@ and only for the messages counted, not later arrivals.
 
 ## Folder search
 
-Type a word or phrase to search the current folder. To narrow the results without
+Type a word or phrase and press Enter to search the **Current folder**. Use the
+menu on the left of the search box to change scope. **Subfolders** searches the
+selected folder and all its descendants, including collapsed branches.
+**Current account** searches that account's folders. **All accounts** includes
+Local Folders, where POP mail is stored. These broader scopes skip the Outbox
+and exclude Junk, Trash and their descendants unless you select **Include Junk
+and Trash**. Clear the search with Esc to return to the selected folder.
+
+Broader searches show one flat list with the account and folder path on each
+match. Copies in different folders remain separate. Select messages across
+folders to mark, copy, move, archive or delete them. Archive and Delete use
+each message's own account. DoodleMail checks the local archive and IMAP caches
+first, then queries only mailboxes where the last synchronized inventory or
+the cached search information is incomplete. If a server is unavailable,
+the list retains known matches and indicates that the results are partial.
+
+To narrow the results without
 learning operators, select the **Search options** sliders at the right of the search
 box. The dialog lets you filter by sender, recipient, subject, mailing list ID, included or excluded
 phrase, message size, received date, unread state, and attachments. A date interval
@@ -119,7 +135,7 @@ includes the selected day and the specified number of days on either side. Choos
 stays in the search box for editing.
 
 Right-click a message and choose **Find messages like this...** to start a fresh search
-in the current folder. Search options suggests the identifier from the `List-Id` header
+in the selected scope. Search options suggests the identifier from the `List-Id` header
 (for example, `offers.shop.example`), or the From address when there is no usable list ID.
 Select several messages and choose **Find messages like these...** to match any of their
 lists or senders. Review the suggestions before choosing **Search**.
@@ -128,7 +144,7 @@ Choose **Settings → Mail → Search → Search syntax** to use
 **Gmail-style** (default) or **Outlook-style** queries across all accounts.
 Plain text still searches the whole phrase in the subject, sender, or body.
 Both dialects support `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `listid:`, quoted phrases,
-parentheses, `AND` and `OR`. Search stays within the current folder and its
+parentheses, `AND` and `OR`. Search respects the selected scope and the
 active filter. For example, these find unread messages from Amy with attachments:
 
 | Gmail-style | Outlook-style |

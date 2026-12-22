@@ -37,6 +37,16 @@ namespace DoodleMail.Storage {
 		public string To { get; internal init; } = string.Empty;
 
 		/// <summary>
+		/// Gets the indexed size in bytes for sorting results across folders.
+		/// </summary>
+		public long Size { get; internal init; }
+
+		/// <summary>
+		/// Gets the indexed priority used for importance sorting without opening the MIME message.
+		/// </summary>
+		public int Importance { get; internal init; }
+
+		/// <summary>
 		/// Gets the internal receipt date in local time, independent of the MIME Date header.
 		/// </summary>
 		/// <remarks>

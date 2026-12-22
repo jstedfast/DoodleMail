@@ -43,10 +43,14 @@ namespace DoodleMail.Desktop {
 						stop.ThrowIfCancellationRequested ();
 
 						var batch = result == null ? rows[start..(start + length)] : await ReadSimilarRowsAsync (result, start, length, stop);
-						var missing = await Task.Run (() => ReadSimilarHeaders (state.Folder, batch, criteria, stop), stop);
 
-						if (missing.Count > 0)
-							await FetchSimilarHeadersAsync (state.Target, missing, criteria, stop);
+						foreach (var group in batch.GroupBy (row => (row as SearchHit)?.Folder ?? state.Target, Membership)) {
+							var source = group.Key == state.Target ? state.Folder : GetFolderSource (group.Key);
+							var missing = await Task.Run (() => ReadSimilarHeaders (source, group.ToArray (), criteria, stop), stop);
+
+							if (missing.Count > 0)
+								await FetchSimilarHeadersAsync (group.Key, missing, criteria, stop);
+						}
 					}
 
 					if (search == state && MailWorkspace.IsVisible && !stop.IsCancellationRequested) {

@@ -19,7 +19,7 @@ namespace DoodleMail.Desktop {
 
 		static bool IsFlagged (IFolderEntry row)
 		{
-			return row is InboxRow { Flagged: true } or ArchiveRow { Flagged: true };
+			return Membership (row) is InboxRow { Flagged: true } or ArchiveRow { Flagged: true };
 		}
 
 		void OnContextFlag (object sender, RoutedEventArgs e)
@@ -50,6 +50,11 @@ namespace DoodleMail.Desktop {
 		{
 			if (FolderTree.SelectedLocation != location || archive == null)
 				return;
+
+			if (clicked is SearchHit || clicked == null && search is { Combined: true }) {
+				MarkSearchHits (clicked is SearchHit hit ? [hit] : SelectedHits (), MessageFlags.Flagged, flagged, clicked != null);
+				return;
+			}
 
 			var target = location;
 			var editedView = search;
@@ -129,14 +134,7 @@ namespace DoodleMail.Desktop {
 								throw new InvalidOperationException ("Some selected messages no longer have known UIDs.");
 
 							var keys = await Task.Run (() => {
-								var members = cache.SeedMessageUids (folderKey, ids[0].Validity, ids, stop);
-
-								if (batch != null && !members.SequenceEqual (batch.Select (row => row.Key)))
-									throw new MailboxPositionsChangedException ();
-
-								stop.ThrowIfCancellationRequested ();
-
-								cache.QueueFlagDelta (members, flagged ? StoreAction.Add : StoreAction.Remove, MessageFlags.Flagged);
+								var members = QueueMembershipFlags (cache, folderKey, ids, batch, flagged, MessageFlags.Flagged, stop);
 
 								return members.Zip (ids).ToDictionary (pair => pair.First, pair => pair.Second);
 							}, stop);
@@ -311,6 +309,9 @@ namespace DoodleMail.Desktop {
 				if (archive == null || FolderTree.SelectedLocation != location)
 					return false;
 
+				if (search is { Combined: true })
+					return Messages.SelectedResult != null || Messages.SelectedCount > 0;
+
 				if (Messages.SelectedResult == null && Messages.SelectedRanges.Length == 0)
 					return Messages.SelectedCount > 0;
 
@@ -350,6 +351,11 @@ namespace DoodleMail.Desktop {
 
 		void MarkSelection (bool read, bool automatic, IFolderEntry[]? explicitRows = null)
 		{
+			if (explicitRows is [SearchHit, ..] || explicitRows == null && search is { Combined: true }) {
+				MarkSearchHits (explicitRows?.Cast<SearchHit> ().ToArray () ?? SelectedHits (), MessageFlags.Seen, read, automatic || explicitRows != null, automatic);
+				return;
+			}
+
 			var target = location;
 			var result = explicitRows == null ? Messages.SelectedResult : null;
 			IFolderEntry[] items = explicitRows ?? (result == null ? Messages.CaptureSelectedMessages () : []);
@@ -452,6 +458,135 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
+		void MarkSearchHits (SearchHit[] hits, MessageFlags flag, bool set, bool background, bool automatic = false)
+		{
+			if (hits.Length == 0)
+				return;
+
+			var state = search;
+			bool provisional = state is { Combined: true, Busy: true };
+			var request = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
+			var stop = request.Token;
+
+			if (!background) {
+				manualMarks.Add (request);
+				marking = request;
+				MarkPanel.IsVisible = StopMark.IsEnabled = true;
+				StopMark.Content = "Cancel";
+				MarkProgress.Text = $"Waiting to update {hits.Length:N0} messages...";
+				UpdateFilingButtons ();
+			}
+
+			QueueFolderWork (async previous => {
+				var accounts = new Dictionary<Guid, Location> ();
+				var failures = new List<string> ();
+				int saved = 0;
+
+				try {
+					await previous;
+
+					// Server results may have replaced the clicked cache rows while the edit waited in the queue.
+					if (provisional && search == state && Messages.ItemsSource is SearchHit[] current) {
+						var displayed = current.ToDictionary (hit => hit.Identity);
+
+						hits = Array.ConvertAll (hits, hit => displayed.GetValueOrDefault (hit.Identity, hit));
+					}
+
+					foreach (var group in hits.GroupBy (hit => hit.Folder)) {
+						var target = group.Key;
+						var local = target.Account == null ? GetLocalFolder (target) : null;
+						using var lease = target.Account == null ? null : await Task.Run (() => ImapInbox.OpenFlagJournal (target.Account, stop), stop);
+
+						foreach (var batch in group.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
+							stop.ThrowIfCancellationRequested ();
+
+							if (local != null) {
+								var ids = batch.Select (hit => new UniqueId (local.UidValidity, checked ((uint) ((ArchiveRow) hit.Entry).Uid))).ToArray ();
+
+								if (flag == MessageFlags.Seen) {
+									await Task.Run (() => archive!.SetSelectionUnread (local.Id, ids, !set), stop);
+								} else {
+									if (local.Access != FolderAccess.ReadWrite)
+										await local.OpenAsync (FolderAccess.ReadWrite, stop);
+
+									if (set)
+										await local.AddFlagsAsync (ids, flag, true, stop);
+									else
+										await local.RemoveFlagsAsync (ids, flag, true, stop);
+								}
+							} else {
+								await Task.Run (() => {
+									var cache = lease!.Account;
+									var folder = ImapInbox.FlagFolder (cache, target.Folder);
+									var rows = batch.Select (hit => (InboxRow) hit.Entry).ToArray ();
+									var ids = rows.Select (row => row.Uid).ToArray ();
+
+									QueueMembershipFlags (cache, folder, ids, rows, set, flag, stop);
+								}, stop);
+								accounts[target.Account!.Id] = target;
+							}
+
+							foreach (var hit in batch)
+								hit.UpdateFlags (unread: flag == MessageFlags.Seen ? !set : null, flagged: flag == MessageFlags.Flagged ? set : null);
+
+							saved += batch.Length;
+
+							if (marking == request)
+								MarkProgress.Text = $"{saved:N0} of {hits.Length:N0} saved.";
+						}
+
+						if (local != null)
+							ShowFolderUnread (target, local.UnreadCount);
+					}
+
+					if (flag == MessageFlags.Seen && hits.Any (hit => hit.Entry is ArchiveRow))
+						UpdateLocalCounts ();
+
+					foreach (var target in accounts.Values) {
+						try {
+							var client = await SearchClientAsync (target, stop);
+							var warning = await ReplayFlagChangesAsync (target, client, stop);
+
+							if (warning != null)
+								failures.Add (warning);
+						} catch (Exception ex) when (!stop.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+							failures.Add (ex.Message);
+						}
+					}
+
+					FinishMark (failures.Count == 0 ? $"{saved:N0} messages updated." : $"Some changes could not be synchronized. {failures[0]}", marking != request, failures.Count == 0);
+				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+					FinishMark ($"Canceled. {saved:N0} saved locally.", marking != request, false);
+				} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FolderNotFoundException) {
+					FinishMark ($"{saved:N0} saved locally. Could not finish updating messages: {ex.Message}", marking != request, false);
+				} finally {
+					EndMark (request);
+
+					if (saved > 0 && state?.Combined == true && search == state && !deliveryStop.IsCancellationRequested &&
+						(flag == MessageFlags.Flagged && !set && state.Query.Filter == FolderFilter.Flagged ||
+						flag == MessageFlags.Seen && set && !automatic && state.Query.Filter == FolderFilter.Unread))
+						StartSortedList (state.Text);
+				}
+			});
+		}
+
+		static IList<Guid> QueueMembershipFlags (OfflineImapAccount cache, Guid folder, IList<UniqueId> ids, InboxRow[]? rows,
+			bool set, MessageFlags flag, CancellationToken stop)
+		{
+			if (ids.Any (id => !id.IsValid || id.Validity == 0 || id.Validity != ids[0].Validity))
+				throw new MailboxPositionsChangedException ();
+
+			var keys = cache.SeedMessageUids (folder, ids[0].Validity, ids, stop);
+
+			if (rows != null && !keys.SequenceEqual (rows.Select (row => row.Key)))
+				throw new MailboxPositionsChangedException ();
+
+			stop.ThrowIfCancellationRequested ();
+			cache.QueueFlagDelta (keys, set ? StoreAction.Add : StoreAction.Remove, flag);
+
+			return keys;
+		}
+
 		static IEnumerable<(int Start, int Length)> SelectionBatches ((int Start, int End)[] ranges, int limit)
 		{
 			foreach (var range in ranges) {
@@ -509,18 +644,7 @@ namespace DoodleMail.Desktop {
 							await result!.ReadKnownUidsAsync! (start, length, stop);
 
 						if (ids.Count > 0) {
-							var keys = await Task.Run (() => {
-								var batch = cache.SeedMessageUids (folder, ids[0].Validity, ids, stop);
-
-								if (explicitRows != null && !batch.SequenceEqual (explicitRows.Select (row => row.Key)))
-									throw new MailboxPositionsChangedException ();
-
-								stop.ThrowIfCancellationRequested ();
-
-								cache.QueueFlagDelta (batch, read ? StoreAction.Add : StoreAction.Remove, MessageFlags.Seen);
-
-								return batch;
-							}, stop);
+							var keys = await Task.Run (() => QueueMembershipFlags (cache, folder, ids, explicitRows, read, MessageFlags.Seen, stop), stop);
 
 							var updated = keys.ToDictionary (key => key, key => queuedMarks.Observe (key, !read));
 							saved += keys.Count;
@@ -649,7 +773,17 @@ namespace DoodleMail.Desktop {
 
 				// Successful replay confirms the state already projected by the journal. Only
 				// rejected, interrupted or blocked edits may require a correction on screen.
-				if ((rejected != 0 || cache.HasJournalEntries) && !deliveryStop.IsCancellationRequested && location.Account?.Id == target.Account!.Id) {
+				if ((rejected != 0 || cache.HasJournalEntries) && !deliveryStop.IsCancellationRequested && Messages.ItemsSource is SearchHit[] hits) {
+					var affected = hits.Where (hit => hit.Folder.Account?.Id == target.Account!.Id && hit.Entry is InboxRow).ToArray ();
+					var states = await Task.Run (() => affected.Select (hit => cache.GetCachedMembership (((InboxRow) hit.Entry).Key)).ToArray ());
+
+					for (int i = 0; i < affected.Length; i++) {
+						if (states[i] is { } item && item.Uid == ((InboxRow) affected[i].Entry).Uid.Id)
+							affected[i].UpdateFlags (item.IsSeen == false, (item.Flags & MessageFlags.Flagged) != 0);
+					}
+
+					UpdateMarkMenu ();
+				} else if ((rejected != 0 || cache.HasJournalEntries) && !deliveryStop.IsCancellationRequested && location.Account?.Id == target.Account!.Id) {
 					var shown = location;
 					var members = Messages.CaptureLoadedInboxRows ().Select (row => (row.Key, row.Uid))
 						.Concat (Messages.JournaledConversationMembers).DistinctBy (member => member.Key).ToArray ();

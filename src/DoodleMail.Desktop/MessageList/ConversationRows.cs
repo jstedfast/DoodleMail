@@ -64,6 +64,9 @@ namespace DoodleMail.Desktop {
 		/// <returns>The entry's unread, flagged and answered indicators, or none for an unloaded slot.</returns>
 		internal static ConversationStatus StatusOf (object? message)
 		{
+			if (message is SearchHit hit)
+				message = hit.Entry;
+
 			return (message is IFolderEntry { Unread: true } ? ConversationStatus.Unread : 0) |
 				(message is InboxRow { Flagged: true } or ArchiveRow { Flagged: true } ? ConversationStatus.Flagged : 0) |
 				(message is InboxRow { Answered: true } or ArchiveRow { Answered: true } ? ConversationStatus.Answered : 0);
@@ -176,6 +179,9 @@ namespace DoodleMail.Desktop {
 		/// <returns>The identifier pair used for selection and collapsed state.</returns>
 		internal static (Guid Id, long Uid) Key (object row)
 		{
+			if (row is SearchHit hit)
+				return (hit.Key, 0);
+
 			return row is InboxRow r ? (r.Key, 0) : (((ArchiveRow) row).EmailId, ((ArchiveRow) row).Uid);
 		}
 

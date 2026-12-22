@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using DoodleMail.Desktop;
+using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Search;
 using NUnit.Framework;
@@ -9,6 +10,41 @@ namespace DoodleMail.Storage.Tests {
 	public class FolderQueryTests
 	{
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
+
+		/// <summary>
+		/// Checks the selected branch, its siblings, and a mailbox in a different account.
+		/// </summary>
+		[Test]
+		public void ScopesUseTreeAncestryAndAccountIdentity ()
+		{
+			var folder = new SearchArea (SearchScope.CurrentFolder, false);
+			var branch = new SearchArea (SearchScope.Subfolders, false);
+			var account = new SearchArea (SearchScope.CurrentAccount, false);
+			var all = new SearchArea (SearchScope.AllAccounts, false);
+
+			Assert.That (folder.Includes (false, true, true, FolderAttributes.None), Is.False);
+			Assert.That (branch.Includes (true, false, true, FolderAttributes.None), Is.True);
+			Assert.That (branch.Includes (false, true, true, FolderAttributes.None), Is.True);
+			Assert.That (branch.Includes (false, false, true, FolderAttributes.None), Is.False);
+			Assert.That (account.Includes (false, false, true, FolderAttributes.None), Is.True);
+			Assert.That (account.Includes (false, false, false, FolderAttributes.None), Is.False);
+			Assert.That (all.Includes (false, false, false, FolderAttributes.None), Is.True);
+		}
+
+		/// <summary>
+		/// A direct search still works in Junk or Trash; broader searches require opting in.
+		/// </summary>
+		[TestCase (FolderAttributes.Junk)]
+		[TestCase (FolderAttributes.Trash)]
+		public void BroaderScopesExcludeSpecialBranchesByDefault (FolderAttributes attributes)
+		{
+			Assert.That (default (SearchArea).Includes (true, false, true, attributes), Is.True);
+
+			foreach (var scope in new[] { SearchScope.Subfolders, SearchScope.CurrentAccount, SearchScope.AllAccounts }) {
+				Assert.That (new SearchArea (scope, false).Includes (false, true, true, attributes), Is.False);
+				Assert.That (new SearchArea (scope, true).Includes (false, true, true, attributes), Is.True);
+			}
+		}
 
 		[TestCase (SearchSyntax.Gmail, "is:unread has:attachment")]
 		[TestCase (SearchSyntax.Outlook, "read:no hasattachment:yes")]
@@ -58,7 +94,7 @@ namespace DoodleMail.Storage.Tests {
 		public void OutlookOptionsUseInclusiveReceivedDatesAndStrictSize ()
 		{
 			var options = new FolderSearchOptions (Exclude: "old draft", Size: "2", Unit: "KB", Smaller: true, Date: new DateTime (2024, 3, 1), Days: 1);
-			var text = FolderQuery.AddFilters ("", options, SearchSyntax.Outlook);
+			var text = FolderQuery.AddFilters (string.Empty, options, SearchSyntax.Outlook);
 
 			Assert.That (text, Is.EqualTo ("NOT \"old draft\" messagesize:<2KB received:2024-02-29..2024-03-02"));
 			Assert.That (MailSearchPlan.Parse (text, SearchSyntax.Outlook).IsStructured, Is.True);
@@ -69,7 +105,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase ("9223372036854775807")]
 		public void InvalidSizeCannotBecomeASearchTerm (string size)
 		{
-			Assert.That (() => FolderQuery.AddFilters ("", new FolderSearchOptions (Size: size), SearchSyntax.Gmail), Throws.TypeOf<FormatException> ());
+			Assert.That (() => FolderQuery.AddFilters (string.Empty, new FolderSearchOptions (Size: size), SearchSyntax.Gmail), Throws.TypeOf<FormatException> ());
 		}
 
 		[Test]

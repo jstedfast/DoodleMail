@@ -356,6 +356,17 @@ namespace DoodleMail.Desktop {
 
 		readonly bool preferHideDeleted = Preferences.User.Get<bool> ("hideDeleted");
 
+		/// <summary>
+		/// Searches locally decidable predicates and reports whether the last synchronized inventory was covered.
+		/// </summary>
+		/// <returns>True when all matches have been reported on the scanning thread and no server query is necessary.</returns>
+		internal Task<bool> SearchCachedAsync (FolderQuery query, Action<int, InboxRow[]> progress, CancellationToken token)
+		{
+			var criteria = query.Criteria (HideDeleted);
+
+			return Task.Run (() => ImapInbox.SearchCachedFolder (account, name, criteria, progress, token), token);
+		}
+
 		bool HideDeleted {
 			get {
 				return preferHideDeleted && connection.For (account.Id) is { } client && !FolderActions.MarksDeletedInPlace (client);

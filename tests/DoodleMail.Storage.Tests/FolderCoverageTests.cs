@@ -171,6 +171,21 @@ namespace DoodleMail.Storage.Tests
 				var cached = new List<Guid> ();
 				criteria.ScanCache (cache, key, (_, matches) => cached.AddRange (matches), stop.Token);
 				Assert.That (cached.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (expected.Where (uid => uid == 2)));
+				var reported = new List<Guid> ();
+				bool partial = criteria.SearchCached (cache, key, ids.Length, (_, keys) => reported.AddRange (keys), stop.Token);
+				var subject = SearchQuery.SubjectContains ("known");
+				var indexed = new ImapSearchCriteria (subject, subject);
+
+				Assert.That (reported, Is.EquivalentTo (cached));
+				Assert.That (partial, Is.False, "Missing BODYSTRUCTURE is not a definite nonmatch.");
+				reported.Clear ();
+				Assert.That (indexed.SearchCached (cache, key, ids.Length, (_, keys) => reported.AddRange (keys), stop.Token), Is.True);
+				Assert.That (reported.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (new uint[] { 2 }));
+				Assert.That (indexed.SearchCached (cache, key, null, (_, _) => { }, stop.Token), Is.False);
+				Assert.That (indexed.SearchCached (cache, key, ids.Length + 1, (_, _) => { }, stop.Token), Is.False);
+				Assert.Throws<OperationCanceledException> (() => indexed.SearchCached (cache, key, ids.Length, (_, _) => { }, new CancellationToken (true)));
+				Assert.That (wire.Count, Is.EqualTo (before));
+
 				var matches = await criteria.RefineAsync (folder, 17, ids,
 					(start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token), () => Task.CompletedTask, stop.Token);
 
@@ -221,6 +236,7 @@ namespace DoodleMail.Storage.Tests
 				var cached = new List<Guid> ();
 				criteria.ScanCache (cache, key, (_, hits) => cached.AddRange (hits), stop.Token);
 				Assert.That (cached.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (expected.Where (uid => uid == 2)));
+				Assert.That (criteria.SearchCached (cache, key, 3, (_, _) => { }, stop.Token), Is.False);
 				Assert.That (wire.Count, Is.EqualTo (before));
 
 				Assert.That (criteria.NeedsRefinement, Is.True);

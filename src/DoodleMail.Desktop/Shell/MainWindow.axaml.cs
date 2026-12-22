@@ -127,7 +127,7 @@ namespace DoodleMail.Desktop {
 				if (FolderTree.SelectedLocation == location && archive != null) {
 					reading?.Cancel ();
 
-					StartSortedList (search?.Text ?? "");
+					StartSortedList (search?.Text ?? string.Empty);
 				}
 			};
 
@@ -586,7 +586,7 @@ namespace DoodleMail.Desktop {
 			UpdateResponseButtons ();
 
 			ContextDelete.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
-			DeleteLocalMessage.IsVisible = singleContextMessage && archive != null && !IsRemote && Messages.SelectedItem is ArchiveRow;
+			DeleteLocalMessage.IsVisible = singleContextMessage && archive != null && Membership (row) is ArchiveRow;
 			ContextArchive.IsEnabled = CanMoveSelection (SpecialFolder.Archive);
 			ContextJunk.IsEnabled = singleContextMessage && CanFileSelected (junkTarget);
 			ContextCopy.IsEnabled = ContextMove.IsEnabled = false;
@@ -881,7 +881,7 @@ namespace DoodleMail.Desktop {
 		{
 			Import.IsEnabled = true;
 
-			StartSortedList ("", timing);
+			StartSortedList (string.Empty, timing);
 		}
 
 
@@ -913,6 +913,9 @@ namespace DoodleMail.Desktop {
 
 		void OnMessageScroll ()
 		{
+			if (search is { Combined: true })
+				return;
+
 			if (search is { Query.IsFiltered: true, Server: null, Folder: ImapFolderSource } partial) {
 				partial.CachedLimit = Math.Max (partial.CachedLimit, partial.CachedOffset + PageSize);
 				ReadCachedSearchPage (partial);
