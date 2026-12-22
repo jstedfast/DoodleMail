@@ -188,6 +188,120 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Quotes a field value when it could otherwise introduce another search operand.
+		/// </summary>
+		/// <param name="value">A nonempty literal, without query delimiters added by the editor.</param>
+		/// <returns>One value token, with filename wildcards preserved.</returns>
+		internal static string FieldValue (string value)
+		{
+			bool quote = value[0] is '-' or '+' || value.StartsWith ("//", StringComparison.Ordinal) ||
+				value.Any (c => char.IsWhiteSpace (c) || c is '"' or '\\' or '(' or ')' or '{' or '}' or ':');
+
+			return quote ? Quote (value) : value;
+		}
+
+		static string Negation (SearchSyntax syntax)
+		{
+			return syntax == SearchSyntax.Gmail ? "-" : "NOT ";
+		}
+
+		static bool CanEdit (MailSearchExpression operand, bool remote)
+		{
+			if (operand.Operands.Count > 0)
+				return operand.Operands.All (child => CanEdit (child, remote));
+
+			if (operand.Value is not { Length: > 0 } value || value.Trim () != value || value.Contains ('\r') || value.Contains ('\n'))
+				return false;
+
+			return operand.Field is not { } field || remote || (field.Requirement == SearchRequirement.None &&
+				!field.GmailOnlyValues.Any (item => item.Value.Equals (value, StringComparison.OrdinalIgnoreCase)));
+		}
+
+		/// <summary>
+		/// Separates editable search rules from the text to retain in Current query.
+		/// </summary>
+		/// <remarks>
+		/// Only an unnegated conjunction can be split between the two editors. An alternative
+		/// or negated group containing a text-only operand must stay together. Invalid input
+		/// stays in the text box for the usual preview validation to explain.
+		/// </remarks>
+		/// <returns>The remaining text and the root group to load, or null when no rules can be extracted.</returns>
+		internal static (string Text, MailSearchExpression? Rules) SplitRules (string text, SearchSyntax syntax, bool remote)
+		{
+			MailSearchExpression root;
+
+			try {
+				root = MailSearchPlan.ParseExpression (text, syntax);
+			} catch (FormatException) {
+				return (text, null);
+			}
+
+			if (root.Operands.Count == 0) {
+				if (!CanEdit (root, remote))
+					return (text, null);
+
+				return (string.Empty, new MailSearchExpression (text, null, null, false, false, [root]));
+			}
+
+			if (root.MatchAny || root.Negated || root.Field != null)
+				return CanEdit (root, remote) ? (string.Empty, root) : (text, null);
+
+			var rules = new List<MailSearchExpression> ();
+			var remaining = new List<string> ();
+
+			foreach (var operand in root.Operands) {
+				if (CanEdit (operand, remote))
+					rules.Add (operand);
+				else
+					remaining.Add (operand.Text);
+			}
+
+			if (rules.Count == 0)
+				return (text, null);
+
+			if (remaining.Count == 0)
+				return (string.Empty, root);
+
+			var current = string.Join (" AND ", remaining);
+			var group = rules.Count == 1 && rules[0].Operands.Count > 0 ? rules[0] : root with { Operands = rules };
+
+			return (current, group);
+		}
+
+		/// <summary>
+		/// Formats one advanced condition. The value is literal input, not a query fragment.
+		/// </summary>
+		/// <remarks>
+		/// A null field represents Anywhere. Quote its entire value so that a word such as
+		/// OR or a phrase containing field syntax cannot introduce another condition.
+		/// </remarks>
+		/// <returns>The formatted condition, or an empty string for a blank row in the preview.</returns>
+		internal static string Condition (MailSearchOperator? field, string value, bool negate, SearchSyntax syntax)
+		{
+			value = value.Trim ();
+
+			if (value.Length == 0)
+				return string.Empty;
+
+			var term = field == null ? Quote (value) : field.Name + ":" + FieldValue (value);
+
+			return (negate ? Negation (syntax) : string.Empty) + term;
+		}
+
+		/// <summary>
+		/// Groups complete conditions and subgroups as one operand for the containing search.
+		/// </summary>
+		/// <remarks>
+		/// Blank conditions and empty subgroups add no operands, even when negated.
+		/// </remarks>
+		internal static string Group (IEnumerable<string> operands, bool any, bool negate, SearchSyntax syntax)
+		{
+			var text = string.Join (any ? " OR " : " ", operands.Where (operand => operand.Length > 0));
+
+			return text.Length == 0 ? string.Empty : (negate ? Negation (syntax) : string.Empty) + "(" + text + ")";
+		}
+
+		/// <summary>
 		/// Narrows the current search text with the fields selected in the search options dialog.
 		/// </summary>
 		/// <remarks>
@@ -197,11 +311,12 @@ namespace DoodleMail.Desktop {
 		/// <param name="text">Existing search box text, which may be empty.</param>
 		/// <param name="options">Text, state, size and date restrictions to add.</param>
 		/// <param name="syntax">Dialect selected for this search.</param>
+		/// <param name="rules">The grouped advanced conditions, or an empty string for none.</param>
 		/// <returns>Editable search text in the selected dialect.</returns>
 		/// <exception cref="FormatException">
 		/// The existing expression cannot be parsed or a size or date interval cannot be represented.
 		/// </exception>
-		internal static string AddFilters (string text, FolderSearchOptions options, SearchSyntax syntax)
+		internal static string AddFilters (string text, FolderSearchOptions options, SearchSyntax syntax, string rules = "")
 		{
 			var terms = new List<string> ();
 			bool gmail = syntax == SearchSyntax.Gmail;
@@ -222,7 +337,7 @@ namespace DoodleMail.Desktop {
 				terms.Add (Quote (options.Include.Trim ()));
 
 			if (!string.IsNullOrWhiteSpace (options.Exclude))
-				terms.Add ((gmail ? "-" : "NOT ") + Quote (options.Exclude.Trim ()));
+				terms.Add (Negation (syntax) + Quote (options.Exclude.Trim ()));
 
 			if (options.Unread)
 				terms.Add (gmail ? "is:unread" : "read:no");
@@ -265,6 +380,9 @@ namespace DoodleMail.Desktop {
 					terms.Add ("received:" + FormatDate (start, syntax) + ".." + FormatDate (end, syntax));
 				}
 			}
+
+			if (rules.Length != 0)
+				terms.Add (rules);
 
 			if (terms.Count == 0)
 				return text;

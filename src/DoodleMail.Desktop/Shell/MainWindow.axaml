@@ -207,29 +207,7 @@
                   ToolTip.Tip="Clear search (Esc)" AutomationProperties.Name="Clear search">
             <Path Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.5" Data="M 1,1 L 11,11 M 11,1 L 1,11"/>
           </Button>
-          <Popup x:Name="SearchPopup" PlacementTarget="{Binding #SearchBox}" Placement="BottomEdgeAlignedLeft" Focusable="False">
-            <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
-                    BorderThickness="1" Width="500">
-              <ListBox x:Name="SearchMatches" Classes="search-suggestions" AutomationProperties.Name="Search operators and values">
-                <ListBox.ItemTemplate>
-                  <DataTemplate x:DataType="local:SearchSuggestion">
-                    <Button Focusable="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="8,4"
-                            Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="{Binding Label}"
-                            AutomationProperties.HelpText="{Binding Description}">
-                      <StackPanel>
-                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                          <TextBlock Text="{Binding Label}" FontWeight="SemiBold" MaxWidth="320" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
-                          <TextBlock Grid.Column="1" Text="{Binding Description}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Description}"/>
-                        </Grid>
-                        <TextBlock Text="{Binding Example}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
-                                   IsVisible="{Binding Example, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                      </StackPanel>
-                    </Button>
-                  </DataTemplate>
-                </ListBox.ItemTemplate>
-              </ListBox>
-            </Border>
-          </Popup>
+          <local:SearchSuggestionPopup x:Name="SearchPopup"/>
           <TextBox x:Name="SearchBox" VerticalContentAlignment="Center" BorderThickness="0" MinHeight="0"
                    Background="Transparent" Padding="4,0" PlaceholderText="Search mail" AutomationProperties.Name="Search mail"
                    AutomationProperties.HelpText="{Binding $self.(ToolTip.Tip)}">

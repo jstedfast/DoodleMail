@@ -140,6 +140,27 @@ includes the selected day and the specified number of days on either side. Choos
 **Search** to apply the options or **Cancel** to leave the search alone. The resulting query
 stays in the search box for editing.
 
+Select **Advanced options** to replace the basic form with a rule editor.
+Choose **Match all** or **Match any** for each group and check **Negate group**
+to exclude its matches. Only the visible form's filters apply to **Current
+query**. Switching forms preserves your entries, but hidden fields neither
+affect the search nor block it. For example, in **Advanced options**, add a
+**Subject** condition for `gcc` and a nested **Match any** group with two
+**File extension** conditions for `patch` and `diff`.
+
+In a date rule, type a date or use the calendar button to pick a day or a
+shortcut such as **Yesterday**. In Outlook syntax, drag across days to select
+an inclusive range for **Received** or **Sent**.
+
+The preview shows the combined query as you work, without searching your mail.
+**Edit as text** lets you change that query directly. **Revert to form** discards
+the text edits and restores the rules. When you first switch to **Advanced
+options**, the editor turns fields and groups from **Current query** into
+editable rules. **Anywhere** searches for a phrase in the subject, sender or
+body. For example, `from:amy OR budget` becomes a **Match any** group with
+**From** and **Anywhere** conditions. Expressions the editor cannot represent,
+such as Gmail's `budget AROUND 5 forecast`, stay in **Current query**.
+
 Right-click a message and choose **Find messages like this...** to start a fresh search
 in the selected scope. Search options suggests the identifier from the `List-Id` header
 (for example, `offers.shop.example`), or the From address when there is no usable list ID.
@@ -158,8 +179,9 @@ The search box inserts a fixed date, such as `2026/02/01` or `2026-02-01`.
 For `from:`, `to:`, `cc:` and `bcc:`, type part of a name or address to match
 local contacts, cached contacts from the selected account (**All accounts**
 includes the other accounts), and correspondents from loaded message summaries.
-`listid:` suggests mailing lists from those summaries. Typing never fetches mail
-or contacts from a server.
+`listid:` suggests mailing lists from those summaries. The address and mailing
+list fields in both basic and advanced **Search options** offer the same
+suggestions. Typing never fetches mail or contacts from a server.
 
 Click a suggestion to insert it, or press **Tab** to accept the first one. Use **Up** and
 **Down** to select a different suggestion, then **Tab** or **Enter** to insert it.
@@ -176,7 +198,7 @@ active filter. For example, these find unread messages from Amy with attachments
 
 In either syntax, `filename:"quarterly report"` finds that phrase anywhere
 in a decoded attachment name. With `*`, the pattern matches the whole name:
-`filename:*.patch` or `filename:gcc-*.tar.*`. Use `ext:(pdf OR docx)` to
+`filename:*.pdf` or `filename:gcc-*.tar.*`. Use `ext:(pdf OR docx)` to
 match just the final extension, so `report.pdf.zip` won't match `ext:pdf`.
 `mimetype:application/pdf` and `mimetype:image/*` check the declared type of
 any leaf part, including inline images and parts without filenames.

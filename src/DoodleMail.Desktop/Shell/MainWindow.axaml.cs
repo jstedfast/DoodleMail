@@ -71,7 +71,7 @@ namespace DoodleMail.Desktop {
 			SearchBox.PropertyChanged += OnSearchInputChanged;
 			SearchBox.LostFocus += (_, _) => CloseSearchSuggestions ();
 			Deactivated += (_, _) => CloseSearchSuggestions ();
-			SearchMatches.AddHandler (Button.ClickEvent, OnSearchSuggestionClick);
+			SearchPopup.Accepted += (_, suggestion) => AcceptSearchSuggestion (suggestion);
 			MessageArea.AddHandler (ContextRequestedEvent, OnMessageMenuOpening, RoutingStrategies.Tunnel);
 
 			WindowSizePreference.Attach (this, "mainWindowSize");

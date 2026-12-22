@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Globalization;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using DoodleMail.Storage;
@@ -14,7 +15,12 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal partial class SearchOptionsWindow : Window
 	{
+		readonly MailSearchOperator?[] fields;
+		readonly SearchValueLookup? lookup;
 		readonly SearchSyntax syntax;
+		readonly bool remote;
+		RuleGroup? rules;
+		(string Original, string Remaining, string Rules)? imported;
 
 		/// <summary>
 		/// Creates an empty search dialog for the XAML loader.
@@ -22,7 +28,7 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Defaults to Gmail syntax. Supply the active expression and dialect when opening the dialog for a folder.
 		/// </remarks>
-		public SearchOptionsWindow () : this (string.Empty, SearchSyntax.Gmail)
+		public SearchOptionsWindow () : this (string.Empty, SearchSyntax.Gmail, false, "Current folder")
 		{
 		}
 
@@ -35,15 +41,54 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="text">Editable base expression from the folder search box.</param>
 		/// <param name="syntax">Dialect used for the generated expression.</param>
+		/// <param name="remote">Whether the selected scope can include IMAP folders.</param>
+		/// <param name="scope">The scope currently displayed in the search bar.</param>
 		/// <param name="seed">Suggested sender or mailing list from the selected messages.</param>
-		internal SearchOptionsWindow (string text, SearchSyntax syntax, FolderSearchOptions? seed = null)
+		/// <param name="lookup">Looks up addresses and mailing list IDs in the current scope's cached data.</param>
+		internal SearchOptionsWindow (string text, SearchSyntax syntax, bool remote, string scope, FolderSearchOptions? seed = null, SearchValueLookup? lookup = null)
 		{
 			this.syntax = syntax;
+			this.remote = remote;
+			this.lookup = lookup;
+
+			fields = [null, .. MailSearchOperator.ForSyntax (syntax).Where (field => remote || field.Requirement == SearchRequirement.None)];
+
 			InitializeComponent ();
 
+			ScopeHint.Text = $"Search in: {scope}";
+			QueryLabel.Content = $"{syntax} query";
 			BaseQuery.Text = text;
 			SenderText.Text = seed?.From ?? string.Empty;
 			ListIdText.Text = seed?.ListId ?? string.Empty;
+
+			foreach (var field in new[] { BaseQuery, SenderText, RecipientText, SubjectText, IncludeText, ExcludeText, SizeText, ListIdText })
+				field.PropertyChanged += OnTextChanged;
+
+			WatchSearchValue (SenderText, () => SearchValueKind.Address);
+			WatchSearchValue (RecipientText, () => SearchValueKind.Address);
+			WatchSearchValue (ListIdText, () => SearchValueKind.ListId);
+
+			ValuePopup.Accepted += (editor, suggestion) => {
+				editor.SelectAll ();
+				editor.SelectedText = suggestion.Text;
+				editor.CaretIndex = suggestion.Text.Length;
+				ValuePopup.Dismiss ();
+			};
+
+			Deactivated += (_, _) => ValuePopup.Dismiss ();
+
+			Preview.PropertyChanged += (_, e) => {
+				if (!Preview.IsReadOnly && e.Property == TextBox.TextProperty)
+					UpdatePreview ();
+			};
+
+			foreach (var choice in new[] { SizeComparison, SizeUnit, DateWindow })
+				choice.SelectionChanged += (_, _) => UpdatePreview ();
+
+			ReceivedDate.SelectedDateChanged += (_, _) => UpdatePreview ();
+			Unread.IsCheckedChanged += (_, _) => UpdatePreview ();
+			Attachments.IsCheckedChanged += (_, _) => UpdatePreview ();
+			UpdatePreview ();
 
 			if (seed is { From.Length: 0, ListId.Length: 0 } && text.Length == 0)
 				ErrorText.Text = "No mailing list ID or sender address was found. Enter your own search criteria.";
@@ -54,8 +99,26 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the expression to submit when the dialog is accepted.
 		/// </summary>
-		/// <value>The current-folder query in the selected dialect.</value>
+		/// <value>The query for the selected scope and dialect.</value>
 		internal string Query { get; private set; } = string.Empty;
+
+		void WatchSearchValue (TextBox editor, Func<SearchValueKind> getKind)
+		{
+			editor.AddHandler (KeyDownEvent, (_, e) => ValuePopup.HandleKey (e), RoutingStrategies.Tunnel);
+			editor.LostFocus += (_, _) => ValuePopup.Dismiss ();
+			editor.PropertyChanged += async (_, e) => {
+				if (e.Property != TextBox.TextProperty || !editor.IsFocused || lookup == null)
+					return;
+
+				var kind = getKind ();
+				var prefix = editor.Text?.Trim ();
+
+				if (kind is SearchValueKind.Address or SearchValueKind.ListId && !string.IsNullOrEmpty (prefix))
+					await ValuePopup.SuggestValuesAsync (editor, new SearchValueRequest (0, null, prefix, kind), lookup);
+				else
+					ValuePopup.Dismiss ();
+			};
+		}
 
 		async void OnInvalidDate (object? sender, CalendarDatePickerDateValidationErrorEventArgs e)
 		{
@@ -67,7 +130,30 @@ namespace DoodleMail.Desktop {
 			Close (false);
 		}
 
-		void OnSearch (object? sender, RoutedEventArgs e)
+		void OnSwitchOptions (object? sender, RoutedEventArgs e)
+		{
+			if (rules == null) {
+				var text = BaseQuery.Text ?? string.Empty;
+				var (remaining, group) = FolderQuery.SplitRules (text, syntax, remote);
+
+				rules = new RuleGroup (this, null, group);
+				AdvancedOptions.Content = rules;
+
+				if (group != null) {
+					string? missingField = null;
+
+					imported = (text, remaining, rules.Expression (ref missingField));
+					BaseQuery.Text = remaining;
+				}
+			}
+
+			AdvancedOptions.IsVisible = !AdvancedOptions.IsVisible;
+			BasicOptions.IsVisible = !AdvancedOptions.IsVisible;
+			SwitchOptions.Content = AdvancedOptions.IsVisible ? "Basic options" : "Advanced options";
+			UpdatePreview ();
+		}
+
+		string BuildBasicQuery ()
 		{
 			var unit = (ComboBoxItem) SizeUnit.SelectedItem!;
 			var interval = (ComboBoxItem) DateWindow.SelectedItem!;
@@ -76,22 +162,85 @@ namespace DoodleMail.Desktop {
 				SizeText.Text ?? string.Empty, (string) unit.Content!, SizeComparison.SelectedIndex == 1, ReceivedDate.SelectedDate,
 				int.Parse ((string) interval.Tag!, CultureInfo.InvariantCulture), ListIdText.Text ?? string.Empty);
 
-			if (options.Days != 0 && !options.Date.HasValue) {
-				ErrorText.Text = "Choose a received date for the selected interval.";
-				ReceivedDate.Focus ();
-				return;
+			if (options.Days != 0 && !options.Date.HasValue)
+				throw new FormatException ("Choose a received date for the selected interval.");
+
+			return FolderQuery.AddFilters (BaseQuery.Text ?? string.Empty, options, syntax);
+		}
+
+		string BuildAdvancedQuery (string advanced)
+		{
+			var text = BaseQuery.Text ?? string.Empty;
+
+			if (imported is { } source && source.Remaining == text) {
+				// Opening the editor alone must not rewrite aliases, quoting or native Gmail syntax.
+				if (source.Rules == advanced)
+					return source.Original;
+
+				// The remainder already consists of independent operands. Don't wrap it again on each edit.
+				return text.Length == 0 ? advanced : advanced.Length == 0 ? text : text + " " + advanced;
 			}
+
+			return FolderQuery.AddFilters (text, new FolderSearchOptions (), syntax, advanced);
+		}
+
+		void OnTextChanged (object? sender, AvaloniaPropertyChangedEventArgs e)
+		{
+			if (e.Property == TextBox.TextProperty && Preview.IsReadOnly)
+				UpdatePreview ();
+		}
+
+		void OnEditQuery (object? sender, RoutedEventArgs e)
+		{
+			Preview.IsReadOnly = !Preview.IsReadOnly;
+			Form.IsEnabled = Preview.IsReadOnly;
+			UpdatePreview ();
+
+			if (!Preview.IsReadOnly)
+				Preview.Focus ();
+		}
+
+		void UpdatePreview ()
+		{
+			string? expression = null;
+			string? missingField = null;
+
+			OptionsHint.Text = AdvancedOptions.IsVisible ? "Only the current query and advanced rules apply." :
+				"Only the current query and basic filters apply.";
 
 			try {
-				Query = FolderQuery.AddFilters (BaseQuery.Text ?? string.Empty, options, syntax);
-				MailSearchPlan.Parse (Query.Trim (), syntax);
-			} catch (UnsupportedSearchOperatorException) {
-				// The folder's capabilities decide whether this native Gmail expression can run.
+				if (!Preview.IsReadOnly)
+					expression = Preview.Text ?? string.Empty;
+				else if (AdvancedOptions.IsVisible && rules != null)
+					expression = BuildAdvancedQuery (rules.Expression (ref missingField));
+				else
+					expression = BuildBasicQuery ();
+
+				var query = FolderQuery.Parse (expression.Trim (), MailSortField.Date, false, FolderFilter.All, syntax, remote);
+
+				ErrorText.Text = missingField != null ? $"Enter a value for {missingField} or remove the condition." :
+					query.Unsupported != null ? "This search requires an online Gmail folder." :
+					query.Plan?.RequiresFuzzy == true ? "This search requires an IMAP server with SEARCH=FUZZY." : string.Empty;
+				SearchButton.IsEnabled = missingField == null;
 			} catch (FormatException ex) {
 				ErrorText.Text = ex.Message;
-				return;
+				SearchButton.IsEnabled = false;
 			}
 
+			if (Preview.IsReadOnly)
+				Preview.Text = expression ?? string.Empty;
+
+			EditQuery.IsEnabled = expression != null && missingField == null;
+		}
+
+		void OnSearch (object? sender, RoutedEventArgs e)
+		{
+			UpdatePreview ();
+
+			if (!SearchButton.IsEnabled)
+				return;
+
+			Query = Preview.Text ?? string.Empty;
 			Close (true);
 		}
 	}

@@ -52,6 +52,61 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Editing retains the precedence and original values of nested Gmail expressions.
+		/// </summary>
+		[Test]
+		public void EditingPreservesPrecedenceNegationScopedValuesAndEscapes ()
+		{
+			const string text = "from:amy -(ext:(pdf OR docx) OR subject:\"Sue said \\\"OK\\\"\") OR {to:bob cc:jo}";
+			var root = MailSearchPlan.ParseExpression (text, SearchSyntax.Gmail);
+			var first = root.Operands[0];
+			var excluded = first.Operands[1];
+			var files = excluded.Operands[0];
+
+			Assert.That (root.MatchAny, Is.True);
+			Assert.That (first.MatchAny, Is.False);
+			Assert.That (first.Operands[0].Field!.Name, Is.EqualTo ("from"));
+			Assert.That (excluded.Negated && excluded.MatchAny, Is.True);
+			Assert.That (excluded.Operands[1].Value, Is.EqualTo ("Sue said \"OK\""));
+			Assert.That (files.Text, Is.EqualTo ("ext:(pdf OR docx)"));
+			Assert.That (files.MatchAny, Is.True);
+			Assert.That (files.Operands.Select (item => (item.Field!.Name, item.Value)), Is.EqualTo (new[] { ("ext", "pdf"), ("ext", "docx") }));
+			Assert.That (root.Operands[1].MatchAny, Is.True);
+			Assert.That (root.Operands[1].Operands.Select (item => item.Field!.Name), Is.EqualTo (new[] { "to", "cc" }));
+		}
+
+		/// <summary>
+		/// Editing exposes the user's date range and comparison rather than expanded MailKit predicates.
+		/// </summary>
+		[Test]
+		public void EditingRetainsOutlookValuesBeforePlanSpecialization ()
+		{
+			const string text = "NOT messagesize:>5 MB isread:FALSE received:2026-01-01..2026-01-31";
+			var group = MailSearchPlan.ParseExpression (text, SearchSyntax.Outlook);
+
+			Assert.That (group.Operands[0].Negated, Is.True);
+			Assert.That (group.Operands[0].Text, Is.EqualTo ("NOT messagesize:>5 MB"));
+			Assert.That (group.Operands[0].Value, Is.EqualTo (">5MB"));
+			Assert.That (group.Operands[1].Field!.Name, Is.EqualTo ("read"));
+			Assert.That (group.Operands[1].Value, Is.EqualTo ("FALSE"));
+			Assert.That (group.Operands[2].Value, Is.EqualTo ("2026-01-01..2026-01-31"));
+		}
+
+		/// <summary>
+		/// The editor can display native Gmail fields without changing execution requirements.
+		/// </summary>
+		[Test]
+		public void EditingCanReadNativeFieldsWithoutMakingThemPortable ()
+		{
+			const string text = "label:\"Work items\" has:drive";
+			var group = MailSearchPlan.ParseExpression (text, SearchSyntax.Gmail);
+
+			Assert.That (group.Operands.Select (item => item.Value), Is.EqualTo (new[] { "Work items", "drive" }));
+			Assert.Throws<UnsupportedSearchOperatorException> (() => MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+			Assert.Throws<FormatException> (() => MailSearchPlan.ParseExpression (text + " fuzzy:test", SearchSyntax.Gmail));
+		}
+
+		/// <summary>
 		/// An empty filter needs neither text matching nor attachment inspection.
 		/// </summary>
 		[Test]

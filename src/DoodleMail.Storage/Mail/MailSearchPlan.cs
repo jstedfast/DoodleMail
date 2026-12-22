@@ -53,6 +53,23 @@ namespace DoodleMail.Storage {
 	}
 
 	/// <summary>
+	/// Describes an operand before the search planner specializes it by attachment state.
+	/// </summary>
+	/// <remarks>
+	/// A leaf with a value but no field searches the subject, sender or body. A leaf without
+	/// a value must be kept as text, such as a proximity search. Values inside a field group
+	/// inherit the enclosing field.
+	/// </remarks>
+	/// <param name="Text">Original spelling of this operand, including any grouping and negation.</param>
+	/// <param name="Field">The resolved field for a condition or field-scoped group, or null for other operands.</param>
+	/// <param name="Value">The literal phrase or decoded field value, including any separate size unit, or null for other operands.</param>
+	/// <param name="Negated">Whether the operand is negated.</param>
+	/// <param name="MatchAny">Whether a group combines its children with OR rather than AND.</param>
+	/// <param name="Operands">The group's children in source order, or an empty list for a leaf.</param>
+	public sealed record MailSearchExpression (string Text, MailSearchOperator? Field, string? Value, bool Negated,
+		bool MatchAny, IReadOnlyList<MailSearchExpression> Operands);
+
+	/// <summary>
 	/// Describes a message search as portable MailKit predicates for messages with and without attachments.
 	/// </summary>
 	/// <remarks>
@@ -232,6 +249,38 @@ namespace DoodleMail.Storage {
 		/// </example>
 		public static MailSearchPlan Parse (string text, SearchSyntax syntax)
 		{
+			var plan = CreateParser (text, syntax).Parse ();
+
+			plan.ReferenceTime = DateTimeOffset.UtcNow;
+			return plan;
+		}
+
+		/// <summary>
+		/// Parses a query for editing, retaining its Boolean structure and original field values.
+		/// </summary>
+		/// <remarks>
+		/// Unlike an executable search plan, this tree can also describe valid Gmail-only terms.
+		/// Parsing for execution does not allocate an editing tree.
+		/// </remarks>
+		/// <param name="text">The complete search text.</param>
+		/// <param name="syntax">The dialect used to interpret the expression.</param>
+		/// <returns>The expression tree, or a single literal leaf for plain or empty text.</returns>
+		/// <exception cref="ArgumentNullException">
+		/// The search text is null.
+		/// </exception>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The syntax is not a defined dialect.
+		/// </exception>
+		/// <exception cref="FormatException">
+		/// The expression is malformed, mixes dialects or exceeds the parser limits.
+		/// </exception>
+		public static MailSearchExpression ParseExpression (string text, SearchSyntax syntax)
+		{
+			return CreateParser (text, syntax).ParseExpression ();
+		}
+
+		static Parser CreateParser (string text, SearchSyntax syntax)
+		{
 			ArgumentNullException.ThrowIfNull (text);
 
 			if (syntax is not (SearchSyntax.Gmail or SearchSyntax.Outlook))
@@ -243,9 +292,7 @@ namespace DoodleMail.Storage {
 			if (text.Any (c => char.IsControl (c) && !char.IsWhiteSpace (c)))
 				throw new FormatException ("Control characters are not allowed in search text.");
 
-			var plan = new Parser (text, syntax).Parse ();
-			plan.ReferenceTime = DateTimeOffset.UtcNow;
-			return plan;
+			return new Parser (text, syntax);
 		}
 
 		static MailSearchPlan Both (SearchQuery query, bool structured = true)
@@ -410,7 +457,7 @@ namespace DoodleMail.Storage {
 			Around
 		}
 
-		readonly record struct Token (Kind Kind, string Value);
+		readonly record struct Token (Kind Kind, string Value, int Start);
 
 		sealed class Parser
 		{
@@ -423,6 +470,8 @@ namespace DoodleMail.Storage {
 			string? unsupported;
 			bool gmailExtension;
 			bool inFuzzyGroup;
+			bool capture;
+			MailSearchExpression? expression;
 
 			/// <summary>
 			/// Creates a parser for one search box expression.
@@ -555,7 +604,7 @@ namespace DoodleMail.Storage {
 					};
 
 					if (kind != Kind.Word) {
-						tokens.Add (new Token (kind, kind == Kind.Quoted ? ReadQuoted (ref offset) : c.ToString ()));
+						tokens.Add (new Token (kind, kind == Kind.Quoted ? ReadQuoted (ref offset) : c.ToString (), start));
 						continue;
 					}
 
@@ -573,11 +622,12 @@ namespace DoodleMail.Storage {
 
 						if (colon == word.Length - 1 && (offset == text.Length || char.IsWhiteSpace (text[offset])) && MailSearchOperator.Find (key) == null) {
 							gmailExtension = true;
-							tokens.Add (new Token (Kind.Word, word.ToString ()));
+							tokens.Add (new Token (Kind.Word, word.ToString (), start));
 							continue;
 						}
 
-						tokens.Add (new Token (Kind.Field, key));
+						tokens.Add (new Token (Kind.Field, key, start));
+						start += colon + 1;
 						word = word[(colon + 1)..];
 
 						if (word.IsEmpty) {
@@ -596,10 +646,25 @@ namespace DoodleMail.Storage {
 					if (offset < text.Length && text[offset] == '"')
 						throw new FormatException ("A quoted phrase must start at the beginning of a value.");
 
-					tokens.Add (new Token (kind, word.ToString ()));
+					tokens.Add (new Token (kind, word.ToString (), start));
 				}
 
-				tokens.Add (new Token (Kind.End, string.Empty));
+				tokens.Add (new Token (Kind.End, string.Empty, text.Length));
+			}
+
+			/// <summary>
+			/// Captures the syntax tree alongside the normal parser's validation and precedence decisions.
+			/// </summary>
+			internal MailSearchExpression ParseExpression ()
+			{
+				capture = true;
+				Parse ();
+				return expression ?? new MailSearchExpression (text, null, string.IsNullOrWhiteSpace (text) ? null : text, false, false, []);
+			}
+
+			string Source (int start)
+			{
+				return text.AsSpan (start, Current.Start - start).TrimEnd ().ToString ();
 			}
 
 			/// <summary>
@@ -639,7 +704,8 @@ namespace DoodleMail.Storage {
 					if (syntax == SearchSyntax.Gmail && gmailExtension)
 						throw new FormatException ("Cannot combine a server-only operator with a non-Gmail operator.");
 
-					throw new UnsupportedSearchOperatorException ($"Unsupported search operator: {unsupported}.");
+					if (!capture)
+						throw new UnsupportedSearchOperatorException ($"Unsupported search operator: {unsupported}.");
 				}
 
 				var without = SamePredicate (result.WithAttachments, result.WithoutAttachments) ? result.WithAttachments : result.WithoutAttachments;
@@ -656,13 +722,19 @@ namespace DoodleMail.Storage {
 			// applies to each unqualified operand until its closing parenthesis.
 			MailSearchPlan ParseOr (int depth, string? scope)
 			{
+				int start = Current.Start;
 				var result = ParseAnd (depth, scope);
+				List<MailSearchExpression>? operands = null;
 
 				while (Current.Kind == Kind.Or) {
+					if (capture)
+						(operands ??= []).Add (expression!);
+
 					index++;
 					result = Combine (result, ParseAnd (depth, scope), false);
 				}
 
+				FinishGroup (start, operands, true);
 				return result;
 			}
 
@@ -670,16 +742,31 @@ namespace DoodleMail.Storage {
 			// delimiter so that conjunction binds more tightly than disjunction.
 			MailSearchPlan ParseAnd (int depth, string? scope)
 			{
+				int start = Current.Start;
 				var result = ParseOperand (depth, scope);
+				List<MailSearchExpression>? operands = null;
 
 				while (Current.Kind is not (Kind.Or or Kind.End or Kind.Close or Kind.CloseAny)) {
+					if (capture)
+						(operands ??= []).Add (expression!);
+
 					if (Current.Kind == Kind.And)
 						index++;
 
 					result = Combine (result, ParseOperand (depth, scope), true);
 				}
 
+				FinishGroup (start, operands, false);
 				return result;
+			}
+
+			void FinishGroup (int start, List<MailSearchExpression>? operands, bool any)
+			{
+				if (operands == null)
+					return;
+
+				operands.Add (expression!);
+				expression = new MailSearchExpression (Source (start), null, null, false, any, operands.AsReadOnly ());
 			}
 
 			// An operand is a word, quoted phrase, field:value, prefix negation, or group.
@@ -693,22 +780,37 @@ namespace DoodleMail.Storage {
 
 				switch (token.Kind) {
 				case Kind.Not:
+					var negated = ParseOperand (depth + 1, scope);
+
 					gmailExtension |= token.Value == "NOT";
-					return Negate (ParseOperand (depth + 1, scope));
+					if (expression != null)
+						expression = expression with { Text = Source (token.Start), Negated = !expression.Negated };
+
+					return Negate (negated);
 				case Kind.Open:
 					var group = ParseOr (depth + 1, scope);
+
 					if (Current.Kind != Kind.Close)
 						throw new FormatException ("Expected a closing parenthesis.");
 
 					index++;
+					if (expression != null) {
+						var source = Source (token.Start);
+
+						expression = expression.Operands.Count == 0 || expression.Negated ?
+							new MailSearchExpression (source, null, null, false, false, [expression]) : expression with { Text = source };
+					}
+
 					return group;
 				case Kind.OpenAny:
 					if (syntax != SearchSyntax.Gmail)
 						throw new FormatException ("Brace groups are only supported in Gmail searches.");
 
 					var any = ParseOperand (depth + 1, scope);
+					var alternatives = capture ? new List<MailSearchExpression> () : null;
 
 					while (Current.Kind != Kind.CloseAny) {
+						alternatives?.Add (expression!);
 						if (Current.Kind == Kind.Or)
 							index++;
 
@@ -716,6 +818,7 @@ namespace DoodleMail.Storage {
 					}
 
 					index++;
+					FinishGroup (token.Start, alternatives, true);
 					return any;
 				case Kind.Word:
 				case Kind.Quoted:
@@ -730,16 +833,16 @@ namespace DoodleMail.Storage {
 
 							index++;
 
-							return Unsupported ("AROUND");
+							return TextOperand (token.Start, Unsupported ("AROUND"));
 						}
 
 						if (token.Kind == Kind.Quoted && OrderedProximity (token.Value))
-							return Unsupported ("AROUND");
+							return TextOperand (token.Start, Unsupported ("AROUND"));
 					}
 
-					return scope == null ? Both (Phrase (token.Value)) : Field (scope, token.Value);
+					return scope == null ? TextOperand (token.Start, Both (Phrase (token.Value)), token.Value) : ReadField (token.Start, scope, token.Value);
 				case Kind.Exact:
-					return Unsupported ("+");
+					return TextOperand (token.Start, Unsupported ("+"));
 				case Kind.Field:
 					if (scope != null)
 						throw new FormatException ($"An explicit {token.Value}: field cannot appear within a {scope}: group.");
@@ -759,25 +862,60 @@ namespace DoodleMail.Storage {
 							var operand = ParseOperand (depth + 1, null);
 							inFuzzyGroup = false;
 
-							return Both (SearchQuery.Fuzzy (operand.WithAttachments!));
+							return TextOperand (token.Start, Both (SearchQuery.Fuzzy (operand.WithAttachments!)));
 						}
 
 						if (Current.Kind is not (Kind.Word or Kind.Quoted))
 							throw new FormatException ("Expected a word, phrase or group for fuzzy:.");
 
-						return Both (SearchQuery.Fuzzy (Phrase (tokens[index++].Value)));
+						var phrase = tokens[index++].Value;
+
+						if (capture)
+							expression = new MailSearchExpression (Source (token.Start), field, phrase, false, false, []);
+
+						return Both (SearchQuery.Fuzzy (Phrase (phrase)));
 					}
 
-					if (Current.Kind == Kind.Open && field?.SupportsValueGroup == true)
-						return ParseOperand (depth + 1, token.Value);
+					if (Current.Kind == Kind.Open && field?.SupportsValueGroup == true) {
+						var scoped = ParseOperand (depth + 1, token.Value);
+
+						if (expression != null)
+							expression = expression with { Text = Source (token.Start), Field = field };
+
+						return scoped;
+					}
 
 					if (Current.Kind is not (Kind.Word or Kind.Quoted))
 						throw new FormatException ($"Expected a value for {token.Value}:.");
 
-					return Field (token.Value, tokens[index++].Value);
+					return ReadField (token.Start, token.Value, tokens[index++].Value);
 				default:
 					throw new FormatException ("Expected a search term.");
 				}
+			}
+
+			MailSearchPlan TextOperand (int start, MailSearchPlan plan, string? value = null)
+			{
+				if (capture)
+					expression = new MailSearchExpression (Source (start), null, value, false, false, []);
+
+				return plan;
+			}
+
+			MailSearchPlan ReadField (int start, string key, string value)
+			{
+				int next = index;
+				var result = Field (key, value);
+
+				if (capture) {
+					// Outlook permits the size unit to follow the number as a separate token.
+					if (index > next)
+						value += tokens[next].Value;
+
+					expression = new MailSearchExpression (Source (start), MailSearchOperator.Find (key), value, false, false, []);
+				}
+
+				return result;
 			}
 
 			static bool ValidDistance (string value)

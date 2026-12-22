@@ -2,20 +2,94 @@
 <Window x:Class="DoodleMail.Desktop.SearchOptionsWindow" x:ClassModifier="internal"
         xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Search options" Width="560" MinWidth="420" SizeToContent="Height" Icon="/Assets/Icons/DoodleMail.ico"
+        xmlns:local="using:DoodleMail.Desktop"
+        Title="Search options" Width="680" MinWidth="520" Height="716" MinHeight="420" Icon="/Assets/Icons/DoodleMail.ico"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Window.Styles>
+    <Style Selector="Button.MailAction">
+      <Setter Property="Theme" Value="{StaticResource EditorToolbarButton}"/>
+      <Style Selector="^ PathIcon.MailActionGlyph">
+        <Setter Property="Foreground" Value="{DynamicResource AccentForeground}"/>
+      </Style>
+    </Style>
+    <Style Selector="Button.add-condition">
+      <Setter Property="Tag">
+        <StreamGeometry>M7.25,1 H8.75 V7.25 H15 V8.75 H8.75 V15 H7.25 V8.75 H1 V7.25 H7.25 Z</StreamGeometry>
+      </Setter>
+    </Style>
+    <Style Selector="Button.add-group">
+      <Setter Property="Tag">
+        <StreamGeometry>M0,0 H12 V2 H1.5 V10 H0 Z M3,3.5 H15 V8 H13.5 V5 H4.5 V12 H8 V13.5 H3 Z M11.75,9 H13.25 V11.75 H16 V13.25 H13.25 V16 H11.75 V13.25 H9 V11.75 H11.75 Z</StreamGeometry>
+      </Setter>
+    </Style>
+    <Style Selector="Button#EditQuery.MailAction">
+      <Setter Property="Content" Value="_Edit as text"/>
+      <Setter Property="AutomationProperties.Name" Value="Edit as text"/>
+      <Setter Property="ToolTip.Tip" Value="Edit the generated query directly"/>
+      <Setter Property="Tag" Value="{StaticResource Compose}"/>
+      <Style Selector="^.revert">
+        <Setter Property="Content" Value="_Revert to form"/>
+        <Setter Property="AutomationProperties.Name" Value="Revert to form"/>
+        <Setter Property="ToolTip.Tip" Value="Discard text edits and return to the form"/>
+        <Setter Property="Tag">
+          <StreamGeometry>M5,1 L6,2 L3,5 H10 A5,5 0 0 1 10,15 H6 V13.5 H10 A3.5,3.5 0 0 0 10,6.5 H3 L6,9.5 L5,10.5 L0.25,5.75 Z</StreamGeometry>
+        </Setter>
+      </Style>
+    </Style>
+    <Style Selector="CalendarDatePicker#ReceivedDate /template/ Button#PART_Button, Button.search-calendar">
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Width" Value="30"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" Padding="2">
+            <Border Background="{TemplateBinding Background}" CornerRadius="4">
+              <PathIcon Width="16" Height="16"
+                        Data="M2,3 H5 V1 H7 V3 H13 V1 H15 V3 H18 V19 H2 Z M4,5 V7 H16 V5 Z M4,9 V17 H16 V9 Z M6,11 H9 V14 H6 Z"/>
+            </Border>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+      <Style Selector="^:pointerover">
+        <Setter Property="Background" Value="{DynamicResource NeutralHoverBackground}"/>
+      </Style>
+    </Style>
+  </Window.Styles>
   <DockPanel Margin="16">
     <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <DockPanel Margin="0,0,0,4">
+        <Button DockPanel.Dock="Right" x:Name="EditQuery" Classes="MailAction" Classes.revert="{Binding !#Preview.IsReadOnly}" Click="OnEditQuery"/>
+        <Label x:Name="QueryLabel" Target="{Binding #Preview}" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBox x:Name="Preview" IsReadOnly="True" TextWrapping="Wrap" MinHeight="54" MaxHeight="100"
+               ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Search query preview"/>
       <TextBlock x:Name="ErrorText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
         <Button IsCancel="True" Padding="12,4" Margin="4" Content="_Cancel" Click="OnCancel"/>
-        <Button IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch" Theme="{StaticResource AccentActionButton}"/>
+        <Button x:Name="SearchButton" IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch" Theme="{StaticResource AccentActionButton}"/>
       </StackPanel>
     </StackPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
-      <StackPanel>
-        <TextBlock Text="Search the current folder. Blank fields add no restriction." Margin="0,0,0,8"/>
-        <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+    <Grid x:Name="Form" RowDefinitions="Auto,Auto,Auto,*" Grid.IsSharedSizeScope="True">
+      <DockPanel Margin="0,0,0,8">
+        <HyperlinkButton x:Name="SwitchOptions" DockPanel.Dock="Right" Content="Advanced options" Padding="0" Click="OnSwitchOptions"/>
+        <TextBlock x:Name="ScopeHint" VerticalAlignment="Center"/>
+      </DockPanel>
+      <Grid Grid.Row="1" Margin="0,0,0,8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" SharedSizeGroup="FieldLabel"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Label Target="{Binding #BaseQuery}" Content="Current _query" VerticalAlignment="Center" Margin="0,2,8,2"/>
+        <TextBox x:Name="BaseQuery" Grid.Column="1"/>
+      </Grid>
+      <TextBlock Grid.Row="2" x:Name="OptionsHint" Margin="0,0,0,8" TextWrapping="Wrap"/>
+      <ScrollViewer Grid.Row="3" x:Name="BasicOptions" VerticalScrollBarVisibility="Auto">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" SharedSizeGroup="FieldLabel"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
           <Grid.Styles>
             <Style Selector="Label">
               <Setter Property="VerticalAlignment" Value="Center"/>
@@ -25,20 +99,18 @@
               <Setter Property="Margin" Value="0,2"/>
             </Style>
           </Grid.Styles>
-          <Label Target="{Binding #BaseQuery}" Content="Current _query"/>
-          <TextBox x:Name="BaseQuery" Grid.Column="1"/>
-          <Label Grid.Row="1" Target="{Binding #SenderText}" Content="_From"/>
-          <TextBox Grid.Row="1" Grid.Column="1" x:Name="SenderText"/>
-          <Label Grid.Row="2" Target="{Binding #RecipientText}" Content="_To"/>
-          <TextBox Grid.Row="2" Grid.Column="1" x:Name="RecipientText"/>
-          <Label Grid.Row="3" Target="{Binding #SubjectText}" Content="S_ubject"/>
-          <TextBox Grid.Row="3" Grid.Column="1" x:Name="SubjectText"/>
-          <Label Grid.Row="4" Target="{Binding #IncludeText}" Content="_Includes phrase"/>
-          <TextBox Grid.Row="4" Grid.Column="1" x:Name="IncludeText"/>
-          <Label Grid.Row="5" Target="{Binding #ExcludeText}" Content="_Excludes phrase"/>
-          <TextBox Grid.Row="5" Grid.Column="1" x:Name="ExcludeText"/>
-          <Label Grid.Row="6" Target="{Binding #SizeText}" Content="Si_ze"/>
-          <DockPanel Grid.Row="6" Grid.Column="1" Margin="0,2">
+          <Label Target="{Binding #SenderText}" Content="_From"/>
+          <TextBox Grid.Column="1" x:Name="SenderText"/>
+          <Label Grid.Row="1" Target="{Binding #RecipientText}" Content="_To"/>
+          <TextBox Grid.Row="1" Grid.Column="1" x:Name="RecipientText"/>
+          <Label Grid.Row="2" Target="{Binding #SubjectText}" Content="S_ubject"/>
+          <TextBox Grid.Row="2" Grid.Column="1" x:Name="SubjectText"/>
+          <Label Grid.Row="3" Target="{Binding #IncludeText}" Content="_Includes phrase"/>
+          <TextBox Grid.Row="3" Grid.Column="1" x:Name="IncludeText"/>
+          <Label Grid.Row="4" Target="{Binding #ExcludeText}" Content="_Excludes phrase"/>
+          <TextBox Grid.Row="4" Grid.Column="1" x:Name="ExcludeText"/>
+          <Label Grid.Row="5" Target="{Binding #SizeText}" Content="Si_ze"/>
+          <DockPanel Grid.Row="5" Grid.Column="1" Margin="0,2">
             <ComboBox x:Name="SizeComparison" SelectedIndex="0" Margin="0,0,4,0" AutomationProperties.Name="Size comparison">
               <ComboBoxItem>Greater than</ComboBoxItem><ComboBoxItem>Less than</ComboBoxItem>
             </ComboBox>
@@ -47,22 +119,25 @@
             </ComboBox>
             <TextBox x:Name="SizeText" Margin="0"/>
           </DockPanel>
-          <Label Grid.Row="7" Target="{Binding #ReceivedDate}" Content="_Received"/>
-          <DockPanel Grid.Row="7" Grid.Column="1" Margin="0,2">
+          <Label Grid.Row="6" Target="{Binding #ReceivedDate}" Content="_Received"/>
+          <DockPanel Grid.Row="6" Grid.Column="1" Margin="0,2">
             <ComboBox x:Name="DateWindow" SelectedIndex="0" Margin="0,0,4,0" AutomationProperties.Name="Received date interval">
               <ComboBoxItem Tag="0">On date</ComboBoxItem><ComboBoxItem Tag="1">Within 1 day of</ComboBoxItem>
               <ComboBoxItem Tag="7">Within 7 days of</ComboBoxItem><ComboBoxItem Tag="30">Within 30 days of</ComboBoxItem>
             </ComboBox>
-            <CalendarDatePicker x:Name="ReceivedDate" HorizontalAlignment="Stretch" DateValidationError="OnInvalidDate"/>
+            <CalendarDatePicker x:Name="ReceivedDate" Classes="search-dates" IsTodayHighlighted="True"
+                                HorizontalAlignment="Stretch" DateValidationError="OnInvalidDate"/>
           </DockPanel>
-          <Label Grid.Row="8" Target="{Binding #ListIdText}" Content="Mailing _list ID"/>
-          <TextBox Grid.Row="8" Grid.Column="1" x:Name="ListIdText" PlaceholderText="offers.shop.example"/>
+          <Label Grid.Row="7" Target="{Binding #ListIdText}" Content="Mailing _list ID"/>
+          <TextBox Grid.Row="7" Grid.Column="1" x:Name="ListIdText" PlaceholderText="offers.shop.example"/>
+          <WrapPanel Grid.Row="8" Grid.ColumnSpan="2" Margin="0,8">
+            <CheckBox x:Name="Unread" Content="Unread only" Margin="0,0,12,0"/>
+            <CheckBox x:Name="Attachments" Content="Has attachments"/>
+          </WrapPanel>
         </Grid>
-        <WrapPanel Margin="0,8">
-          <CheckBox x:Name="Unread" Content="Unread only" Margin="0,0,12,0"/>
-          <CheckBox x:Name="Attachments" Content="Has attachments"/>
-        </WrapPanel>
-      </StackPanel>
-    </ScrollViewer>
+      </ScrollViewer>
+      <ScrollViewer Grid.Row="3" x:Name="AdvancedOptions" IsVisible="False" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+      <local:SearchSuggestionPopup x:Name="ValuePopup"/>
+    </Grid>
   </DockPanel>
 </Window>

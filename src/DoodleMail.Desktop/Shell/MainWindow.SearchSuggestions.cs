@@ -4,7 +4,6 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Threading;
 using DoodleMail.Storage;
 using MimeKit;
@@ -12,16 +11,13 @@ using MimeKit;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
-		CancellationTokenSource? searchLookup;
 		bool searchSuggestionsPending;
 		SearchSyntax searchSyntax;
 
 		void CloseSearchSuggestions ()
 		{
-			searchLookup?.Cancel ();
 			searchSuggestionsPending = false;
-			SearchPopup.IsOpen = false;
-			SearchMatches.ItemsSource = null;
+			SearchPopup.Dismiss ();
 		}
 
 		void OnSearchInputChanged (object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -32,7 +28,7 @@ namespace DoodleMail.Desktop {
 			if (e.Property == TextBox.TextProperty || e.Property == TextBox.CaretIndexProperty ||
 				e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty) {
 				// Text, selection and caret changes for one keystroke arrive separately.
-				searchLookup?.Cancel ();
+				SearchPopup.CancelLookup ();
 				searchSuggestionsPending = true;
 				Dispatcher.UIThread.Post (RefreshSearchSuggestions);
 			}
@@ -109,6 +105,25 @@ namespace DoodleMail.Desktop {
 			return request.Addresses (contacts, rows.SelectMany (RecentCorrespondents));
 		}
 
+		SearchValueLookup CreateSearchLookup ()
+		{
+			var target = location;
+			var area = searchArea;
+			var accountId = target.Account?.Id ?? Guid.Empty;
+
+			return async (request, stop) => {
+				if (location != target || searchArea != area)
+					return [];
+
+				var rows = CaptureSearchSummaries ();
+				var others = area.Scope == SearchScope.AllAccounts && request.Kind == SearchValueKind.Address
+					? notificationAccounts.Select (account => account.Id).Where (id => id != accountId).ToArray () : [];
+				var matches = await Task.Run (() => FindSearchValues (request, rows, accountId, others, stop), stop);
+
+				return location == target && searchArea == area ? matches : [];
+			};
+		}
+
 		async void RefreshSearchSuggestions ()
 		{
 			if (!searchSuggestionsPending)
@@ -122,55 +137,20 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			var target = location;
-			var area = searchArea;
-			bool all = area.Scope == SearchScope.AllAccounts;
+			bool all = searchArea.Scope == SearchScope.AllAccounts;
 			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, IsRemote || all, out var request);
 
-			if (request != null) {
-				CloseSearchSuggestions ();
-
-				using var lookup = searchLookup = new CancellationTokenSource ();
-
-				try {
-					await Task.Delay (150, lookup.Token);
-
-					var rows = CaptureSearchSummaries ();
-					var accountId = target.Account?.Id ?? Guid.Empty;
-					var others = all && request.Kind == SearchValueKind.Address
-						? notificationAccounts.Select (account => account.Id).Where (id => id != accountId).ToArray () : [];
-
-					matches = await Task.Run (() => FindSearchValues (request, rows, accountId, others, lookup.Token), lookup.Token);
-
-					if (lookup.IsCancellationRequested || location != target || searchArea != area || !SearchBox.IsFocused || !IsActive)
-						return;
-				} catch (OperationCanceledException) when (lookup.IsCancellationRequested) {
-					return;
-				} finally {
-					if (searchLookup == lookup)
-						searchLookup = null;
-				}
-			}
-
-			if (matches.Count == 0) {
-				CloseSearchSuggestions ();
-				return;
-			}
-
-			SearchMatches.ItemsSource = matches;
-			SearchMatches.SelectedIndex = -1;
-			SearchPopup.IsOpen = true;
-			SearchMatches.ScrollIntoView (0);
-		}
-
-		void OnSearchSuggestionClick (object? sender, RoutedEventArgs e)
-		{
-			if (!searchSuggestionsPending && e.Source is Button { DataContext: SearchSuggestion suggestion })
-				AcceptSearchSuggestion (suggestion);
+			if (request != null)
+				await SearchPopup.SuggestValuesAsync (SearchBox, request, CreateSearchLookup ());
+			else
+				SearchPopup.ShowMatches (SearchBox, matches);
 		}
 
 		void AcceptSearchSuggestion (SearchSuggestion suggestion)
 		{
+			if (searchSuggestionsPending)
+				return;
+
 			if (suggestion.IsDatePicker) {
 				ShowSearchCalendar (suggestion);
 				return;
@@ -183,20 +163,12 @@ namespace DoodleMail.Desktop {
 		{
 			var text = SearchBox.Text;
 			var syntax = searchSyntax;
-			var calendar = new Calendar { SelectedDate = DateTime.Today };
-			var insert = new Button { Content = "_Insert date", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
-			var flyout = new Flyout {
-				Content = new StackPanel { Spacing = 8, Children = { calendar, insert } }
-			};
-
-			insert.Click += (_, _) => {
-				flyout.Hide ();
-
-				if (calendar.SelectedDate is DateTime day && SearchBox.Text == text && searchSyntax == syntax) {
+			var flyout = new SearchDateFlyout (syntax, null, value => {
+				if (SearchBox.Text == text && searchSyntax == syntax) {
 					SearchBox.Focus ();
-					InsertSearchSuggestion (suggestion, FolderQuery.FormatDate (DateOnly.FromDateTime (day), syntax));
+					InsertSearchSuggestion (suggestion, value);
 				}
-			};
+			});
 
 			CloseSearchSuggestions ();
 			flyout.ShowAt (SearchBox);
@@ -223,27 +195,7 @@ namespace DoodleMail.Desktop {
 			if (searchSuggestionsPending)
 				RefreshSearchSuggestions ();
 
-			if (!SearchPopup.IsOpen)
-				return false;
-
-			int index = SearchMatches.SelectedIndex;
-			int count = SearchMatches.ItemCount;
-
-			if (e.Key == Key.Escape) {
-				CloseSearchSuggestions ();
-			} else if (e.Key is Key.Up or Key.Down) {
-				index = e.Key == Key.Down ? (index + 1) % count : index <= 0 ? count - 1 : index - 1;
-				SearchMatches.SelectedIndex = index;
-				SearchMatches.ScrollIntoView (index);
-			} else if (e.Key == Key.Tab || (e.Key == Key.Enter && index >= 0)) {
-				if (SearchMatches.Items[Math.Max (index, 0)] is SearchSuggestion suggestion)
-					AcceptSearchSuggestion (suggestion);
-			} else {
-				return false;
-			}
-
-			e.Handled = true;
-			return true;
+			return SearchPopup.HandleKey (e);
 		}
 	}
 }

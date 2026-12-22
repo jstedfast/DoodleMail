@@ -8,17 +8,20 @@ namespace DoodleMail.Desktop {
 	/// Captures a value prefix for a deferred lookup in cached contacts and loaded summaries.
 	/// </summary>
 	/// <param name="Start">The first character of the value to replace.</param>
-	/// <param name="Field">The operator spelling to display, without the colon.</param>
+	/// <param name="Field">The operator spelling without the colon, or null for a plain value input in Search options.</param>
 	/// <param name="Prefix">The unquoted text between the start of the value and the caret.</param>
 	/// <param name="Kind">Whether the lookup needs mailboxes or mailing list identifiers.</param>
-	internal sealed record SearchValueRequest (int Start, string Field, string Prefix, SearchValueKind Kind)
+	internal sealed record SearchValueRequest (int Start, string? Field, string Prefix, SearchValueKind Kind)
 	{
 		const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
 
 		SearchSuggestion Suggest (string value, string description)
 		{
-			bool quote = value[0] is '-' or '+' || value.Any (c => char.IsWhiteSpace (c) || c is '"' or '\\' or '(' or ')' or '{' or '}' or ':');
-			var text = quote ? FolderQuery.Quote (value) : value;
+			// The dialog quotes its own values when building the complete expression.
+			if (Field == null)
+				return new SearchSuggestion (Start, Start + Prefix.Length, value, value, description, string.Empty);
+
+			var text = FolderQuery.FieldValue (value);
 
 			return new SearchSuggestion (Start, Start + Prefix.Length, text, Field + ":" + text, description, string.Empty);
 		}
@@ -160,10 +163,26 @@ namespace DoodleMail.Desktop {
 			return !quoted;
 		}
 
+		/// <summary>
+		/// Gets the quick dates shared by search completion and the calendar in Search options.
+		/// </summary>
+		/// <param name="today">The local day when the choices are displayed.</param>
+		/// <param name="syntax">The dialect used to format each fixed date.</param>
+		/// <returns>Query values and their relative labels, starting with today.</returns>
+		internal static IReadOnlyList<(string Value, string Description)> DatePresets (DateOnly today, SearchSyntax syntax)
+		{
+			return [
+				(FolderQuery.FormatDate (today, syntax), "Today"),
+				(FolderQuery.FormatDate (today.AddDays (-1), syntax), "Yesterday"),
+				(FolderQuery.FormatDate (today.AddDays (-7), syntax), "A week ago"),
+				(FolderQuery.FormatDate (today.AddMonths (-1), syntax), "A month ago")
+			];
+		}
+
 		static void AddDates (List<SearchSuggestion> matches, string name, SearchSyntax syntax, int start, ReadOnlySpan<char> prefix)
 		{
-			var today = DateOnly.FromDateTime (DateTime.Today);
-			var example = FolderQuery.FormatDate (today, syntax);
+			var presets = DatePresets (DateOnly.FromDateTime (DateTime.Today), syntax);
+			var example = presets[0].Value;
 
 			if (prefix.Length >= example.Length)
 				return;
@@ -173,12 +192,7 @@ namespace DoodleMail.Desktop {
 					return;
 			}
 
-			AddValues (matches, [
-				(example, "Today"),
-				(FolderQuery.FormatDate (today.AddDays (-1), syntax), "Yesterday"),
-				(FolderQuery.FormatDate (today.AddDays (-7), syntax), "A week ago"),
-				(FolderQuery.FormatDate (today.AddMonths (-1), syntax), "A month ago")
-			], name, false, start, prefix);
+			AddValues (matches, presets, name, false, start, prefix);
 
 			matches.Add (new SearchSuggestion (start, start + prefix.Length, string.Empty, "Choose a date...", name + ":", string.Empty) {
 				IsDatePicker = true

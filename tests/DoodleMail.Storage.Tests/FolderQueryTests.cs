@@ -114,6 +114,15 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
+		[TestCase (SearchSyntax.Gmail, "2024/02/29")]
+		[TestCase (SearchSyntax.Outlook, "2024-02-29")]
+		public void CalendarPresetsUseCalendarMonthsAcrossLeapDay (SearchSyntax syntax, string expected)
+		{
+			var presets = SearchSuggestion.DatePresets (new DateOnly (2024, 3, 31), syntax);
+
+			Assert.That (presets.Single (choice => choice.Description == "A month ago").Value, Is.EqualTo (expected));
+		}
+
 		[TestCase (SearchSyntax.Gmail, "subject:notes -newer:2024/0| is:read", "subject:notes -newer:2024/02/29 is:read")]
 		[TestCase (SearchSyntax.Outlook, "NOT (sent:2024-|)", "NOT (sent:2024-02-29)")]
 		public void CalendarReplacesOnlyTheDatePrefix (SearchSyntax syntax, string marked, string expected)
@@ -215,6 +224,23 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void SearchOptionsCompleteLiteralValuesBeforeFormattingTheQuery ()
+		{
+			var address = new SearchValueRequest (0, null, "team", SearchValueKind.Address);
+			var list = new SearchValueRequest (0, null, "news", SearchValueKind.ListId);
+			var sender = address.Addresses ([new ContactAddress ("Team", "team{west}@example.org")], []).Single ();
+			var mailingList = list.ListIds (["News <news.lists.example>"]).Single ();
+			var options = new FolderSearchOptions (From: sender.Text, ListId: mailingList.Text);
+
+			Assert.That (sender.Label, Is.EqualTo ("team{west}@example.org"));
+			Assert.That (mailingList.Label, Is.EqualTo ("news.lists.example"));
+			Assert.That (FolderQuery.AddFilters (string.Empty, options, SearchSyntax.Gmail),
+				Is.EqualTo ("from:\"team{west}@example.org\" listid:\"news.lists.example\""));
+			Assert.That (FolderQuery.Condition (MailSearchOperator.Find ("cc")!, sender.Text, false, SearchSyntax.Outlook),
+				Is.EqualTo ("cc:\"team{west}@example.org\""));
+		}
+
+		[Test]
 		public void ListCompletionUsesOnlyValidIdentifiersAndRanksPrefixMatchesFirst ()
 		{
 			const string text = "listid:team";
@@ -290,6 +316,160 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (text, Is.EqualTo ("(budget OR forecast) " + flags));
 			Assert.That (plan.WithoutAttachments, Is.Null);
 			Assert.That (plan.WithAttachments!.Term, Is.EqualTo (SearchTerm.And));
+		}
+
+		/// <summary>
+		/// Independent fields can move into the editor without splitting a mixed alternative or a fuzzy expression.
+		/// </summary>
+		[Test]
+		public void AdvancedEditorExtractsOnlyIndependentConditions ()
+		{
+			const string text = "from:amy (fuzzy:(budget OR subject:cost) OR subject:forecast) -fuzzy:(subject:plan OR from:jo) is:unread";
+			var (remaining, rules) = FolderQuery.SplitRules (text, SearchSyntax.Gmail, true);
+
+			Assert.That (remaining, Is.EqualTo ("(fuzzy:(budget OR subject:cost) OR subject:forecast) AND -fuzzy:(subject:plan OR from:jo)"));
+			Assert.That (rules!.Operands.Select (row => row.Text), Is.EqualTo (new[] { "from:amy", "is:unread" }));
+		}
+
+		/// <summary>
+		/// A partial conversion must not drop terms or change which operands a field or negation covers.
+		/// </summary>
+		[TestCase ("")]
+		[TestCase ("  ")]
+		[TestCase ("+budget")]
+		[TestCase ("budget AROUND 5 forecast")]
+		[TestCase ("\"budget AROUND 5 forecast\"")]
+		[TestCase ("from:amy OR +budget")]
+		[TestCase ("-(from:amy +budget)")]
+		[TestCase ("subject:(report \" padded \")")]
+		[TestCase ("from:amy (subject:")]
+		[TestCase ("fuzzy:(subject:plan OR from:jo)")]
+		public void AdvancedEditorKeepsIndivisibleOrInvalidInputAsText (string text)
+		{
+			var (remaining, rules) = FolderQuery.SplitRules (text, SearchSyntax.Gmail, true);
+
+			Assert.That (remaining, Is.EqualTo (text));
+			Assert.That (rules, Is.Null);
+		}
+
+		/// <summary>
+		/// Plain text is one Anywhere phrase, whereas bare words in a structured search are independent conditions.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void AdvancedEditorDistinguishesPlainPhrasesFromSeparateTerms (SearchSyntax syntax)
+		{
+			var (text, phrase) = FolderQuery.SplitRules ("release notes", syntax, false);
+			var (remaining, rules) = FolderQuery.SplitRules ("alpha from:amy beta", syntax, false);
+
+			Assert.That (text, Is.Empty);
+			Assert.That (phrase!.Operands.Single ().Field, Is.Null);
+			Assert.That (phrase.Operands.Single ().Value, Is.EqualTo ("release notes"));
+			Assert.That (remaining, Is.Empty);
+			Assert.That (rules!.Operands.Select (item => item.Value), Is.EqualTo (new[] { "alpha", "amy", "beta" }));
+			Assert.That (rules.Operands.Select (item => item.Field?.Name), Is.EqualTo (new[] { null, "from", null }));
+		}
+
+		/// <summary>
+		/// Anywhere participates in alternatives and negated groups without absorbing adjacent fields.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "from:alice OR budget", true, false)]
+		[TestCase (SearchSyntax.Gmail, "-(from:alice budget)", false, true)]
+		[TestCase (SearchSyntax.Outlook, "NOT (from:alice OR \"budget\")", true, true)]
+		public void AdvancedEditorImportsMixedGroups (SearchSyntax syntax, string query, bool any, bool negated)
+		{
+			var (text, group) = FolderQuery.SplitRules (query, syntax, false);
+
+			Assert.That (text, Is.Empty);
+			Assert.That (group!.MatchAny, Is.EqualTo (any));
+			Assert.That (group.Negated, Is.EqualTo (negated));
+			Assert.That (group.Operands[0].Field!.Name, Is.EqualTo ("from"));
+			Assert.That (group.Operands[1].Field, Is.Null);
+			Assert.That (group.Operands[1].Value, Is.EqualTo ("budget"));
+		}
+
+		/// <summary>
+		/// A negated Anywhere value containing query syntax round-trips as one literal term.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "-")]
+		[TestCase (SearchSyntax.Outlook, "NOT ")]
+		public void AnywhereQuotesLiteralSearchSyntax (SearchSyntax syntax, string prefix)
+		{
+			const string value = "OR from:amy \"release notes\"";
+			var query = FolderQuery.Condition (null, value, true, syntax);
+			var (_, group) = FolderQuery.SplitRules (query, syntax, false);
+			var term = group!.Operands.Single ();
+
+			Assert.That (query, Is.EqualTo (prefix + "\"OR from:amy \\\"release notes\\\"\""));
+			Assert.That (term.Field, Is.Null);
+			Assert.That (term.Negated, Is.True);
+			Assert.That (term.Value, Is.EqualTo (value));
+		}
+
+		/// <summary>
+		/// A negated condition belongs on its own row, not on a group that may later contain more conditions.
+		/// </summary>
+		[Test]
+		public void AdvancedEditorImportsOnlyAvailableFieldsAndKeepsSingleConditionNegation ()
+		{
+			var (remaining, rules) = FolderQuery.SplitRules ("-from:amy label:pending", SearchSyntax.Gmail, false);
+			var (current, full) = FolderQuery.SplitRules ("-from:amy", SearchSyntax.Gmail, false);
+
+			Assert.That (remaining, Is.EqualTo ("label:pending"));
+			Assert.That (rules!.Operands.Single ().Negated, Is.True);
+			Assert.That (current, Is.Empty);
+			Assert.That (full!.Negated, Is.False);
+			Assert.That (full.Operands.Single ().Negated, Is.True);
+		}
+
+		[Test]
+		public void AdvancedRulesNarrowAnExistingDisjunctionWithNestedAlternatives ()
+		{
+			const SearchSyntax syntax = SearchSyntax.Gmail;
+			var extension = MailSearchOperator.Find ("ext")!;
+			var alternatives = FolderQuery.Group ([
+				FolderQuery.Condition (extension, "patch", false, syntax),
+				FolderQuery.Condition (extension, "diff", false, syntax)
+			], true, false, syntax);
+			var group = FolderQuery.Group ([
+				FolderQuery.Condition (MailSearchOperator.Find ("subject")!, "release notes", true, syntax),
+				alternatives
+			], false, false, syntax);
+			var text = FolderQuery.AddFilters ("from:amy OR from:bob", new FolderSearchOptions (Unread: true), syntax, group);
+			var plan = MailSearchPlan.Parse (text, syntax);
+
+			Assert.That (text, Is.EqualTo ("(from:amy OR from:bob) is:unread (-subject:\"release notes\" (ext:patch OR ext:diff))"));
+			Assert.That (plan.WithAttachments!.Term, Is.EqualTo (SearchTerm.And));
+			Assert.That (plan.CanUseGmailRaw, Is.False);
+		}
+
+		[TestCase (SearchSyntax.Gmail, "-")]
+		[TestCase (SearchSyntax.Outlook, "NOT ")]
+		public void NegatedGroupsKeepLiteralValuesInsideTheirConditions (SearchSyntax syntax, string prefix)
+		{
+			const string value = "A \"quote\" OR from:bob (C:\\mail)";
+			var subject = FolderQuery.Condition (MailSearchOperator.Find ("subject")!, value, false, syntax);
+			var file = FolderQuery.Condition (MailSearchOperator.Find ("filename")!, "*.patch", false, syntax);
+			var group = FolderQuery.Group ([subject, file], true, true, syntax);
+			var text = FolderQuery.AddFilters ("release notes", new FolderSearchOptions (), syntax, group);
+
+			Assert.That (text, Is.EqualTo ("\"release notes\" " + prefix + "(subject:\"A \\\"quote\\\" OR from:bob (C:\\\\mail)\" OR filename:*.patch)"));
+			Assert.That (((TextSearchQuery) MailSearchPlan.Parse (subject, syntax).WithAttachments!).Text, Is.EqualTo (value));
+			Assert.That (MailSearchPlan.Parse (text, syntax).IsStructured, Is.True);
+		}
+
+		[TestCase (SearchSyntax.Gmail, "")]
+		[TestCase (SearchSyntax.Outlook, "  ")]
+		public void BlankConditionsLeaveTheRestOfThePreviewIntact (SearchSyntax syntax, string value)
+		{
+			var blank = FolderQuery.Condition (MailSearchOperator.Find ("from")!, value, true, syntax);
+			var empty = FolderQuery.Group ([blank], false, true, syntax);
+			var rules = FolderQuery.Group ([blank, "subject:budget", empty, "to:amy", blank], true, false, syntax);
+			var filters = new FolderSearchOptions (From: "bob");
+
+			Assert.That (FolderQuery.AddFilters ("release notes", new FolderSearchOptions (), syntax, empty), Is.EqualTo ("release notes"));
+			Assert.That (FolderQuery.AddFilters ("release notes", filters, syntax, rules),
+				Is.EqualTo ("\"release notes\" from:\"bob\" (subject:budget OR to:amy)"));
 		}
 
 		[Test]

@@ -286,7 +286,7 @@ namespace DoodleMail.Desktop {
 		{
 			var target = location;
 			var syntax = Preferences.User.SearchSyntax;
-			var dialog = new SearchOptionsWindow (text, syntax, seed);
+			var dialog = new SearchOptionsWindow (text, syntax, IsRemote || searchArea.Scope == SearchScope.AllAccounts, ScopeLabel.Text!, seed, CreateSearchLookup ());
 
 			if (await dialog.ShowDialog<bool?> (this) != true || location != target)
 				return;
