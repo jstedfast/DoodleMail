@@ -171,12 +171,45 @@ namespace DoodleMail.Desktop {
 
 		void AcceptSearchSuggestion (SearchSuggestion suggestion)
 		{
+			if (suggestion.IsDatePicker) {
+				ShowSearchCalendar (suggestion);
+				return;
+			}
+
+			InsertSearchSuggestion (suggestion, suggestion.Text);
+		}
+
+		void ShowSearchCalendar (SearchSuggestion suggestion)
+		{
+			var text = SearchBox.Text;
+			var syntax = searchSyntax;
+			var calendar = new Calendar { SelectedDate = DateTime.Today };
+			var insert = new Button { Content = "_Insert date", HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
+			var flyout = new Flyout {
+				Content = new StackPanel { Spacing = 8, Children = { calendar, insert } }
+			};
+
+			insert.Click += (_, _) => {
+				flyout.Hide ();
+
+				if (calendar.SelectedDate is DateTime day && SearchBox.Text == text && searchSyntax == syntax) {
+					SearchBox.Focus ();
+					InsertSearchSuggestion (suggestion, FolderQuery.FormatDate (DateOnly.FromDateTime (day), syntax));
+				}
+			};
+
+			CloseSearchSuggestions ();
+			flyout.ShowAt (SearchBox);
+		}
+
+		void InsertSearchSuggestion (SearchSuggestion suggestion, string value)
+		{
 			SearchBox.SelectionStart = suggestion.Start;
 			SearchBox.SelectionEnd = suggestion.End;
-			SearchBox.SelectedText = suggestion.Text;
-			SearchBox.CaretIndex = suggestion.Start + suggestion.Text.Length;
+			SearchBox.SelectedText = value;
+			SearchBox.CaretIndex = suggestion.Start + value.Length;
 
-			if (suggestion.Text.EndsWith (':'))
+			if (value.EndsWith (':'))
 				RefreshSearchSuggestions ();
 			else
 				CloseSearchSuggestions ();

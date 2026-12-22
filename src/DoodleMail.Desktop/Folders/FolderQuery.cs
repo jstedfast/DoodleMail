@@ -177,6 +177,17 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Formats a calendar day for insertion in a search expression, independent of the display culture.
+		/// </summary>
+		/// <param name="day">The selected calendar day.</param>
+		/// <param name="syntax">The active search dialect.</param>
+		/// <returns>A Gmail slash date or an Outlook ISO date.</returns>
+		internal static string FormatDate (DateOnly day, SearchSyntax syntax)
+		{
+			return day.ToString (syntax == SearchSyntax.Gmail ? "yyyy'/'MM'/'dd" : "yyyy-MM-dd", CultureInfo.InvariantCulture);
+		}
+
+		/// <summary>
 		/// Narrows the current search text with the fields selected in the search options dialog.
 		/// </summary>
 		/// <remarks>
@@ -248,10 +259,10 @@ namespace DoodleMail.Desktop {
 				var end = day.AddDays (options.Days);
 
 				if (gmail) {
-					terms.Add ("after:" + start.ToString ("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture));
-					terms.Add ("before:" + end.AddDays (1).ToString ("yyyy'/'MM'/'dd", CultureInfo.InvariantCulture));
+					terms.Add ("after:" + FormatDate (start, syntax));
+					terms.Add ("before:" + FormatDate (end.AddDays (1), syntax));
 				} else {
-					terms.Add (FormattableString.Invariant ($"received:{start:yyyy-MM-dd}..{end:yyyy-MM-dd}"));
+					terms.Add ("received:" + FormatDate (start, syntax) + ".." + FormatDate (end, syntax));
 				}
 			}
 

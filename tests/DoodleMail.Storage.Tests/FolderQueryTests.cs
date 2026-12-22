@@ -95,6 +95,38 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (matches.Select (match => match.Text), Does.Contain (expected));
 		}
 
+		[TestCase (SearchSyntax.Gmail, "after:")]
+		[TestCase (SearchSyntax.Gmail, "older:")]
+		[TestCase (SearchSyntax.Outlook, "received:")]
+		[TestCase (SearchSyntax.Outlook, "sent:")]
+		public void DateSuggestionsUseLocalCalendarDaysAndTheSelectedSyntax (SearchSyntax syntax, string field)
+		{
+			var today = DateTime.Today;
+			var matches = SearchSuggestion.Find (field, field.Length, syntax, false);
+			var format = syntax == SearchSyntax.Gmail ? "yyyy'/'MM'/'dd" : "yyyy-MM-dd";
+			var dates = matches.Where (match => !match.IsDatePicker).ToArray ();
+
+			Assert.That (dates.Select (match => match.Text), Is.EqualTo (new[] { today, today.AddDays (-1), today.AddDays (-7), today.AddMonths (-1) }
+				.Select (day => day.ToString (format, System.Globalization.CultureInfo.InvariantCulture))));
+			foreach (var date in dates) {
+				Assert.That (date.Label, Is.EqualTo (field + date.Text));
+				Assert.That (MailSearchPlan.Parse (date.Label, syntax).IsStructured, Is.True);
+			}
+		}
+
+		[TestCase (SearchSyntax.Gmail, "subject:notes -newer:2024/0| is:read", "subject:notes -newer:2024/02/29 is:read")]
+		[TestCase (SearchSyntax.Outlook, "NOT (sent:2024-|)", "NOT (sent:2024-02-29)")]
+		public void CalendarReplacesOnlyTheDatePrefix (SearchSyntax syntax, string marked, string expected)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+			var picker = SearchSuggestion.Find (text, caret, syntax, false).Single (match => match.IsDatePicker);
+			var completed = text[..picker.Start] + FolderQuery.FormatDate (new DateOnly (2024, 2, 29), syntax) + text[picker.End..];
+
+			Assert.That (completed, Is.EqualTo (expected));
+			Assert.That (MailSearchPlan.Parse (completed, syntax).IsStructured, Is.True);
+		}
+
 		[TestCase ("is:imp", "important")]
 		[TestCase ("has:dr", "drive")]
 		[TestCase ("has:yellow-s", "yellow-star")]
@@ -125,6 +157,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "read:|")]
 		[TestCase (SearchSyntax.Outlook, "is:|")]
 		[TestCase (SearchSyntax.Gmail, "is:unread|")]
+		[TestCase (SearchSyntax.Gmail, "before:2026/01/01|")]
+		[TestCase (SearchSyntax.Gmail, "after:\"2026|")]
+		[TestCase (SearchSyntax.Outlook, "received:2026-01-01..2026-02-01|")]
+		[TestCase (SearchSyntax.Outlook, "after:|")]
 		[TestCase (SearchSyntax.Gmail, "is:un|read")]
 		[TestCase (SearchSyntax.Gmail, "subject:\"find is:un|\"")]
 		[TestCase (SearchSyntax.Gmail, "subject:(foo OR ext:p|)")]

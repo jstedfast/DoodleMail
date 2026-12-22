@@ -152,6 +152,9 @@ Plain text still searches the whole phrase in the subject, sender, or body.
 Type part of an operator, such as `fi`, to see suggestions and examples.
 After the colon, try `is:` in Gmail syntax, `read:` in Outlook syntax, or
 `ext:` and `mimetype:` in either. Keep typing to narrow the suggested values.
+For `after:` and `before:` in Gmail syntax or `received:` and `sent:` in Outlook
+syntax, select a suggested date or **Choose a date...** to open the calendar.
+The search box inserts a fixed date, such as `2026/02/01` or `2026-02-01`.
 For `from:`, `to:`, `cc:` and `bcc:`, type part of a name or address to match
 local contacts, cached contacts from the selected account (**All accounts**
 includes the other accounts), and correspondents from loaded message summaries.

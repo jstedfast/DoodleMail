@@ -83,6 +83,11 @@ namespace DoodleMail.Desktop {
 	/// <param name="Example">An example for an operator, or an empty string for a complete expression.</param>
 	internal sealed record SearchSuggestion (int Start, int End, string Text, string Label, string Description, string Example)
 	{
+		/// <summary>
+		/// Gets whether accepting this row opens the calendar instead of inserting text immediately.
+		/// </summary>
+		internal bool IsDatePicker { get; init; }
+
 		static bool IsTermStart (ReadOnlySpan<char> before)
 		{
 			if (!before.IsEmpty && before[^1] == '-')
@@ -153,6 +158,31 @@ namespace DoodleMail.Desktop {
 			fuzzy = fuzzyDepth > 0;
 
 			return !quoted;
+		}
+
+		static void AddDates (List<SearchSuggestion> matches, string name, SearchSyntax syntax, int start, ReadOnlySpan<char> prefix)
+		{
+			var today = DateOnly.FromDateTime (DateTime.Today);
+			var example = FolderQuery.FormatDate (today, syntax);
+
+			if (prefix.Length >= example.Length)
+				return;
+
+			for (int i = 0; i < prefix.Length; i++) {
+				if (char.IsAsciiDigit (example[i]) ? !char.IsAsciiDigit (prefix[i]) : prefix[i] != example[i])
+					return;
+			}
+
+			AddValues (matches, [
+				(example, "Today"),
+				(FolderQuery.FormatDate (today.AddDays (-1), syntax), "Yesterday"),
+				(FolderQuery.FormatDate (today.AddDays (-7), syntax), "A week ago"),
+				(FolderQuery.FormatDate (today.AddMonths (-1), syntax), "A month ago")
+			], name, false, start, prefix);
+
+			matches.Add (new SearchSuggestion (start, start + prefix.Length, string.Empty, "Choose a date...", name + ":", string.Empty) {
+				IsDatePicker = true
+			});
 		}
 
 		static void AddValues (List<SearchSuggestion> matches, IReadOnlyList<(string Value, string Description)> values, string name, bool gmailOnly,
@@ -227,6 +257,11 @@ namespace DoodleMail.Desktop {
 
 				var valuePrefix = text.AsSpan (start, caret - start);
 				var key = direct == null ? owner.Name : spelling;
+
+				if (owner.ValueKind is SearchValueKind.Date or SearchValueKind.DateRange) {
+					AddDates (matches, key, syntax, start, valuePrefix);
+					return matches;
+				}
 
 				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId) {
 					if (!valuePrefix.Contains ('"') && (group == null || valuePrefix is not ("AND" or "OR" or "NOT")))
