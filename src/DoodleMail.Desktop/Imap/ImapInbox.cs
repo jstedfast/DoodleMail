@@ -858,24 +858,38 @@ namespace DoodleMail.Desktop {
 		/// <param name="account">The account owning the cache.</param>
 		/// <param name="name">Full folder name.</param>
 		/// <param name="query">MailKit search expression evaluated against indexed data.</param>
+		/// <param name="field">Sort field for a complete result.</param>
+		/// <param name="descending">Whether to reverse the primary sort order.</param>
 		/// <param name="progress">Receives the examined count and newly confirmed membership keys on the scanning thread.</param>
+		/// <param name="incomplete">Signals an incomplete inventory, or null to request only a provisional preview.</param>
 		/// <param name="cancellationToken">Cancellation token for the search.</param>
+		/// <returns>A verified, ordered snapshot, or null when a server search is required.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The search was canceled.
 		/// </exception>
-		public static void ScanCachedMatches (MailAccount account, string name, ImapSearchCriteria query, Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
+		internal static (MailboxPositions Window, OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids)? ScanCachedMatches (
+			MailAccount account, string name, ImapSearchCriteria query, MailSortField field, bool descending,
+			Action<int, IReadOnlyList<Guid>> progress, Action? incomplete, CancellationToken cancellationToken)
 		{
-			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
-				return;
+			var directory = DirectoryFor (account);
+
+			if (!File.Exists (Path.Combine (directory, "account.db")))
+				return null;
 
 			using var cacheLease = Open (account, cancellationToken: cancellationToken);
 			var cache = cacheLease.Account;
 			var folder = Find (cache, name);
 
 			if (folder == null)
-				return;
+				return null;
 
+			if (incomplete != null && folder.UidValidity != 0)
+				return SearchCachedSnapshot (directory, cache, folder, query, field, descending, progress, incomplete, cancellationToken);
+
+			incomplete?.Invoke ();
 			query.ScanCache (cache, folder.Key, progress, cancellationToken);
+
+			return null;
 		}
 
 		/// <summary>
@@ -913,33 +927,10 @@ namespace DoodleMail.Desktop {
 			bool complete = query.SearchCached (cache, folder.Key, expected, (examined, keys) => {
 				token.ThrowIfCancellationRequested ();
 
-				if (keys.Count == 0) {
-					progress (examined, []);
-					return;
-				}
+				var rows = ResolveCachedMatches (cache, folder, keys, token).Select (summary => Row (account, summary)).ToArray ();
 
-				var ids = new Dictionary<UniqueId, Guid> ();
-				var rows = new List<InboxRow> (keys.Count);
-
-				foreach (var key in keys) {
-					if (cache.GetCachedMembership (key) is { Uid: > 0 } item && item.FolderKey == folder.Key)
-						ids.TryAdd (new UniqueId (folder.UidValidity, item.Uid), key);
-				}
-
-				if (ids.Count != 0) {
-					var snapshot = cache.CreateQuerySnapshot (folder.Key, folder.UidValidity, ids.Keys.ToArray ());
-					var page = snapshot.GetCachedPage (cache, 0, ids.Count, token);
-
-					foreach (var hit in page.Rows) {
-						var summary = hit.Summary;
-
-						if (summary.Envelope != null && ids[summary.UniqueId] == summary.Key)
-							rows.Add (Row (account, summary));
-					}
-				}
-
-				resolved &= rows.Count == keys.Count;
-				progress (examined, rows.ToArray ());
+				resolved &= rows.Length == keys.Count;
+				progress (examined, rows);
 			}, token);
 
 			return complete && resolved;

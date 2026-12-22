@@ -175,6 +175,34 @@ namespace DoodleMail.Storage.Tests {
 			return folder.Query (plan, MailSortField.Subject, true, filter, default);
 		}
 
+		static void RestoreLegacySchema (DirectoryInfo root, int version)
+		{
+			using var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False");
+			using var cmd = db.CreateCommand ();
+
+			db.Open ();
+			db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
+			cmd.CommandText = "PRAGMA application_id";
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
+			cmd.CommandText = "PRAGMA user_version";
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (4));
+
+			cmd.CommandText = """
+				ALTER TABLE emails DROP COLUMN to_headers;
+				ALTER TABLE emails DROP COLUMN cc_headers;
+				ALTER TABLE emails DROP COLUMN bcc_headers;
+				ALTER TABLE emails DROP COLUMN sent_date;
+				ALTER TABLE emails DROP COLUMN has_attachments;
+				ALTER TABLE emails DROP COLUMN attachment_names;
+				""";
+			if (version < 3)
+				cmd.CommandText += "DROP INDEX memberships_recipient; ALTER TABLE memberships DROP COLUMN recipients;";
+			if (version < 2)
+				cmd.CommandText += "ALTER TABLE emails DROP COLUMN list_id_headers;";
+			cmd.CommandText += $"PRAGMA user_version={version}";
+			cmd.ExecuteNonQuery ();
+		}
+
 		[Test]
 		public void StructuredSearchUsesSortedMembershipMetadataBeforeOpeningMimeFiles ()
 		{
@@ -274,12 +302,12 @@ namespace DoodleMail.Storage.Tests {
 				message.Date = message.Date.AddDays (1);
 				long second = folder.Append (message, MessageFlags.None, received.AddDays (1))!.Value.Id;
 
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (StructuredQuery (folder, "sent:2020-03-01", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "sent:2020-02-29..2020-03-01", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "sent:2020-03-02..2020-03-03", SearchSyntax.Outlook), Is.EqualTo (new[] { second }));
 				Assert.That (StructuredQuery (folder, "sent:2021-04-17", SearchSyntax.Outlook), Is.Empty);
 
-				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (StructuredQuery (folder, "received:2021-04-17", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "after:2021/04/17 before:2021/04/18", SearchSyntax.Gmail), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "after:2021/04/18", SearchSyntax.Gmail), Is.EqualTo (new[] { second }));
@@ -361,6 +389,91 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void DecodedHeadersAndAttachmentNamesAreNormalizedAtImport ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-decoded-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var raw = """
+					Subject: =?utf-8?Q?Cafe=CC=81?=
+					From: =?utf-8?Q?Rene=CC=81?= <sender@example.org>
+					To: first@example.org
+					To: =?utf-8?Q?Jose=CC=81?= <second@example.org>
+					Date: invalid
+					Content-Type: application/octet-stream
+					Content-Disposition: attachment; filename*=utf-8''Cafe%CC%81.txt
+
+					content
+					""";
+				using var file = new MemoryStream (Encoding.ASCII.GetBytes (raw));
+				var row = folder.Import (file);
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (folder, "subject:Caf\u00e9 from:Rene\u0301 to:first to:Jos\u00e9 has:attachment", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (folder, "cc:first OR bcc:second OR sent:2020-01-01", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (folder.Query ("Cafe\u0301", MailSortField.Subject, false, default), Is.EqualTo (new[] { row.Uid }));
+
+				using var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False");
+				using var cmd = db.CreateCommand ();
+
+				db.Open ();
+				cmd.CommandText = "SELECT json_extract(attachment_names, '$[0]') FROM emails";
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo ("Caf\u00e9.txt"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void LegacySearchMetadataIsFilledOnDemandAndSharedAcrossFolders ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-legacy-search-");
+
+			try {
+				long attached, inline, copy, savedId;
+				using (var store = new LocalStore (root.FullName)) {
+					var folder = store.GetFolder (LocalMailbox.Inbox);
+					var saved = store.CreateFolder ("Saved");
+
+					attached = ImportMime (folder, "attachment");
+					inline = ImportMime (folder, "inline");
+					savedId = saved.Id;
+					copy = folder.CopyTo (attached, saved);
+				}
+
+				RestoreLegacySchema (root, 3);
+				var messages = Path.Combine (root.FullName, "messages");
+				var offline = Path.Combine (root.FullName, "offline");
+
+				Directory.Move (messages, offline);
+				using (var store = new LocalStore (root.FullName)) {
+					var folder = store.GetFolder (LocalMailbox.Inbox);
+
+					Assert.That (StructuredQuery (folder, "subject:missing to:Sales", SearchSyntax.Gmail), Is.Empty);
+					Directory.Move (offline, messages);
+					Assert.That (StructuredQuery (folder, "cc:Lee", SearchSyntax.Gmail), Is.EqualTo (new[] { inline, attached }));
+					Directory.Move (messages, offline);
+					Assert.That (StructuredQuery (folder, "to:Sales bcc:Pat", SearchSyntax.Gmail), Is.EqualTo (new[] { inline, attached }));
+					Directory.Move (offline, messages);
+					Assert.That (StructuredQuery (folder, "has:attachment", SearchSyntax.Gmail), Is.EqualTo (new[] { attached }));
+				}
+
+				Directory.Move (messages, offline);
+				using var reopened = new LocalStore (root.FullName);
+				var archive = reopened.GetFolder (savedId);
+				var inbox = reopened.GetFolder (LocalMailbox.Inbox);
+
+				Assert.That (StructuredQuery (archive, "has:attachment bcc:Pat", SearchSyntax.Gmail), Is.EqualTo (new[] { copy }));
+				Assert.That (StructuredQuery (inbox, "-has:attachment", SearchSyntax.Gmail), Is.EqualTo (new[] { inline }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void StructuredSearchDistinguishesRecipientsDecodedBodyAndMimeDisposition ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-mime-");
@@ -376,6 +489,7 @@ namespace DoodleMail.Storage.Tests {
 					Is.EqualTo (new[] { inline, attached }));
 				Assert.That (StructuredQuery (folder, "to:pat OR bcc:sales OR cc:amy", SearchSyntax.Gmail), Is.Empty);
 				Assert.That (StructuredQuery (folder, "body:private", SearchSyntax.Outlook), Is.EqualTo (new[] { inline }));
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (StructuredQuery (folder, "has:attachment OR subject:invoice", SearchSyntax.Gmail),
 					Is.EqualTo (new[] { attached, other.Uid }));
 				Assert.That (StructuredQuery (folder, "subject:multipart -has:attachment", SearchSyntax.Gmail), Is.EqualTo (new[] { inline }));
@@ -490,13 +604,7 @@ namespace DoodleMail.Storage.Tests {
 					store.Queue (Guid.NewGuid (), input);
 				}
 
-				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False")) {
-					db.Open ();
-					db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
-					using var cmd = db.CreateCommand ();
-					cmd.CommandText = "DROP INDEX memberships_recipient; ALTER TABLE memberships DROP COLUMN recipients; PRAGMA user_version=2";
-					cmd.ExecuteNonQuery ();
-				}
+				RestoreLegacySchema (root, 2);
 
 				using var reopened = new LocalStore (root.FullName);
 				var row = reopened.ReadPage (mailbox: LocalMailbox.Outbox).Single ();
@@ -565,17 +673,7 @@ namespace DoodleMail.Storage.Tests {
 					saved.SetUnread (row.Uid, false);
 				}
 
-				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False")) {
-					db.Open ();
-					using var cmd = db.CreateCommand ();
-					cmd.CommandText = "PRAGMA application_id";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
-					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (3));
-					db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
-					cmd.CommandText = "DROP INDEX memberships_recipient; ALTER TABLE memberships DROP COLUMN recipients; ALTER TABLE emails DROP COLUMN list_id_headers; PRAGMA user_version=1";
-					cmd.ExecuteNonQuery ();
-				}
+				RestoreLegacySchema (root, 1);
 
 				using var reopened = new LocalStore (root.FullName);
 				reopened.Connect ("localhost");
@@ -604,7 +702,8 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (1, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (2, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (3, 0x444D4C41, typeof (InvalidDataException))]
-		[TestCase (4, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (4, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (5, 0x444D4C41, typeof (NotSupportedException))]
 		[TestCase (5, 0, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)

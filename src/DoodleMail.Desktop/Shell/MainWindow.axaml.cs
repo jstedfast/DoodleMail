@@ -866,7 +866,8 @@ namespace DoodleMail.Desktop {
 				OnFolderSelected (location);
 			} else {
 				SearchBox.Text = search.Text;
-				OnSearch (sender, e);
+				StartSortedList (search.Text, submittedSyntax: Preferences.User.SearchSyntax,
+					changedFolders: search.Combined ? null : new HashSet<Location> { location });
 			}
 		}
 

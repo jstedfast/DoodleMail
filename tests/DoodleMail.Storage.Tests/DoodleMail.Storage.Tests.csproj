@@ -33,6 +33,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\CacheAgeSearch.cs" Link="CacheAgeSearch.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapCacheLease.cs" Link="ImapCacheLease.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapFlagChanges.cs" Link="ImapFlagChanges.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapInbox.Search.cs" Link="ImapInbox.Search.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapSearchCriteria.cs" Link="ImapSearchCriteria.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapSortCache.cs" Link="ImapSortCache.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapWatchRecovery.cs" Link="ImapWatchRecovery.cs" />

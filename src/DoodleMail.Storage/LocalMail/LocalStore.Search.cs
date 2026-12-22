@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using MailKit.Search;
 using Microsoft.Data.Sqlite;
 using MimeKit;
@@ -9,18 +12,146 @@ namespace DoodleMail.Storage {
 	public sealed partial class LocalStore
 	{
 		/// <summary>
-		/// Holds the indexed fields needed to evaluate a search before opening the message.
+		/// Describes the immutable search fields shared by every copy of one archived message.
 		/// </summary>
-		/// <param name="Email">The archive-wide identifier of the immutable MIME file.</param>
-		/// <param name="Subject">The decoded subject header.</param>
-		/// <param name="Sender">The decoded From header.</param>
-		/// <param name="ListIds">List-Id header values, empty if absent, or null if not yet indexed.</param>
+		/// <remarks>
+		/// Missing recipients are empty and a null Sent means no valid Date. A null HasAttachments means
+		/// the MIME structure is unknown. A nameless attachment still counts.
+		/// </remarks>
+		readonly record struct SearchMetadata (string ListIds, string To, string Cc, string Bcc, DateTimeOffset? Sent,
+			bool? HasAttachments, string? AttachmentNames);
+
+		static MimeMessage? LoadForIndexing (Stream file, CancellationToken cancellationToken)
+		{
+			try {
+				return MimeMessage.Load (file, MimeContentStorage.Source, cancellationToken);
+			} catch (FormatException) {
+				// A malformed MIME body must not prevent archiving an otherwise readable message.
+				Trace.TraceWarning ("Cannot index MIME structure during import; indexing headers only.");
+				file.Position = 0;
+				return null;
+			}
+		}
+
+		static SearchMetadata ReadSearchMetadata (HeaderList headers, MimeMessage? message, CancellationToken cancellationToken)
+		{
+			DateTimeOffset? sent = DateUtils.TryParse (headers[HeaderId.Date], out var date) ? date : null;
+			var metadata = new SearchMetadata (SearchHeaders (headers, HeaderId.ListId), SearchHeaders (headers, HeaderId.To),
+				SearchHeaders (headers, HeaderId.Cc), SearchHeaders (headers, HeaderId.Bcc), sent, null, null);
+
+			if (message == null)
+				return metadata;
+
+			var names = new List<string> ();
+			bool attached = false;
+
+			foreach (var part in message.BodyParts) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (!part.IsAttachment)
+					continue;
+
+				attached = true;
+				var name = part.ContentDisposition?.FileName ?? part.ContentType.Name;
+
+				if (!string.IsNullOrEmpty (name))
+					names.Add (name.Normalize ());
+			}
+
+			return metadata with {
+				HasAttachments = attached,
+				AttachmentNames = JsonSerializer.Serialize (names.ToArray (), StorageJson.Default.StringArray)
+			};
+		}
+
+		static void BindSearchMetadata (SqliteCommand cmd, SearchMetadata metadata)
+		{
+			cmd.Parameters.AddWithValue ("$lists", metadata.ListIds);
+			cmd.Parameters.AddWithValue ("$to", metadata.To);
+			cmd.Parameters.AddWithValue ("$cc", metadata.Cc);
+			cmd.Parameters.AddWithValue ("$bcc", metadata.Bcc);
+			cmd.Parameters.AddWithValue ("$sent", (object?) metadata.Sent ?? DBNull.Value);
+			cmd.Parameters.AddWithValue ("$attached", (object?) metadata.HasAttachments ?? DBNull.Value);
+			cmd.Parameters.AddWithValue ("$names", (object?) metadata.AttachmentNames ?? DBNull.Value);
+		}
+
+		/// <summary>
+		/// Borrows the current membership row, decoding only the fields a predicate actually tests.
+		/// </summary>
+		/// <param name="Reader">The ordered scan, valid only until the next read.</param>
 		/// <param name="Unread">Whether this membership is unread.</param>
 		/// <param name="Flagged">Whether this membership is flagged.</param>
 		/// <param name="Size">The archived MIME file length in bytes.</param>
 		/// <param name="InternalTicks">The archive's receipt instant in UTC ticks.</param>
 		/// <param name="ReferenceTime">The reference time shared by all rows in the query.</param>
-		readonly record struct SearchRow (Guid Email, string Subject, string Sender, string? ListIds, bool Unread, bool Flagged, long Size, long InternalTicks, DateTimeOffset ReferenceTime);
+		/// <param name="Metadata">Values obtained after the scan's SQLite snapshot was opened.</param>
+		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, long Size, long InternalTicks,
+			DateTimeOffset ReferenceTime, SearchMetadata? Metadata = null)
+		{
+			/// <summary>
+			/// Gets whether the recipient and Date headers were examined, even if none were present.
+			/// </summary>
+			public bool HeadersIndexed {
+				get { return Metadata.HasValue || !Reader.IsDBNull (10); }
+			}
+
+			/// <summary>
+			/// Gets the sent date with the sender's offset, or null for a missing or invalid Date.
+			/// </summary>
+			public DateTimeOffset? Sent {
+				get { return Metadata is { } value ? value.Sent : Reader.IsDBNull (13) ? null : Reader.GetDateTimeOffset (13); }
+			}
+
+			/// <summary>
+			/// Gets whether an attachment was found, or null if MIME structure is still unknown.
+			/// </summary>
+			public bool? HasAttachments {
+				get { return Metadata?.HasAttachments ?? (Reader.IsDBNull (8) ? null : Reader.GetBoolean (8)); }
+			}
+
+			/// <summary>
+			/// Gets a decoded header for matching, or null when the archive has not indexed it yet.
+			/// </summary>
+			public string? Header (HeaderId id)
+			{
+				// Earlier archives stored decoded subjects and senders without normalizing them.
+				return id switch {
+					HeaderId.Subject => Reader.GetString (2).Normalize (),
+					HeaderId.From => Reader.GetString (3).Normalize (),
+					HeaderId.ListId => Metadata?.ListIds ?? (Reader.IsDBNull (9) ? null : Reader.GetString (9)),
+					HeaderId.To => Metadata?.To ?? (Reader.IsDBNull (10) ? null : Reader.GetString (10)),
+					HeaderId.Cc => Metadata?.Cc ?? (Reader.IsDBNull (11) ? null : Reader.GetString (11)),
+					HeaderId.Bcc => Metadata?.Bcc ?? (Reader.IsDBNull (12) ? null : Reader.GetString (12)),
+					_ => throw new ArgumentOutOfRangeException (nameof (id))
+				};
+			}
+		}
+
+		[return: NotNullIfNotNull (nameof (query))]
+		static SearchQuery? NormalizeHeaderTerms (SearchQuery? query)
+		{
+			if (query is BinarySearchQuery binary) {
+				var left = NormalizeHeaderTerms (binary.Left);
+				var right = NormalizeHeaderTerms (binary.Right);
+
+				return left == binary.Left && right == binary.Right ? query : new BinarySearchQuery (binary.Term, left, right);
+			}
+
+			if (query is UnarySearchQuery unary) {
+				var operand = NormalizeHeaderTerms (unary.Operand);
+
+				return operand == unary.Operand ? query : new UnarySearchQuery (unary.Term, operand);
+			}
+
+			if (query is TextSearchQuery text && text.Term != SearchTerm.BodyContains) {
+				var normalized = text.Text.Normalize ();
+
+				if (normalized != text.Text)
+					return new TextSearchQuery (text.Term, normalized);
+			}
+
+			return query;
+		}
 
 		static bool UsesMessageHeaders (SearchQuery? query)
 		{
@@ -43,7 +174,7 @@ namespace DoodleMail.Storage {
 		}
 
 		// Null means the available metadata cannot decide this subtree yet.
-		static bool? Matches (SearchQuery? query, SearchRow row, HeaderList? headers, MimeMessage? message, CancellationToken cancellationToken)
+		static bool? Matches (SearchQuery? query, in SearchRow row, MimeMessage? message, CancellationToken cancellationToken)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -63,37 +194,37 @@ namespace DoodleMail.Storage {
 			case SearchTerm.DeliveredOn or SearchTerm.DeliveredAfter or SearchTerm.DeliveredBefore when query is DateSearchQuery delivered:
 				return MatchesDate (delivered, new DateTimeOffset (row.InternalTicks, TimeSpan.Zero).ToLocalTime ().Date);
 			case SearchTerm.SentOn or SearchTerm.SentSince or SearchTerm.SentBefore when query is DateSearchQuery sent:
-				if (headers == null)
+				if (!row.HeadersIndexed)
 					return null;
 
-				return DateUtils.TryParse (headers[HeaderId.Date], out var date) && MatchesDate (sent, date.Date);
+				return row.Sent is { } date && MatchesDate (sent, date.Date);
 			case SearchTerm.And or SearchTerm.Or when query is BinarySearchQuery binary:
-				var left = Matches (binary.Left, row, headers, message, cancellationToken);
+				var left = Matches (binary.Left, row, message, cancellationToken);
 
 				if (binary.Term == SearchTerm.And) {
 					if (left == false)
 						return false;
 
-					return left & Matches (binary.Right, row, headers, message, cancellationToken);
+					return left & Matches (binary.Right, row, message, cancellationToken);
 				}
 
 				if (left == true)
 					return true;
 
-				return left | Matches (binary.Right, row, headers, message, cancellationToken);
+				return left | Matches (binary.Right, row, message, cancellationToken);
 			case SearchTerm.Not when query is UnarySearchQuery unary:
-				return !Matches (unary.Operand, row, headers, message, cancellationToken);
+				return !Matches (unary.Operand, row, message, cancellationToken);
 			case SearchTerm.SubjectContains when query is TextSearchQuery subject:
-				return row.Subject.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
+				return row.Header (HeaderId.Subject)?.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
-				return row.Sender.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
+				return row.Header (HeaderId.From)?.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.HeaderContains when query is HeaderSearchQuery { Field: "List-Id" } list:
-				return row.ListIds?.Contains (list.Value, StringComparison.OrdinalIgnoreCase);
+				return row.Header (HeaderId.ListId)?.Contains (list.Value, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains when query is TextSearchQuery recipient:
 				var id = recipient.Term == SearchTerm.ToContains ? HeaderId.To :
 					recipient.Term == SearchTerm.CcContains ? HeaderId.Cc : HeaderId.Bcc;
 
-				return headers?.Any (header => header.Id == id && header.Value.Contains (recipient.Text, StringComparison.OrdinalIgnoreCase));
+				return row.Header (id)?.Contains (recipient.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.BodyContains when query is TextSearchQuery body:
 				return message == null ? null : BodyContains (message, body.Text, cancellationToken);
 			default:
@@ -101,89 +232,96 @@ namespace DoodleMail.Storage {
 			}
 		}
 
-		static bool? MatchesWithoutBody (MailSearchPlan plan, SearchRow row, HeaderList? headers, CancellationToken cancellationToken)
+		static bool? MatchesWithoutBody (SearchQuery? with, SearchQuery? without, in SearchRow row, CancellationToken cancellationToken)
 		{
-			var with = Matches (plan.WithAttachments, row, headers, null, cancellationToken);
+			if (ReferenceEquals (with, without))
+				return Matches (with, row, null, cancellationToken);
 
-			if (ReferenceEquals (plan.WithAttachments, plan.WithoutAttachments) || !with.HasValue)
-				return with;
+			if (row.HasAttachments is bool attached)
+				return Matches (attached ? with : without, row, null, cancellationToken);
 
-			var without = Matches (plan.WithoutAttachments, row, headers, null, cancellationToken);
+			var result = Matches (with, row, null, cancellationToken);
 
-			return with == without ? with : null;
-		}
-
-		static bool HasAttachments (MimeMessage message, CancellationToken cancellationToken)
-		{
-			foreach (var part in message.BodyParts) {
-				cancellationToken.ThrowIfCancellationRequested ();
-
-				if (part.IsAttachment)
-					return true;
-			}
-
-			return false;
-		}
-
-		bool MatchesPlan (MailSearchPlan plan, SearchRow row, bool usesHeaders, Dictionary<Guid, string> backfill, CancellationToken cancellationToken)
-		{
-			if (row.ListIds == null && backfill.TryGetValue (row.Email, out var cached))
-				row = row with { ListIds = cached };
-
-			if (MatchesWithoutBody (plan, row, null, cancellationToken) is bool result)
+			if (!result.HasValue)
 				return result;
 
-			using var file = OpenMessage (row.Email);
+			return result == Matches (without, row, null, cancellationToken) ? result : null;
+		}
 
-			if (usesHeaders) {
+		bool MatchesPlan (SearchQuery? with, SearchQuery? without, SearchRow row, bool usesHeaders,
+			Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken)
+		{
+			if (MatchesWithoutBody (with, without, row, cancellationToken) is bool result)
+				return result;
+
+			var email = Guid.ParseExact (row.Reader.GetString (1), "N");
+
+			if (backfill.TryGetValue (email, out var cached)) {
+				row = row with { Metadata = cached };
+
+				if (MatchesWithoutBody (with, without, row, cancellationToken) is bool cachedResult)
+					return cachedResult;
+			}
+
+			using var file = OpenMessage (email);
+
+			if (usesHeaders && !row.HeadersIndexed) {
 				var headers = HeaderList.Load (file, cancellationToken);
+				var metadata = ReadSearchMetadata (headers, null, cancellationToken);
 
-				if (row.ListIds == null) {
-					var listIds = ReadListIdHeaders (headers);
+				backfill[email] = metadata;
+				row = row with { Metadata = metadata };
 
-					backfill.Add (row.Email, listIds);
-					row = row with { ListIds = listIds };
-				}
-
-				if (MatchesWithoutBody (plan, row, headers, cancellationToken) is bool headerResult)
+				if (MatchesWithoutBody (with, without, row, cancellationToken) is bool headerResult)
 					return headerResult;
 
 				file.Position = 0;
 			}
 
 			using var message = MimeMessage.Load (file, MimeContentStorage.Source, cancellationToken);
-			var query = ReferenceEquals (plan.WithAttachments, plan.WithoutAttachments) || HasAttachments (message, cancellationToken) ?
-				plan.WithAttachments : plan.WithoutAttachments;
 
-			return Matches (query, row, message.Headers, message, cancellationToken) == true;
+			if (row.HasAttachments == null) {
+				var metadata = ReadSearchMetadata (message.Headers, message, cancellationToken);
+
+				backfill[email] = metadata;
+				row = row with { Metadata = metadata };
+			}
+
+			return Matches (row.HasAttachments == true ? with : without, row, message, cancellationToken) == true;
 		}
 
-		static void SaveListIdHeaders (SqliteConnection db, Dictionary<Guid, string> backfill, CancellationToken cancellationToken)
+		void SaveSearchMetadata (Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken)
 		{
+			// A separate WAL writer leaves the ordered membership scan on its original snapshot.
+			using var db = OpenDatabase ();
 			using var transaction = db.BeginTransaction ();
 			using var cmd = db.CreateCommand ();
-			var id = cmd.Parameters.Add ("$id", SqliteType.Text);
-			var lists = cmd.Parameters.Add ("$lists", SqliteType.Text);
 
 			cmd.Transaction = transaction;
-			cmd.CommandText = "UPDATE emails SET list_id_headers=$lists WHERE id=$id AND list_id_headers IS NULL";
+			cmd.CommandText = """
+				UPDATE emails SET list_id_headers=$lists,to_headers=$to,cc_headers=$cc,bcc_headers=$bcc,sent_date=$sent,
+					has_attachments=COALESCE($attached,has_attachments),attachment_names=COALESCE($names,attachment_names)
+				WHERE id=$id AND (to_headers IS NULL OR (has_attachments IS NULL AND $attached IS NOT NULL))
+				""";
 
 			foreach (var pair in backfill) {
 				cancellationToken.ThrowIfCancellationRequested ();
-				id.Value = pair.Key.ToString ("N");
-				lists.Value = pair.Value;
+				cmd.Parameters.Clear ();
+				cmd.Parameters.AddWithValue ("$id", pair.Key.ToString ("N"));
+				BindSearchMetadata (cmd, pair.Value);
 				cmd.ExecuteNonQuery ();
 			}
 
 			transaction.Commit ();
+			backfill.Clear ();
 		}
 
 		/// <summary>
 		/// Evaluates a parsed search against memberships in archive sort order.
 		/// </summary>
 		/// <remarks>
-		/// Indexed flags, sender, subject, List-Id, size and receipt time are checked before opening the MIME file.
-		/// Legacy archives acquire the List-Id index for a message when a search first needs its headers.
+		/// Indexed flags, decoded headers, attachment state, size and receipt time are checked before opening the MIME file.
+		/// Legacy archives acquire missing headers and attachment metadata on demand. Cancellation preserves committed batches.
 		/// Received-date tests use the local day of receipt; sent-date tests use the day in the original
 		/// Date header. A missing or invalid Date header cannot satisfy a sent-date test. Each MIME file
 		/// stays open only during its evaluation. Neither flags nor MIME files are changed.
@@ -210,30 +348,36 @@ namespace DoodleMail.Storage {
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
-			var usesHeaders = UsesMessageHeaders (plan.WithAttachments) || UsesMessageHeaders (plan.WithoutAttachments);
+			var with = NormalizeHeaderTerms (plan.WithAttachments);
+			var without = plan.WithAttachments == plan.WithoutAttachments ? with : NormalizeHeaderTerms (plan.WithoutAttachments);
+			var usesHeaders = UsesMessageHeaders (with) || UsesMessageHeaders (without);
 
-			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,list_id_headers FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
+			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
+				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date" : string.Empty) +
+				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
 				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			var uids = new List<long> ();
-			var backfill = new Dictionary<Guid, string> ();
+			var backfill = new Dictionary<Guid, SearchMetadata> ();
 
 			using (var reader = cmd.ExecuteReader ()) {
 				while (reader.Read ()) {
-					var row = new SearchRow (Guid.ParseExact (reader.GetString (1), "N"), reader.GetString (2), reader.GetString (3),
-						reader.IsDBNull (8) ? null : reader.GetString (8), reader.GetBoolean (4), reader.GetBoolean (5),
+					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5),
 						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime);
 
-					if (MatchesPlan (plan, row, usesHeaders, backfill, cancellationToken))
+					if (MatchesPlan (with, without, row, usesHeaders, backfill, cancellationToken))
 						uids.Add (reader.GetInt64 (0));
+
+					if (backfill.Count >= 256)
+						SaveSearchMetadata (backfill, cancellationToken);
 				}
 			}
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (backfill.Count != 0)
-				SaveListIdHeaders (db, backfill, cancellationToken);
+				SaveSearchMetadata (backfill, cancellationToken);
 
 			return uids.ToArray ();
 		}

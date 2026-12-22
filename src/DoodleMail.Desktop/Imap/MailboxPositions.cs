@@ -301,35 +301,53 @@ namespace DoodleMail.Desktop {
 		/// <returns>True only for an exact match in the supplied mailbox generation.</returns>
 		internal static bool HasCompleteInventory (string directory, Guid folder, uint validity, IList<UniqueId> cached)
 		{
+			return FindCompleteInventory (directory, folder, validity, cached) != null;
+		}
+
+		/// <summary>
+		/// Finds the last fully seeded window whose entire UID sequence matches the cached inventory.
+		/// </summary>
+		/// <returns>The verified historical window, or null if any position is unknown or differs.</returns>
+		internal static MailboxPositions? FindCompleteInventory (string directory, Guid folder, uint validity, IList<UniqueId> cached)
+		{
 			if (validity == 0 || !File.Exists (Path.Combine (directory, "positions.db")))
-				return false;
+				return null;
 
 			if (cached.Count == 0) {
 				var probe = new MailboxPositions (directory, folder, validity, 0, 0);
 				using var db = probe.Open ();
 				using var cmd = db.CreateCommand ();
 
-				cmd.CommandText = "SELECT 1 FROM uid_snapshots WHERE folder=$folder AND validity=$validity AND total=$total AND next>$next AND length(uids)=0";
+				cmd.CommandText = "SELECT next FROM uid_snapshots WHERE folder=$folder AND validity=$validity AND total=$total AND next>$next AND length(uids)=0";
 				probe.BindWindow (cmd);
 
-				return cmd.ExecuteScalar () != null;
+				return cmd.ExecuteScalar () is long next ? new MailboxPositions (directory, folder, validity, 0, checked ((uint) next)) : null;
 			}
 
 			var map = FindSeededPreview (directory, folder, validity, cached.Count, cached[^1]);
 			var snapshot = map?.ReadSnapshot (0, cached.Count, false);
 
 			if (snapshot == null)
-				return false;
+				return null;
 
 			// SequenceEqual indexes both lists. Each UniqueIdSet index walks the preceding UID ranges.
 			int index = 0;
 
 			foreach (var uid in cached) {
 				if (uid.Validity != validity || uid != snapshot[index++])
-					return false;
+					return null;
 			}
 
-			return true;
+			return map;
+		}
+
+		/// <summary>
+		/// Checks whether the selected mailbox still matches this window without issuing an IMAP command.
+		/// </summary>
+		/// <returns>False after a membership notification or a change in UIDVALIDITY, count or UIDNEXT.</returns>
+		internal bool MatchesWindow (IMailFolder selected)
+		{
+			return next != 0 && MatchesWindow (selected, validity, total, new UniqueId (validity, next));
 		}
 
 		/// <summary>

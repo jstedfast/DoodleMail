@@ -1537,9 +1537,11 @@ namespace DoodleMail.Storage {
 				var include = UidFilter (uid.Uids, cancellationToken).Matches;
 				return (id, _, _, _) => include (id);
 			case SearchTerm.SubjectContains when query is TextSearchQuery subject:
-				return (_, _, value, _) => value.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
+				var subjectText = subject.Text.Normalize ();
+				return (_, _, value, _) => value.Normalize ().Contains (subjectText, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
-				return (_, _, _, value) => value.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
+				var senderText = from.Text.Normalize ();
+				return (_, _, _, value) => value.Normalize ().Contains (senderText, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.Not when query is UnarySearchQuery unary:
 				var operand = CompileFilter (unary.Operand, cancellationToken, depth + 1);
 				return (id, unread, s, f) => !operand (id, unread, s, f);

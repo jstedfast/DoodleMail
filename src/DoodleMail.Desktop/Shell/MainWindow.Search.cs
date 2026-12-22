@@ -67,7 +67,7 @@ namespace DoodleMail.Desktop {
 			public string Text { get { return Query.Text; } }
 
 			/// <summary>
-			/// Results of the cache query and the subsequent server query, respectively; each is null until available.
+			/// Provisional or local results and the final IMAP snapshot, respectively. A verified cache can supply the latter.
 			/// </summary>
 			public FolderResult? Cached, Server;
 
@@ -435,7 +435,8 @@ namespace DoodleMail.Desktop {
 
 			Status.Text = state.ShowingSortPreview && movePreview == null && !neighbor.HasValue ? $"Sorting by {query.Field}; showing messages in their previous order..." :
 				flagPreview ? "Checking flagged messages..." : query.IsFiltered ? "Searching cached mail..." : Messages.ItemsSource != null ? "Refreshing folder..." : "Sorting cached mail...";
-			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor);
+			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor,
+				refresh: changedFolders?.Contains (state.Target) == true);
 		}
 
 		/// <summary>
@@ -445,7 +446,7 @@ namespace DoodleMail.Desktop {
 		/// Cached rows can appear while the previous IMAP operation finishes. After a foreground move,
 		/// skip that preview so it cannot put the moved rows back before the server answers.
 		/// </remarks>
-		void QueueSearch (FolderSearch state, bool first, MovePreview? movePreview = null, bool retainDraftRows = false, UniqueId? neighbor = null)
+		void QueueSearch (FolderSearch state, bool first, MovePreview? movePreview = null, bool retainDraftRows = false, UniqueId? neighbor = null, bool refresh = false)
 		{
 			state.Busy = true;
 
@@ -459,7 +460,9 @@ namespace DoodleMail.Desktop {
 			bool progressive = useCache && state.Query.IsFiltered;
 			bool deferScan = progressive && state.Query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
 			var scan = progressive ? CancellationTokenSource.CreateLinkedTokenSource (request.Token) : null;
-			var cached = scan != null && !deferScan ? ScanWhileSearchingAsync (state, remote!, scan.Token) : Task.CompletedTask;
+			var decision = progressive && !deferScan && !refresh && !IsDraftFolder (state.Target) ?
+				new TaskCompletionSource<(MailboxPositions Window, FolderResult Result)?> (TaskCreationOptions.RunContinuationsAsynchronously) : null;
+			var cached = scan != null && !deferScan ? ScanWhileSearchingAsync (state, remote!, scan.Token, decision) : Task.CompletedTask;
 			Action? selectionChanged = null;
 
 			if (neighbor.HasValue) {
@@ -495,6 +498,17 @@ namespace DoodleMail.Desktop {
 					timing.Mark ("dequeued");
 
 					if (remote != null) {
+						if (decision != null && await decision.Task.WaitAsync (stop) is { } verified) {
+							if (await TryShowCachedSnapshotAsync (state, verified.Window, verified.Result, stop)) {
+								timing.Mark ("query-complete");
+								return;
+							}
+
+							stop.ThrowIfCancellationRequested ();
+							Messages.SetSearchFeedback ($"Searching IMAP · {state.CachedKeys.Count:N0} cached matches", true);
+							ReadCachedSearchPage (state);
+						}
+
 						try {
 							firstPage = await SearchServerAsync (state, remote, stop, movePreview);
 						} catch (Exception ex) when (deferDraftCache && !stop.IsCancellationRequested && IsConnectionError (ex)) {
@@ -522,7 +536,7 @@ namespace DoodleMail.Desktop {
 						state.ServerError = "The mailbox changed during the search";
 						HandleMailboxChange (state, ex);
 					}
-				} catch (Exception ex) when (IsConnectionError (ex)) {
+				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException) {
 					timing.Mark ("failed");
 
 					if (!stop.IsCancellationRequested && search == state) {
@@ -655,22 +669,24 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Publishes locally confirmed matches to the message list in batches while the server searches the same folder.
+		/// Publishes provisional matches and releases the server query as soon as the cache is known to be incomplete.
 		/// </summary>
 		/// <remarks>
 		/// Dispatcher callbacks check the request before publishing so a canceled scan cannot overwrite a newer view.
 		/// </remarks>
-		async Task ScanWhileSearchingAsync (FolderSearch state, ImapFolderSource remote, CancellationToken cancellationToken)
+		async Task ScanWhileSearchingAsync (FolderSearch state, ImapFolderSource remote, CancellationToken cancellationToken,
+			TaskCompletionSource<(MailboxPositions Window, FolderResult Result)?>? decision = null)
 		{
 			var pending = new List<Guid> ();
 			var interval = new Stopwatch ();
 			Task published = Task.CompletedTask;
+			Action? incomplete = decision == null ? null : () => decision.TrySetResult (null);
 
 			if (!state.ShowingSortPreview)
 				Messages.ItemsSource = new ObservableCollection<InboxRow> ();
 
 			try {
-				await remote.ScanCachedAsync (state.Query, (examined, keys) => {
+				var result = await remote.ScanCachedAsync (state.Query, (examined, keys) => {
 					cancellationToken.ThrowIfCancellationRequested ();
 
 					pending.AddRange (keys);
@@ -687,16 +703,24 @@ namespace DoodleMail.Desktop {
 						if (search != state || cancellationToken.IsCancellationRequested)
 							return;
 
+						var status = decision is { Task.IsCompleted: false } ? "Searching cached mail" : state.ServerError ?? "Searching IMAP";
+
 						state.CachedKeys.AddRange (batch);
-						Messages.SetSearchFeedback ($"{state.ServerError ?? "Searching IMAP"} · {state.CachedKeys.Count:N0} cached matches · {examined:N0} checked", true);
+						Messages.SetSearchFeedback ($"{status} · {state.CachedKeys.Count:N0} cached matches · {examined:N0} checked", true);
 						ReadCachedSearchPage (state);
 					}), DispatcherPriority.Normal, cancellationToken).GetTask ();
-				}, cancellationToken);
+				}, incomplete, cancellationToken);
 
 				await published;
 
 				if (search == state && !cancellationToken.IsCancellationRequested) {
 					state.CachedKeys.AddRange (pending);
+
+					if (result != null) {
+						decision?.TrySetResult (result);
+						return;
+					}
+
 					ReadCachedSearchPage (state);
 
 					if (state.ServerError == null)
@@ -709,6 +733,8 @@ namespace DoodleMail.Desktop {
 
 				if (search == state && state.Server == null && !cancellationToken.IsCancellationRequested)
 					Messages.SetSearchFeedback ($"{state.CacheError} · {state.ServerError ?? "Searching IMAP"}", true);
+			} finally {
+				decision?.TrySetResult (null);
 			}
 		}
 
@@ -826,6 +852,33 @@ namespace DoodleMail.Desktop {
 
 		}
 
+		async Task<bool> TryShowCachedSnapshotAsync (FolderSearch state, MailboxPositions window, FolderResult hits, CancellationToken token)
+		{
+			var client = connection.For (state.Target.Account!.Id);
+			var folder = client == null ? null : await client.GetFolderAsync (state.Target.Folder, token);
+
+			token.ThrowIfCancellationRequested ();
+
+			// The last synchronized inventory is usable offline, but must not override newer live evidence.
+			if (folder != null) {
+				if (!window.MatchesWindow (folder))
+					return false;
+
+				var epoch = MailboxPositions.Epoch.Observe (folder);
+				state.Removals = (epoch, epoch.RemovalRevision);
+			}
+
+			try {
+				await ShowSnapshotAsync (state, hits, folder, false, token);
+				state.Timing.Mark ("cache-complete", returned: hits.Count);
+				return true;
+			} catch (Exception ex) when (state.Server == null && !token.IsCancellationRequested && IsConnectionError (ex)) {
+				state.CacheError = $"Cache search failed: {ex.Message}";
+				state.Timing.Mark ("cache-search-failed");
+				return false;
+			}
+		}
+
 		/// <summary>
 		/// Replaces provisional rows with the ordered IMAP result and enables selection of the complete result set.
 		/// </summary>
@@ -837,7 +890,6 @@ namespace DoodleMail.Desktop {
 			bool refreshFirstPage = drafts || movePreview != null;
 			var removed = !drafts && movePreview?.Removed is { Count: <= FirstSummaryWindow } ids ? ids : null;
 			var client = await Task.Run (() => SearchClientAsync (target, cancellationToken), cancellationToken);
-			IReadOnlyDictionary<int, object>? seed;
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -875,8 +927,17 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
+			return await ShowSnapshotAsync (state, hits, folder, refreshFirstPage, cancellationToken);
+		}
+
+		async Task<IReadOnlyDictionary<int, object>?> ShowSnapshotAsync (FolderSearch state, FolderResult hits, IMailFolder? folder,
+			bool refreshFirstPage, CancellationToken cancellationToken)
+		{
+			var target = state.Target;
 			var cachedOffset = state.Offset;
 			bool partiallyCached = !state.Query.IsFiltered && state.Cached is { } cached && cached.Count < hits.Count;
+			IReadOnlyDictionary<int, object>? seed;
+
 			state.Server = hits;
 			state.Offset = 0;
 
@@ -899,7 +960,7 @@ namespace DoodleMail.Desktop {
 
 					cancellationToken.ThrowIfCancellationRequested ();
 
-					if (partiallyCached && folder.Count > FirstSummaryWindow)
+					if (partiallyCached && folder != null && folder.Count > FirstSummaryWindow)
 						StartSummaryDownload (state, (folder.UidValidity, folder.Count, folder.UidNext));
 
 					var selection = await ResolveRefreshAnchorAsync (state, folder, seed, cancellationToken);
@@ -1002,7 +1063,7 @@ namespace DoodleMail.Desktop {
 			return null;
 		}
 
-		async Task<(InboxRow Row, int Index)?> ResolveRefreshAnchorAsync (FolderSearch state, IMailFolder folder,
+		async Task<(InboxRow Row, int Index)?> ResolveRefreshAnchorAsync (FolderSearch state, IMailFolder? folder,
 			IReadOnlyDictionary<int, object> seed, CancellationToken cancellationToken)
 		{
 			var result = state.Result;
@@ -1011,7 +1072,7 @@ namespace DoodleMail.Desktop {
 				if (SelectedSearchAnchor (state, seed) is { } anchor)
 					return anchor;
 
-				if (result.MailboxOrder is not { } order || folder.UidValidity != selected.Uid.Validity ||
+				if (result.MailboxOrder is not { } order || folder == null || folder.UidValidity != selected.Uid.Validity ||
 					order.Next.Validity != selected.Uid.Validity || !folder.IsOpen)
 					return null;
 

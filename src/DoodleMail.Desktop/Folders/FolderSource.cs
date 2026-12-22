@@ -382,8 +382,9 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="query">Text and membership flags to match against locally available data.</param>
 		/// <param name="progress">Callback on the scanning thread receiving the number examined and newly confirmed membership keys.</param>
+		/// <param name="incomplete">Notifies the caller that IMAP can start, or null to request a preview only.</param>
 		/// <param name="cancellationToken">Cancels the cache scan independently of the server query.</param>
-		/// <returns>A task that completes when the local scan finishes, including when no folder cache exists.</returns>
+		/// <returns>The verified mailbox window and ordered result, or null for a provisional scan.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The query requires native Gmail or fuzzy search support unavailable in the cache.
 		/// </exception>
@@ -393,9 +394,19 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The scan was canceled. Previously reported matches may already have been displayed.
 		/// </exception>
-		internal Task ScanCachedAsync (FolderQuery query, Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
+		internal Task<(MailboxPositions Window, FolderResult Result)?> ScanCachedAsync (FolderQuery query,
+			Action<int, IReadOnlyList<Guid>> progress, Action? incomplete, CancellationToken cancellationToken)
 		{
-			return Task.Run (() => ImapInbox.ScanCachedMatches (account, name, query.Criteria (HideDeleted), progress, cancellationToken), cancellationToken);
+			var criteria = query.Criteria (HideDeleted);
+
+			return Task.Run<(MailboxPositions, FolderResult)?> (() => {
+				var result = ImapInbox.ScanCachedMatches (account, name, criteria, query.Field, query.Descending, progress, incomplete, cancellationToken);
+
+				if (result is not { } cached)
+					return null;
+
+				return (cached.Window, SnapshotResult (cached.Snapshot, cached.Uids, null, query.Filter == FolderFilter.Flagged));
+			}, cancellationToken);
 		}
 
 		/// <summary>
@@ -495,14 +506,18 @@ namespace DoodleMail.Desktop {
 			}, cancellationToken);
 		}
 
-		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool> current, bool flagged)
+		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool>? current, bool flagged)
 		{
-			return new FolderResult (snapshot.Count, (start, count, cancellationToken) => Task.Run (async () =>
+			Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> readCached = (start, count, cancellationToken) =>
+				Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancellationToken), cancellationToken);
+
+			// A cache-only snapshot must neither reconnect for paging nor seed a membership removed since the scan.
+			return new FolderResult (snapshot.Count, current == null ? readCached : (start, count, cancellationToken) => Task.Run (async () =>
 					await ImapInbox.ReadSnapshotAsync (account, await getClient (cancellationToken), snapshot, start, count, cancellationToken), cancellationToken),
-					(start, count, cancellationToken) => Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancellationToken), cancellationToken),
+					readCached,
 					(_, start, count, _) => Task.FromResult (uids[start..(start + count)]),
 					(start, count, cancellationToken) => Task.Run (() => ImapInbox.ResolveSnapshotUids (account, name, snapshot.FolderKey, snapshot.UidValidity,
-						new ArraySegment<UniqueId> (uids, start, count), current (), cancellationToken), cancellationToken)) {
+						new ArraySegment<UniqueId> (uids, start, count), current?.Invoke () == true, cancellationToken), cancellationToken)) {
 				OrderedUids = uids,
 				WithoutFlagsAsync = !flagged ? null : (removed, cancellationToken) => Task.Run (() => {
 					if (removed.Any (id => id.Validity != snapshot.UidValidity))

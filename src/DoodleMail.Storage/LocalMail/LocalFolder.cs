@@ -288,7 +288,8 @@ namespace DoodleMail.Storage {
 		/// Uses indexed metadata when possible. Received dates use the local calendar day of the archive's
 		/// internal date (import time if no internal date was supplied). Sent dates use the calendar day
 		/// written in the Date header; missing or invalid dates do not match sent-date tests.
-		/// Header, body and attachment tests can open the archived MIME file without marking it read.
+		/// Body tests and missing search metadata can require opening the MIME file without marking it read.
+		/// Newly indexed headers and attachment details are shared across copies of the archived message.
 		/// Resolve the resulting membership snapshot with <see cref="ReadRows"/>.
 		/// </remarks>
 		/// <param name="plan">The predicates for messages with and without attachments.</param>

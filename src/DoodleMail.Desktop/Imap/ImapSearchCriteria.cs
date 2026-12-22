@@ -191,13 +191,22 @@ namespace DoodleMail.Desktop {
 		/// <param name="expected">Verified inventory size, or null if the inventory is incomplete.</param>
 		/// <param name="progress">Receives the number examined and newly matched membership keys.</param>
 		/// <param name="cancellationToken">Stops the scan without withdrawing earlier matches.</param>
+		/// <param name="incomplete">Allows IMAP to start as soon as the index reports an undecidable predicate.</param>
 		/// <returns>Whether all expected memberships were classified.</returns>
-		internal bool SearchCached (OfflineImapAccount cache, Guid folder, int? expected, Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
+		internal bool SearchCached (OfflineImapAccount cache, Guid folder, int? expected, Action<int, IReadOnlyList<Guid>> progress,
+			CancellationToken cancellationToken, Action? incomplete = null)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (!NeedsRefinement) {
-				var index = cache.SearchIndex (folder, Candidates, (count, keys, _) => progress (count, keys), cancellationToken);
+				var index = cache.SearchIndex (folder, Candidates, (count, keys, unknown) => {
+					if (unknown != 0 && incomplete != null) {
+						incomplete ();
+						incomplete = null;
+					}
+
+					progress (count, keys);
+				}, cancellationToken);
 
 				return index.Examined == expected && index.UnknownCount == 0;
 			}

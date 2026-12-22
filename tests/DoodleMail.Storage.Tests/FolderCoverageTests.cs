@@ -202,6 +202,85 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		/// <summary>
+		/// Checks when a single-folder search can replace IMAP SEARCH and SORT with a cached UID snapshot.
+		/// </summary>
+		[Test]
+		public async Task CachedSearchRequiresAnExactInventoryAndCompleteSortKeys ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, attachmentSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var selected = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+
+				await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+
+				var folder = cache.GetFolders ().Single (f => f.Key == key);
+				var map = new MailboxPositions (directory.FullName, key, 17, 3, 4);
+				var term = SearchQuery.SubjectContains ("test");
+				var criteria = new ImapSearchCriteria (term, term);
+				var preview = new List<Guid> ();
+				int before = wire.Count;
+				bool fallback = false;
+
+				var partial = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Index, true,
+					(_, keys) => preview.AddRange (keys), () => fallback = true, stop.Token);
+
+				Assert.That (partial, Is.Null);
+				Assert.That (fallback, Is.True);
+				Assert.That (preview, Has.Count.EqualTo (2));
+
+				map.SaveSnapshot ([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+				map.SaveSeedProgress (3);
+
+				var result = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Index, true,
+					(_, _) => { }, () => Assert.Fail ("Expected a seeded inventory."), stop.Token);
+
+				Assert.That (result, Is.Not.Null);
+				var verified = result!.Value;
+				Assert.That (verified.Window.MatchesWindow (selected), Is.True);
+				Assert.That (new MailboxPositions (directory.FullName, key, 17, 3, 5).MatchesWindow (selected), Is.False);
+				Assert.That (verified.Uids.Select (uid => (uid.Validity, uid.Id)), Is.EqualTo (new[] { (17u, 3u), (17u, 1u) }));
+				Assert.That (verified.Snapshot.GetCachedPage (cache, 1, 1, stop.Token).Rows.Single ().Summary.UniqueId.Id, Is.EqualTo (1));
+
+				var ties = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Subject, true,
+					(_, _) => { }, () => Assert.Fail (), stop.Token);
+				Assert.That (ties?.Uids.Select (uid => uid.Id), Is.EqualTo (new uint[] { 1, 3 }));
+				Assert.That (ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Date, true,
+					(_, _) => { }, () => Assert.Fail (), stop.Token), Is.Null, "INTERNALDATE was not fetched.");
+
+				var missing = SearchQuery.SubjectContains ("absent");
+				var empty = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, new ImapSearchCriteria (missing, missing),
+					MailSortField.Date, true, (_, _) => { }, () => Assert.Fail (), stop.Token);
+				Assert.That (empty?.Snapshot.Count, Is.Zero);
+
+				var body = SearchQuery.BodyContains ("absent");
+				fallback = false;
+				var unknown = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, new ImapSearchCriteria (body, body),
+					MailSortField.Index, true, (_, _) => Assert.That (fallback, Is.True), () => fallback = true, stop.Token);
+
+				Assert.That (unknown, Is.Null, "Uncached bodies cannot establish an empty result.");
+				Assert.That (fallback, Is.True);
+				Assert.That (wire.Count, Is.EqualTo (before));
+			} finally {
+				await peer;
+				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Checks the widened wire predicate, exact second-resolution result and cache-only preview without WITHIN.
 		/// </summary>
 		[TestCase ("older_than:1d", "BEFORE 3-Feb-2025", new uint[] { 1 })]

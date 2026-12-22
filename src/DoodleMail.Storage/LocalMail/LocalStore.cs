@@ -64,7 +64,7 @@ namespace DoodleMail.Storage {
 
 			if (version == 0) {
 				CreateArchive (cmd);
-			} else if (version is not (1 or 2 or 3)) {
+			} else if (version is not (1 or 2 or 3 or 4)) {
 				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
@@ -92,6 +92,20 @@ namespace DoodleMail.Storage {
 						""";
 					cmd.ExecuteNonQuery ();
 				}
+
+				if (version < 4) {
+					// NULL distinguishes unexamined headers and MIME structure from known empty values.
+					cmd.CommandText = """
+						ALTER TABLE emails ADD COLUMN to_headers TEXT;
+						ALTER TABLE emails ADD COLUMN cc_headers TEXT;
+						ALTER TABLE emails ADD COLUMN bcc_headers TEXT;
+						ALTER TABLE emails ADD COLUMN sent_date TEXT;
+						ALTER TABLE emails ADD COLUMN has_attachments INTEGER;
+						ALTER TABLE emails ADD COLUMN attachment_names TEXT;
+						PRAGMA user_version=4;
+						""";
+					cmd.ExecuteNonQuery ();
+				}
 			}
 
 			cmd.CommandText = "CREATE TABLE IF NOT EXISTS read_receipts (account TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY(account,original)) WITHOUT ROWID";
@@ -111,7 +125,8 @@ namespace DoodleMail.Storage {
 			cmd.CommandText = $"""
 				CREATE TABLE emails (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, sender TEXT NOT NULL,
 					message_id TEXT, thread_refs TEXT, size INTEGER NOT NULL DEFAULT 0, importance INTEGER NOT NULL DEFAULT 0,
-					internal_ticks INTEGER NOT NULL DEFAULT 0, list_id_headers TEXT);
+					internal_ticks INTEGER NOT NULL DEFAULT 0, list_id_headers TEXT, to_headers TEXT, cc_headers TEXT,
+					bcc_headers TEXT, sent_date TEXT, has_attachments INTEGER, attachment_names TEXT);
 				CREATE TABLE mailboxes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, next_uid INTEGER NOT NULL,
 					parent_id INTEGER REFERENCES mailboxes(id), uid_validity INTEGER NOT NULL DEFAULT 0);
 				CREATE TABLE memberships (mailbox INTEGER NOT NULL REFERENCES mailboxes, uid INTEGER NOT NULL,
@@ -144,7 +159,7 @@ namespace DoodleMail.Storage {
 					(7,'{LocalMailbox.ArchiveName}',1,1+(random() & 2147483647));
 				INSERT INTO folder_sequence SELECT max(id) FROM mailboxes;
 				PRAGMA application_id={ArchiveApplicationId};
-				PRAGMA user_version=3;
+				PRAGMA user_version=4;
 				""";
 			cmd.ExecuteNonQuery ();
 			CreateReplySchema (cmd);
@@ -216,10 +231,10 @@ namespace DoodleMail.Storage {
 			return headers.FirstOrDefault (h => h.Id == id)?.RawValue;
 		}
 
-		static string ReadListIdHeaders (HeaderList headers)
+		static string SearchHeaders (HeaderList headers, HeaderId id)
 		{
-			// A bracketed search token cannot span fields. Keep repeated fields just as IMAP HEADER does.
-			return string.Join ("\n", headers.Where (header => header.Id == HeaderId.ListId).Select (header => header.Value));
+			// Keep repeated fields separate so a phrase cannot span adjacent headers.
+			return string.Join ("\n", headers.Where (header => header.Id == id).Select (header => header.Value)).Normalize ();
 		}
 
 		string ReadArchivedRecipients (string id)
@@ -941,17 +956,19 @@ namespace DoodleMail.Storage {
 
 			try {
 				(string? MessageId, string[] References) thread;
-				string subject, sender, recipients, listIdHeaders;
+				string subject, sender, recipients;
+				SearchMetadata metadata;
 				int importance;
 				long size;
 
 				using (var file = File.OpenRead (temp)) {
-					var headers = HeaderList.Load (file, cancellationToken);
+					using var message = LoadForIndexing (file, cancellationToken);
+					var headers = message?.Headers ?? HeaderList.Load (file, cancellationToken);
 
-					subject = headers[HeaderId.Subject] ?? "";
-					sender = headers[HeaderId.From] ?? "";
-					recipients = headers[HeaderId.To] ?? "";
-					listIdHeaders = ReadListIdHeaders (headers);
+					subject = (headers[HeaderId.Subject] ?? string.Empty).Normalize ();
+					sender = (headers[HeaderId.From] ?? string.Empty).Normalize ();
+					recipients = headers[HeaderId.To] ?? string.Empty;
+					metadata = ReadSearchMetadata (headers, message, cancellationToken);
 					size = file.Length;
 					importance = MailImportance.Parse (headers);
 					thread = ReadThreadHeaders (headers);
@@ -982,15 +999,16 @@ namespace DoodleMail.Storage {
 				var received = date ?? DateTimeOffset.FromUnixTimeMilliseconds (Convert.ToInt64 (id.ToString ("N")[..12], 16));
 
 				cmd.CommandText = """
-					INSERT INTO emails (id,subject,sender,message_id,thread_refs,size,importance,internal_ticks,list_id_headers)
-					VALUES ($id,$subject,$sender,$mid,$refs,$size,$importance,$ticks,$lists);
+					INSERT INTO emails (id,subject,sender,message_id,thread_refs,size,importance,internal_ticks,list_id_headers,
+						to_headers,cc_headers,bcc_headers,sent_date,has_attachments,attachment_names)
+					VALUES ($id,$subject,$sender,$mid,$refs,$size,$importance,$ticks,$lists,$to,$cc,$bcc,$sent,$attached,$names);
 					INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered,recipients) VALUES ($mailbox,$uid,$id,$unread,$deleted,$flagged,$answered,$recipients);
 					""";
 				cmd.Parameters.AddWithValue ("$id", id.ToString ("N"));
 				cmd.Parameters.AddWithValue ("$subject", subject);
 				cmd.Parameters.AddWithValue ("$sender", sender);
 				cmd.Parameters.AddWithValue ("$recipients", recipients);
-				cmd.Parameters.AddWithValue ("$lists", listIdHeaders);
+				BindSearchMetadata (cmd, metadata);
 				cmd.Parameters.AddWithValue ("$size", size);
 				cmd.Parameters.AddWithValue ("$importance", importance);
 				cmd.Parameters.AddWithValue ("$ticks", received.UtcTicks);
@@ -1389,6 +1407,7 @@ namespace DoodleMail.Storage {
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
+			var normalized = text.Normalize ();
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 
@@ -1402,7 +1421,8 @@ namespace DoodleMail.Storage {
 
 				var row = ReadRow (reader);
 
-				if (row.Subject.Contains (text, StringComparison.OrdinalIgnoreCase) || row.Sender.Contains (text, StringComparison.OrdinalIgnoreCase) ||
+				if (row.Subject.Normalize ().Contains (normalized, StringComparison.OrdinalIgnoreCase) ||
+					row.Sender.Normalize ().Contains (normalized, StringComparison.OrdinalIgnoreCase) ||
 					BodyContains (row.EmailId, text, cancellationToken))
 					yield return row;
 			}

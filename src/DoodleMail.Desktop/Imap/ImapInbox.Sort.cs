@@ -32,48 +32,6 @@ namespace DoodleMail.Desktop {
 		static readonly string[] CachedHeaders = [.. ImapSortCache.ImportanceHeaders, "List-Id", "List-Unsubscribe"];
 		const int MetadataBatchSize = 256;
 
-		// Keep just the selected sort value, not every fetched envelope/header list.
-		/// <summary>
-		/// Holds just the values needed to sort a matching message without retaining its full summary.
-		/// </summary>
-		/// <remarks>
-		/// Only the active sort value and message identifiers are retained. The UID breaks ties without keeping the entire MailKit summary in memory.
-		/// </remarks>
-		/// <typeparam name="T">Offline membership key or server UID returned to the caller.</typeparam>
-		/// <param name="Key">Identity returned after sorting.</param>
-		/// <param name="Uid">Numeric mailbox UID for breaking ties in ascending mailbox order.</param>
-		/// <param name="Number">Numeric sort value used when there is no text sort value.</param>
-		/// <param name="Text">Case-insensitive text sort value, or null for numeric ordering.</param>
-		readonly record struct SortHit<T> (T Key, uint Uid, long Number, string? Text);
-
-		static SortHit<T> SortValue<T> (T key, IMessageSummary summary, MailSortField field)
-		{
-			var value = ImapSortCache.Value (summary, field);
-
-			return new SortHit<T> (key, summary.UniqueId.Id, value.Number, value.Text);
-		}
-
-		static T[] SortedKeys<T> (List<SortHit<T>> hits, bool descending, CancellationToken cancellationToken)
-		{
-			cancellationToken.ThrowIfCancellationRequested ();
-
-			hits.Sort ((x, y) => {
-				int cmp = x.Text != null ? StringComparer.OrdinalIgnoreCase.Compare (x.Text, y.Text) : x.Number.CompareTo (y.Number);
-
-				if (cmp != 0)
-					return descending ? -Math.Sign (cmp) : cmp;
-
-				// Native SORT breaks ties by ascending mailbox index even for REVERSE.
-				cmp = x.Uid.CompareTo (y.Uid);
-
-				return cmp != 0 ? cmp : Comparer<T>.Default.Compare (x.Key, y.Key);
-			});
-
-			cancellationToken.ThrowIfCancellationRequested ();
-
-			return hits.Select (h => h.Key).ToArray ();
-		}
-
 		/// <summary>
 		/// Filters and sorts cached summaries without selecting a server mailbox.
 		/// </summary>

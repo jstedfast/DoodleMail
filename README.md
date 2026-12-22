@@ -60,8 +60,8 @@ its run number and attempt as the second argument to `publish.ps1`.
 ## First release checklist
 
 - [x] Fresh account databases (`accounts.db`) use schema version 6; local mail
-  archives (`archive.db`) use version 2. Version 1 archives upgrade in place;
-  mailing list headers in existing mail are indexed as needed. Opening a supported version 1 account
+  archives (`archive.db`) use version 4. Versions 1 through 3 upgrade in place;
+  searches fill in missing metadata as needed. Opening a supported version 1 account
   database preserves the old sender name as both the initial local description
   and the outgoing display name. Unrecognized pre-release layouts are
   not upgraded automatically. Back up existing data and verify the schema before
@@ -121,10 +121,14 @@ and Trash**. Clear the search with Esc to return to the selected folder.
 Broader searches show one flat list with the account and folder path on each
 match. Copies in different folders remain separate. Select messages across
 folders to mark, copy, move, archive or delete them. Archive and Delete use
-each message's own account. DoodleMail checks the local archive and IMAP caches
-first, then queries only mailboxes where the last synchronized inventory or
-the cached search information is incomplete. If a server is unavailable,
-the list retains known matches and indicates that the results are partial.
+each message's own account.
+
+DoodleMail checks the local archive and IMAP caches first. In **Current folder**,
+it can skip IMAP search and sorting when the cache matches the last synchronized
+mailbox inventory and can determine every match and its sort order. Use **Refresh**
+to check the server for changes. Broader searches query only the mailboxes that
+need server confirmation. If a server is unavailable, the list retains known
+matches and indicates when the results are partial.
 
 To narrow the results without
 learning operators, select the **Search options** sliders at the right of the search
@@ -160,8 +164,12 @@ On ordinary IMAP servers DoodleMail translates the supported fields to MailKit
 search criteria. For attachment checks it uses cached MIME structure or fetches
 `BODYSTRUCTURE` for undecided candidates, without downloading attachments or
 marking messages read. In offline previews a missing structure is **unknown**,
-not evidence that the message has no attachment. Local archives inspect the
-stored MIME message when indexed fields cannot decide a match.
+not evidence that the message has no attachment.
+
+Local Folders index decoded headers, the sender's calendar date, attachment
+presence and decoded filenames at import. Folder copies share this metadata.
+Header searches treat composed and decomposed Unicode characters alike.
+Searches open the original message only for body text or missing metadata.
 
 On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use
 `X-GM-RAW`, including Gmail-only operators such as `label:`. Outlook-style

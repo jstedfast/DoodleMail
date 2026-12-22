@@ -200,20 +200,32 @@ namespace DoodleMail.Desktop {
 
 		static readonly MailSortField[] EnvelopeFields = [MailSortField.From, MailSortField.To, MailSortField.Subject];
 
-		static MessageSummaryItems Items (MailSortField field) => field switch {
-			MailSortField.Date => MessageSummaryItems.InternalDate,
-			MailSortField.Size => MessageSummaryItems.Size,
-			MailSortField.Importance => MessageSummaryItems.Headers,
-			MailSortField.From or MailSortField.To or MailSortField.Subject => MessageSummaryItems.Envelope,
-			_ => throw new ArgumentOutOfRangeException (nameof (field))
-		};
+		static MessageSummaryItems Items (MailSortField field)
+		{
+			return field switch {
+				MailSortField.Date => MessageSummaryItems.InternalDate,
+				MailSortField.Size => MessageSummaryItems.Size,
+				MailSortField.Importance => MessageSummaryItems.Headers,
+				MailSortField.From or MailSortField.To or MailSortField.Subject => MessageSummaryItems.Envelope,
+				_ => throw new ArgumentOutOfRangeException (nameof (field))
+			};
+		}
 
-		static bool Known (IMessageSummary summary, MailSortField field) => field switch {
-			MailSortField.Date => summary.InternalDate.HasValue,
-			MailSortField.Size => summary.Size.HasValue,
-			MailSortField.Importance => summary.Headers != null,
-			_ => summary.Envelope != null
-		};
+		/// <summary>
+		/// Checks whether the summary supplies the requested sort value.
+		/// </summary>
+		/// <remarks>
+		/// For importance, callers must also verify which priority headers were requested.
+		/// </remarks>
+		internal static bool Known (IMessageSummary summary, MailSortField field)
+		{
+			return field switch {
+				MailSortField.Date => summary.InternalDate.HasValue,
+				MailSortField.Size => summary.Size.HasValue,
+				MailSortField.Importance => summary.Headers != null,
+				_ => summary.Envelope != null
+			};
+		}
 
 		/// <summary>
 		/// Extracts the same primary key used by the local summary indexes; the caller breaks ties by UID.
@@ -224,16 +236,19 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The field is not a supported message sort field.
 		/// </exception>
-		internal static (long Number, string? Text) Value (IMessageSummary summary, MailSortField field) => field switch {
-			MailSortField.Date => (summary.InternalDate?.UtcTicks ?? 0, null),
-			MailSortField.Size => (summary.Size ?? 0, null),
-			MailSortField.From => (0, summary.Envelope?.From.Mailboxes.FirstOrDefault ()?.LocalPart ?? ""),
-			MailSortField.To => (0, summary.Envelope?.To.Mailboxes.FirstOrDefault ()?.LocalPart ?? ""),
-			MailSortField.Subject => (0, summary.NormalizedSubject),
-			MailSortField.Importance => (MailImportance.Parse (summary.Headers), null),
-			MailSortField.Index => (summary.UniqueId.Id, null),
-			_ => throw new ArgumentOutOfRangeException (nameof (field))
-		};
+		internal static (long Number, string? Text) Value (IMessageSummary summary, MailSortField field)
+		{
+			return field switch {
+				MailSortField.Date => (summary.InternalDate?.UtcTicks ?? 0, null),
+				MailSortField.Size => (summary.Size ?? 0, null),
+				MailSortField.From => (0, summary.Envelope?.From.Mailboxes.FirstOrDefault ()?.LocalPart ?? string.Empty),
+				MailSortField.To => (0, summary.Envelope?.To.Mailboxes.FirstOrDefault ()?.LocalPart ?? string.Empty),
+				MailSortField.Subject => (0, summary.NormalizedSubject),
+				MailSortField.Importance => (MailImportance.Parse (summary.Headers), null),
+				MailSortField.Index => (summary.UniqueId.Id, null),
+				_ => throw new ArgumentOutOfRangeException (nameof (field))
+			};
+		}
 
 		static void Save (SqliteCommand cmd, UniqueId uid, MailSortField field, (long Number, string? Text) value)
 		{
@@ -254,6 +269,9 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Closes the supplemental database without affecting the folder sync cache.
 		/// </summary>
-		public void Dispose () => db.Dispose ();
+		public void Dispose ()
+		{
+			db.Dispose ();
+		}
 	}
 }
