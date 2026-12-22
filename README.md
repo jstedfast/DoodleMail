@@ -155,6 +155,13 @@ active filter. For example, these find unread messages from Amy with attachments
 |---|---|
 | `from:amy is:unread has:attachment` | `from:amy read:no hasattachment:yes` |
 
+In either syntax, `filename:"quarterly report"` finds that phrase anywhere
+in a decoded attachment name. With `*`, the pattern matches the whole name:
+`filename:*.patch` or `filename:gcc-*.tar.*`. Use `ext:(pdf OR docx)` to
+match just the final extension, so `report.pdf.zip` won't match `ext:pdf`.
+`mimetype:application/pdf` and `mimetype:image/*` check the declared type of
+any leaf part, including inline images and parts without filenames.
+
 For date and size filters, try `after:2026/06/01 before:2026/07/01 larger:5M`
 or `received:06/01/2026..06/30/2026 messagesize:>5MB`. In a local archive,
 received dates use the stored internal date (usually the import date unless
@@ -167,8 +174,9 @@ marking messages read. In offline previews a missing structure is **unknown**,
 not evidence that the message has no attachment.
 
 Local Folders index decoded headers, the sender's calendar date, attachment
-presence and decoded filenames at import. Folder copies share this metadata.
-Header searches treat composed and decomposed Unicode characters alike.
+presence, decoded filenames and MIME types at import. Folder copies share this
+metadata. Header and filename searches ignore case and treat composed and
+decomposed Unicode characters alike.
 Searches open the original message only for body text or missing metadata.
 
 On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use

@@ -185,16 +185,18 @@ namespace DoodleMail.Storage.Tests {
 			cmd.CommandText = "PRAGMA application_id";
 			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 			cmd.CommandText = "PRAGMA user_version";
-			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (4));
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (5));
 
-			cmd.CommandText = """
-				ALTER TABLE emails DROP COLUMN to_headers;
-				ALTER TABLE emails DROP COLUMN cc_headers;
-				ALTER TABLE emails DROP COLUMN bcc_headers;
-				ALTER TABLE emails DROP COLUMN sent_date;
-				ALTER TABLE emails DROP COLUMN has_attachments;
-				ALTER TABLE emails DROP COLUMN attachment_names;
-				""";
+			cmd.CommandText = "ALTER TABLE emails DROP COLUMN mime_types;";
+			if (version < 4)
+				cmd.CommandText += """
+					ALTER TABLE emails DROP COLUMN to_headers;
+					ALTER TABLE emails DROP COLUMN cc_headers;
+					ALTER TABLE emails DROP COLUMN bcc_headers;
+					ALTER TABLE emails DROP COLUMN sent_date;
+					ALTER TABLE emails DROP COLUMN has_attachments;
+					ALTER TABLE emails DROP COLUMN attachment_names;
+					""";
 			if (version < 3)
 				cmd.CommandText += "DROP INDEX memberships_recipient; ALTER TABLE memberships DROP COLUMN recipients;";
 			if (version < 2)
@@ -413,6 +415,10 @@ namespace DoodleMail.Storage.Tests {
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (StructuredQuery (folder, "subject:Caf\u00e9 from:Rene\u0301 to:first to:Jos\u00e9 has:attachment", SearchSyntax.Gmail),
 					Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (folder, "filename:AF\u00c9 ext:(pdf OR TXT) mimetype:application/*", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (folder, "filename:Cafe\u0301.* AND NOT ext:pdf", SearchSyntax.Outlook),
+					Is.EqualTo (new[] { row.Uid }));
 				Assert.That (StructuredQuery (folder, "cc:first OR bcc:second OR sent:2020-01-01", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (folder.Query ("Cafe\u0301", MailSortField.Subject, false, default), Is.EqualTo (new[] { row.Uid }));
 
@@ -422,6 +428,35 @@ namespace DoodleMail.Storage.Tests {
 				db.Open ();
 				cmd.CommandText = "SELECT json_extract(attachment_names, '$[0]') FROM emails";
 				Assert.That (cmd.ExecuteScalar (), Is.EqualTo ("Caf\u00e9.txt"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void VersionFourReusesFilenamesAndIndexesMediaTypesOnDemand ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-legacy-mime-");
+			var messages = Path.Combine (root.FullName, "messages");
+			var offline = Path.Combine (root.FullName, "offline");
+
+			try {
+				long uid;
+
+				using (var store = new LocalStore (root.FullName))
+					uid = ImportMime (store.GetFolder (LocalMailbox.Inbox), "attachment");
+
+				RestoreLegacySchema (root, 4);
+				Directory.Move (messages, offline);
+
+				using var reopened = new LocalStore (root.FullName);
+				var folder = reopened.GetFolder (LocalMailbox.Inbox);
+
+				Assert.That (StructuredQuery (folder, "filename:notes", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+				Directory.Move (offline, messages);
+				Assert.That (StructuredQuery (folder, "mimetype:text/plain", SearchSyntax.Outlook), Is.EqualTo (new[] { uid }));
+				Directory.Move (messages, offline);
+				Assert.That (StructuredQuery (folder, "mimetype:text/* ext:txt", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
 			} finally {
 				root.Delete (true);
 			}
@@ -467,6 +502,8 @@ namespace DoodleMail.Storage.Tests {
 				var inbox = reopened.GetFolder (LocalMailbox.Inbox);
 
 				Assert.That (StructuredQuery (archive, "has:attachment bcc:Pat", SearchSyntax.Gmail), Is.EqualTo (new[] { copy }));
+				Assert.That (StructuredQuery (archive, "filename:*.TXT mimetype:text/plain", SearchSyntax.Gmail), Is.EqualTo (new[] { copy }));
+				Assert.That (StructuredQuery (inbox, "mimetype:text/* -filename:*", SearchSyntax.Gmail), Is.EqualTo (new[] { inline }));
 				Assert.That (StructuredQuery (inbox, "-has:attachment", SearchSyntax.Gmail), Is.EqualTo (new[] { inline }));
 			} finally {
 				root.Delete (true);
@@ -703,8 +740,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (2, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (3, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (4, 0x444D4C41, typeof (InvalidDataException))]
-		[TestCase (5, 0x444D4C41, typeof (NotSupportedException))]
-		[TestCase (5, 0, typeof (NotSupportedException))]
+		[TestCase (5, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (5, 0, typeof (InvalidDataException))]
+		[TestCase (6, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (6, 0, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
 		{

@@ -128,6 +128,28 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void MimeFiltersKeepOnlyNecessaryServerCriteriaEvenOnGmail ()
+		{
+			var query = FolderQuery.Parse ("subject:gcc -ext:(zip OR gz)", MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+			var criteria = query.Criteria (true, Gmail);
+			var both = (BinarySearchQuery) criteria.Candidates;
+
+			Assert.That (criteria.NeedsRefinement, Is.True);
+			Assert.That (both.Term, Is.EqualTo (SearchTerm.And));
+			Assert.That (both.Left, Is.SameAs (SearchQuery.NotDeleted));
+			Assert.That (both.Right.Term, Is.EqualTo (SearchTerm.SubjectContains));
+
+			query = FolderQuery.Parse ("-(subject:gcc OR filename:*.patch)", MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+			var not = (UnarySearchQuery) query.Criteria (false, Gmail).Candidates;
+
+			Assert.That (not.Term, Is.EqualTo (SearchTerm.Not));
+			Assert.That (not.Operand.Term, Is.EqualTo (SearchTerm.SubjectContains));
+
+			query = FolderQuery.Parse ("-(subject:gcc mimetype:text/*)", MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+			Assert.That (query.Criteria (false, Gmail).Candidates, Is.SameAs (SearchQuery.All));
+		}
+
+		[Test]
 		public void GmailOnlyOperatorsRequireTheExtensionNotJustAnImapConnection ()
 		{
 			var folderQuery = FolderQuery.Parse ("label:family", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);

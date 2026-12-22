@@ -11,8 +11,8 @@ namespace DoodleMail.Desktop {
 	/// Holds the IMAP predicates for each possible outcome of the local attachment test.
 	/// </summary>
 	/// <remarks>
-	/// Evaluate <see cref="Candidates"/> first. If the two branches disagree for a UID,
-	/// its MIME structure determines which branch applies. A null branch cannot match;
+	/// Evaluate <see cref="Candidates"/> first. If the two branches disagree for a UID or
+	/// contain MIME filters, refine the result using its structure. A null branch cannot match;
 	/// it does not mean that attachment metadata is missing.
 	/// </remarks>
 	/// <param name="With">Predicate for messages with attachments, or null if none can match.</param>
@@ -24,9 +24,9 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets whether a message's body structure can change the outcome.
 		/// </summary>
-		/// <value>True when the two attachment branches differ.</value>
+		/// <value>True when the two attachment branches differ or a MIME filter remains.</value>
 		internal bool NeedsAttachmentCheck {
-			get { return With != Without; }
+			get { return With != Without || MimeSearchQuery.ContainsFilter (With); }
 		}
 
 		/// <summary>
@@ -53,10 +53,10 @@ namespace DoodleMail.Desktop {
 		/// <value>A superset of the matching UIDs expressed as a search predicate; if neither branch can match, it matches nothing.</value>
 		internal SearchQuery Candidates {
 			get {
-				var candidates = Combine (With, Without, false);
+				var candidates = Rewrite (With, AgeReference, null);
 
-				if (AgeReference is { } reference)
-					candidates = RewriteAge (candidates, reference, null);
+				if (With != Without)
+					candidates = Combine (candidates, Rewrite (Without, AgeReference, null), false);
 
 				return candidates ?? SearchQuery.Not (SearchQuery.All);
 			}
@@ -76,29 +76,35 @@ namespace DoodleMail.Desktop {
 			return and ? left.And (right) : left.Or (right);
 		}
 
-		static SearchQuery? RewriteAge (SearchQuery? query, DateTimeOffset reference, DateTimeOffset? received, bool upper = true)
+		// Without a known date, build a wire bound (the opposite bound under NOT).
+		// With a date, resolve ages exactly and leave MIME tests for local refinement.
+		static SearchQuery? Rewrite (SearchQuery? query, DateTimeOffset? reference, DateTimeOffset? received, bool upper = true)
 		{
-			if (query is NumericSearchQuery age && age.Term is SearchTerm.Older or SearchTerm.Younger) {
+			if (query is MimeSearchQuery && !received.HasValue)
+				return upper ? SearchQuery.All : null;
+
+			if (reference is { } clock && query is NumericSearchQuery age && age.Term is SearchTerm.Older or SearchTerm.Younger) {
 				if (received.HasValue)
-					return MailSearchPlan.MatchesAge (age, reference, received.Value) ? SearchQuery.All : null;
+					return MailSearchPlan.MatchesAge (age, clock, received.Value) ? SearchQuery.All : null;
 
 				// BEFORE/SINCE ignore the INTERNALDATE time and zone. Its calendar day may be
 				// one day either side of the UTC cutoff; BEFORE also excludes its argument.
-				var day = reference.UtcDateTime.AddSeconds (-(long) age.Value).Date;
+				var day = clock.UtcDateTime.AddSeconds (-(long) age.Value).Date;
+
 				return age.Term == SearchTerm.Older ? SearchQuery.DeliveredBefore (day.AddDays (upper ? 2 : -1)) :
 					SearchQuery.DeliveredAfter (day.AddDays (upper ? -1 : 2));
 			}
 
 			if (query is BinarySearchQuery binary) {
-				var left = RewriteAge (binary.Left, reference, received, upper);
-				var right = RewriteAge (binary.Right, reference, received, upper);
+				var left = Rewrite (binary.Left, reference, received, upper);
+				var right = Rewrite (binary.Right, reference, received, upper);
 
 				return left == binary.Left && right == binary.Right ? binary : Combine (left, right, binary.Term == SearchTerm.And);
 			}
 
 			if (query is UnarySearchQuery unary) {
 				bool not = unary.Term == SearchTerm.Not;
-				var operand = RewriteAge (unary.Operand, reference, received, not ? !upper : upper);
+				var operand = Rewrite (unary.Operand, reference, received, not ? !upper : upper);
 
 				if (operand == unary.Operand)
 					return unary;
@@ -143,8 +149,8 @@ namespace DoodleMail.Desktop {
 		internal void ScanCache (OfflineImapAccount cache, Guid folder,
 			Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
 		{
-			if (AgeReference is { } reference) {
-				CacheAgeSearch.Scan (cache, folder, With, Without, reference, progress, cancellationToken);
+			if (AgeReference.HasValue || MimeSearchQuery.ContainsFilter (With) || MimeSearchQuery.ContainsFilter (Without)) {
+				CacheAgeSearch.Scan (cache, folder, With, Without, AgeReference, progress, cancellationToken);
 				return;
 			}
 
@@ -243,15 +249,79 @@ namespace DoodleMail.Desktop {
 			return query == SearchQuery.All ? null : SearchQuery.Not (query);
 		}
 
-		static async Task<HashSet<UniqueId>?> ServerBranchAsync (IMailFolder folder, SearchQuery? branch, SearchQuery? other, CancellationToken cancellationToken)
+		static bool IsProven (SearchQuery? candidates, SearchQuery branch)
+		{
+			return candidates == branch || (candidates is BinarySearchQuery { Term: SearchTerm.And } both &&
+				(IsProven (both.Left, branch) || IsProven (both.Right, branch)));
+		}
+
+		// Resolve each maximal server-only subtree once. Keep local filters in the
+		// Boolean tree instead of enumerating every combination of matching parts.
+		static async Task<Func<UniqueId, IMessageSummary?, bool?>> ServerBranchAsync (IMailFolder folder, uint validity,
+			SearchQuery? branch, SearchQuery? proven, UniqueId[]? scope, CancellationToken cancellationToken)
 		{
 			if (branch == null)
-				return [];
+				return (_, _) => false;
 
-			if (other == null || branch == SearchQuery.All)
-				return null;
+			if (branch == SearchQuery.All || IsProven (proven, branch))
+				return (_, _) => true;
 
-			return (await folder.SearchAsync (branch, cancellationToken).ConfigureAwait (false)).ToHashSet ();
+			if (branch is MimeSearchQuery mime)
+				return (_, summary) => mime.MatchesStructure (summary);
+
+			if (MimeSearchQuery.ContainsFilter (branch)) {
+				if (branch is UnarySearchQuery { Term: SearchTerm.Not } not) {
+					var operand = await ServerBranchAsync (folder, validity, not.Operand, proven, scope, cancellationToken).ConfigureAwait (false);
+
+					return (uid, summary) => !operand (uid, summary);
+				}
+
+				if (branch is not BinarySearchQuery binary)
+					throw new InvalidOperationException ("Cannot send a MIME filter to the IMAP server.");
+
+				var left = await ServerBranchAsync (folder, validity, binary.Left, proven, scope, cancellationToken).ConfigureAwait (false);
+				var right = await ServerBranchAsync (folder, validity, binary.Right, proven, scope, cancellationToken).ConfigureAwait (false);
+
+				return binary.Term == SearchTerm.And ?
+					(uid, summary) => left (uid, summary) & right (uid, summary) :
+					(uid, summary) => left (uid, summary) | right (uid, summary);
+			}
+
+			var found = scope == null ? await folder.SearchAsync (branch, cancellationToken).ConfigureAwait (false) :
+				await folder.SearchAsync (scope, branch, cancellationToken).ConfigureAwait (false);
+			var hits = found.ToHashSet ();
+
+			EnsureGeneration (folder, validity);
+			return (uid, _) => hits.Contains (uid);
+		}
+
+		static async Task<Func<UniqueId, IMessageSummary?, bool?>> ServerPredicateAsync (IMailFolder folder, uint validity,
+			SearchQuery? with, SearchQuery? without, SearchQuery? proven, UniqueId[]? scope, CancellationToken cancellationToken)
+		{
+			var yes = await ServerBranchAsync (folder, validity, with, proven, scope, cancellationToken).ConfigureAwait (false);
+
+			if (with == without)
+				return yes;
+
+			var no = await ServerBranchAsync (folder, validity, without, proven, scope, cancellationToken).ConfigureAwait (false);
+
+			return (uid, summary) => {
+				if (summary?.Body != null)
+					return summary.Attachments.Any () ? yes (uid, summary) : no (uid, summary);
+
+				var present = yes (uid, null);
+
+				return present == no (uid, null) ? present : null;
+			};
+		}
+
+		static void Classify (UniqueId uid, Func<UniqueId, IMessageSummary?, bool?> predicate, HashSet<UniqueId> accepted,
+			Dictionary<UniqueId, Func<UniqueId, IMessageSummary?, bool?>> wanted)
+		{
+			switch (predicate (uid, null)) {
+			case true: accepted.Add (uid); break;
+			case null: wanted.Add (uid, predicate); break;
+			}
 		}
 
 		/// <summary>
@@ -283,7 +353,7 @@ namespace DoodleMail.Desktop {
 		{
 			EnsureGeneration (folder, validity);
 
-			HashSet<UniqueId>? yes = null, no = null;
+			Func<UniqueId, IMessageSummary?, bool?>? predicate = null;
 			var result = new List<UniqueId> ();
 			long[] cutoffs = [];
 
@@ -297,9 +367,7 @@ namespace DoodleMail.Desktop {
 
 				cutoffs = boundaries.ToArray ();
 			} else {
-				yes = await ServerBranchAsync (folder, With, Without, cancellationToken).ConfigureAwait (false);
-				EnsureGeneration (folder, validity);
-				no = await ServerBranchAsync (folder, Without, With, cancellationToken).ConfigureAwait (false);
+				predicate = await ServerPredicateAsync (folder, validity, With, Without, Candidates, null, cancellationToken).ConfigureAwait (false);
 			}
 
 			for (int offset = 0; offset < candidates.Length; offset += BatchSize) {
@@ -309,7 +377,7 @@ namespace DoodleMail.Desktop {
 				EnsureGeneration (folder, validity);
 
 				int count = Math.Min (BatchSize, candidates.Length - offset);
-				var wanted = new Dictionary<UniqueId, bool> ();
+				var wanted = new Dictionary<UniqueId, Func<UniqueId, IMessageSummary?, bool?>> ();
 				var accepted = new HashSet<UniqueId> ();
 				OfflineImapQueryPage? page = null;
 
@@ -317,31 +385,22 @@ namespace DoodleMail.Desktop {
 					page = readCache (offset, count);
 					var dates = await GetDatesAsync (folder, validity, candidates[offset..(offset + count)], page, cancellationToken).ConfigureAwait (false);
 
-					yes = [];
-					no = With == Without ? yes : [];
-
 					// All dates between the same two cutoffs specialize identically. A date
 					// exactly at a cutoff has its own group (both OLDER and YOUNGER include it).
 					foreach (var group in dates.GroupBy (pair => Array.BinarySearch (cutoffs, pair.Value.ToUnixTimeSeconds ()))) {
 						var received = group.First ().Value;
 						var scope = group.Select (pair => pair.Key).ToArray ();
 
-						await MatchGroupAsync (folder, validity, scope, RewriteAge (With, reference, received), yes, cancellationToken).ConfigureAwait (false);
+						var with = Rewrite (With, reference, received);
+						var without = With == Without ? with : Rewrite (Without, reference, received);
+						var match = await ServerPredicateAsync (folder, validity, with, without, null, scope, cancellationToken).ConfigureAwait (false);
 
-						if (With != Without)
-							await MatchGroupAsync (folder, validity, scope, RewriteAge (Without, reference, received), no, cancellationToken).ConfigureAwait (false);
+						foreach (var uid in scope)
+							Classify (uid, match, accepted, wanted);
 					}
-				}
-
-				for (int i = offset; i < offset + count; i++) {
-					var uid = candidates[i];
-					bool with = yes == null || yes.Contains (uid);
-					bool without = no == null || no.Contains (uid);
-
-					if (with != without)
-						wanted.Add (uid, with);
-					else if (with)
-						accepted.Add (uid);
+				} else if (predicate != null) {
+					for (int i = offset; i < offset + count; i++)
+						Classify (candidates[i], predicate, accepted, wanted);
 				}
 
 				if (wanted.Count != 0) {
@@ -350,7 +409,7 @@ namespace DoodleMail.Desktop {
 					foreach (var row in page.Rows) {
 						var summary = row.Summary;
 
-						if (summary.Body != null && wanted.Remove (summary.UniqueId, out bool with) && summary.Attachments.Any () == with)
+						if (summary.Body != null && wanted.Remove (summary.UniqueId, out var match) && match (summary.UniqueId, summary) == true)
 							accepted.Add (summary.UniqueId);
 					}
 				}
@@ -363,7 +422,7 @@ namespace DoodleMail.Desktop {
 					EnsureGeneration (folder, validity);
 
 					foreach (var row in rows) {
-						if (!wanted.TryGetValue (row.UniqueId, out bool with))
+						if (!wanted.TryGetValue (row.UniqueId, out var match))
 							continue;
 
 						if ((row.Fields & MessageSummaryItems.BodyStructure) == 0 || row.Body == null) {
@@ -374,7 +433,7 @@ namespace DoodleMail.Desktop {
 						wanted.Remove (row.UniqueId);
 						incomplete.Remove (row.UniqueId);
 
-						if (row.Attachments.Any () == with)
+						if (match (row.UniqueId, row) == true)
 							accepted.Add (row.UniqueId);
 					}
 
@@ -404,19 +463,6 @@ namespace DoodleMail.Desktop {
 				CollectCutoffs (binary.Right, reference, cutoffs);
 			} else if (query is UnarySearchQuery unary) {
 				CollectCutoffs (unary.Operand, reference, cutoffs);
-			}
-		}
-
-		static async Task MatchGroupAsync (IMailFolder folder, uint validity, UniqueId[] scope, SearchQuery? branch,
-			HashSet<UniqueId> matches, CancellationToken cancellationToken)
-		{
-			if (branch == SearchQuery.All) {
-				matches.UnionWith (scope);
-			} else if (branch != null) {
-				var found = await folder.SearchAsync (scope, branch, cancellationToken).ConfigureAwait (false);
-
-				EnsureGeneration (folder, validity);
-				matches.UnionWith (scope.Intersect (found));
 			}
 		}
 

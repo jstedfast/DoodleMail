@@ -58,6 +58,8 @@ namespace DoodleMail.Storage {
 	/// <remarks>
 	/// A null predicate means no message in that branch can match. When both properties refer to the
 	/// same predicate, the caller does not need to determine whether a message has an attachment.
+	/// Either branch can contain <see cref="MimeSearchQuery"/> filters that must be resolved
+	/// locally rather than sent to IMAP.
 	/// Apply the selected branch to the same folder membership, not to all copies of the MIME
 	/// message: flags and internal dates can differ. The plan does not open a folder or negotiate
 	/// server capabilities.
@@ -198,6 +200,9 @@ namespace DoodleMail.Storage {
 		/// months, years and day counts beyond the portable seconds limit require Gmail.
 		/// Both dialects accept <c>listid:</c>, which matches a complete bracketed identifier
 		/// in the List-Id header rather than searching its display name.
+		/// Both also support <c>filename:</c> for attachment name substrings or whole-name
+		/// patterns containing asterisks, <c>ext:</c> for final extensions and <c>mimetype:</c>
+		/// for body parts including inline parts, such as <c>image/*</c>.
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
 		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
@@ -415,10 +420,10 @@ namespace DoodleMail.Storage {
 				"from", "to", "cc", "bcc", "subject", "body", "content"
 			};
 			static readonly HashSet<string> KnownFields = new HashSet<string> (TextFields, StringComparer.Ordinal) {
-				"fuzzy", "listid",
+				"fuzzy", "listid", "filename", "ext", "mimetype",
 				// Gmail
 				"is", "has", "after", "before", "newer", "older", "newer_than", "older_than",
-				"larger", "smaller", "size", "in", "category", "label", "filename", "list",
+				"larger", "smaller", "size", "in", "category", "label", "list",
 				"deliveredto", "rfc822msgid", "header",
 				// Outlook
 				"isread", "read", "isunread", "unread", "isflagged", "flagged",
@@ -663,7 +668,12 @@ namespace DoodleMail.Storage {
 
 				var without = SamePredicate (result.WithAttachments, result.WithoutAttachments) ? result.WithAttachments : result.WithoutAttachments;
 
-				return new MailSearchPlan (result.WithAttachments, without, true, syntax == SearchSyntax.Gmail && !gmailExtension);
+				// Gmail's filename tokenization differs from our substring matching. Only
+				// defer plain filename terms to Gmail as part of a native-only expression.
+				bool native = syntax == SearchSyntax.Gmail && !gmailExtension &&
+					!MimeSearchQuery.ContainsFilter (result.WithAttachments) && !MimeSearchQuery.ContainsFilter (without);
+
+				return new MailSearchPlan (result.WithAttachments, without, true, native);
 			}
 
 			// expression := conjunction ('OR' conjunction)*. A field scope, if present,
@@ -780,7 +790,7 @@ namespace DoodleMail.Storage {
 						return Both (SearchQuery.Fuzzy (Phrase (tokens[index++].Value)));
 					}
 
-					if (Current.Kind == Kind.Open && TextFields.Contains (token.Value))
+					if (Current.Kind == Kind.Open && (TextFields.Contains (token.Value) || token.Value is "filename" or "ext" or "mimetype"))
 						return ParseOperand (depth + 1, token.Value);
 
 					if (Current.Kind is not (Kind.Word or Kind.Quoted))
@@ -969,12 +979,12 @@ namespace DoodleMail.Storage {
 					}
 				case "in":
 					// in: takes a location and category: a Gmail inbox classification.
-					// label:, filename:, list: and the remaining native-only fields take
+					// label:, list: and the remaining native-only fields take
 					// a word or quoted value; Gmail interprets that value, not this parser.
 					return GmailLocations.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
 				case "category":
 					return GmailCategories.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
-				case "label" or "filename" or "list" or "deliveredto" or "rfc822msgid" or "header":
+				case "label" or "list" or "deliveredto" or "rfc822msgid" or "header":
 					return Unsupported (key);
 				default:
 					throw new FormatException ($"Unknown Gmail search operator: {key}:.");
@@ -990,6 +1000,9 @@ namespace DoodleMail.Storage {
 					return Unsupported (key);
 
 				switch (key) {
+				case "filename" or "ext" or "mimetype":
+					gmailExtension |= key != "filename" || value.Contains ('*');
+					return Both (new MimeSearchQuery (key, value));
 				case "listid":
 					gmailExtension = true;
 					var id = MailingListId.Normalize (value) ?? throw InvalidValue (key);

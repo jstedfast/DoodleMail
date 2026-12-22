@@ -130,7 +130,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase ("newer_than:2m")]
 		[TestCase ("older_than:1y")]
 		[TestCase ("older_than:24856d")]
-		[TestCase ("filename:\"family photo.jpg\"")]
+		[TestCase ("label:family filename:\"family photo.jpg\"")]
 		[TestCase ("from:me")]
 		[TestCase ("cc:ME OR bcc:me")]
 		[TestCase ("to:me")]
@@ -142,6 +142,32 @@ namespace DoodleMail.Storage.Tests {
 		public void ReportsUntranslatedGmailOperators (string text)
 		{
 			Assert.Throws<UnsupportedSearchOperatorException> (() => MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+		}
+
+		/// <summary>
+		/// Both dialects match a single decoded filename or MIME type, not a concatenation of parts.
+		/// </summary>
+		[TestCase ("filename:\"family photo\"", "My Family Photo.jpg", true)]
+		[TestCase ("filename:gcc-*.tar.*", "gcc-15.2.TAR.xz", true)]
+		[TestCase ("filename:gcc-*.tar.*", "old-gcc-15.2.tar.xz", false)]
+		[TestCase ("filename:*.patch", "gcc.patch.txt", false)]
+		[TestCase ("filename:abc*bc", "abc", false)]
+		[TestCase ("ext:.PDF", "report.final.pdf", true)]
+		[TestCase ("ext:pdf", "report.pdf.exe", false)]
+		[TestCase ("ext:pdf", "pdf", false)]
+		[TestCase ("mimetype:image/*", "IMAGE/png", true)]
+		[TestCase ("mimetype:image/*", "imagex/png", false)]
+		[TestCase ("mimetype:application/pdf", "application/pdfx", false)]
+		public void MatchesMimeMetadata (string text, string candidate, bool expected)
+		{
+			foreach (var syntax in new[] { SearchSyntax.Gmail, SearchSyntax.Outlook }) {
+				var plan = MailSearchPlan.Parse (text, syntax);
+
+				Assert.That (plan.CanUseGmailRaw, Is.False);
+				Assert.That (plan.WithAttachments, Is.SameAs (plan.WithoutAttachments));
+				Assert.That (plan.WithAttachments, Is.TypeOf<MimeSearchQuery> ());
+				Assert.That (((MimeSearchQuery) plan.WithAttachments!).Matches (candidate), Is.EqualTo (expected));
+			}
 		}
 
 		/// <summary>
@@ -188,7 +214,13 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Outlook, "listid:\"Staff <staff.example>\"", "listid")]
 		[TestCase (SearchSyntax.Gmail, "is:imprtant", "is")]
 		[TestCase (SearchSyntax.Gmail, "has:attachmnt", "has")]
-		[TestCase (SearchSyntax.Outlook, "filename:pdf", "filename")]
+		[TestCase (SearchSyntax.Outlook, "filename:\" \"", "filename")]
+		[TestCase (SearchSyntax.Gmail, "ext:tar.gz", "ext")]
+		[TestCase (SearchSyntax.Outlook, "ext:*.txt", "ext")]
+		[TestCase (SearchSyntax.Gmail, "mimetype:pdf", "mimetype")]
+		[TestCase (SearchSyntax.Outlook, "mimetype:*/pdf", "mimetype")]
+		[TestCase (SearchSyntax.Gmail, "mimetype:image/p*", "mimetype")]
+		[TestCase (SearchSyntax.Outlook, "mimetype:\"text/plain;charset=utf-8\"", "mimetype")]
 		[TestCase (SearchSyntax.Gmail, "newer_than:yesterday", "newer_than")]
 		[TestCase (SearchSyntax.Gmail, "newer_than:0d", "newer_than")]
 		[TestCase (SearchSyntax.Gmail, "older_than:-1d", "older_than")]
@@ -222,6 +254,9 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "older_than:3m fuzzy:(from:bob)")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(label:finance OR subject:report)")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(subject:finance OR has:attachment)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(filename:report)")]
+		[TestCase (SearchSyntax.Gmail, "label:family ext:jpg")]
+		[TestCase (SearchSyntax.Gmail, "filename:*.jpg label:family")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(newer_than:1d)")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(-from:me)")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:")]

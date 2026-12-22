@@ -145,6 +145,13 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("has:attachment", new uint[] { 1 })]
 		[TestCase ("-has:attachment", new uint[] { 2 })]
 		[TestCase ("subject:known OR has:attachment", new uint[] { 2, 1 })]
+		[TestCase ("filename:\"annual report\"", new uint[] { 1 })]
+		[TestCase ("ext:(pdf OR docx)", new uint[] { 1 })]
+		[TestCase ("-filename:*.pdf", new uint[] { 2 })]
+		[TestCase ("mimetype:image/*", new uint[] { 2 })]
+		[TestCase ("has:attachment -mimetype:image/png", new uint[] { 1 })]
+		[TestCase ("subject:known OR ext:pdf", new uint[] { 2, 1 })]
+		[TestCase ("-(-subject:known -filename:*.pdf)", new uint[] { 2, 1 })]
 		public async Task AttachmentSearchUsesStructureNotBodiesAndOmitsVanishedUids (string text, uint[] expected)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
@@ -168,6 +175,7 @@ namespace DoodleMail.Storage.Tests
 				var criteria = new ImapSearchCriteria (plan.WithAttachments, plan.WithoutAttachments);
 				int before = wire.Count;
 
+				Assert.That (criteria.Candidates, Is.SameAs (SearchQuery.All));
 				var cached = new List<Guid> ();
 				criteria.ScanCache (cache, key, (_, matches) => cached.AddRange (matches), stop.Token);
 				Assert.That (cached.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (expected.Where (uid => uid == 2)));
@@ -193,7 +201,9 @@ namespace DoodleMail.Storage.Tests
 				var fetch = wire.Skip (before).Where (s => s.StartsWith ("UID FETCH ")).Single ();
 				Assert.That (fetch, Does.Contain ("BODYSTRUCTURE").And.Not.Contain ("BODY["));
 				Assert.That (fetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }), "The cached inline part must not be fetched again.");
-				if (text.Contains (" OR "))
+				if (text.Contains ("-subject:known"))
+					Assert.That (wire.Skip (before), Does.Contain ("UID SEARCH NOT SUBJECT known"));
+				else if (text.Contains ("subject:known"))
 					Assert.That (wire.Skip (before), Does.Contain ("UID SEARCH SUBJECT known"));
 			} finally {
 				await peer;
@@ -254,6 +264,11 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (verified.Uids.Select (uid => (uid.Validity, uid.Id)), Is.EqualTo (new[] { (17u, 3u), (17u, 1u) }));
 				Assert.That (verified.Snapshot.GetCachedPage (cache, 1, 1, stop.Token).Rows.Single ().Summary.UniqueId.Id, Is.EqualTo (1));
 
+				var query = FolderQuery.Parse ("subject:known -ext:pdf", MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+				var confirmed = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, query.Criteria (true), MailSortField.Index, true,
+					(_, _) => { }, () => Assert.Fail ("The subject rules out all messages with missing structure."), stop.Token);
+				Assert.That (confirmed?.Uids.Select (uid => uid.Id), Is.EqualTo (new uint[] { 2 }));
+
 				var ties = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Subject, true,
 					(_, _) => { }, () => Assert.Fail (), stop.Token);
 				Assert.That (ties?.Uids.Select (uid => uid.Id), Is.EqualTo (new uint[] { 1, 3 }));
@@ -289,6 +304,7 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("older_than:1d OR subject:known", "OR BEFORE 3-Feb-2025 SUBJECT known", new uint[] { 2, 1 })]
 		[TestCase ("newer_than:1d has:attachment", "SINCE 31-Jan-2025", new uint[] { 1 })]
 		[TestCase ("-(older_than:1d has:attachment)", "ALL", new uint[] { 2 })]
+		[TestCase ("newer_than:1d filename:*.pdf", "SINCE 31-Jan-2025", new uint[] { 1 })]
 		public async Task AgeSearchRefinesMetadataWithoutWithin (string text, string coarse, uint[] expected)
 		{
 			var directory = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
@@ -1405,7 +1421,7 @@ namespace DoodleMail.Storage.Tests
 				} else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)")) {
 					await writer.WriteLineAsync ("* 1 FETCH (UID 1 INTERNALDATE \"01-Feb-2025 13:00:00 +1300\")");
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID BODYSTRUCTURE)", StringComparison.Ordinal)) {
-					await writer.WriteLineAsync ("* 1 FETCH (UID 1 BODYSTRUCTURE (\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" NIL)))\r\n" +
+					await writer.WriteLineAsync ("* 1 FETCH (UID 1 BODYSTRUCTURE (\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"Annual Report.PDF\"))))\r\n" +
 						"* 2 FETCH (UID 2 BODYSTRUCTURE (\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL)))");
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID FLAGS)", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 FLAGS (\\Flagged{(seen ? " \\Seen" : "")}))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS (\\Seen))");
@@ -1465,6 +1481,8 @@ namespace DoodleMail.Storage.Tests
 					await writer.WriteLineAsync ("* SEARCH 2");
 				} else if (command == "UID SEARCH SUBJECT known") {
 					await writer.WriteLineAsync ("* SEARCH 2");
+				} else if (command == "UID SEARCH NOT SUBJECT known") {
+					await writer.WriteLineAsync ("* SEARCH 1 3");
 				} else if (command.StartsWith ("UID SEARCH ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync (count == 0 || (seen && command.EndsWith ("UNSEEN", StringComparison.Ordinal)) ? "* SEARCH" : "* SEARCH 1");
 				} else if (inboxArrivals && command.StartsWith ("FETCH ", StringComparison.Ordinal)) {

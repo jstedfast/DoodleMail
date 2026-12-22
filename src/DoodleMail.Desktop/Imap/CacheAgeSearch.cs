@@ -7,7 +7,7 @@ using MailKit.Search;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Evaluates rolling age bounds against cached INTERNALDATEs and delegates ordinary criteria to the offline index.
+	/// Evaluates rolling ages and MIME filters locally and delegates ordinary criteria to the offline index.
 	/// </summary>
 	/// <remarks>
 	/// All pages use one reference instant, so the age boundary does not move during a scan.
@@ -15,29 +15,35 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class CacheAgeSearch
 	{
-		static bool IncludesAge (SearchQuery query)
+		readonly record struct Evidence (Guid Key, OfflineImapMessageSummary? Summary, IReadOnlyList<string>? Names);
+
+		static bool NeedsLocalCheck (SearchQuery query)
 		{
 			return query switch {
-				BinarySearchQuery binary => IncludesAge (binary.Left) || IncludesAge (binary.Right),
-				UnarySearchQuery unary => IncludesAge (unary.Operand),
+				MimeSearchQuery => true,
+				BinarySearchQuery binary => NeedsLocalCheck (binary.Left) || NeedsLocalCheck (binary.Right),
+				UnarySearchQuery unary => NeedsLocalCheck (unary.Operand),
 				_ => query.Term is SearchTerm.Younger or SearchTerm.Older
 			};
 		}
 
-		static Func<OfflineImapMessageSummary, bool> Confirmed (OfflineImapAccount cache, Guid folder, SearchQuery? query,
-			bool negate, DateTimeOffset reference, CancellationToken cancellationToken)
+		static Func<Evidence, bool> Confirmed (OfflineImapAccount cache, Guid folder, SearchQuery? query,
+			bool negate, DateTimeOffset? reference, CancellationToken cancellationToken)
 		{
 			if (query == null || query == SearchQuery.All)
 				return _ => (query != null) != negate;
 
-			if (!IncludesAge (query)) {
+			if (!NeedsLocalCheck (query)) {
 				// Negate before searching the index: absence from its definite hits can also mean unknown.
 				var matches = cache.SearchIndex (folder, negate ? SearchQuery.Not (query) : query, cancellationToken: cancellationToken).Matches.ToHashSet ();
 				return row => matches.Contains (row.Key);
 			}
 
-			if (query is NumericSearchQuery age)
-				return row => row.InternalDate is { } date && MailSearchPlan.MatchesAge (age, reference, date) != negate;
+			if (query is MimeSearchQuery mime)
+				return row => (row.Names != null ? row.Names.Any (mime.Matches) : mime.MatchesStructure (row.Summary)) == !negate;
+
+			if (query is NumericSearchQuery age && reference is { } clock)
+				return row => row.Summary?.InternalDate is { } date && MailSearchPlan.MatchesAge (age, clock, date) != negate;
 
 			if (query is UnarySearchQuery { Term: SearchTerm.Not } not)
 				return Confirmed (cache, folder, not.Operand, !negate, reference, cancellationToken);
@@ -56,15 +62,15 @@ namespace DoodleMail.Desktop {
 		/// Publishes only definite matches. A missing internal date or body structure cannot prove a negated condition.
 		/// </summary>
 		/// <remarks>
-		/// Compares cached internal dates at whole-second precision and delegates age-free subexpressions
-		/// to the offline index. Negation is evaluated by the index, not by subtracting known hits
+		/// Filename-only filters use the decoded index without materializing each summary. Dates, MIME
+		/// types and attachment presence need summaries. Negation is evaluated before collecting hits
 		/// from the folder: a message with unknown metadata may satisfy neither test conclusively.
 		/// </remarks>
 		/// <param name="cache">Offline account whose summaries and index are consulted without network I/O.</param>
 		/// <param name="folder">Persistent key of the cached folder.</param>
 		/// <param name="with">Predicate for messages with attachments, or null if none can match.</param>
 		/// <param name="without">Predicate for messages without attachments, or null if none can match.</param>
-		/// <param name="reference">Single clock reading shared by all age comparisons in every page.</param>
+		/// <param name="reference">Single clock reading shared by all age comparisons, or null for searches without age tests.</param>
 		/// <param name="progress">Receives the cumulative number examined and this page's matching cache keys, possibly empty.</param>
 		/// <param name="cancellationToken">Cancels further scanning without retracting previously reported keys.</param>
 		/// <exception cref="OperationCanceledException">
@@ -73,12 +79,31 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="InvalidOperationException">
 		/// The search combines a relative age with an operator the offline evaluator cannot apply.
 		/// </exception>
-		internal static void Scan (OfflineImapAccount cache, Guid folder, SearchQuery? with, SearchQuery? without, DateTimeOffset reference,
+		internal static void Scan (OfflineImapAccount cache, Guid folder, SearchQuery? with, SearchQuery? without, DateTimeOffset? reference,
 			Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
 		{
 			const int batchSize = 256;
 			var yes = Confirmed (cache, folder, with, false, reference, cancellationToken);
 			var no = with == without ? yes : Confirmed (cache, folder, without, false, reference, cancellationToken);
+
+			if (with == without && !reference.HasValue && !MimeSearchQuery.ContainsFilter (with, typesOnly: true)) {
+				var batch = new List<Guid> ();
+				int examined = 0;
+
+				foreach (var (key, names) in cache.EnumerateCachedAttachmentNames (folder, cancellationToken)) {
+					if (yes (new Evidence (key, null, names)))
+						batch.Add (key);
+
+					if (++examined % batchSize == 0) {
+						progress (examined, batch);
+						batch = new List<Guid> ();
+					}
+				}
+
+				if (examined % batchSize != 0)
+					progress (examined, batch);
+				return;
+			}
 
 			for (int offset = 0; ; offset += batchSize) {
 				cancellationToken.ThrowIfCancellationRequested ();
@@ -87,8 +112,9 @@ namespace DoodleMail.Desktop {
 				var hits = new List<Guid> ();
 
 				foreach (var row in rows) {
-					bool present = yes (row);
-					bool absent = with == without ? present : no (row);
+					var evidence = new Evidence (row.Key, row, null);
+					bool present = yes (evidence);
+					bool absent = with == without ? present : no (evidence);
 
 					if (present == absent ? present : row.Body != null && row.Attachments.Any () == present)
 						hits.Add (row.Key);
