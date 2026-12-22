@@ -33,6 +33,80 @@ namespace DoodleMail.Storage.Tests {
 			}));
 		}
 
+		/// <summary>
+		/// A list stays a single recipient through editing and draft reload, but its name is private on submission.
+		/// </summary>
+		[Test]
+		public void ContactListSurvivesDraftAndExpandsOnSend ()
+		{
+			const string name = "Friends, \"Family\" & Co.";
+			using var initial = ComposerMessage.CreateContactMessage ([
+				new ContactAddress ("Lovelace, Ada", "ada@example.org"), new ContactAddress ("Bob", "bob@example.org")
+			], name);
+			var text = ComposerMessage.FormatRecipients (initial.To);
+
+			Assert.That (ComposerMessage.TryParseRecipients (text, out var chips), Is.True);
+			var chip = chips!.Single ();
+
+			Assert.That (chip, Is.TypeOf<GroupAddress> ());
+			Assert.That (chip.Name, Is.EqualTo (name));
+
+			var composer = blank with { Account = account, To = "first@example.org, " + text + ", last@example.org",
+				Cc = "Team: copy@example.org;", Bcc = "Private: hidden@example.org;" };
+			using var draft = RoundTrip (composer, true);
+			var reopened = composer with {
+				Initial = draft,
+				To = ComposerMessage.DraftAddresses (draft, HeaderId.To),
+				Cc = ComposerMessage.DraftAddresses (draft, HeaderId.Cc),
+				Bcc = ComposerMessage.DraftAddresses (draft, HeaderId.Bcc)
+			};
+
+			Assert.That (ComposerMessage.TryParseRecipients (reopened.To, out var restored), Is.True);
+			Assert.That (restored!, Has.Count.EqualTo (3));
+			Assert.That (restored![1], Is.TypeOf<GroupAddress> ());
+			Assert.That (restored[1].Name, Is.EqualTo (name));
+			Assert.That (draft.Cc.Single (), Is.TypeOf<GroupAddress> ());
+			Assert.That (draft.Bcc.Single (), Is.TypeOf<GroupAddress> ());
+
+			using var sent = RoundTrip (reopened, false);
+
+			Assert.That (sent.To, Is.All.TypeOf<MailboxAddress> ());
+			Assert.That (sent.To.Mailboxes.Select (m => m.Address), Is.EqualTo (new[] {
+				"first@example.org", "ada@example.org", "bob@example.org", "last@example.org"
+			}));
+			Assert.That (sent.To[1].Name, Is.EqualTo ("Lovelace, Ada"));
+			Assert.That (sent.Cc.Single (), Is.TypeOf<MailboxAddress> ());
+			Assert.That (sent.Cc.Mailboxes.Single ().Address, Is.EqualTo ("copy@example.org"));
+			Assert.That (sent.Bcc.Single (), Is.TypeOf<MailboxAddress> ());
+			Assert.That (sent.Bcc.Mailboxes.Single ().Address, Is.EqualTo ("hidden@example.org"));
+		}
+
+		/// <summary>
+		/// Empty groups used as placeholders for blind delivery remain in the visible header.
+		/// </summary>
+		[Test]
+		public void SendingBlindListPreservesUndisclosedRecipients ()
+		{
+			var composer = blank with { Account = account, To = "undisclosed-recipients:;", Bcc = "Family: ada@example.org;" };
+			using var sent = RoundTrip (composer, false);
+
+			Assert.That (sent.To.Single (), Is.TypeOf<GroupAddress> ());
+			Assert.That (sent.To[0].Name, Is.EqualTo ("undisclosed-recipients"));
+			Assert.That (sent.Bcc.Single (), Is.TypeOf<MailboxAddress> ());
+			Assert.That (sent.Bcc.Mailboxes.Single ().Address, Is.EqualTo ("ada@example.org"));
+		}
+
+		/// <summary>
+		/// A list name cannot add another recipient header.
+		/// </summary>
+		[Test]
+		public void RejectsLineBreaksInListNames ()
+		{
+			Assert.Throws<FormatException> (() => ComposerMessage.CreateContactMessage ([
+				new ContactAddress ("Ada", "ada@example.org")
+			], "Team\r\nCc: other@example.org"));
+		}
+
 		[TestCase (true)]
 		[TestCase (false)]
 		public void SharedContactSurvivesComposerAsOneVCardAttachment (bool multiple)

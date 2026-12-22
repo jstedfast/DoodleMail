@@ -217,9 +217,9 @@ namespace DoodleMail.Desktop {
 			if (accounts.Count == 0)
 				Status.Text = "No sending account is configured. You can still save a local draft.";
 
-			ToField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.To) : initial?.To.ToString () ?? "";
-			CcField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.Cc) : initial?.Cc.ToString () ?? "";
-			BccField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.Bcc) : initial?.Bcc.ToString () ?? "";
+			ToField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.To) : ComposerMessage.FormatRecipients (initial?.To ?? []);
+			CcField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.Cc) : ComposerMessage.FormatRecipients (initial?.Cc ?? []);
+			BccField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.Bcc) : ComposerMessage.FormatRecipients (initial?.Bcc ?? []);
 
 			if (BccField.Text.Length > 0 || Preferences.User.AlwaysShowBcc)
 				ShowBcc ();

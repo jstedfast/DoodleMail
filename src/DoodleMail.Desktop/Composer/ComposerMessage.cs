@@ -9,6 +9,7 @@ using DoodleMail.Storage;
 using MimeKit;
 using MimeKit.Cryptography;
 using MimeKit.Text;
+using MimeKit.Utils;
 using Org.BouncyCastle.Bcpg.OpenPgp;
 using VCardKit;
 
@@ -294,19 +295,23 @@ namespace DoodleMail.Desktop {
 		static readonly ParserOptions strict = new ParserOptions () { AddressParserComplianceMode = RfcComplianceMode.Strict };
 
 		/// <summary>
-		/// Creates one message with a To mailbox for each contact address, in the supplied order.
+		/// Creates a message addressed to individual contacts or one named list in the supplied order.
 		/// </summary>
 		/// <remarks>
 		/// A display name identical to the email address is omitted. All addresses are validated before the message is created.
 		/// </remarks>
 		/// <param name="recipients">The selected contact names and mailbox addresses.</param>
+		/// <param name="listName">The name of the selected list, or null for individually selected contacts.</param>
 		/// <returns>The initial message, owned by the caller until the composer closes.</returns>
 		/// <exception cref="FormatException">
-		/// An address is not a mailbox with a domain, or a contact name contains a line break.
+		/// An address is not a mailbox with a domain, or a contact or list name contains a line break.
 		/// </exception>
-		internal static MimeMessage CreateContactMessage (IReadOnlyList<ContactAddress> recipients)
+		internal static MimeMessage CreateContactMessage (IReadOnlyList<ContactAddress> recipients, string? listName = null)
 		{
 			var addresses = new InternetAddressList ();
+
+			if (listName?.IndexOfAny (['\r', '\n']) >= 0)
+				throw new FormatException ("The contact list name contains a line break.");
 
 			foreach (var (name, address) in recipients) {
 				if (!MailboxAddress.TryParse (address, out var mailbox) || string.IsNullOrEmpty (mailbox.Domain) || name.IndexOfAny (['\r', '\n']) >= 0)
@@ -317,7 +322,11 @@ namespace DoodleMail.Desktop {
 			}
 
 			var message = new MimeMessage ();
-			message.To.AddRange (addresses);
+
+			if (listName != null)
+				message.To.Add (new GroupAddress (listName, addresses));
+			else
+				message.To.AddRange (addresses);
 
 			return message;
 		}
@@ -795,6 +804,29 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Formats a recipient for editing, quoting group names so punctuation cannot become an address separator.
+		/// </summary>
+		/// <param name="address">The mailbox or group represented by one chip.</param>
+		/// <returns>Recipient text suitable for parsing back into the editor.</returns>
+		internal static string FormatRecipient (InternetAddress address)
+		{
+			if (address is GroupAddress group)
+				return $"{MimeUtils.Quote (group.Name ?? string.Empty)}: {FormatRecipients (group.Members)};";
+
+			return address.ToString ();
+		}
+
+		/// <summary>
+		/// Formats a recipient field for editing without folding long lists across lines.
+		/// </summary>
+		/// <param name="addresses">The mailboxes and groups in display order.</param>
+		/// <returns>The comma-separated recipients.</returns>
+		internal static string FormatRecipients (IEnumerable<InternetAddress> addresses)
+		{
+			return string.Join (", ", addresses.Select (FormatRecipient));
+		}
+
+		/// <summary>
 		/// Reads a draft's address field, including unfinished text that is not present in the parsed address list.
 		/// </summary>
 		/// <param name="draft">Message supplying the original recipient headers.</param>
@@ -804,7 +836,7 @@ namespace DoodleMail.Desktop {
 		{
 			return string.Join (", ", draft.Headers.Where (header => header.Id == field).Select (header =>
 				InternetAddressList.TryParse (strict, header.RawValue, out var addresses) && addresses.Count != 0
-					? addresses.ToString () : header.Value));
+					? FormatRecipients (addresses) : header.Value));
 		}
 
 		/// <summary>
@@ -877,13 +909,26 @@ namespace DoodleMail.Desktop {
 			return recipients.DistinctBy (address => address.Address).ToList ();
 		}
 
+		static IEnumerable<InternetAddress> ExpandRecipientLists (InternetAddressList addresses)
+		{
+			foreach (var address in addresses) {
+				// An empty group such as "undisclosed-recipients:;" is a header placeholder, not a contact list.
+				if (address is GroupAddress { Members.Count: > 0 } group) {
+					foreach (var mailbox in group.Members.Mailboxes)
+						yield return mailbox;
+				} else {
+					yield return address;
+				}
+			}
+		}
+
 		static int SetRecipients (MimeMessage message, HeaderId header, InternetAddressList recipients, string value, bool draft)
 		{
 			if (string.IsNullOrWhiteSpace (value))
 				return 0;
 
 			if (TryParseRecipients (value, out var parsed)) {
-				recipients.AddRange (parsed);
+				recipients.AddRange (draft ? parsed : ExpandRecipientLists (parsed));
 				return parsed.Mailboxes.Count ();
 			}
 
@@ -900,7 +945,8 @@ namespace DoodleMail.Desktop {
 		/// Serializes the current editor fields and attachments as a MIME message.
 		/// </summary>
 		/// <remarks>
-		/// Drafts may retain unfinished recipient text. Submission requires a valid sender and at least one recipient.
+		/// Drafts retain named groups and may contain unfinished recipient text. Submission expands groups into
+		/// individual mailboxes and requires a valid sender and at least one recipient.
 		/// The destination stream and borrowed MIME entities remain owned by the caller. Cancellation can leave
 		/// partial output in the stream. A protected draft is encrypted for its owner, not its recipients.
 		/// </remarks>

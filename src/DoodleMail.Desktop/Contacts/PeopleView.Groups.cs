@@ -916,7 +916,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Requests a new message addressed to the expanded contact list.
+		/// Requests a new message addressed to the named contact list.
 		/// </summary>
 		/// <remarks>
 		/// Recipients are resolved from the owning address book at invocation time. An empty result or a
@@ -940,7 +940,7 @@ namespace DoodleMail.Desktop {
 				if (recipients.Length == 0)
 					ShowNotice ("This list has no email addresses.");
 				else
-					ComposeRequested?.Invoke (selected.Account, recipients);
+					ComposeRequested?.Invoke (selected.Account, recipients, group.Name);
 			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
 				if (request == version)
 					ShowNotice (ex.Message);

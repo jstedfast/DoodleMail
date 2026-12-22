@@ -147,7 +147,10 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Requests one message addressed to the recipients, using their owning account or the usual From account for local contacts.
 		/// </summary>
-		internal event Action<MailAccount?, IReadOnlyList<ContactAddress>>? ComposeRequested;
+		/// <remarks>
+		/// The list name is null for individually selected contacts, even when several are selected.
+		/// </remarks>
+		internal event Action<MailAccount?, IReadOnlyList<ContactAddress>, string?>? ComposeRequested;
 
 		/// <summary>
 		/// Requests a message with the contacts attached in one vCard file. Local contacts have no owning mailbox.
@@ -588,13 +591,13 @@ namespace DoodleMail.Desktop {
 					.Select (contact => new ContactAddress (contact.Name, contact.Addresses[0])).ToArray ();
 
 				if (recipients.Length == Contacts.Selection.Count)
-					ComposeRequested?.Invoke (source.Account, recipients);
+					ComposeRequested?.Invoke (source.Account, recipients, null);
 				return;
 			}
 
 			if (sender is Control { DataContext: CachedContact person } && source?.Id == person.AccountId &&
 				person.Addresses.FirstOrDefault () is { } address)
-				ComposeRequested?.Invoke (source.Account, [new ContactAddress (person.Name, address)]);
+				ComposeRequested?.Invoke (source.Account, [new ContactAddress (person.Name, address)], null);
 		}
 
 		void OnEmailSlotPressed (object? sender, PointerPressedEventArgs e)
@@ -615,7 +618,7 @@ namespace DoodleMail.Desktop {
 		void ComposeContactAddress (CachedContact person, string address)
 		{
 			if (source?.Id == person.AccountId)
-				ComposeRequested?.Invoke (source.Account, [new ContactAddress (person.Name, address)]);
+				ComposeRequested?.Invoke (source.Account, [new ContactAddress (person.Name, address)], null);
 		}
 
 		void OnActionTapped (object? sender, TappedEventArgs e)

@@ -274,10 +274,36 @@ namespace DoodleMail.Desktop {
 
 		static string RecipientText (TextBox field)
 		{
-			var chips = RecipientRow (field).Children.OfType<Border> ().Select (chip => ((InternetAddress) chip.Tag!).ToString ());
-			var text = field.Text ?? "";
+			var chips = RecipientRow (field).Children.OfType<Border> ().Select (chip => ComposerMessage.FormatRecipient ((InternetAddress) chip.Tag!));
+			var text = field.Text ?? string.Empty;
 
 			return string.Join (", ", text.Length == 0 ? chips : chips.Append (text));
+		}
+
+		Control RecipientAvatar (InternetAddress address)
+		{
+			if (address is not MailboxAddress mailbox) {
+				return new PathIcon {
+					Data = (Geometry?) App.Current.Resource ("PeopleWorkspaceGlyph"),
+					Width = 16, Height = 16,
+					VerticalAlignment = VerticalAlignment.Center,
+					Margin = new Thickness (2, 0, 7, 0),
+					IsHitTestVisible = false
+				};
+			}
+
+			var avatar = new ContentControl {
+				ContentTemplate = (IDataTemplate) App.Current.Resources["SenderAvatar"]!,
+				Width = 20, Height = 20,
+				VerticalAlignment = VerticalAlignment.Center,
+				Margin = new Thickness (0, 0, 5, 0),
+				IsHitTestVisible = false
+			};
+
+			avatar.Bind (ContentControl.ContentProperty, AccountList.GetObservable (ComboBox.SelectedItemProperty,
+				account => SenderBadge.ForRecipient (SenderBadge.NameOf (mailbox), mailbox.Address, (account as MailAccount)?.Id)));
+
+			return avatar;
 		}
 
 		bool CommitRecipients (TextBox field, bool restore = false)
@@ -298,14 +324,7 @@ namespace DoodleMail.Desktop {
 			var row = RecipientRow (field);
 
 			foreach (var address in addresses) {
-				var name = address is MailboxAddress mailbox ? SenderBadge.NameOf (mailbox) : address.Name ?? string.Empty;
-				var avatar = new ContentControl {
-					ContentTemplate = (IDataTemplate) App.Current.Resources["SenderAvatar"]!,
-					Width = 20, Height = 20,
-					VerticalAlignment = VerticalAlignment.Center,
-					Margin = new Thickness (0, 0, 5, 0),
-					IsHitTestVisible = false
-				};
+				var name = address is GroupAddress group ? $"{group.Name} ({group.Members.Count})" : SenderBadge.NameOf ((MailboxAddress) address);
 				var label = new TextBlock {
 					Text = name.Length > 0 ? name : address.ToString (),
 					TextTrimming = TextTrimming.CharacterEllipsis,
@@ -325,12 +344,10 @@ namespace DoodleMail.Desktop {
 					Child = contents
 				};
 
-				avatar.Bind (ContentControl.ContentProperty, AccountList.GetObservable (ComboBox.SelectedItemProperty,
-					account => SenderBadge.ForRecipient (name, (address as MailboxAddress)?.Address, (account as MailAccount)?.Id)));
 				icon.Bind (Avalonia.Controls.Shapes.Path.DataProperty, icon.GetResourceObservable ("CloseGlyph"));
 				ToolTip.SetTip (chip, address.ToString ());
 				chip.Bind (Border.BorderBrushProperty, chip.GetResourceObservable ("SurfaceStrokeColorDefaultBrush"));
-				AutomationProperties.SetName (remove, "Remove " + address);
+				AutomationProperties.SetName (remove, "Remove " + (address is GroupAddress ? name : address.ToString ()));
 
 				remove.Click += (_, _) => {
 					row.Children.Remove (chip);
@@ -339,7 +356,7 @@ namespace DoodleMail.Desktop {
 					field.Focus ();
 				};
 
-				contents.Children.Add (avatar);
+				contents.Children.Add (RecipientAvatar (address));
 				contents.Children.Add (label);
 				contents.Children.Add (new RecipientLock ());
 				contents.Children.Add (remove);
@@ -368,7 +385,7 @@ namespace DoodleMail.Desktop {
 					return;
 
 				row.Children.Remove (chip);
-				field.SelectedText = address.ToString ();
+				field.SelectedText = ComposerMessage.FormatRecipient (address);
 				e.Handled = true;
 			}
 		}

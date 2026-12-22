@@ -18,13 +18,13 @@ namespace DoodleMail.Desktop {
 		/// Displays a suggested mailbox or contact list in a recipient field.
 		/// </summary>
 		/// <remarks>
-		/// The display lines are never parsed as addresses. A list expands only when it is accepted.
+		/// For a list, the label names the group and the members capture its recipients at lookup time.
 		/// </remarks>
 		/// <param name="Label">The name or address on the first line.</param>
 		/// <param name="Subtitle">The distinct email address or the list's size and source.</param>
 		/// <param name="Avatar">The identity used for the photo or initials.</param>
 		/// <param name="Mailbox">The formatted mailbox to insert, or an empty string for a list.</param>
-		/// <param name="Members">The recipients to expand for a list, or <see langword="null"/> for a mailbox.</param>
+		/// <param name="Members">The recipients in a list, or <see langword="null"/> for a mailbox.</param>
 		sealed record RecipientSuggestion (string Label, string Subtitle, object Avatar, string Mailbox, ContactAddress[]? Members = null) : IRecipientRow;
 
 		static (int Start, int End) RecipientToken (string text, int caret)
@@ -179,11 +179,11 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Replaces the address at the caret with a mailbox or the members of a contact list.
+		/// Replaces the address at the caret with a mailbox or one named contact list.
 		/// </summary>
 		/// <remarks>
 		/// Invalid list members leave the field unchanged. Incomplete input elsewhere in the field
-		/// keeps the expanded addresses editable until all recipients can be committed.
+		/// keeps the group editable until all recipients can be committed.
 		/// </remarks>
 		/// <param name="suggestion">The row chosen with the keyboard or pointer.</param>
 		void AcceptRecipientSuggestion (RecipientSuggestion suggestion)
@@ -196,12 +196,12 @@ namespace DoodleMail.Desktop {
 
 			if (suggestion.Members is { } recipients) {
 				try {
-					using var message = ComposerMessage.CreateContactMessage (recipients);
+					using var message = ComposerMessage.CreateContactMessage (recipients, suggestion.Label);
 
-					address = message.To.ToString ();
+					address = ComposerMessage.FormatRecipients (message.To);
 				} catch (FormatException ex) {
 					CloseRecipientSuggestions ();
-					_ = MessageBox.ShowAsync (this, ex.Message, "Cannot expand list", MessageBoxButton.OK, MessageBoxImage.Error);
+					_ = MessageBox.ShowAsync (this, ex.Message, "Cannot add list", MessageBoxButton.OK, MessageBoxImage.Error);
 					return;
 				}
 			}

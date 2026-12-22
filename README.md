@@ -532,9 +532,15 @@ in the contact editor, toggle the names and save.
 
 Choose **Email list** from a list's sidebar menu to start a message to the
 whole list, regardless of the current search.
-You can also type a list name in To, Cc or Bcc and select the list to expand it into
-individual recipients. Suggestions come from Local Contacts and the From account only.
-Duplicate addresses appear once per list, and contacts without email are skipped.
+You can also type a list name in To, Cc or Bcc. Suggestions come from Local Contacts
+and the From account only. The list appears as one removable chip with a recipient
+count. Hover over it to see the addresses. Each contact contributes its first saved
+email address. Duplicate addresses appear once per list, and contacts without email
+are skipped.
+
+Drafts keep the list name and the addresses selected at the time, even if you later
+edit the list in People. Sending expands the list into individual recipients without
+including the list name.
 Use Bcc if recipients should not see one another's addresses. Categories are filters,
 not recipient lists.
 

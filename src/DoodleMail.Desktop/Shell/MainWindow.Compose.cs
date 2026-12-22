@@ -107,12 +107,12 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async void ComposeToContact (MailAccount? account, IReadOnlyList<ContactAddress> recipients)
+		async void ComposeToContact (MailAccount? account, IReadOnlyList<ContactAddress> recipients, string? listName = null)
 		{
 			try {
 				var accounts = book.List ();
 				var preferred = ContactSendingAccount (accounts, account);
-				using var initial = ComposerMessage.CreateContactMessage (recipients);
+				using var initial = ComposerMessage.CreateContactMessage (recipients, listName);
 
 				await ShowComposerAsync (accounts, preferred, initial, focusSubjectOnOpen: true);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FormatException) {
