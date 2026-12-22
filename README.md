@@ -147,6 +147,12 @@ lists or senders. Review the suggestions before choosing **Search**.
 Choose **Settings → Mail → Search → Search syntax** to use
 **Gmail-style** (default) or **Outlook-style** queries across all accounts.
 Plain text still searches the whole phrase in the subject, sender, or body.
+Type part of an operator, such as `fi`, to see suggestions and examples.
+Click a suggestion or press **Tab** to insert the first one. Use **Up** and
+**Down** to select a different suggestion, then **Tab** or **Enter** to insert it.
+With nothing selected, **Enter** searches as typed. **Esc** dismisses suggestions
+before clearing the search.
+
 Both dialects support `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `listid:`, quoted phrases,
 parentheses, `AND` and `OR`. Search respects the selected scope and the
 active filter. For example, these find unread messages from Amy with attachments:

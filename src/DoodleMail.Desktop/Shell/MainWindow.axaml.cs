@@ -68,6 +68,10 @@ namespace DoodleMail.Desktop {
 			Deactivated += (_, _) => DeferPreviews ();
 			previewIdle.Tick += OnPreviewIdle;
 			SearchBox.AddHandler (KeyDownEvent, OnSearchKey, RoutingStrategies.Tunnel);
+			SearchBox.PropertyChanged += OnSearchInputChanged;
+			SearchBox.LostFocus += (_, _) => CloseSearchSuggestions ();
+			Deactivated += (_, _) => CloseSearchSuggestions ();
+			SearchMatches.AddHandler (Button.ClickEvent, OnSearchSuggestionClick);
 			MessageArea.AddHandler (ContextRequestedEvent, OnMessageMenuOpening, RoutingStrategies.Tunnel);
 
 			WindowSizePreference.Attach (this, "mainWindowSize");
@@ -675,7 +679,9 @@ namespace DoodleMail.Desktop {
 
 		void UpdateSearchHint (SearchSyntax syntax)
 		{
-			ToolTip.SetTip (SearchBox, $"Type a word or phrase, use {syntax}-style syntax, or open Search options.");
+			searchSyntax = syntax;
+			CloseSearchSuggestions ();
+			ToolTip.SetTip (SearchBox, $"Type a word or phrase, use Tab to complete a {syntax}-style operator, or open Search options.");
 		}
 
 		void ShowSettings (Window owner, bool signatures)

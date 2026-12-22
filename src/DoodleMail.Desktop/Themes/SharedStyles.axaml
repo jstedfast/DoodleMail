@@ -9,12 +9,12 @@
   <Style Selector="Button">
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
   </Style>
-  <Style Selector="ListBox.recipient-suggestions">
+  <Style Selector="ListBox.recipient-suggestions, ListBox.search-suggestions">
     <Setter Property="MaxHeight" Value="240"/>
     <Setter Property="Focusable" Value="False"/>
     <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
   </Style>
-  <Style Selector="ListBox.recipient-suggestions ListBoxItem">
+  <Style Selector="ListBox.recipient-suggestions ListBoxItem, ListBox.search-suggestions ListBoxItem">
     <Setter Property="Focusable" Value="False"/>
     <Setter Property="Padding" Value="0"/>
   </Style>

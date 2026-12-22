@@ -30,6 +30,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Folders\FolderEmptying.cs" Link="FolderEmptying.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Folders\FolderQuery.cs" Link="FolderQuery.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Folders\ListCleanup.cs" Link="ListCleanup.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Folders\SearchSuggestion.cs" Link="SearchSuggestion.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\CacheAgeSearch.cs" Link="CacheAgeSearch.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapCacheLease.cs" Link="ImapCacheLease.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\ImapFlagChanges.cs" Link="ImapFlagChanges.cs" />

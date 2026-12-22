@@ -249,6 +249,9 @@ namespace DoodleMail.Desktop {
 
 		void OnSearchKey (object? sender, KeyEventArgs e)
 		{
+			if (OnSearchSuggestionKey (e))
+				return;
+
 			if (e.Key == Key.Enter)
 				OnSearch (SearchBox, e);
 			else if (e.Key == Key.Escape)
@@ -310,6 +313,8 @@ namespace DoodleMail.Desktop {
 		void OnSearch (object? sender, RoutedEventArgs e)
 		{
 			var text = (SearchBox.Text ?? string.Empty).Trim ();
+
+			CloseSearchSuggestions ();
 
 			if (text.Length == 0) {
 				OnClearSearch (sender, e);

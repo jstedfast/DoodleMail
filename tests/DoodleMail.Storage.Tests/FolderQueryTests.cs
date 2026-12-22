@@ -11,6 +11,59 @@ namespace DoodleMail.Storage.Tests {
 	{
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
+		[TestCase ("from:amy (Fi| OR subject:notes)", "from:amy (filename: OR subject:notes)")]
+		[TestCase ("{from:bob -fi|:*.patch}", "{from:bob -filename:*.patch}")]
+		[TestCase ("subject:\"a \\\"quote\\\"\" newer_t|", "subject:\"a \\\"quote\\\"\" newer_than:")]
+		[TestCase ("ext:(pdf OR (doc OR txt)) su|", "ext:(pdf OR (doc OR txt)) subject:")]
+		public void CompletionReplacesOnlyTheOperator (string marked, string expected)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+			var suggestion = SearchSuggestion.Find (text, caret, SearchSyntax.Gmail, false).Single ();
+
+			Assert.That (text[..suggestion.Start] + suggestion.Text + text[suggestion.End..], Is.EqualTo (expected));
+		}
+
+		[TestCase ("\"look for fi|\"")]
+		[TestCase ("subject:\"a \\\" fi|")]
+		[TestCase ("from:fi|")]
+		[TestCase ("from: fi|")]
+		[TestCase ("subject:(one OR (two fi|))")]
+		[TestCase ("fuzzy:(fi|)")]
+		[TestCase ("first-fi|")]
+		[TestCase ("fi|rst")]
+		[TestCase ("https://example.org/fi|")]
+		[TestCase ("from:amy |")]
+		public void CompletionLeavesValuesAndOrdinaryWordsAlone (string marked)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+
+			Assert.That (SearchSuggestion.Find (text, caret, SearchSyntax.Gmail, true), Is.Empty);
+		}
+
+		[Test]
+		public void CompletionUsesTheSelectedDialectAndMatchingAlias ()
+		{
+			var gmail = SearchSuggestion.Find ("is", 2, SearchSyntax.Gmail, false);
+			var outlook = SearchSuggestion.Find ("is", 2, SearchSyntax.Outlook, false);
+
+			Assert.That (gmail.Single ().Text, Is.EqualTo ("is:"));
+			Assert.That (outlook.Select (match => match.Text), Is.EquivalentTo (new[] { "isread:", "isunread:", "isflagged:" }));
+			foreach (var match in outlook) {
+				Assert.That (match.Example, Does.StartWith (match.Text));
+				Assert.That (MailSearchPlan.Parse (match.Example, SearchSyntax.Outlook).IsStructured, Is.True);
+			}
+		}
+
+		[Test]
+		public void CompletionRespectsServerAndFuzzyGroupRestrictions ()
+		{
+			Assert.That (SearchSuggestion.Find ("lab", 3, SearchSyntax.Gmail, false), Is.Empty);
+			Assert.That (SearchSuggestion.Find ("lab", 3, SearchSyntax.Gmail, true).Single ().Text, Is.EqualTo ("label:"));
+			Assert.That (SearchSuggestion.Find ("fuzzy:(f", 8, SearchSyntax.Gmail, true).Single ().Text, Is.EqualTo ("from:"));
+		}
+
 		/// <summary>
 		/// Checks the selected branch, its siblings, and a mailbox in a different account.
 		/// </summary>

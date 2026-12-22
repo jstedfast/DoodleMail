@@ -138,7 +138,7 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("cc", null, SearchValueKind.Address, "Recipient in Cc", "team@example.com"),
 			new MailSearchOperator ("bcc", null, SearchValueKind.Address, "Recipient in Bcc", "amy@example.com"),
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
-			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "gcc.gcc.gnu.org"),
+			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),
 			new MailSearchOperator ("filename", null, SearchValueKind.FileName, "Attachment name or wildcard pattern", "*.patch"),
 			new MailSearchOperator ("ext", null, SearchValueKind.Extension, "Attachment file extension", "pdf"),
 			new MailSearchOperator ("mimetype", null, SearchValueKind.MimeType, "MIME type of any part, including inline content", "image/*"),
