@@ -1,8 +1,77 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using DoodleMail.Storage;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
+	/// <summary>
+	/// Captures a value prefix for a deferred lookup in cached contacts and loaded summaries.
+	/// </summary>
+	/// <param name="Start">The first character of the value to replace.</param>
+	/// <param name="Field">The operator spelling to display, without the colon.</param>
+	/// <param name="Prefix">The unquoted text between the start of the value and the caret.</param>
+	/// <param name="Kind">Whether the lookup needs mailboxes or mailing list identifiers.</param>
+	internal sealed record SearchValueRequest (int Start, string Field, string Prefix, SearchValueKind Kind)
+	{
+		const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
+
+		SearchSuggestion Suggest (string value, string description)
+		{
+			bool quote = value[0] is '-' or '+' || value.Any (c => char.IsWhiteSpace (c) || c is '"' or '\\' or '(' or ')' or '{' or '}' or ':');
+			var text = quote ? FolderQuery.Quote (value) : value;
+
+			return new SearchSuggestion (Start, Start + Prefix.Length, text, Field + ":" + text, description, string.Empty);
+		}
+
+		/// <summary>
+		/// Combines cached contacts and recent correspondents, preferring prefix matches and
+		/// preserving contact ranking and message recency among equally good matches.
+		/// </summary>
+		/// <param name="contacts">Ranked contact results for the selected account scope.</param>
+		/// <param name="recent">Mailboxes from resident summaries, newest first.</param>
+		/// <returns>Up to ten distinct mailbox suggestions. Display names are never inserted.</returns>
+		internal List<SearchSuggestion> Addresses (IEnumerable<ContactAddress> contacts, IEnumerable<MailboxAddress> recent)
+		{
+			var candidates = new List<ContactAddress> ();
+
+			foreach (var contact in contacts) {
+				if (MailboxAddress.TryParse (contact.Address, out var mailbox) && mailbox.Domain.Length > 0)
+					candidates.Add (new ContactAddress (contact.Name, mailbox.Address));
+			}
+
+			foreach (var mailbox in recent) {
+				var name = mailbox.Name ?? string.Empty;
+
+				if (mailbox.Domain.Length > 0 && (mailbox.Address.Contains (Prefix, Comparison) || name.Contains (Prefix, Comparison)))
+					candidates.Add (new ContactAddress (name, mailbox.Address));
+			}
+
+			return candidates.Where (item => !item.Address.Equals (Prefix, Comparison) && !item.Address.Any (char.IsControl))
+				.OrderByDescending (item => item.Address.StartsWith (Prefix, Comparison) || item.Name.StartsWith (Prefix, Comparison))
+				.DistinctBy (item => item.Address, StringComparer.OrdinalIgnoreCase)
+				.Take (10)
+				.Select (item => Suggest (item.Address, string.IsNullOrWhiteSpace (item.Name) || item.Name.Any (char.IsControl) ||
+					item.Name.Equals (item.Address, Comparison) ? "Email address" : item.Name))
+				.ToList ();
+		}
+
+		/// <summary>
+		/// Suggests distinct RFC 2919 identifiers from cached headers, ignoring invalid fields.
+		/// </summary>
+		/// <param name="headers">List-Id header values in descending receipt order.</param>
+		/// <returns>Up to ten matches, with prefix matches first.</returns>
+		internal List<SearchSuggestion> ListIds (IEnumerable<string?> headers)
+		{
+			return headers.Select (MailingListId.FromHeader).OfType<string> ()
+				.Where (id => id.Length > Prefix.Length && id.Contains (Prefix, Comparison))
+				.Distinct (StringComparer.OrdinalIgnoreCase)
+				.OrderByDescending (id => id.StartsWith (Prefix, Comparison))
+				.Take (10)
+				.Select (id => Suggest (id, "Mailing list"))
+				.ToList ();
+		}
+	}
+
 	/// <summary>
 	/// Describes an operator or value completion for one snapshot of the search box.
 	/// </summary>
@@ -109,8 +178,24 @@ namespace DoodleMail.Desktop {
 		/// <returns>Completions for the current field or value, or an empty list inside a quoted phrase.</returns>
 		internal static List<SearchSuggestion> Find (string text, int caret, SearchSyntax syntax, bool remote)
 		{
+			return Find (text, caret, syntax, remote, out _);
+		}
+
+		/// <summary>
+		/// Finds immediate completions and identifies address or list values that need cached data.
+		/// </summary>
+		/// <param name="text">The entire editable query.</param>
+		/// <param name="caret">The insertion point at the end of a possible operator or value prefix.</param>
+		/// <param name="syntax">The selected query dialect.</param>
+		/// <param name="remote">Whether the search scope can include IMAP folders.</param>
+		/// <param name="request">The deferred lookup for this caret position, or null for static or ineligible input.</param>
+		/// <returns>Matching static suggestions, without reading contacts or mail.</returns>
+		internal static List<SearchSuggestion> Find (string text, int caret, SearchSyntax syntax, bool remote, out SearchValueRequest? request)
+		{
 			var matches = new List<SearchSuggestion> ();
 			int start = caret;
+
+			request = null;
 
 			if (caret <= 0 || caret > text.Length ||
 				(caret < text.Length && !char.IsWhiteSpace (text[caret]) && text[caret] is not (':' or ')' or '}')))
@@ -129,15 +214,26 @@ namespace DoodleMail.Desktop {
 			bool colon = caret < text.Length && text[caret] == ':';
 
 			if (owner != null) {
-				if (colon || fuzzy || (owner.Syntax != null && owner.Syntax != syntax) ||
+				if (colon || (fuzzy && !owner.SupportsFuzzy) || (owner.Syntax != null && owner.Syntax != syntax) ||
+					(!remote && owner.Requirement != SearchRequirement.None) ||
 					(group != null && (!group.SupportsValueGroup || direct != null)))
 					return matches;
+
+				if (group != null && start < caret && text[start] == '-')
+					start++;
 
 				if (owner.ValueKind == SearchValueKind.Extension && start < caret && text[start] == '.')
 					start++;
 
 				var valuePrefix = text.AsSpan (start, caret - start);
 				var key = direct == null ? owner.Name : spelling;
+
+				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId) {
+					if (!valuePrefix.Contains ('"') && (group == null || valuePrefix is not ("AND" or "OR" or "NOT")))
+						request = new SearchValueRequest (start, key, valuePrefix.ToString (), owner.ValueKind);
+
+					return matches;
+				}
 
 				AddValues (matches, owner.PortableSuggestions, key, false, start, valuePrefix);
 

@@ -150,6 +150,12 @@ Plain text still searches the whole phrase in the subject, sender, or body.
 Type part of an operator, such as `fi`, to see suggestions and examples.
 After the colon, try `is:` in Gmail syntax, `read:` in Outlook syntax, or
 `ext:` and `mimetype:` in either. Keep typing to narrow the suggested values.
+For `from:`, `to:`, `cc:` and `bcc:`, type part of a name or address to match
+local contacts, cached contacts from the selected account (**All accounts**
+includes the other accounts), and correspondents from loaded message summaries.
+`listid:` suggests mailing lists from those summaries. Typing never fetches mail
+or contacts from a server.
+
 Click a suggestion to insert it, or press **Tab** to accept the first one. Use **Up** and
 **Down** to select a different suggestion, then **Tab** or **Enter** to insert it.
 With nothing selected, **Enter** searches as typed. **Esc** dismisses suggestions

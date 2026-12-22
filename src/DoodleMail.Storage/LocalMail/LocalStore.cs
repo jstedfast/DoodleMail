@@ -1034,6 +1034,8 @@ namespace DoodleMail.Storage {
 
 				return new ArchiveRow (uid, id, subject, sender) {
 					To = recipients,
+					Cc = metadata.Cc,
+					ListIdHeaders = metadata.ListIds,
 					Size = size,
 					Importance = importance,
 					Received = received.ToLocalTime (),
@@ -1052,7 +1054,7 @@ namespace DoodleMail.Storage {
 			SELECT uid,id,subject,sender,unread,message_id,thread_refs,internal_ticks,
 				CASE WHEN mailbox={LocalMailbox.Outbox} THEN (SELECT error FROM submissions WHERE submissions.email=emails.id) END, flagged,answered,
 				COALESCE(recipients, CASE WHEN mailbox IN ({LocalMailbox.Sent},{LocalMailbox.Outbox},{LocalMailbox.Drafts}) THEN archive_to(id) ELSE '' END),
-				size,importance
+				size,importance,cc_headers,list_id_headers
 			FROM memberships JOIN emails ON email=id
 			WHERE mailbox=$mailbox
 			""";
@@ -1061,6 +1063,8 @@ namespace DoodleMail.Storage {
 		{
 			return new ArchiveRow (reader.GetInt64 (0), Guid.ParseExact (reader.GetString (1), "N"), reader.GetString (2), reader.GetString (3)) {
 				To = reader.GetString (11),
+				Cc = reader.IsDBNull (14) ? string.Empty : reader.GetString (14),
+				ListIdHeaders = reader.IsDBNull (15) ? string.Empty : reader.GetString (15),
 				Size = reader.GetInt64 (12),
 				Importance = reader.GetInt32 (13),
 				Received = new DateTimeOffset (reader.GetInt64 (7), TimeSpan.Zero).ToLocalTime (),

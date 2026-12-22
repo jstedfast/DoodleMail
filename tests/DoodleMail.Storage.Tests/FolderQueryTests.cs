@@ -4,6 +4,7 @@ using DoodleMail.Desktop;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Search;
+using MimeKit;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests {
@@ -137,6 +138,75 @@ namespace DoodleMail.Storage.Tests {
 			var text = marked.Remove (caret, 1);
 
 			Assert.That (SearchSuggestion.Find (text, caret, syntax, true), Is.Empty);
+		}
+
+		[TestCase (SearchSyntax.Gmail, "subject:notes -from:Al| is:read", "subject:notes -from:alice@example.org is:read")]
+		[TestCase (SearchSyntax.Outlook, "to:(bob OR al|)", "to:(bob OR alice@example.org)")]
+		[TestCase (SearchSyntax.Outlook, "cc: al|", "cc: alice@example.org")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(from:al|)", "fuzzy:(from:alice@example.org)")]
+		public void AddressCompletionMergesContactsAndRecentMailboxes (SearchSyntax syntax, string marked, string expected)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+			var contacts = new[] { new ContactAddress ("Alice Smith", "alice@example.org"), new ContactAddress ("Alan", "invalid") };
+			var recent = InternetAddressList.Parse ("Other <ALICE@example.org>, Sal <sal@example.org>, Alex <alex@example.org>, bob@example.org");
+
+			SearchSuggestion.Find (text, caret, syntax, true, out var request);
+
+			Assert.That (request!.Kind, Is.EqualTo (SearchValueKind.Address));
+			var matches = request.Addresses (contacts, recent.Mailboxes);
+			var first = matches.First ();
+			var completed = text[..first.Start] + first.Text + text[first.End..];
+
+			Assert.That (matches.Select (match => match.Text), Is.EqualTo (new[] { "alice@example.org", "alex@example.org", "sal@example.org" }));
+			Assert.That (first.Description, Is.EqualTo ("Alice Smith"));
+			Assert.That (completed, Is.EqualTo (expected));
+			Assert.That (MailSearchPlan.Parse (completed, syntax).IsStructured, Is.True);
+		}
+
+		[Test]
+		public void AddressCompletionQuotesSearchDelimitersAndInsertsOnlyTheMailbox ()
+		{
+			const string text = "bcc:team";
+			var contacts = new[] { new ContactAddress ("Team OR is:read", "team{west}@example.org") };
+
+			SearchSuggestion.Find (text, text.Length, SearchSyntax.Gmail, false, out var request);
+			var match = request!.Addresses (contacts, []).Single ();
+			var query = MailSearchPlan.Parse (match.Label, SearchSyntax.Gmail);
+
+			Assert.That (match.Label, Is.EqualTo ("bcc:\"team{west}@example.org\""));
+			Assert.That (((TextSearchQuery) query.WithAttachments!).Text, Is.EqualTo ("team{west}@example.org"));
+		}
+
+		[Test]
+		public void ListCompletionUsesOnlyValidIdentifiersAndRanksPrefixMatchesFirst ()
+		{
+			const string text = "listid:team";
+			string?[] headers = [null, "team", "Team <other.example>", "<myteam.example>", "News <Team.Lists.Example>", "<team.lists.example>"];
+
+			SearchSuggestion.Find (text, text.Length, SearchSyntax.Outlook, false, out var request);
+
+			Assert.That (request!.Kind, Is.EqualTo (SearchValueKind.ListId));
+			var matches = request.ListIds (headers);
+
+			Assert.That (matches.Select (match => match.Text), Is.EqualTo (new[] { "Team.Lists.Example", "myteam.example" }));
+			Assert.That (matches[0].Label, Is.EqualTo ("listid:Team.Lists.Example"));
+		}
+
+		[TestCase ("\"from:al|\"")]
+		[TestCase ("from:\"al|\"")]
+		[TestCase ("subject:(from:al|)")]
+		[TestCase ("from:(bob OR|)")]
+		[TestCase ("from:al|ice")]
+		[TestCase ("deliveredto:al|")]
+		public void IneligiblePrefixesDoNotRequestPersonalData (string marked)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+
+			SearchSuggestion.Find (text, caret, SearchSyntax.Gmail, false, out var request);
+
+			Assert.That (request, Is.Null);
 		}
 
 		/// <summary>

@@ -37,6 +37,19 @@ namespace DoodleMail.Storage {
 		public string To { get; internal init; } = string.Empty;
 
 		/// <summary>
+		/// Gets the indexed Cc headers, separated by newlines, or an empty string when unavailable.
+		/// </summary>
+		public string Cc { get; internal init; } = string.Empty;
+
+		/// <summary>
+		/// Gets the indexed List-Id headers, separated by newlines, or an empty string when unavailable.
+		/// </summary>
+		/// <remarks>
+		/// Older rows without indexed headers do not require opening a message to populate the list.
+		/// </remarks>
+		public string ListIdHeaders { get; internal init; } = string.Empty;
+
+		/// <summary>
 		/// Gets the indexed size in bytes for sorting results across folders.
 		/// </summary>
 		public long Size { get; internal init; }

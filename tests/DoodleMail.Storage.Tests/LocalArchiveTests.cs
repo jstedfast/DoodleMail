@@ -272,12 +272,16 @@ namespace DoodleMail.Storage.Tests {
 			try {
 				using var store = new LocalStore (root.FullName);
 				var folder = store.GetFolder (LocalMailbox.Inbox);
-				var matching = Import (store, "A\r\nList-Id: First <other.test>\r\nList-Id: Staff\r\n <Team.Lists.Example>");
+				var matching = Import (store, "A\r\nCc: Ada <ada@example.org>\r\nList-Id: First <other.test>\r\nList-Id: Staff\r\n <Team.Lists.Example>");
 				var copy = folder.CopyTo (matching.Uid, folder);
 				var other = Import (store, "B\r\nList-Id: team.lists.example <bigteam.lists.example>");
 				var absent = Import (store, "C");
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 
+				var loaded = folder.ReadRows ([copy]).Single ();
+
+				Assert.That (loaded.Cc, Is.EqualTo ("Ada <ada@example.org>"));
+				Assert.That (loaded.ListIdHeaders.Split ('\n').Select (MailingListId.FromHeader), Is.EqualTo (new[] { "other.test", "Team.Lists.Example" }));
 				Assert.That (StructuredQuery (folder, "subject:C OR listid:<team.lists.example>", SearchSyntax.Gmail),
 					Is.EqualTo (new[] { absent.Uid, copy, matching.Uid }));
 				Assert.That (StructuredQuery (folder, "NOT listid:TEAM.LISTS.EXAMPLE", SearchSyntax.Outlook),

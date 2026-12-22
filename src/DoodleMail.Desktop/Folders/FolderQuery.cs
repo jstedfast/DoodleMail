@@ -168,7 +168,10 @@ namespace DoodleMail.Desktop {
 			get { return Text.Length != 0 || Filter != FolderFilter.All; }
 		}
 
-		static string Quote (string value)
+		/// <summary>
+		/// Escapes a literal search value as one quoted phrase in either dialect.
+		/// </summary>
+		internal static string Quote (string value)
 		{
 			return "\"" + value.Replace ("\\", "\\\\").Replace ("\"", "\\\"") + "\"";
 		}

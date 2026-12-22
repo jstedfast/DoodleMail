@@ -218,7 +218,7 @@
                             AutomationProperties.HelpText="{Binding Description}">
                       <StackPanel>
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                          <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
+                          <TextBlock Text="{Binding Label}" FontWeight="SemiBold" MaxWidth="320" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Label}"/>
                           <TextBlock Grid.Column="1" Text="{Binding Description}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Description}"/>
                         </Grid>
                         <TextBlock Text="{Binding Example}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"

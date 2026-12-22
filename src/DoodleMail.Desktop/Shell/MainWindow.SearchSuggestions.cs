@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using DoodleMail.Storage;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
-		SearchSyntax searchSyntax;
+		CancellationTokenSource? searchLookup;
 		bool searchSuggestionsPending;
+		SearchSyntax searchSyntax;
 
 		void CloseSearchSuggestions ()
 		{
+			searchLookup?.Cancel ();
 			searchSuggestionsPending = false;
 			SearchPopup.IsOpen = false;
 			SearchMatches.ItemsSource = null;
@@ -28,12 +32,84 @@ namespace DoodleMail.Desktop {
 			if (e.Property == TextBox.TextProperty || e.Property == TextBox.CaretIndexProperty ||
 				e.Property == TextBox.SelectionStartProperty || e.Property == TextBox.SelectionEndProperty) {
 				// Text, selection and caret changes for one keystroke arrive separately.
+				searchLookup?.Cancel ();
 				searchSuggestionsPending = true;
 				Dispatcher.UIThread.Post (RefreshSearchSuggestions);
 			}
 		}
 
-		void RefreshSearchSuggestions ()
+		IFolderEntry[] CaptureSearchSummaries ()
+		{
+			if (search == null || search.Target != location || (search.Combined && search.Area != searchArea))
+				return [];
+
+			var source = Messages.ItemsSource is VirtualMessageList list ? list.ResidentRows : Messages.ItemsSource;
+			var loaded = source?.OfType<IFolderEntry> ().Take (FirstSummaryWindow) ?? [];
+
+			// Include the unfiltered page when refining a search with few or no results.
+			return loaded.Concat ((search.FolderPreview ?? []).OfType<IFolderEntry> ())
+				.Select (Membership).OrderByDescending (row => ((IMessageListItem) row).Received).ToArray ();
+		}
+
+		static IEnumerable<MailboxAddress> RecentCorrespondents (IFolderEntry row)
+		{
+			if (row is InboxRow remote) {
+				var addresses = remote.Headers.Addresses;
+
+				return addresses.From.Mailboxes.Concat (addresses.To.Mailboxes).Concat (addresses.Cc.Mailboxes);
+			}
+
+			return row is ArchiveRow local ? ArchiveCorrespondents (local) : [];
+		}
+
+		static IEnumerable<MailboxAddress> ArchiveCorrespondents (ArchiveRow row)
+		{
+			foreach (var header in new[] { row.Sender, row.To, row.Cc }) {
+				if (header.Length == 0)
+					continue;
+
+				foreach (var value in header.Split ('\n')) {
+					if (InternetAddressList.TryParse (value, out var addresses)) {
+						foreach (var mailbox in addresses.Mailboxes)
+							yield return mailbox;
+					}
+				}
+			}
+		}
+
+		static IEnumerable<string?> CachedListHeaders (IFolderEntry row)
+		{
+			if (row is InboxRow remote)
+				return [remote.ListIdHeader];
+
+			return row is ArchiveRow local ? local.ListIdHeaders.Split ('\n', StringSplitOptions.RemoveEmptyEntries) : [];
+		}
+
+		List<SearchSuggestion> FindSearchValues (SearchValueRequest request, IFolderEntry[] rows, Guid accountId, Guid[] others, CancellationToken stop)
+		{
+			if (request.Kind == SearchValueKind.ListId)
+				return request.ListIds (rows.SelectMany (CachedListHeaders));
+
+			var contacts = new List<ContactAddress> ();
+
+			if (request.Prefix.Length > 0) {
+				try {
+					contacts.AddRange (book.SearchRecipientContacts (accountId, request.Prefix));
+
+					foreach (var id in others) {
+						stop.ThrowIfCancellationRequested ();
+						contacts.AddRange (book.SearchContacts (id, request.Prefix));
+					}
+				} catch (Exception ex) when (ex is not OperationCanceledException && AddressSuggestions.IsSyncError (ex)) {
+					Trace.TraceWarning ("Local search contact lookup failed ({0}).", ex.GetType ().Name);
+				}
+			}
+
+			stop.ThrowIfCancellationRequested ();
+			return request.Addresses (contacts, rows.SelectMany (RecentCorrespondents));
+		}
+
+		async void RefreshSearchSuggestions ()
 		{
 			if (!searchSuggestionsPending)
 				return;
@@ -46,7 +122,35 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, IsRemote || searchArea.Scope == SearchScope.AllAccounts);
+			var target = location;
+			var area = searchArea;
+			bool all = area.Scope == SearchScope.AllAccounts;
+			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, IsRemote || all, out var request);
+
+			if (request != null) {
+				CloseSearchSuggestions ();
+
+				using var lookup = searchLookup = new CancellationTokenSource ();
+
+				try {
+					await Task.Delay (150, lookup.Token);
+
+					var rows = CaptureSearchSummaries ();
+					var accountId = target.Account?.Id ?? Guid.Empty;
+					var others = all && request.Kind == SearchValueKind.Address
+						? notificationAccounts.Select (account => account.Id).Where (id => id != accountId).ToArray () : [];
+
+					matches = await Task.Run (() => FindSearchValues (request, rows, accountId, others, lookup.Token), lookup.Token);
+
+					if (lookup.IsCancellationRequested || location != target || searchArea != area || !SearchBox.IsFocused || !IsActive)
+						return;
+				} catch (OperationCanceledException) when (lookup.IsCancellationRequested) {
+					return;
+				} finally {
+					if (searchLookup == lookup)
+						searchLookup = null;
+				}
+			}
 
 			if (matches.Count == 0) {
 				CloseSearchSuggestions ();
