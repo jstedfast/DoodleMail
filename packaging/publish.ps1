@@ -16,11 +16,19 @@ if (Test-Path $output) {
     throw "Move or remove $output before publishing to avoid packaging stale files."
 }
 
-dotnet publish $project -c Release -r $Runtime --self-contained true --version-suffix "nightly.$BuildNumber" -o $output
+$properties = @('-p:Configuration=Release', "-p:RuntimeIdentifier=$Runtime", '-p:PublishProfile=NativeAot')
+dotnet publish $project @properties --self-contained true --version-suffix "nightly.$BuildNumber" -o $output
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Get-ChildItem $output -File -Filter '*.pdb' | Remove-Item
-$manifest = Get-Content "$output/DoodleMail.Desktop.deps.json" -Raw | ConvertFrom-Json -AsHashtable
+if (Test-Path "$output/DoodleMail.Desktop.dll") {
+    throw 'Expected a Native AOT executable, not a managed desktop assembly.'
+}
+Get-ChildItem $output -File | Where-Object Extension -In '.pdb', '.dbg' | Remove-Item
+
+# Native AOT consumes the managed build but does not publish its dependency manifest.
+$deps = dotnet msbuild $project @properties -nologo -getProperty:ProjectDepsFilePath
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$manifest = Get-Content -LiteralPath $deps -Raw | ConvertFrom-Json -AsHashtable
 $app = $manifest.libraries.Keys | Where-Object { $_ -like 'DoodleMail.Desktop/*' }
 Set-Content "$output/VERSION" ($app.Split('/')[1]) -NoNewline
 

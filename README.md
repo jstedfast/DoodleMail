@@ -7,9 +7,10 @@ for the full terms. Third-party dependencies retain their own licenses.
 ## Trying a nightly build
 
 The [Nightly Build](https://github.com/jstedfast/DoodleMail/releases/tag/nightly)
-prerelease has two x64 downloads. Both include .NET. These builds use your
-existing DoodleMail profile, so back it up before testing or use a separate
-OS account. Close DoodleMail before installing an update.
+prerelease has two x64 downloads. Both use Native AOT and need no separate
+.NET installation. These builds use your existing DoodleMail profile, so
+back it up before testing or use a separate OS account. Close DoodleMail
+before installing an update.
 
 - **Windows:** Run `DoodleMail-win-x64.exe`. It installs for the current user
   and adds a Start menu shortcut. The installer is unsigned, so Windows may
@@ -38,14 +39,15 @@ provide the matching GPL source, including the pinned submodules.
 
 To build locally, initialize the submodules with
 `git submodule update --init --recursive`. Use the .NET 11 SDK and PowerShell 7
-from the repository root. On Windows, install Inno Setup 6 and run:
+from the repository root. On Windows, install the Visual Studio **Desktop
+development with C++** workload and Inno Setup 6, then run:
 
 ```powershell
 .\packaging\publish.ps1 win-x64
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\DoodleMail.iss
 ```
 
-On Debian/Ubuntu with `dpkg-deb`:
+On Debian/Ubuntu with `clang`, `zlib1g-dev` and `dpkg-deb`:
 
 ```sh
 pwsh -File packaging/publish.ps1 linux-x64
@@ -795,6 +797,14 @@ start it. Message bodies, the composer and the emoji picker use
 [Avalonia NativeWebView](https://docs.avaloniaui.net/docs/app-development/embedding-web-content).
 On Windows install the Microsoft Edge WebView2 Evergreen Runtime if it isn't already present.
 The native adapter on macOS uses the system WKWebView; no separate browser download is needed.
+
+To build and run a local **Native AOT** Release build, run `./run-aot.sh`
+from the repository root in Git Bash on Windows or Bash on Linux. It uses
+the nightly publish profile and reuses `artifacts/local/<runtime>` without
+building an installer. Install the [native build tools](#building-installers)
+first; Inno Setup and `dpkg-deb` aren't needed. As with `dotnet run`, developer
+diagnostics are enabled by default. Use `DOODLEMAIL_DEVELOPER=0 ./run-aot.sh`
+to turn them off.
 
 On Linux install GTK 3, WebKitGTK 4.1 and libsoup 3 (on Debian/Ubuntu:
 `libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0`). The app runs natively on Wayland

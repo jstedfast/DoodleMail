@@ -424,7 +424,7 @@ namespace DoodleMail.Desktop {
 				if (member.Name.Length > 0)
 					fields["displayName"] = member.Name;
 
-				members.Add (fields);
+				members.Add ((JsonNode) fields);
 			}
 
 			return new JsonObject { ["members"] = members };

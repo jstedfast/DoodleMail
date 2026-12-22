@@ -41,7 +41,7 @@ jobs:
       - run: dotnet build DoodleMail.slnx -c Release --no-restore
       - run: dotnet test tests/DoodleMail.Storage.Tests -c Release --no-build
 
-      - name: Publish self-contained desktop app
+      - name: Publish Native AOT desktop app
         if: inputs.package
         shell: pwsh
         run: ./packaging/publish.ps1 ${{ matrix.runtime }} "$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"

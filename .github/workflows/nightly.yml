@@ -40,7 +40,7 @@ jobs:
           cat > notes.md <<EOF
           Built from $GITHUB_SHA ([workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)).
 
-          Experimental x64 builds with .NET included. Back up your profile before testing.
+          Experimental x64 Native AOT builds. No .NET installation required. Back up your profile before testing.
           * **Windows:** Run the unsigned .exe installer. Microsoft Edge WebView2 is required.
           * **Debian/Ubuntu:** Run \`sudo apt install ./doodlemail-linux-amd64.deb\`.
 
