@@ -416,19 +416,6 @@ namespace DoodleMail.Storage {
 		{
 			static readonly string[] GmailDates = { "yyyy/M/d", "M/d/yyyy", "yyyy-MM-dd" };
 			static readonly string[] OutlookDates = { "M/d/yyyy", "yyyy-MM-dd" };
-			static readonly HashSet<string> TextFields = new HashSet<string> (StringComparer.Ordinal) {
-				"from", "to", "cc", "bcc", "subject", "body", "content"
-			};
-			static readonly HashSet<string> KnownFields = new HashSet<string> (TextFields, StringComparer.Ordinal) {
-				"fuzzy", "listid", "filename", "ext", "mimetype",
-				// Gmail
-				"is", "has", "after", "before", "newer", "older", "newer_than", "older_than",
-				"larger", "smaller", "size", "in", "category", "label", "list",
-				"deliveredto", "rfc822msgid", "header",
-				// Outlook
-				"isread", "read", "isunread", "unread", "isflagged", "flagged",
-				"flag", "hasflag", "hasattachment", "hasattachments", "received", "sent", "messagesize"
-			};
 			static readonly HashSet<string> GmailNativeHasValues = new HashSet<string> (StringComparer.Ordinal) {
 				"youtube", "drive", "document", "spreadsheet", "presentation", "userlabels", "nouserlabels",
 				"yellow-star", "orange-star", "red-star", "purple-star", "blue-star", "green-star",
@@ -595,7 +582,7 @@ namespace DoodleMail.Storage {
 					if (IsField (word, colon)) {
 						var key = word[..colon].ToString ().ToLowerInvariant ();
 
-						if (colon == word.Length - 1 && (offset == text.Length || char.IsWhiteSpace (text[offset])) && !KnownFields.Contains (key)) {
+						if (colon == word.Length - 1 && (offset == text.Length || char.IsWhiteSpace (text[offset])) && MailSearchOperator.Find (key) == null) {
 							gmailExtension = true;
 							tokens.Add (new Token (Kind.Word, word.ToString ()));
 							continue;
@@ -768,10 +755,12 @@ namespace DoodleMail.Storage {
 					if (scope != null)
 						throw new FormatException ($"An explicit {token.Value}: field cannot appear within a {scope}: group.");
 
-					if (inFuzzyGroup && !TextFields.Contains (token.Value))
+					var field = MailSearchOperator.Find (token.Value);
+
+					if (inFuzzyGroup && field?.SupportsFuzzy != true)
 						throw new FormatException ($"Only text criteria are supported within fuzzy: groups, not {token.Value}:.");
 
-					if (token.Value == "fuzzy") {
+					if (field?.ValueKind == SearchValueKind.FuzzyText) {
 						// fuzzy:word, fuzzy:"phrase", or fuzzy:(text expression). Unlike a
 						// field scope, the last form may contain explicit text fields.
 						gmailExtension = true;
@@ -790,7 +779,7 @@ namespace DoodleMail.Storage {
 						return Both (SearchQuery.Fuzzy (Phrase (tokens[index++].Value)));
 					}
 
-					if (Current.Kind == Kind.Open && (TextFields.Contains (token.Value) || token.Value is "filename" or "ext" or "mimetype"))
+					if (Current.Kind == Kind.Open && field?.SupportsValueGroup == true)
 						return ParseOperand (depth + 1, token.Value);
 
 					if (Current.Kind is not (Kind.Word or Kind.Quoted))
@@ -931,20 +920,29 @@ namespace DoodleMail.Storage {
 				return number * unit;
 			}
 
-			MailSearchPlan GmailField (string key, string value)
+			MailSearchPlan GmailField (MailSearchOperator field, string key, string value)
 			{
 				var lower = value.ToLowerInvariant ();
 
-				switch (key) {
-				// after/newer and before/older take absolute dates; larger/smaller/size
-				// take quantities, not comparison signs. size: is delegated to Gmail.
-				case "newer" or "after": return Both (SearchQuery.DeliveredAfter (ReadDate (key, value)));
-				case "older" or "before": return Both (SearchQuery.DeliveredBefore (ReadDate (key, value)));
+				if (field.Requirement == SearchRequirement.Gmail) {
+					// Check constrained values before deferring the whole expression to Gmail.
+					switch (field.ValueKind) {
+					case SearchValueKind.Size:
+						ReadSize (key, value);
+						break;
+					case SearchValueKind.Location when !GmailLocations.Contains (lower):
+					case SearchValueKind.Category when !GmailCategories.Contains (lower):
+						throw InvalidValue (key);
+					}
+
+					return Unsupported (key);
+				}
+
+				switch (field.Name) {
+				case "after": return Both (SearchQuery.DeliveredAfter (ReadDate (key, value)));
+				case "before": return Both (SearchQuery.DeliveredBefore (ReadDate (key, value)));
 				case "larger": return Both (SearchQuery.LargerThan (ReadSize (key, value)));
 				case "smaller": return Both (SearchQuery.SmallerThan (ReadSize (key, value)));
-				case "size":
-					ReadSize (key, value);
-					return Unsupported (key);
 				case "newer_than" or "older_than":
 					// One token: positive integer plus d, m or y. Only fixed 24-hour days
 					// that fit MailKit's interval in seconds can be translated portably.
@@ -957,7 +955,7 @@ namespace DoodleMail.Storage {
 
 					int seconds = checked (duration * (int) TimeSpan.SecondsPerDay);
 
-					return Both (key == "newer_than" ? SearchQuery.YoungerThan (seconds) : SearchQuery.OlderThan (seconds));
+					return Both (field.Name == "newer_than" ? SearchQuery.YoungerThan (seconds) : SearchQuery.OlderThan (seconds));
 				case "has":
 					// has: and is: take named features/states, not Outlook booleans.
 					// Recognized native-only values must not turn into literal search text.
@@ -977,15 +975,6 @@ namespace DoodleMail.Storage {
 						return Both (lower == "flagged" ? SearchQuery.Flagged : SearchQuery.NotFlagged);
 					default: throw InvalidValue (key);
 					}
-				case "in":
-					// in: takes a location and category: a Gmail inbox classification.
-					// label:, list: and the remaining native-only fields take
-					// a word or quoted value; Gmail interprets that value, not this parser.
-					return GmailLocations.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
-				case "category":
-					return GmailCategories.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
-				case "label" or "list" or "deliveredto" or "rfc822msgid" or "header":
-					return Unsupported (key);
 				default:
 					throw new FormatException ($"Unknown Gmail search operator: {key}:.");
 				}
@@ -993,16 +982,21 @@ namespace DoodleMail.Storage {
 
 			MailSearchPlan Field (string key, string value)
 			{
+				var field = MailSearchOperator.Find (key);
+
+				if (field == null || (field.Syntax.HasValue && field.Syntax != syntax))
+					throw new FormatException ($"Unknown {syntax} search operator: {key}:.");
+
 				// Shared address and subject fields take a word or quoted text. In a
 				// scoped group such as subject:(a OR b), each value arrives separately.
 				// Gmail resolves the special address 'me' using the signed-in identity.
-				if (syntax == SearchSyntax.Gmail && key is ("from" or "to" or "cc" or "bcc") && value.Equals ("me", StringComparison.OrdinalIgnoreCase))
+				if (syntax == SearchSyntax.Gmail && field.ValueKind == SearchValueKind.Address && value.Equals ("me", StringComparison.OrdinalIgnoreCase))
 					return Unsupported (key);
 
-				switch (key) {
+				switch (field.Name) {
 				case "filename" or "ext" or "mimetype":
-					gmailExtension |= key != "filename" || value.Contains ('*');
-					return Both (new MimeSearchQuery (key, value));
+					gmailExtension |= field.Name != "filename" || value.Contains ('*');
+					return Both (new MimeSearchQuery (field.Name, value));
 				case "listid":
 					gmailExtension = true;
 					var id = MailingListId.Normalize (value) ?? throw InvalidValue (key);
@@ -1016,16 +1010,16 @@ namespace DoodleMail.Storage {
 				}
 
 				if (syntax == SearchSyntax.Gmail)
-					return GmailField (key, value);
+					return GmailField (field, key, value);
 
-				switch (key) {
-				case "body" or "content": return Both (SearchQuery.BodyContains (value));
+				switch (field.Name) {
+				case "body": return Both (SearchQuery.BodyContains (value));
 				// Outlook read/unread, flag and attachment aliases all take a Boolean.
 				// sent/received take dates, whereas messagesize requires a leading < or >.
-				case "isread" or "read": return Both (Boolean (value) ? SearchQuery.Seen : SearchQuery.NotSeen);
-				case "isunread" or "unread": return Both (Boolean (value) ? SearchQuery.NotSeen : SearchQuery.Seen);
-				case "isflagged" or "flagged" or "flag" or "hasflag": return Both (Boolean (value) ? SearchQuery.Flagged : SearchQuery.NotFlagged);
-				case "hasattachment" or "hasattachments": return Attachment (Boolean (value));
+				case "read": return Both (Boolean (value) ? SearchQuery.Seen : SearchQuery.NotSeen);
+				case "unread": return Both (Boolean (value) ? SearchQuery.NotSeen : SearchQuery.Seen);
+				case "flagged": return Both (Boolean (value) ? SearchQuery.Flagged : SearchQuery.NotFlagged);
+				case "hasattachment": return Attachment (Boolean (value));
 				case "received" or "sent": return OutlookDate (key, value);
 				case "messagesize":
 					if (value.Length < 2 || value[0] is not ('>' or '<'))

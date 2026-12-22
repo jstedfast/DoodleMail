@@ -65,6 +65,51 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Every advertised example must parse in its dialect or request the advertised server capability.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void OperatorExamplesAgreeWithParser (SearchSyntax syntax)
+		{
+			foreach (var field in MailSearchOperator.ForSyntax (syntax)) {
+				if (field.Requirement == SearchRequirement.Gmail) {
+					Assert.Throws<UnsupportedSearchOperatorException> (() => MailSearchPlan.Parse (field.Example, syntax), field.Example);
+					continue;
+				}
+
+				var plan = MailSearchPlan.Parse (field.Example, syntax);
+
+				Assert.That (plan.IsStructured, Is.True, field.Example);
+				Assert.That (plan.RequiresFuzzy, Is.EqualTo (field.Requirement == SearchRequirement.Fuzzy), field.Example);
+
+				foreach (var alias in field.Aliases) {
+					var text = alias.ToUpperInvariant () + field.Example[field.Name.Length..];
+					var alternate = MailSearchPlan.Parse (text, syntax);
+
+					Assert.That (Describe (alternate.WithAttachments), Is.EqualTo (Describe (plan.WithAttachments)), text);
+					Assert.That (Describe (alternate.WithoutAttachments), Is.EqualTo (Describe (plan.WithoutAttachments)), text);
+					Assert.That (alternate.CanUseGmailRaw, Is.EqualTo (plan.CanUseGmailRaw), text);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Field suggestions must not cross dialects, even when an alias is followed by whitespace.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "content")]
+		[TestCase (SearchSyntax.Gmail, "hasattachments")]
+		[TestCase (SearchSyntax.Outlook, "newer")]
+		[TestCase (SearchSyntax.Outlook, "label")]
+		public void ExcludesFieldsFromOtherDialect (SearchSyntax syntax, string name)
+		{
+			var field = MailSearchOperator.Find (name);
+
+			Assert.That (field, Is.Not.Null);
+			Assert.That (MailSearchOperator.ForSyntax (syntax), Does.Not.Contain (field));
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (name + ": value", syntax));
+		}
+
+		/// <summary>
 		/// Structured criteria preserve field values, precedence, aliases and dialect-specific grouping.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "subject:\"Sue said \\\"OK\\\"\" OR to:one AND (cc:two bcc:three)",
@@ -81,6 +126,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "newer_than:1d older_than:24855D", "And(Younger:86400,Older:2147472000)")]
 		[TestCase (SearchSyntax.Outlook, "fuzzy:\"winter sale\"", "Fuzzy(Or(Or(SubjectContains:winter sale,FromContains:winter sale),BodyContains:winter sale))")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(from:alice OR subject:memo)", "Fuzzy(Or(FromContains:alice,SubjectContains:memo))")]
+		[TestCase (SearchSyntax.Outlook, "fuzzy:(content:(patch OR diff))", "Fuzzy(Or(BodyContains:patch,BodyContains:diff))")]
 		[TestCase (SearchSyntax.Outlook, "NOT body:\"folder\\\\file\" OR content:invoice", "Or(Not(BodyContains:folder\\file),BodyContains:invoice)")]
 		[TestCase (SearchSyntax.Outlook, "read:no OR isunread:false AND isflagged:yes", "Or(NotSeen,And(Seen,Flagged))")]
 		[TestCase (SearchSyntax.Outlook, "flagged:no", "NotFlagged")]
@@ -225,6 +271,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "newer_than:0d", "newer_than")]
 		[TestCase (SearchSyntax.Gmail, "older_than:-1d", "older_than")]
 		[TestCase (SearchSyntax.Gmail, "after:2025/02/29", "after")]
+		[TestCase (SearchSyntax.Gmail, "newer:2025/02/29", "newer")]
+		[TestCase (SearchSyntax.Gmail, "size:large", "size")]
+		[TestCase (SearchSyntax.Gmail, "in:inbxo", "in")]
+		[TestCase (SearchSyntax.Gmail, "category:unknown", "category")]
 		[TestCase (SearchSyntax.Gmail, "larger:9000000000000G", "larger")]
 		[TestCase (SearchSyntax.Gmail, "smaller:2KK", "smaller")]
 		[TestCase (SearchSyntax.Outlook, "sent:2024-02-29..2024-02-01", "sent")]
