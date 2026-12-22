@@ -51,6 +51,7 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (gmail.Single ().Text, Is.EqualTo ("is:"));
 			Assert.That (outlook.Select (match => match.Text), Is.EquivalentTo (new[] { "isread:", "isunread:", "isflagged:" }));
 			foreach (var match in outlook) {
+				Assert.That (match.Label, Is.EqualTo (match.Text));
 				Assert.That (match.Example, Does.StartWith (match.Text));
 				Assert.That (MailSearchPlan.Parse (match.Example, SearchSyntax.Outlook).IsStructured, Is.True);
 			}
@@ -62,6 +63,80 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (SearchSuggestion.Find ("lab", 3, SearchSyntax.Gmail, false), Is.Empty);
 			Assert.That (SearchSuggestion.Find ("lab", 3, SearchSyntax.Gmail, true).Single ().Text, Is.EqualTo ("label:"));
 			Assert.That (SearchSuggestion.Find ("fuzzy:(f", 8, SearchSyntax.Gmail, true).Single ().Text, Is.EqualTo ("from:"));
+		}
+
+		[TestCase (SearchSyntax.Gmail, "from:amy (-IS:Unr| OR has:attachment)", "from:amy (-IS:unread OR has:attachment)")]
+		[TestCase (SearchSyntax.Gmail, "has:|", "has:attachment")]
+		[TestCase (SearchSyntax.Outlook, "NOT isRead: N| subject:report", "NOT isRead: no subject:report")]
+		[TestCase (SearchSyntax.Outlook, "hasattachments:y|", "hasattachments:yes")]
+		[TestCase (SearchSyntax.Gmail, "ext:.pat|", "ext:.patch")]
+		[TestCase (SearchSyntax.Outlook, "ext:(pdf OR (diff OR do|))", "ext:(pdf OR (diff OR docx))")]
+		[TestCase (SearchSyntax.Gmail, "mimetype:text/ca|", "mimetype:text/calendar")]
+		public void CompletionReplacesOnlyTheValue (SearchSyntax syntax, string marked, string expected)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+			var suggestion = SearchSuggestion.Find (text, caret, syntax, false).Single ();
+			var completed = text[..suggestion.Start] + suggestion.Text + text[suggestion.End..];
+
+			Assert.That (completed, Is.EqualTo (expected));
+			Assert.That (MailSearchPlan.Parse (completed, syntax).IsStructured, Is.True);
+		}
+
+		[TestCase (SearchSyntax.Gmail, "is:", "unread")]
+		[TestCase (SearchSyntax.Outlook, "read:", "no")]
+		[TestCase (SearchSyntax.Gmail, "ext:(pdf OR ", "diff")]
+		[TestCase (SearchSyntax.Outlook, "mimetype:image/", "image/*")]
+		public void CompletionOffersValuesForTheActiveField (SearchSyntax syntax, string text, string expected)
+		{
+			var matches = SearchSuggestion.Find (text, text.Length, syntax, false);
+
+			Assert.That (matches.Select (match => match.Text), Does.Contain (expected));
+		}
+
+		[TestCase ("is:imp", "important")]
+		[TestCase ("has:dr", "drive")]
+		[TestCase ("has:yellow-s", "yellow-star")]
+		[TestCase ("category:up", "updates")]
+		[TestCase ("in:in", "inbox")]
+		public void CompletionIdentifiesNativeGmailValues (string text, string expected)
+		{
+			var match = SearchSuggestion.Find (text, text.Length, SearchSyntax.Gmail, true).Single ();
+
+			Assert.That (match.Text, Is.EqualTo (expected));
+			Assert.That (match.Description, Does.Contain ("Gmail only"));
+			Assert.That (SearchSuggestion.Find (text, text.Length, SearchSyntax.Gmail, false), Is.Empty);
+		}
+
+		[TestCase (SearchSyntax.Gmail, "is:", "unread")]
+		[TestCase (SearchSyntax.Outlook, "isRead:", "no")]
+		[TestCase (SearchSyntax.Outlook, "unread:", "true")]
+		public void ValueRowsExplainTheResultWithoutRepeatingTheExpression (SearchSyntax syntax, string field, string value)
+		{
+			var matches = SearchSuggestion.Find (field, field.Length, syntax, false);
+			var match = matches.Single (item => item.Text == value);
+
+			Assert.That (match.Label, Is.EqualTo (field + value));
+			Assert.That (match.Description, Is.EqualTo ("Messages you haven't read"));
+			Assert.That (match.Example, Is.Empty);
+		}
+
+		[TestCase (SearchSyntax.Gmail, "read:|")]
+		[TestCase (SearchSyntax.Outlook, "is:|")]
+		[TestCase (SearchSyntax.Gmail, "is:unread|")]
+		[TestCase (SearchSyntax.Gmail, "is:un|read")]
+		[TestCase (SearchSyntax.Gmail, "subject:\"find is:un|\"")]
+		[TestCase (SearchSyntax.Gmail, "subject:(foo OR ext:p|)")]
+		[TestCase (SearchSyntax.Gmail, "fuzzy:(ext:p|)")]
+		[TestCase (SearchSyntax.Gmail, "subject:is:un|")]
+		[TestCase (SearchSyntax.Gmail, "not-is:un|")]
+		[TestCase (SearchSyntax.Outlook, "https://example.org/ext:p|")]
+		public void CompletionSkipsInapplicableOrCompleteValues (SearchSyntax syntax, string marked)
+		{
+			int caret = marked.IndexOf ('|');
+			var text = marked.Remove (caret, 1);
+
+			Assert.That (SearchSuggestion.Find (text, caret, syntax, true), Is.Empty);
 		}
 
 		/// <summary>

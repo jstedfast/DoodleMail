@@ -94,6 +94,28 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Advertised values must parse locally or explicitly require native Gmail search.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void SuggestedValuesAgreeWithParser (SearchSyntax syntax)
+		{
+			foreach (var field in MailSearchOperator.ForSyntax (syntax)) {
+				foreach (var (value, _) in field.PortableSuggestions) {
+					var text = field.Name + ":" + value;
+
+					Assert.That (MailSearchPlan.Parse (text, syntax).IsStructured, Is.True, text);
+				}
+
+				foreach (var (value, _) in field.GmailOnlyValues) {
+					var text = field.Name + ":" + value;
+
+					Assert.Throws<UnsupportedSearchOperatorException> (() => MailSearchPlan.Parse (text, syntax), text);
+				}
+			}
+		}
+
+		/// <summary>
 		/// Field suggestions must not cross dialects, even when an alias is followed by whitespace.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "content")]

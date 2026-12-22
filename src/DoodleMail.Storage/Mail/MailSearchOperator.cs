@@ -182,9 +182,20 @@ namespace DoodleMail.Storage {
 			}
 		}
 
+		static IReadOnlyList<(string Value, string Description)> BooleanSuggestions (string yes, string no)
+		{
+			return [("yes", yes), ("no", no), ("true", yes), ("false", no)];
+		}
+
 		MailSearchOperator (string name, SearchSyntax? syntax, SearchValueKind valueKind, string description, string exampleValue,
 			SearchRequirement requirement = SearchRequirement.None, params string[] aliases)
 		{
+			const string unread = "Messages you haven't read";
+			const string read = "Messages marked as read";
+			const string flagged = "Messages flagged for follow-up";
+			const string unflagged = "Messages not flagged for follow-up";
+			const string attachments = "Messages with attachments";
+
 			Name = name;
 			Syntax = syntax;
 			ValueKind = valueKind;
@@ -192,6 +203,67 @@ namespace DoodleMail.Storage {
 			Example = name + ":" + exampleValue;
 			Requirement = requirement;
 			Aliases = Array.AsReadOnly (aliases);
+
+			PortableSuggestions = name switch {
+				"is" => [
+					("unread", unread), ("read", read),
+					("starred", "Messages marked with a star"), ("unstarred", "Messages without a star"),
+					("flagged", flagged), ("unflagged", unflagged)
+				],
+				"has" => [("attachment", attachments)],
+				"read" => BooleanSuggestions (read, unread),
+				"unread" => BooleanSuggestions (unread, read),
+				"flagged" => BooleanSuggestions (flagged, unflagged),
+				"hasattachment" => BooleanSuggestions (attachments, "Messages without attachments"),
+				"ext" => [
+					("pdf", "PDF documents"), ("patch", "Source code patches"), ("diff", "Source code differences"),
+					("docx", "Word documents"), ("xlsx", "Excel spreadsheets"), ("pptx", "PowerPoint presentations"),
+					("txt", "Plain text files"), ("csv", "Comma-separated values"), ("zip", "ZIP archives"),
+					("gz", "Gzip-compressed files"), ("jpg", "JPEG images"), ("png", "PNG images"),
+					("ics", "Calendar events and invitations"), ("eml", "Email message files")
+				],
+				"mimetype" => [
+					("application/pdf", "PDF documents"), ("image/*", "Images of any format"),
+					("text/calendar", "Calendar events and invitations"), ("text/plain", "Plain text"),
+					("text/html", "HTML content"), ("text/csv", "Comma-separated values"),
+					("text/x-patch", "Source code patches"), ("text/x-diff", "Source code differences"),
+					("application/zip", "ZIP archives"), ("image/jpeg", "JPEG images"), ("image/png", "PNG images"),
+					("audio/*", "Audio of any format"), ("video/*", "Video of any format"),
+					("message/rfc822", "Attached email messages")
+				],
+				_ => []
+			};
+
+			GmailOnlyValues = valueKind switch {
+				SearchValueKind.State => [
+					("important", "Messages Gmail considers important"), ("muted", "Messages in muted conversations")
+				],
+				SearchValueKind.Feature => [
+					("youtube", "Messages with YouTube videos"), ("drive", "Messages with Google Drive files"),
+					("document", "Messages with Google Docs"), ("spreadsheet", "Messages with Google Sheets"),
+					("presentation", "Messages with Google Slides"), ("userlabels", "Messages with custom labels"),
+					("nouserlabels", "Messages without custom labels"),
+					("yellow-star", "Messages with a yellow star"), ("orange-star", "Messages with an orange star"),
+					("red-star", "Messages with a red star"), ("purple-star", "Messages with a purple star"),
+					("blue-star", "Messages with a blue star"), ("green-star", "Messages with a green star"),
+					("red-bang", "Marked with a red exclamation point"), ("orange-guillemet", "Marked with orange chevrons"),
+					("yellow-bang", "Marked with a yellow exclamation point"), ("green-check", "Marked with a green check"),
+					("blue-info", "Marked with a blue info symbol"), ("purple-question", "Marked with a purple question mark")
+				],
+				SearchValueKind.Location => [
+					("anywhere", "All mail, including Spam and Trash"), ("archive", "Archived messages"),
+					("snoozed", "Snoozed messages"), ("inbox", "Messages in your inbox"), ("sent", "Messages you sent"),
+					("drafts", "Unsent drafts"), ("spam", "Messages in Spam"), ("trash", "Messages in Trash"),
+					("scheduled", "Messages scheduled to send later")
+				],
+				SearchValueKind.Category => [
+					("primary", "Messages in the Primary tab"), ("social", "Messages from social networks"),
+					("promotions", "Offers and marketing messages"), ("updates", "Notifications and updates"),
+					("forums", "Messages from forums and mailing lists"), ("reservations", "Booking confirmations"),
+					("purchases", "Orders and receipts")
+				],
+				_ => []
+			};
 		}
 
 		/// <summary>
@@ -213,6 +285,24 @@ namespace DoodleMail.Storage {
 		/// Gets the expected input for a value editor or completion list.
 		/// </summary>
 		public SearchValueKind ValueKind { get; }
+
+		/// <summary>
+		/// Gets suggested values and descriptions that do not require server support, in display order.
+		/// </summary>
+		/// <remarks>
+		/// These are examples, not a validation list. Fields such as ext: and mimetype:
+		/// also accept values that are not listed here.
+		/// </remarks>
+		public IReadOnlyList<(string Value, string Description)> PortableSuggestions { get; }
+
+		/// <summary>
+		/// Gets the named values of is:, has:, in: and category: that require native Gmail search, with descriptions.
+		/// </summary>
+		/// <remarks>
+		/// The parser and completion list share these lowercase spellings. This list does not
+		/// describe free-form inputs such as label names or relative dates.
+		/// </remarks>
+		public IReadOnlyList<(string Value, string Description)> GmailOnlyValues { get; }
 
 		/// <summary>
 		/// Gets a short explanation of what the field matches.

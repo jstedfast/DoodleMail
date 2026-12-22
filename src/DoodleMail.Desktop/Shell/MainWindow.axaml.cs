@@ -681,7 +681,7 @@ namespace DoodleMail.Desktop {
 		{
 			searchSyntax = syntax;
 			CloseSearchSuggestions ();
-			ToolTip.SetTip (SearchBox, $"Type a word or phrase, use Tab to complete a {syntax}-style operator, or open Search options.");
+			ToolTip.SetTip (SearchBox, $"Type a word or phrase, use Tab to complete a {syntax}-style operator or value, or open Search options.");
 		}
 
 		void ShowSettings (Window owner, bool signatures)

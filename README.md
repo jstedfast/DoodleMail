@@ -148,7 +148,9 @@ Choose **Settings → Mail → Search → Search syntax** to use
 **Gmail-style** (default) or **Outlook-style** queries across all accounts.
 Plain text still searches the whole phrase in the subject, sender, or body.
 Type part of an operator, such as `fi`, to see suggestions and examples.
-Click a suggestion or press **Tab** to insert the first one. Use **Up** and
+After the colon, try `is:` in Gmail syntax, `read:` in Outlook syntax, or
+`ext:` and `mimetype:` in either. Keep typing to narrow the suggested values.
+Click a suggestion to insert it, or press **Tab** to accept the first one. Use **Up** and
 **Down** to select a different suggestion, then **Tab** or **Enter** to insert it.
 With nothing selected, **Enter** searches as typed. **Esc** dismisses suggestions
 before clearing the search.

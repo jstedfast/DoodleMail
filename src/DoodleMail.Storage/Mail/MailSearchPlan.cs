@@ -416,17 +416,6 @@ namespace DoodleMail.Storage {
 		{
 			static readonly string[] GmailDates = { "yyyy/M/d", "M/d/yyyy", "yyyy-MM-dd" };
 			static readonly string[] OutlookDates = { "M/d/yyyy", "yyyy-MM-dd" };
-			static readonly HashSet<string> GmailNativeHasValues = new HashSet<string> (StringComparer.Ordinal) {
-				"youtube", "drive", "document", "spreadsheet", "presentation", "userlabels", "nouserlabels",
-				"yellow-star", "orange-star", "red-star", "purple-star", "blue-star", "green-star",
-				"red-bang", "orange-guillemet", "yellow-bang", "green-check", "blue-info", "purple-question"
-			};
-			static readonly HashSet<string> GmailLocations = new HashSet<string> (StringComparer.Ordinal) {
-				"anywhere", "archive", "snoozed", "inbox", "sent", "drafts", "spam", "trash", "scheduled"
-			};
-			static readonly HashSet<string> GmailCategories = new HashSet<string> (StringComparer.Ordinal) {
-				"primary", "social", "promotions", "updates", "forums", "reservations", "purchases"
-			};
 			readonly List<Token> tokens = new List<Token> ();
 			readonly SearchSyntax syntax;
 			readonly string text;
@@ -924,14 +913,16 @@ namespace DoodleMail.Storage {
 			{
 				var lower = value.ToLowerInvariant ();
 
+				if (field.GmailOnlyValues.Any (item => item.Value == lower))
+					return Unsupported (key);
+
 				if (field.Requirement == SearchRequirement.Gmail) {
 					// Check constrained values before deferring the whole expression to Gmail.
 					switch (field.ValueKind) {
 					case SearchValueKind.Size:
 						ReadSize (key, value);
 						break;
-					case SearchValueKind.Location when !GmailLocations.Contains (lower):
-					case SearchValueKind.Category when !GmailCategories.Contains (lower):
+					case SearchValueKind.Location or SearchValueKind.Category:
 						throw InvalidValue (key);
 					}
 
@@ -957,18 +948,12 @@ namespace DoodleMail.Storage {
 
 					return Both (field.Name == "newer_than" ? SearchQuery.YoungerThan (seconds) : SearchQuery.OlderThan (seconds));
 				case "has":
-					// has: and is: take named features/states, not Outlook booleans.
-					// Recognized native-only values must not turn into literal search text.
-					if (lower == "attachment")
-						return Attachment (true);
-
-					return GmailNativeHasValues.Contains (lower) ? Unsupported (key) : throw InvalidValue (key);
+					return lower == "attachment" ? Attachment (true) : throw InvalidValue (key);
 				case "is":
 					switch (lower) {
 					case "read": return Both (SearchQuery.Seen);
 					case "unread": return Both (SearchQuery.NotSeen);
 					case "starred": return Both (SearchQuery.Flagged);
-					case "important" or "muted": return Unsupported (key);
 					case "flagged" or "unflagged" or "unstarred":
 						gmailExtension = true;
 

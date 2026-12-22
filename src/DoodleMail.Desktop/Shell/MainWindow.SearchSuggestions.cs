@@ -71,7 +71,11 @@ namespace DoodleMail.Desktop {
 			SearchBox.SelectionEnd = suggestion.End;
 			SearchBox.SelectedText = suggestion.Text;
 			SearchBox.CaretIndex = suggestion.Start + suggestion.Text.Length;
-			CloseSearchSuggestions ();
+
+			if (suggestion.Text.EndsWith (':'))
+				RefreshSearchSuggestions ();
+			else
+				CloseSearchSuggestions ();
 		}
 
 		bool OnSearchSuggestionKey (KeyEventArgs e)

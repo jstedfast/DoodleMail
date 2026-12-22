@@ -209,19 +209,20 @@
           </Button>
           <Popup x:Name="SearchPopup" PlacementTarget="{Binding #SearchBox}" Placement="BottomEdgeAlignedLeft" Focusable="False">
             <Border Background="{DynamicResource ApplicationBackgroundBrush}" BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}"
-                    BorderThickness="1" Width="420">
-              <ListBox x:Name="SearchMatches" Classes="search-suggestions" AutomationProperties.Name="Search operators">
+                    BorderThickness="1" Width="500">
+              <ListBox x:Name="SearchMatches" Classes="search-suggestions" AutomationProperties.Name="Search operators and values">
                 <ListBox.ItemTemplate>
                   <DataTemplate x:DataType="local:SearchSuggestion">
                     <Button Focusable="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="8,4"
-                            Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="{Binding Text}"
+                            Theme="{StaticResource EditorToolbarButton}" AutomationProperties.Name="{Binding Label}"
                             AutomationProperties.HelpText="{Binding Description}">
                       <StackPanel>
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                          <TextBlock Text="{Binding Text}" FontWeight="SemiBold"/>
-                          <TextBlock Grid.Column="1" Text="{Binding Description}" TextWrapping="Wrap"/>
+                          <TextBlock Text="{Binding Label}" FontWeight="SemiBold"/>
+                          <TextBlock Grid.Column="1" Text="{Binding Description}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Description}"/>
                         </Grid>
-                        <TextBlock Text="{Binding Example}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <TextBlock Text="{Binding Example}" Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                   IsVisible="{Binding Example, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                       </StackPanel>
                     </Button>
                   </DataTemplate>

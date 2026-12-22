@@ -4,41 +4,52 @@ using DoodleMail.Storage;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Describes an operator completion for one snapshot of the search box.
+	/// Describes an operator or value completion for one snapshot of the search box.
 	/// </summary>
-	/// <param name="Start">The first character of the operator, after any negation.</param>
-	/// <param name="End">The exclusive end of the replacement, including an existing colon.</param>
-	/// <param name="Text">The spelling to insert, including the colon.</param>
-	/// <param name="Description">What the operator matches and any server requirement.</param>
-	/// <param name="Example">A complete search using this spelling.</param>
-	internal sealed record SearchSuggestion (int Start, int End, string Text, string Description, string Example)
+	/// <param name="Start">The first character of the operator or value to replace.</param>
+	/// <param name="End">The exclusive end of the replacement, including any operator colon.</param>
+	/// <param name="Text">The operator with its colon, or just the value to insert.</param>
+	/// <param name="Label">The operator or complete field and value shown in the popup.</param>
+	/// <param name="Description">What this choice matches and any server requirement.</param>
+	/// <param name="Example">An example for an operator, or an empty string for a complete expression.</param>
+	internal sealed record SearchSuggestion (int Start, int End, string Text, string Label, string Description, string Example)
 	{
-		static bool IsNameCharacter (char c)
+		static bool IsTermStart (ReadOnlySpan<char> before)
 		{
-			return char.IsAsciiLetterOrDigit (c) || c == '_';
+			if (!before.IsEmpty && before[^1] == '-')
+				before = before[..^1];
+
+			return before.IsEmpty || char.IsWhiteSpace (before[^1]) || before[^1] is '(' or '{';
 		}
 
-		static MailSearchOperator? FieldBefore (ReadOnlySpan<char> text)
+		static MailSearchOperator? FieldBefore (ReadOnlySpan<char> text, out string name)
 		{
 			text = text.TrimEnd ();
+			name = string.Empty;
 
 			if (text.IsEmpty || text[^1] != ':')
 				return null;
 
 			int start = text.Length - 1;
 
-			while (start > 0 && IsNameCharacter (text[start - 1]))
+			while (start > 0 && (char.IsAsciiLetterOrDigit (text[start - 1]) || text[start - 1] == '_'))
 				start--;
 
-			return MailSearchOperator.Find (text[start..^1].ToString ());
+			if (!IsTermStart (text[..start]))
+				return null;
+
+			name = text[start..^1].ToString ();
+			return MailSearchOperator.Find (name);
 		}
 
 		// The parser requires a complete expression. Only track scopes that restrict
-		// operator names in the unfinished expression to the left of the caret.
-		static bool CanSuggest (ReadOnlySpan<char> before, out bool fuzzy)
+		// operators and values in the unfinished expression to the left of the caret.
+		static bool CanSuggest (ReadOnlySpan<char> before, out bool fuzzy, out MailSearchOperator? group)
 		{
 			int depth = 0, valueDepth = 0, fuzzyDepth = 0;
 			bool quoted = false;
+
+			group = null;
 
 			for (int i = 0; i < before.Length; i++) {
 				char c = before[i];
@@ -48,18 +59,20 @@ namespace DoodleMail.Desktop {
 				} else if (c == '"') {
 					quoted = !quoted;
 				} else if (!quoted && c == '(') {
-					var field = FieldBefore (before[..i]);
+					var field = FieldBefore (before[..i], out _);
 
 					depth++;
 
-					if (valueDepth == 0 && field?.SupportsValueGroup == true)
+					if (field?.ValueKind == SearchValueKind.FuzzyText) {
+						if (fuzzyDepth == 0)
+							fuzzyDepth = depth;
+					} else if (group == null && field != null) {
 						valueDepth = depth;
-
-					if (fuzzyDepth == 0 && field?.ValueKind == SearchValueKind.FuzzyText)
-						fuzzyDepth = depth;
+						group = field;
+					}
 				} else if (!quoted && c == ')' && depth > 0) {
 					if (depth == valueDepth)
-						valueDepth = 0;
+						group = null;
 
 					if (depth == fuzzyDepth)
 						fuzzyDepth = 0;
@@ -70,17 +83,30 @@ namespace DoodleMail.Desktop {
 
 			fuzzy = fuzzyDepth > 0;
 
-			return !quoted && valueDepth == 0 && FieldBefore (before) == null;
+			return !quoted;
+		}
+
+		static void AddValues (List<SearchSuggestion> matches, IReadOnlyList<(string Value, string Description)> values, string name, bool gmailOnly,
+			int start, ReadOnlySpan<char> prefix)
+		{
+			foreach (var (value, description) in values) {
+				if (value.Length <= prefix.Length || !value.AsSpan ().StartsWith (prefix, StringComparison.OrdinalIgnoreCase))
+					continue;
+
+				var detail = gmailOnly ? description + " (Gmail only)" : description;
+
+				matches.Add (new SearchSuggestion (start, start + prefix.Length, value, name + ":" + value, detail, string.Empty));
+			}
 		}
 
 		/// <summary>
-		/// Finds matching operator names and aliases without evaluating the search.
+		/// Finds matching operators, aliases or values without evaluating the search.
 		/// </summary>
 		/// <param name="text">The entire editable query.</param>
-		/// <param name="caret">The insertion point at the end of a possible operator name.</param>
+		/// <param name="caret">The insertion point at the end of a possible operator or value prefix.</param>
 		/// <param name="syntax">The selected query dialect.</param>
 		/// <param name="remote">Whether the search scope can include IMAP folders.</param>
-		/// <returns>One suggestion per matching field, or an empty list in a value or phrase.</returns>
+		/// <returns>Completions for the current field or value, or an empty list inside a quoted phrase.</returns>
 		internal static List<SearchSuggestion> Find (string text, int caret, SearchSyntax syntax, bool remote)
 		{
 			var matches = new List<SearchSuggestion> ();
@@ -90,17 +116,45 @@ namespace DoodleMail.Desktop {
 				(caret < text.Length && !char.IsWhiteSpace (text[caret]) && text[caret] is not (':' or ')' or '}')))
 				return matches;
 
-			while (start > 0 && IsNameCharacter (text[start - 1]))
+			while (start > 0 && !char.IsWhiteSpace (text[start - 1]) && text[start - 1] is not (':' or '(' or '{'))
 				start--;
 
-			int boundary = start > 0 && text[start - 1] == '-' ? start - 1 : start;
+			var before = text.AsSpan (0, start);
 
-			if (start == caret || (boundary > 0 && !char.IsWhiteSpace (text[boundary - 1]) && text[boundary - 1] is not ('(' or '{')) ||
-				!CanSuggest (text.AsSpan (0, boundary), out bool fuzzy))
+			if (!CanSuggest (before, out bool fuzzy, out var group))
+				return matches;
+
+			var direct = FieldBefore (before, out var spelling);
+			var owner = direct ?? group;
+			bool colon = caret < text.Length && text[caret] == ':';
+
+			if (owner != null) {
+				if (colon || fuzzy || (owner.Syntax != null && owner.Syntax != syntax) ||
+					(group != null && (!group.SupportsValueGroup || direct != null)))
+					return matches;
+
+				if (owner.ValueKind == SearchValueKind.Extension && start < caret && text[start] == '.')
+					start++;
+
+				var valuePrefix = text.AsSpan (start, caret - start);
+				var key = direct == null ? owner.Name : spelling;
+
+				AddValues (matches, owner.PortableSuggestions, key, false, start, valuePrefix);
+
+				if (remote && owner.GmailOnlyValues.Count > 0)
+					AddValues (matches, owner.GmailOnlyValues, key, true, start, valuePrefix);
+
+				return matches;
+			}
+
+			if (start < caret && text[start] == '-')
+				start++;
+
+			if (start == caret || !IsTermStart (text.AsSpan (0, start)))
 				return matches;
 
 			string prefix = text[start..caret];
-			int end = caret < text.Length && text[caret] == ':' ? caret + 1 : caret;
+			int end = colon ? caret + 1 : caret;
 
 			foreach (var field in MailSearchOperator.ForSyntax (syntax)) {
 				if ((!remote && field.Requirement != SearchRequirement.None) || (fuzzy && !field.SupportsFuzzy))
@@ -117,9 +171,10 @@ namespace DoodleMail.Desktop {
 					SearchRequirement.Fuzzy => field.Description + " (requires IMAP FUZZY)",
 					_ => field.Description
 				};
+				var label = name + ":";
 				var example = name + field.Example[field.Name.Length..];
 
-				matches.Add (new SearchSuggestion (start, end, name + ":", description, example));
+				matches.Add (new SearchSuggestion (start, end, label, label, description, example));
 			}
 
 			return matches;
