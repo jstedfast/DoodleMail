@@ -86,6 +86,9 @@ namespace DoodleMail.Desktop {
 			if (request.Kind == SearchValueKind.ListId)
 				return request.ListIds (rows.SelectMany (CachedListHeaders));
 
+			if (request.Kind == SearchValueKind.MessageId)
+				return request.MessageIds (rows.SelectMany (row => row.ThreadReferences.Prepend (row.MessageId)));
+
 			var contacts = new List<ContactAddress> ();
 
 			if (request.Prefix.Length > 0) {

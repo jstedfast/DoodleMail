@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using MailKit.Search;
+using MimeKit.Utils;
 
 namespace DoodleMail.Storage {
 	/// <summary>
@@ -109,12 +111,15 @@ namespace DoodleMail.Storage {
 	/// </remarks>
 	public sealed class MailSearchPlan
 	{
-		MailSearchPlan (SearchQuery? with, SearchQuery? without, bool structured, bool canUseGmailRaw = false)
+		readonly string? gmailText;
+
+		MailSearchPlan (SearchQuery? with, SearchQuery? without, bool structured, bool canUseGmailRaw = false, string? gmailText = null)
 		{
 			WithAttachments = with;
 			WithoutAttachments = without;
 			IsStructured = structured;
 			CanUseGmailRaw = canUseGmailRaw;
+			this.gmailText = gmailText;
 		}
 
 		/// <summary>
@@ -139,11 +144,64 @@ namespace DoodleMail.Storage {
 		/// Gets whether a Gmail-capable server can interpret the original text as a native expression.
 		/// </summary>
 		/// <remarks>
-		/// This is a property of the text, not the connection. Check <c>X-GM-EXT-1</c> separately
-		/// and keep any active folder or flag filter when using <c>X-GM-RAW</c>.
+		/// This applies to the original text only. Use <see cref="ForGmail"/> on an
+		/// <c>X-GM-EXT-1</c> connection to translate portable Message-ID conditions as well.
 		/// </remarks>
 		/// <value>False for plain text, Outlook syntax, and expressions using portable-only syntax.</value>
 		public bool CanUseGmailRaw { get; }
+
+		static string? GmailMessageId (string bracketed)
+		{
+			var id = bracketed.AsSpan ()[1..^1];
+
+			// Never expose a search delimiter in an identifier as Gmail query syntax.
+			if (id.ContainsAny ('"', '\\'))
+				return null;
+
+			return id.ContainsAny ("(){}:") ? $"rfc822msgid:\"{id}\"" : $"rfc822msgid:{id}";
+		}
+
+		[return: NotNullIfNotNull (nameof (query))]
+		static SearchQuery? TranslateMessageIds (SearchQuery? query)
+		{
+			if (query is HeaderSearchQuery { Field: "Message-Id" } header && GmailMessageId (header.Value) is { } term)
+				return SearchQuery.GMailRawSearch (term);
+
+			if (query is BinarySearchQuery binary) {
+				var left = TranslateMessageIds (binary.Left);
+				var right = TranslateMessageIds (binary.Right);
+
+				if (left != binary.Left || right != binary.Right)
+					return new BinarySearchQuery (binary.Term, left, right);
+			} else if (query is UnarySearchQuery unary) {
+				var operand = TranslateMessageIds (unary.Operand);
+
+				if (operand != unary.Operand)
+					return new UnarySearchQuery (unary.Term, operand);
+			}
+
+			return query;
+		}
+
+		/// <summary>
+		/// Selects the search plan to execute on a server advertising X-GM-EXT-1.
+		/// </summary>
+		/// <remarks>
+		/// Native Gmail expressions use X-GM-RAW. In other expressions, including expanded saved
+		/// searches, only individual Message-ID predicates are translated to rfc822msgid:.
+		/// The portable predicates remain available for the cache and other accounts.
+		/// </remarks>
+		/// <returns>A plan with the same reference time, or this plan if no translation is needed.</returns>
+		public MailSearchPlan ForGmail ()
+		{
+			var with = gmailText != null ? SearchQuery.GMailRawSearch (gmailText) : TranslateMessageIds (WithAttachments);
+			var without = gmailText != null || WithAttachments == WithoutAttachments ? with : TranslateMessageIds (WithoutAttachments);
+
+			if (with == WithAttachments && without == WithoutAttachments)
+				return this;
+
+			return new MailSearchPlan (with, without, IsStructured) { ReferenceTime = ReferenceTime };
+		}
 
 		/// <summary>
 		/// Gets the UTC instant captured once when this plan was parsed.
@@ -198,10 +256,10 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
-		/// Gets whether a referenced search requires native Gmail evaluation.
+		/// Gets whether a search requires native Gmail evaluation.
 		/// </summary>
 		/// <remarks>
-		/// Only the referenced expression is sent as X-GM-RAW, never the name of the saved search.
+		/// A query: operand sends only the referenced expression, never the saved name.
 		/// </remarks>
 		public bool RequiresGmail {
 			get { return ContainsTerm (SearchTerm.GMailRaw); }
@@ -241,6 +299,31 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Validates a complete message identifier for a messageid: or references: search.
+		/// </summary>
+		/// <param name="value">A bare identifier or a single identifier in angle brackets.</param>
+		/// <returns>The identifier without brackets, or null for incomplete or multiple identifiers.</returns>
+		public static string? NormalizeMessageId (string? value)
+		{
+			var id = value?.Trim (' ', '\t');
+
+			if (string.IsNullOrEmpty (id))
+				return null;
+
+			if (id[0] == '<' && id[^1] == '>')
+				id = id[1..^1];
+
+			int at = id.IndexOf ('@');
+
+			if (at <= 0 || at == id.Length - 1 || at != id.LastIndexOf ('@') ||
+				id.Any (c => c is '<' or '>' || char.IsWhiteSpace (c) || char.IsControl (c)))
+				return null;
+
+			// MimeKit also accepts a leading identifier followed by other header text.
+			return MimeUtils.ParseMessageId (id) == id ? id : null;
+		}
+
+		/// <summary>
 		/// Parses a Gmail or Outlook expression without contacting a mail store.
 		/// </summary>
 		/// <remarks>
@@ -258,6 +341,9 @@ namespace DoodleMail.Storage {
 		/// In both dialects, <c>recipient:</c> searches To, Cc and Bcc, and <c>participant:</c>
 		/// also searches From. Only <c>sender:</c> and <c>replyto:</c> search the corresponding
 		/// Sender and Reply-To headers; neither falls back to From.
+		/// <c>messageid:</c> matches the complete MIME Message-ID. Gmail syntax also accepts
+		/// <c>rfc822msgid:</c> as an alias. <c>references:</c> looks
+		/// for that identifier in either References or In-Reply-To, not the message's own ID.
 		/// Both dialects accept <c>listid:</c>, which matches a complete bracketed identifier
 		/// in the List-Id header rather than searching its display name.
 		/// Both also support <c>filename:</c> for attachment name substrings or whole-name
@@ -588,6 +674,8 @@ namespace DoodleMail.Storage {
 			readonly string text;
 
 			MailSearchExpression? expression;
+			StringBuilder? gmailText;
+			int gmailOffset;
 			string? unsupported;
 			bool gmailExtension;
 			bool inFuzzyGroup;
@@ -635,7 +723,8 @@ namespace DoodleMail.Storage {
 				var value = word[(colon + 1)..];
 				var key = word[..colon];
 
-				if (key.Equals ("listid", StringComparison.OrdinalIgnoreCase))
+				if (key.Equals ("listid", StringComparison.OrdinalIgnoreCase) || key.Equals ("messageid", StringComparison.OrdinalIgnoreCase) ||
+					key.Equals ("rfc822msgid", StringComparison.OrdinalIgnoreCase) || key.Equals ("references", StringComparison.OrdinalIgnoreCase))
 					return true;
 
 				return !value.StartsWith ("//") && !(colon == 1 && !value.IsEmpty && value[0] is ('\\' or '/'))
@@ -829,12 +918,17 @@ namespace DoodleMail.Storage {
 				if (Current.Kind != Kind.End)
 					throw new FormatException ("Unexpected delimiter in the search expression.");
 
-				if (unsupported != null) {
-					if (syntax == SearchSyntax.Gmail && gmailExtension)
-						throw new FormatException ("Cannot combine a server-only operator with a non-Gmail operator.");
+				if (unsupported != null && gmailExtension)
+					throw new FormatException ("Cannot combine a server-only operator with a non-Gmail operator.");
 
-					if (!capture)
-						throw new UnsupportedSearchOperatorException ($"Unsupported search operator: {unsupported}.");
+				var translated = gmailText?.Append (text.AsSpan (gmailOffset)).ToString ();
+
+				if (unsupported != null && !capture) {
+					// The caller can only defer the original text when no translation was needed.
+					if (translated != null)
+						return Both (SearchQuery.GMailRawSearch (translated));
+
+					throw new UnsupportedSearchOperatorException ($"Unsupported search operator: {unsupported}.");
 				}
 
 				var without = SamePredicate (result.WithAttachments, result.WithoutAttachments) ? result.WithAttachments : result.WithoutAttachments;
@@ -844,7 +938,7 @@ namespace DoodleMail.Storage {
 				bool native = syntax == SearchSyntax.Gmail && !gmailExtension &&
 					!MimeSearchQuery.ContainsFilter (result.WithAttachments) && !MimeSearchQuery.ContainsFilter (without);
 
-				return new MailSearchPlan (result.WithAttachments, without, true, native);
+				return new MailSearchPlan (result.WithAttachments, without, true, native && translated == null, native ? translated ?? text : null);
 			}
 
 			// expression := conjunction ('OR' conjunction)*. A field scope, if present,
@@ -1050,6 +1144,17 @@ namespace DoodleMail.Storage {
 				int next = index;
 				var result = Field (key, value);
 
+				// Replace only parsed operands, not quoted text or values that look like fields.
+				if (!capture && syntax == SearchSyntax.Gmail && result.WithAttachments is HeaderSearchQuery { Field: "Message-Id" } header) {
+					if (GmailMessageId (header.Value) is { } term) {
+						gmailText ??= new StringBuilder (text.Length);
+						gmailText.Append (text, gmailOffset, start - gmailOffset).Append (term);
+						gmailOffset = start + text.AsSpan (start, Current.Start - start).TrimEnd ().Length;
+					} else {
+						gmailExtension = true;
+					}
+				}
+
 				if (capture) {
 					// Outlook permits the size unit to follow the number as a separate token.
 					if (index > next)
@@ -1248,9 +1353,9 @@ namespace DoodleMail.Storage {
 
 			MailSearchPlan Field (string key, string value)
 			{
-				var field = MailSearchOperator.Find (key);
+				var field = MailSearchOperator.Find (key, syntax);
 
-				if (field == null || (field.Syntax.HasValue && field.Syntax != syntax))
+				if (field == null)
 					throw new FormatException ($"Unknown {syntax} search operator: {key}:.");
 
 				if (field.ValueKind == SearchValueKind.Address) {
@@ -1276,6 +1381,15 @@ namespace DoodleMail.Storage {
 					var id = MailingListId.Normalize (value) ?? throw InvalidValue (key);
 
 					return Both (SearchQuery.HeaderContains ("List-Id", "<" + id + ">"));
+				case "messageid" or "references":
+					gmailExtension |= field.Name == "references";
+					var messageId = NormalizeMessageId (value) ?? throw InvalidValue (key);
+					var token = "<" + messageId + ">";
+
+					if (field.Name == "messageid")
+						return Both (SearchQuery.HeaderContains ("Message-Id", token));
+
+					return Both (SearchQuery.HeaderContains ("References", token).Or (SearchQuery.HeaderContains ("In-Reply-To", token)));
 				case "from": return Both (SearchQuery.FromContains (value));
 				case "to": return Both (SearchQuery.ToContains (value));
 				case "cc": return Both (SearchQuery.CcContains (value));

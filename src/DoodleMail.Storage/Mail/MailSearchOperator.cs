@@ -149,6 +149,8 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
 			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
 			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),
+			new MailSearchOperator ("messageid", null, SearchValueKind.MessageId, "Complete Message-ID of a message", "abc@example.org"),
+			new MailSearchOperator ("references", null, SearchValueKind.MessageId, "Message-ID in References or In-Reply-To", "abc@example.org"),
 			new MailSearchOperator ("filename", null, SearchValueKind.FileName, "Attachment name or wildcard pattern", "*.pdf"),
 			new MailSearchOperator ("ext", null, SearchValueKind.Extension, "Attachment file extension", "pdf"),
 			new MailSearchOperator ("mimetype", null, SearchValueKind.MimeType, "MIME type of any part, including inline content", "image/*"),
@@ -168,7 +170,6 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("label", SearchSyntax.Gmail, SearchValueKind.Label, "Gmail label", "family", SearchRequirement.Gmail),
 			new MailSearchOperator ("list", SearchSyntax.Gmail, SearchValueKind.Text, "Mailing list", "team@example.com", SearchRequirement.Gmail),
 			new MailSearchOperator ("deliveredto", SearchSyntax.Gmail, SearchValueKind.Address, "Delivery address", "amy@example.com", SearchRequirement.Gmail),
-			new MailSearchOperator ("rfc822msgid", SearchSyntax.Gmail, SearchValueKind.MessageId, "Message-ID header", "abc@example.com", SearchRequirement.Gmail),
 			new MailSearchOperator ("header", SearchSyntax.Gmail, SearchValueKind.Text, "Message header", "List-Id:team.example.com", SearchRequirement.Gmail),
 
 			new MailSearchOperator ("body", SearchSyntax.Outlook, SearchValueKind.Text, "Text in the message body", "invoice", aliases: ["content"]),
@@ -190,6 +191,9 @@ namespace DoodleMail.Storage {
 				foreach (var alias in field.Aliases)
 					byName.Add (alias, field);
 			}
+
+			// Accept Gmail's spelling without advertising a second Message-ID field.
+			byName.Add ("rfc822msgid", byName["messageid"]);
 		}
 
 		static IReadOnlyList<(string Value, string Description)> BooleanSuggestions (string yes, string no)
@@ -355,6 +359,22 @@ namespace DoodleMail.Storage {
 		public static MailSearchOperator? Find (string name)
 		{
 			return byName.GetValueOrDefault (name);
+		}
+
+		/// <summary>
+		/// Resolves an operator spelling accepted by the selected dialect to its canonical field.
+		/// </summary>
+		/// <param name="name">The operator name without its colon, ignoring case.</param>
+		/// <param name="syntax">The dialect in which to interpret the name.</param>
+		/// <returns>The shared field, or null for an unknown or unsupported spelling.</returns>
+		public static MailSearchOperator? Find (string name, SearchSyntax syntax)
+		{
+			if (syntax != SearchSyntax.Gmail && name.Equals ("rfc822msgid", StringComparison.OrdinalIgnoreCase))
+				return null;
+
+			var field = Find (name);
+
+			return field?.Syntax == null || field.Syntax == syntax ? field : null;
 		}
 
 		/// <summary>

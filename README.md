@@ -205,9 +205,10 @@ The search box inserts a fixed date, such as `2026/02/01` or `2026-02-01`.
 For any address field, type part of a name or address to match
 local contacts, cached contacts from the selected account (**All accounts**
 includes the other accounts), and correspondents from loaded message summaries.
-`listid:` suggests mailing lists from those summaries. The address and mailing
-list fields in both basic and advanced **Search options** offer the same
-suggestions. Typing never fetches mail or contacts from a server.
+`listid:` suggests mailing lists from those summaries. `messageid:` and
+`references:` suggest message IDs from the same messages and their thread
+references. These suggestions also appear in **Search options** for the
+corresponding fields. Typing never fetches mail or contacts from a server.
 
 Click a suggestion to insert it, or press **Tab** to accept the first one. Use **Up** and
 **Down** to select a different suggestion, then **Tab** or **Enter** to insert it.
@@ -225,6 +226,11 @@ active filter. For example, these find unread messages from Amy with attachments
 Use `recipient:amy` to search To, Cc and Bcc together, or `participant:amy`
 to include From as well. `sender:` and `replyto:` search the Sender and
 Reply-To headers separately.
+
+Use `messageid:abc@example.org` to find a message by its complete Message-ID
+or `references:abc@example.org` to find replies that list the identifier in
+References or In-Reply-To. DoodleMail translates `messageid:` to Gmail's
+native `rfc822msgid:` when available. Gmail-style syntax accepts either spelling.
 
 In either syntax, `filename:"quarterly report"` finds that phrase anywhere
 in a decoded attachment name. With `*`, the pattern matches the whole name:

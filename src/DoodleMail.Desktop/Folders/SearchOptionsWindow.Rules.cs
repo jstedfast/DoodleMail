@@ -272,6 +272,8 @@ namespace DoodleMail.Desktop {
 					"replyto" => "Reply-To",
 					"query" => "Saved search",
 					"listid" => "Mailing list ID",
+					"messageid" => "Message-ID",
+					"references" => "References or In-Reply-To",
 					"filename" => "Attachment name",
 					"ext" => "File extension",
 					"mimetype" => "MIME type",
@@ -284,7 +286,7 @@ namespace DoodleMail.Desktop {
 					"older_than" => "Older than",
 					"hasattachment" => "Has attachments",
 					"deliveredto" => "Delivered to",
-					"is" or "has" or "category" or "in" or "rfc822msgid" => field.Description,
+					"is" or "has" or "category" or "in" => field.Description,
 					_ => char.ToUpperInvariant (field.Name[0]) + field.Name[1..].Replace ('_', ' ')
 				};
 			}

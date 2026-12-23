@@ -212,22 +212,25 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		/// <summary>
-		/// Negating a header condition must not include messages whose headers have not been fetched yet.
+		/// Identifier searches use the base summary. Sender and Reply-To require explicit header results.
 		/// </summary>
-		[Test]
-		public async Task CachedAddressSearchDistinguishesMissingHeadersFromUnfetchedHeaders ()
+		[TestCase ("-sender:relay -replyto:support", 3, true)]
+		[TestCase ("-references:root@example.org", 1, false)]
+		[TestCase ("references:first@example.org", 3, false)]
+		[TestCase ("messageid:root@example.org", 1, false)]
+		public async Task CachedHeaderSearchDistinguishesMissingHeadersFromUnfetchedHeaders (string text, int expected, bool needsHeaders)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
 
 			listener.Start ();
-			var peer = ServeAsync (listener, stop.Token, movingToTrash: true);
+			var peer = ServeAsync (listener, stop.Token, movingToTrash: true, messageIds: true);
 
 			try {
 				using var client = new ImapClient ();
 				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
-				var query = FolderQuery.Parse ("-sender:relay -replyto:support", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+				var query = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
 				var criteria = query.Criteria (false);
 				var matches = new List<Guid> ();
 
@@ -237,15 +240,17 @@ namespace DoodleMail.Storage.Tests
 				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
 				var ids = page.Select (row => row.UniqueId).ToArray ();
 
-				Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.False);
-				Assert.That (matches, Is.Empty);
+				if (needsHeaders) {
+					Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.False);
+					Assert.That (matches, Is.Empty);
 
-				cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["Sender", "Reply-To"])));
-				await cache.RefreshCachedPageExtrasAsync (client, key, ids, stop.Token);
+					cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["Sender", "Reply-To"])));
+					await cache.RefreshCachedPageExtrasAsync (client, key, ids, stop.Token);
+				}
 				await client.DisconnectAsync (true, stop.Token);
 
 				Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.True);
-				Assert.That (cache.GetCachedMembership (matches.Single ())!.Uid, Is.EqualTo (3));
+				Assert.That (cache.GetCachedMembership (matches.Single ())!.Uid, Is.EqualTo (expected));
 			} finally {
 				await peer;
 				directory.Delete (true);
@@ -1394,7 +1399,7 @@ namespace DoodleMail.Storage.Tests
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
-			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false)
+			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -1502,6 +1507,15 @@ namespace DoodleMail.Storage.Tests
 					if (replaceOnReselect && count > 512)
 						removed = 1;
 					await writer.WriteLineAsync ($"* {count} EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 17] valid\r\n* OK [UIDNEXT {(movingToTrash ? 4 : inboxArrivals ? (count + removed) * 2 + 1 : 2)}] next");
+				} else if (messageIds && command.StartsWith ("FETCH ")) {
+					Assert.That (command, Does.Contain ("BODY.PEEK[HEADER.FIELDS (REFERENCES)]"));
+					for (int uid = 1; uid <= count; uid++) {
+						var parent = uid == 3 ? "\"<first@example.org> <root@example.org>\"" : "NIL";
+						var id = uid == 1 ? "root" : "notroot";
+						var header = uid == 1 ? "\r\n" : $"References: <{(uid == 2 ? "root" : "other")}@example.org>\r\n\r\n";
+
+						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} FLAGS () ENVELOPE (NIL \"test\" NIL NIL NIL NIL NIL NIL {parent} \"<{id}@example.org>\") BODY[HEADER.FIELDS (REFERENCES)] {{{header.Length}}}\r\n{header})");
+					}
 				} else if (movingToTrash && command.StartsWith ("FETCH ")) {
 					for (int i = 1; i <= count; i++) {
 						int uid = moved && !inTrash ? 2 : i;

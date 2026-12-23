@@ -307,6 +307,46 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (matches[0].Label, Is.EqualTo ("listid:Team.Lists.Example"));
 		}
 
+		/// <summary>
+		/// A partial identifier can be completed in the search box and edited as a portable rule.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "messageid:ab")]
+		[TestCase (SearchSyntax.Outlook, "references:<ab")]
+		public void MessageIdCompletionInsertsOneCompleteIdentifier (SearchSyntax syntax, string text)
+		{
+			SearchSuggestion.Find (text, text.Length, syntax, false, out var request);
+
+			Assert.That (request!.Kind, Is.EqualTo (SearchValueKind.MessageId));
+			var matches = request.MessageIds ([null, "cab@example.org", "ab", "abc@example.org", "<ABC@example.org>"]);
+			var completed = text[..matches[0].Start] + matches[0].Text;
+			var (remaining, rules) = FolderQuery.SplitRules (completed, syntax, false);
+
+			Assert.That (matches.Select (item => item.Text), Is.EqualTo (new[] { "abc@example.org", "cab@example.org" }));
+			Assert.That (remaining, Is.Empty);
+			Assert.That (rules!.Operands.Single ().Value, Is.EqualTo ("abc@example.org"));
+			Assert.That (FolderQuery.Condition (rules.Operands.Single ().Field, "abc@example.org", false, syntax), Is.EqualTo (completed));
+		}
+
+		/// <summary>
+		/// Gmail's spelling resolves to the single editable field without adding another completion.
+		/// </summary>
+		[Test]
+		public void GmailMessageIdAliasUsesThePortableEditor ()
+		{
+			const string text = "rfc822msgid:abc@example.org";
+			var (remaining, rules) = FolderQuery.SplitRules (text, SearchSyntax.Gmail, false);
+			var field = rules!.Operands.Single ().Field;
+
+			Assert.That (remaining, Is.Empty);
+			Assert.That (field, Is.SameAs (MailSearchOperator.Find ("messageid")));
+			Assert.That (MailSearchOperator.ForSyntax (SearchSyntax.Gmail).Where (item => item.ValueKind == SearchValueKind.MessageId)
+				.Select (item => item.Name), Is.EquivalentTo (new[] { "messageid", "references" }));
+			Assert.That (SearchSuggestion.Find ("rfc", 3, SearchSyntax.Gmail, true), Is.Empty);
+			Assert.That (SearchSuggestion.Find ("mess", 4, SearchSyntax.Gmail, true).Single ().Text, Is.EqualTo ("messageid:"));
+			SearchSuggestion.Find (text, text.Length, SearchSyntax.Outlook, true, out var request);
+			Assert.That (request, Is.Null);
+		}
+
 		[TestCase ("\"from:al|\"")]
 		[TestCase ("from:\"al|\"")]
 		[TestCase ("subject:(from:al|)")]
@@ -624,6 +664,61 @@ namespace DoodleMail.Storage.Tests {
 		public void InvalidSizeCannotBecomeASearchTerm (string size)
 		{
 			Assert.That (() => FolderQuery.AddFilters (string.Empty, new FolderSearchOptions (Size: size), SearchSyntax.Gmail), Throws.TypeOf<FormatException> ());
+		}
+
+		/// <summary>
+		/// A live Gmail search uses the native spelling without changing the input or the portable plan.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "messageid:<abc+123@example.org>")]
+		[TestCase (SearchSyntax.Gmail, "rfc822msgid:abc+123@example.org")]
+		[TestCase (SearchSyntax.Outlook, "messageid:abc+123@example.org")]
+		public void MessageIdUsesTheConnectedServersCapabilities (SearchSyntax syntax, string text)
+		{
+			var query = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, syntax, true);
+			var gmail = (TextSearchQuery) query.Criteria (false, Gmail).Candidates;
+			var imap = (HeaderSearchQuery) query.Criteria (false, new ImapCapabilities ([])).Candidates;
+
+			Assert.That ((gmail.Term, gmail.Text), Is.EqualTo ((SearchTerm.GMailRaw, "rfc822msgid:abc+123@example.org")));
+			Assert.That ((imap.Field, imap.Value), Is.EqualTo (("Message-Id", "<abc+123@example.org>")));
+			Assert.That (query.Criteria (false).Candidates, Is.SameAs (imap));
+			Assert.That (query.CanSearchCache, Is.True);
+			Assert.That (query.Text, Is.EqualTo (text));
+		}
+
+		/// <summary>
+		/// Only actual ID operands change in a native query, including when it is referenced by name.
+		/// </summary>
+		[Test]
+		public void GmailOnlyExpressionsTranslateMessageIdsWithoutChangingLiterals ()
+		{
+			const string text = "label:work {MESSAGEID:\"<a@example.org>\" -messageid:b@example.org} subject:\"messageid:keep\"";
+			const string expected = "label:work {rfc822msgid:a@example.org -rfc822msgid:b@example.org} subject:\"messageid:keep\"";
+			var saved = new SavedSearch ("Work", text, SearchSyntax.Gmail, default, "other", FolderFilter.All, MailSortField.Index, false);
+			var direct = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var reference = FolderQuery.Parse ("query:Work", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook, true, [saved]);
+
+			foreach (var query in new[] { direct, reference }) {
+				Assert.That (query.CanSearchCache, Is.False);
+				Assert.Throws<InvalidOperationException> (() => query.Criteria (false));
+				Assert.That (((TextSearchQuery) query.Criteria (false, Gmail).Candidates).Text, Is.EqualTo (expected));
+			}
+		}
+
+		/// <summary>
+		/// Non-native conditions and membership filters stay outside the Gmail Message-ID predicate.
+		/// </summary>
+		[Test]
+		public void MixedMessageIdSearchKeepsOtherPredicatesPortable ()
+		{
+			var query = FolderQuery.Parse ("-messageid:abc@example.org ext:pdf", MailSortField.Index, false, FolderFilter.Unread, SearchSyntax.Gmail, true);
+			var criteria = query.Criteria (false, Gmail);
+			var and = (BinarySearchQuery) criteria.Candidates;
+			var not = (UnarySearchQuery) and.Right;
+
+			Assert.That (criteria.NeedsAttachmentCheck, Is.True);
+			Assert.That (and.Left, Is.SameAs (SearchQuery.NotSeen));
+			Assert.That (not.Term, Is.EqualTo (SearchTerm.Not));
+			Assert.That (((TextSearchQuery) not.Operand).Text, Is.EqualTo ("rfc822msgid:abc@example.org"));
 		}
 
 		[Test]

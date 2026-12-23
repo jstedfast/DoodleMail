@@ -88,6 +88,25 @@ namespace DoodleMail.Desktop {
 				.Select (id => Suggest (id, "Mailing list"))
 				.ToList ();
 		}
+
+		/// <summary>
+		/// Suggests complete message identifiers from loaded messages and their thread ancestors.
+		/// </summary>
+		/// <param name="ids">Message-IDs and thread references in descending message receipt order.</param>
+		/// <returns>Up to ten distinct identifiers, preferring prefix matches.</returns>
+		internal List<SearchSuggestion> MessageIds (IEnumerable<string?> ids)
+		{
+			var prefix = Prefix.StartsWith ('<') ? Prefix[1..] : Prefix;
+
+			return ids.Where (id => id != null && id.Contains (prefix, Comparison))
+				.Select (MailSearchPlan.NormalizeMessageId).OfType<string> ()
+				.Where (id => id.Length > prefix.Length)
+				.Distinct (StringComparer.OrdinalIgnoreCase)
+				.OrderByDescending (id => id.StartsWith (prefix, Comparison))
+				.Take (10)
+				.Select (id => Suggest (id, "Message-ID"))
+				.ToList ();
+		}
 	}
 
 	/// <summary>
@@ -270,6 +289,10 @@ namespace DoodleMail.Desktop {
 				return matches;
 
 			var direct = FieldBefore (before, out var spelling);
+
+			if (direct != null && MailSearchOperator.Find (spelling, syntax) == null)
+				return matches;
+
 			var owner = direct ?? group;
 			bool colon = caret < text.Length && text[caret] == ':';
 
@@ -293,7 +316,7 @@ namespace DoodleMail.Desktop {
 					return matches;
 				}
 
-				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.SavedSearch) {
+				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.MessageId or SearchValueKind.SavedSearch) {
 					if (!valuePrefix.Contains ('"') && (group == null || valuePrefix is not ("AND" or "OR" or "NOT")))
 						request = new SearchValueRequest (start, key, valuePrefix.ToString (), owner.ValueKind);
 

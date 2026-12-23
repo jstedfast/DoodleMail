@@ -194,9 +194,9 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	/// <remarks>
 	/// The query describes how to obtain a result, not which memberships matched at submission time.
-	/// A cached search needs a portable plan; a live Gmail search can use the original expression.
+	/// A cached search needs a portable plan; a live Gmail search can use native predicates.
 	/// </remarks>
-	/// <param name="Text">Original search text, retained for native Gmail searches.</param>
+	/// <param name="Text">Original search text, retained for editing and deferred Gmail searches.</param>
 	/// <param name="Field">Primary sort key for matching memberships.</param>
 	/// <param name="Descending">Whether to put larger sort keys first.</param>
 	/// <param name="Filter">Membership flag filter applied in addition to the text.</param>
@@ -499,7 +499,7 @@ namespace DoodleMail.Desktop {
 		{
 			try {
 				var plan = MailSearchPlan.ParseWithSavedSearches (text, syntax, searches ?? []);
-				var unsupported = plan.RequiresGmail ? "A saved search requires an online Gmail folder." : null;
+				var unsupported = plan.RequiresGmail ? "This search requires an online Gmail folder." : null;
 
 				if (!remote && unsupported != null)
 					throw new FormatException (unsupported);
@@ -517,8 +517,9 @@ namespace DoodleMail.Desktop {
 		/// Builds folder-scoped IMAP predicates for messages with and without MIME attachments.
 		/// </summary>
 		/// <remarks>
-		/// Only native-compatible Gmail text can use <c>X-GM-RAW</c>; Outlook text is never rewritten
-		/// as Gmail text. Portable relative ages use <c>WITHIN</c> when advertised and otherwise
+		/// Only native-compatible expressions can use <c>X-GM-RAW</c> as a whole. On Gmail,
+		/// individual Message-ID predicates can use it in either dialect.
+		/// Portable relative ages use <c>WITHIN</c> when advertised and otherwise
 		/// require exact internal-date refinement. Fuzzy matching has no cache or exact-match fallback.
 		/// </remarks>
 		/// <param name="hideDeleted">Whether to exclude memberships carrying the IMAP deleted flag.</param>
@@ -542,25 +543,28 @@ namespace DoodleMail.Desktop {
 			if (hideDeleted)
 				flags = flags == SearchQuery.All ? SearchQuery.NotDeleted : flags.And (SearchQuery.NotDeleted);
 
-			if (capabilities?.Contains (ImapCapability.GMailExt1) == true && Syntax == SearchSyntax.Gmail && (Plan == null || Plan.CanUseGmailRaw)) {
+			bool gmail = capabilities?.Contains (ImapCapability.GMailExt1) == true;
+
+			if (Plan == null) {
+				if (!gmail || Syntax != SearchSyntax.Gmail)
+					throw new InvalidOperationException (Unsupported + " This search requires an online Gmail folder.");
+
 				var raw = AddFlags (SearchQuery.GMailRawSearch (Text), flags);
 				return new ImapSearchCriteria (raw, raw);
 			}
 
-			if (Plan == null)
-				throw new InvalidOperationException (Unsupported + " This search requires an online Gmail folder.");
-
-			if (Plan.RequiresGmail && capabilities?.Contains (ImapCapability.GMailExt1) != true)
+			if (Plan.RequiresGmail && !gmail)
 				throw new InvalidOperationException (Unsupported);
 
 			if (Plan.RequiresFuzzy && capabilities?.Contains (ImapCapability.FuzzySearch) != true)
 				throw new InvalidOperationException ("This search requires an online IMAP server advertising SEARCH=FUZZY.");
 
-			var yes = AddFlags (Plan.WithAttachments, flags);
-			var no = Plan.WithAttachments == Plan.WithoutAttachments ? yes : AddFlags (Plan.WithoutAttachments, flags);
+			var plan = gmail ? Plan.ForGmail () : Plan;
+			var yes = AddFlags (plan.WithAttachments, flags);
+			var no = plan.WithAttachments == plan.WithoutAttachments ? yes : AddFlags (plan.WithoutAttachments, flags);
 
 			return new ImapSearchCriteria (yes, no) {
-				AgeReference = Plan.RequiresWithin && capabilities?.Contains (ImapCapability.Within) != true ? Plan.ReferenceTime : null
+				AgeReference = plan.RequiresWithin && capabilities?.Contains (ImapCapability.Within) != true ? plan.ReferenceTime : null
 			};
 		}
 

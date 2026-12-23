@@ -75,6 +75,27 @@ To find a list identifier without reading headers, right-click a message
 and choose **Find messages like this...**. DoodleMail suggests its List-Id
 or, if unavailable, its From address.
 
+## Find a message and its replies
+
+Use the complete **Message-ID** from a message's headers, with or without
+the angle brackets. Both syntaxes accept these searches:
+
+| Find | Example |
+| --- | --- |
+| The original message, including copies in the selected scope | `messageid:abc@example.org` |
+| Messages that mention its ID in References or In-Reply-To | `references:<abc@example.org>` |
+| The original and replies that reference it | `messageid:abc@example.org OR references:abc@example.org` |
+
+`references:` can find later replies as well as direct replies, but only
+if the message still lists that ID. Neither field searches subjects, body
+text, folder UIDs or archive IDs. Type part of an ID to see suggestions
+from loaded messages and their thread references.
+
+Use `messageid:` across accounts. On Gmail, DoodleMail translates it to
+`rfc822msgid:` automatically, including in searches such as
+`label:work messageid:abc@example.org`. Gmail-style syntax also accepts
+`rfc822msgid:` as an alias, even for local mail and other providers.
+
 ## Message state and attachments
 
 | Find | Gmail | Outlook |
@@ -165,7 +186,7 @@ means a count is unavailable.
 
 **Online Gmail.** Native searches include `label:travel`, `in:inbox`,
 `category:promotions`, `from:me`, `list:team@example.org`,
-`deliveredto:amy@example.org`, `rfc822msgid:abc@example.org`, `is:important`,
+`deliveredto:amy@example.org`, `is:important`,
 `has:drive`, `+invoice` and `budget AROUND 5 forecast`. They require Gmail
 syntax and a server supporting `X-GM-EXT-1`. They do not expand the selected
 folder scope. DoodleMail cannot send a mixed expression such as

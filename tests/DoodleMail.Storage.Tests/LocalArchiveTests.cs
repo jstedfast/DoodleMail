@@ -185,9 +185,11 @@ namespace DoodleMail.Storage.Tests {
 			cmd.CommandText = "PRAGMA application_id";
 			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 			cmd.CommandText = "PRAGMA user_version";
-			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (6));
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (7));
 
-			cmd.CommandText = "ALTER TABLE emails DROP COLUMN sender_headers; ALTER TABLE emails DROP COLUMN reply_to_headers;";
+			cmd.CommandText = "ALTER TABLE emails DROP COLUMN in_reply_to_headers;";
+			if (version < 6)
+				cmd.CommandText += "ALTER TABLE emails DROP COLUMN sender_headers; ALTER TABLE emails DROP COLUMN reply_to_headers;";
 			if (version < 5)
 				cmd.CommandText += "ALTER TABLE emails DROP COLUMN mime_types;";
 			if (version < 4)
@@ -459,6 +461,69 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (StructuredQuery (folder, "recipient:amy OR participant:(relay OR support)", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (StructuredQuery (folder, "sender:RELAY replyto:Rene\u0301 -from:relay", SearchSyntax.Outlook), Is.EqualTo (new[] { list.Uid }));
 				Assert.That (StructuredQuery (folder, "sender:amy OR replyto:amy", SearchSyntax.Gmail), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Message IDs and references match complete identifiers independently of the folder UID and subject.
+		/// </summary>
+		[Test]
+		public void IdentifierSearchDistinguishesOriginalsAndRepliesAcrossCopies ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-ids-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var original = Import (store, "Root\r\nMessage-ID: <root@example.org>");
+				var copy = folder.CopyTo (original.Uid, folder);
+				var reply = Import (store, "Reply\r\nMessage-ID: <reply@example.org>\r\nReferences: <root@example.org>\r\n" +
+					"\t<other@example.org>\r\nIn-Reply-To: <parent@example.org> <second@example.org>");
+				var direct = Import (store, "Direct\r\nIn-Reply-To: <root@example.org>");
+
+				Import (store, "root@example.org\r\nMessage-ID: <notroot@example.org>\r\nReferences: <notroot@example.org>");
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+
+				Assert.That (StructuredQuery (folder, "messageid:<ROOT@example.org> -ext:pdf", SearchSyntax.Gmail), Is.EqualTo (new[] { copy, original.Uid }));
+				Assert.That (StructuredQuery (folder, "references:root@example.org -ext:pdf", SearchSyntax.Outlook), Is.EqualTo (new[] { reply.Uid, direct.Uid }));
+				Assert.That (StructuredQuery (folder, "references:other@example.org references:parent@example.org references:second@example.org", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { reply.Uid }));
+				Assert.That (StructuredQuery (folder, "references:reply@example.org OR messageid:parent@example.org", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (reply.ThreadReferences, Is.EqualTo (new[] { "root@example.org", "other@example.org" }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// The original message is only needed when the old thread index cannot decide a reference match.
+		/// </summary>
+		[Test]
+		public void VersionSixReusesThreadDataAndBackfillsInReplyToOnDemand ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-legacy-ids-");
+			var messages = Path.Combine (root.FullName, "messages");
+			var offline = Path.Combine (root.FullName, "offline");
+
+			try {
+				long uid;
+
+				using (var store = new LocalStore (root.FullName))
+					uid = Import (store, "Reply\r\nMessage-ID: <reply@example.org>\r\nReferences: <root@example.org>\r\nIn-Reply-To: <parent@example.org>").Uid;
+
+				RestoreLegacySchema (root, 6);
+				Directory.Move (messages, offline);
+
+				using var reopened = new LocalStore (root.FullName);
+				var folder = reopened.GetFolder (LocalMailbox.Inbox);
+
+				Assert.That (StructuredQuery (folder, "messageid:reply@example.org references:root@example.org", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+				Directory.Move (offline, messages);
+				Assert.That (StructuredQuery (folder, "NOT references:parent@example.org", SearchSyntax.Outlook), Is.Empty);
+				Directory.Move (messages, offline);
+				Assert.That (StructuredQuery (folder, "references:parent@example.org -references:missing@example.org", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
 			} finally {
 				root.Delete (true);
 			}
@@ -807,8 +872,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (5, 0, typeof (InvalidDataException))]
 		[TestCase (6, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (6, 0, typeof (InvalidDataException))]
-		[TestCase (7, 0x444D4C41, typeof (NotSupportedException))]
-		[TestCase (7, 0, typeof (NotSupportedException))]
+		[TestCase (7, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (7, 0, typeof (InvalidDataException))]
+		[TestCase (8, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (8, 0, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
 		{

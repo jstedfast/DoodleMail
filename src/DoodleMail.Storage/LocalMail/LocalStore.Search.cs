@@ -19,7 +19,7 @@ namespace DoodleMail.Storage {
 		/// the MIME structure is unknown. A nameless attachment still counts.
 		/// </remarks>
 		readonly record struct SearchMetadata (string ListIds, string To, string Cc, string Bcc, string Sender, string ReplyTo,
-			DateTimeOffset? Sent, bool? HasAttachments, string? AttachmentNames, string? MimeTypes);
+			string InReplyTo, DateTimeOffset? Sent, bool? HasAttachments, string? AttachmentNames, string? MimeTypes);
 
 		static MimeMessage? LoadForIndexing (Stream file, CancellationToken cancellationToken)
 		{
@@ -38,7 +38,7 @@ namespace DoodleMail.Storage {
 			DateTimeOffset? sent = DateUtils.TryParse (headers[HeaderId.Date], out var date) ? date : null;
 			var metadata = new SearchMetadata (SearchHeaders (headers, HeaderId.ListId), SearchHeaders (headers, HeaderId.To),
 				SearchHeaders (headers, HeaderId.Cc), SearchHeaders (headers, HeaderId.Bcc), SearchHeaders (headers, HeaderId.Sender),
-				SearchHeaders (headers, HeaderId.ReplyTo), sent, null, null, null);
+				SearchHeaders (headers, HeaderId.ReplyTo), SearchHeaders (headers, HeaderId.InReplyTo), sent, null, null, null);
 
 			if (message == null)
 				return metadata;
@@ -76,6 +76,7 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$bcc", metadata.Bcc);
 			cmd.Parameters.AddWithValue ("$senderHeaders", metadata.Sender);
 			cmd.Parameters.AddWithValue ("$replyTo", metadata.ReplyTo);
+			cmd.Parameters.AddWithValue ("$inReplyTo", metadata.InReplyTo);
 			cmd.Parameters.AddWithValue ("$sent", (object?) metadata.Sent ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$attached", (object?) metadata.HasAttachments ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$names", (object?) metadata.AttachmentNames ?? DBNull.Value);
@@ -104,10 +105,10 @@ namespace DoodleMail.Storage {
 			}
 
 			/// <summary>
-			/// Gets whether the archive predates indexing Sender and Reply-To together with the other headers.
+			/// Gets whether the message still lacks the latest set of indexed headers.
 			/// </summary>
 			public bool NeedsHeaderIndex {
-				get { return !Metadata.HasValue && Reader.IsDBNull (14); }
+				get { return !Metadata.HasValue && Reader.IsDBNull (16); }
 			}
 
 			/// <summary>
@@ -147,6 +148,33 @@ namespace DoodleMail.Storage {
 			}
 
 			/// <summary>
+			/// Matches a complete bracketed identifier against a stored Message-ID or a member of the thread chain.
+			/// </summary>
+			/// <remarks>
+			/// The chain can contain the first In-Reply-To ID as a fallback. The references: operator
+			/// also checks In-Reply-To independently, including when a References chain exists.
+			/// </remarks>
+			public bool MatchesIdentifier (HeaderSearchQuery query)
+			{
+				var id = query.Value.AsSpan ()[1..^1];
+
+				if (query.Field == "Message-Id")
+					return !Reader.IsDBNull (17) && id.Equals (Reader.GetString (17), StringComparison.OrdinalIgnoreCase);
+
+				if (Reader.IsDBNull (18))
+					return false;
+
+				var chain = JsonSerializer.Deserialize (Reader.GetString (18), StorageJson.Default.StringArray)!;
+
+				foreach (var reference in chain) {
+					if (id.Equals (reference, StringComparison.OrdinalIgnoreCase))
+						return true;
+				}
+
+				return false;
+			}
+
+			/// <summary>
 			/// Gets a decoded header for matching, or null when the archive has not indexed it yet.
 			/// </summary>
 			public string? Header (HeaderId id)
@@ -161,6 +189,7 @@ namespace DoodleMail.Storage {
 					HeaderId.Bcc => Metadata?.Bcc ?? (Reader.IsDBNull (12) ? null : Reader.GetString (12)),
 					HeaderId.Sender => Metadata?.Sender ?? (Reader.IsDBNull (14) ? null : Reader.GetString (14)),
 					HeaderId.ReplyTo => Metadata?.ReplyTo ?? (Reader.IsDBNull (15) ? null : Reader.GetString (15)),
+					HeaderId.InReplyTo => Metadata?.InReplyTo ?? (Reader.IsDBNull (16) ? null : Reader.GetString (16)),
 					_ => throw new ArgumentOutOfRangeException (nameof (id))
 				};
 			}
@@ -199,13 +228,14 @@ namespace DoodleMail.Storage {
 			return query;
 		}
 
-		static bool UsesMessageHeaders (SearchQuery? query)
+		static bool UsesMessageHeaders (SearchQuery? query, string? field = null)
 		{
 			return query switch {
-				BinarySearchQuery binary => UsesMessageHeaders (binary.Left) || UsesMessageHeaders (binary.Right),
-				UnarySearchQuery unary => UsesMessageHeaders (unary.Operand),
-				_ => query?.Term is SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains or
-					SearchTerm.SentOn or SearchTerm.SentSince or SearchTerm.SentBefore or SearchTerm.HeaderContains
+				BinarySearchQuery binary => UsesMessageHeaders (binary.Left, field) || UsesMessageHeaders (binary.Right, field),
+				UnarySearchQuery unary => UsesMessageHeaders (unary.Operand, field),
+				HeaderSearchQuery header => field == null || header.Field == field,
+				_ => field == null && query?.Term is SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains or
+					SearchTerm.SentOn or SearchTerm.SentSince or SearchTerm.SentBefore
 			};
 		}
 
@@ -266,11 +296,14 @@ namespace DoodleMail.Storage {
 				return row.Header (HeaderId.Subject)?.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
 				return row.Header (HeaderId.From)?.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
+			case SearchTerm.HeaderContains when query is HeaderSearchQuery { Field: "Message-Id" or "References" } identifier:
+				return row.MatchesIdentifier (identifier);
 			case SearchTerm.HeaderContains when query is HeaderSearchQuery header:
 				var field = header.Field switch {
 					"List-Id" => HeaderId.ListId,
 					"Sender" => HeaderId.Sender,
 					"Reply-To" => HeaderId.ReplyTo,
+					"In-Reply-To" => HeaderId.InReplyTo,
 					_ => throw new NotSupportedException ($"Unsupported local search header: {header.Field}.")
 				};
 
@@ -355,10 +388,10 @@ namespace DoodleMail.Storage {
 			cmd.Transaction = transaction;
 			cmd.CommandText = """
 				UPDATE emails SET list_id_headers=$lists,to_headers=$to,cc_headers=$cc,bcc_headers=$bcc,sent_date=$sent,
-					sender_headers=$senderHeaders,reply_to_headers=$replyTo,
+					sender_headers=$senderHeaders,reply_to_headers=$replyTo,in_reply_to_headers=$inReplyTo,
 					has_attachments=COALESCE($attached,has_attachments),attachment_names=COALESCE($names,attachment_names),
 					mime_types=COALESCE($types,mime_types)
-				WHERE id=$id AND (sender_headers IS NULL OR ($attached IS NOT NULL AND
+				WHERE id=$id AND (in_reply_to_headers IS NULL OR ($attached IS NOT NULL AND
 					(has_attachments IS NULL OR attachment_names IS NULL OR mime_types IS NULL)))
 				""";
 
@@ -405,17 +438,19 @@ namespace DoodleMail.Storage {
 				throw new InvalidOperationException ("The local archive does not support fuzzy search. Choose an IMAP account that supports SEARCH=FUZZY.");
 
 			if (plan.RequiresGmail)
-				throw new InvalidOperationException ("A saved search requires an online Gmail folder.");
+				throw new InvalidOperationException ("This search requires an online Gmail folder.");
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 			var with = NormalizeHeaderTerms (plan.WithAttachments);
 			var without = plan.WithAttachments == plan.WithoutAttachments ? with : NormalizeHeaderTerms (plan.WithoutAttachments);
 			var usesHeaders = UsesMessageHeaders (with) || UsesMessageHeaders (without);
+			var usesReferences = usesHeaders && (UsesMessageHeaders (with, "References") || UsesMessageHeaders (without, "References"));
 			var usesMime = MimeSearchQuery.ContainsFilter (with) || MimeSearchQuery.ContainsFilter (without);
 
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
-				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date,sender_headers,reply_to_headers" : string.Empty) +
+				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date,sender_headers,reply_to_headers,in_reply_to_headers,message_id" : string.Empty) +
+				(usesReferences ? ",thread_refs" : string.Empty) +
 				(usesMime ? ",attachment_names,mime_types" : string.Empty) +
 				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
 				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
