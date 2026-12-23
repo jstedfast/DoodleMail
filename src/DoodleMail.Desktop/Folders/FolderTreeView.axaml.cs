@@ -239,21 +239,29 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Prefer the current row when it represents the same scope. Never substitute a similarly named mailbox.
 		/// </remarks>
-		internal Location? SearchTarget (SavedSearch search)
+		internal Location? SearchTarget (SavedSearch search, Location? current)
 		{
-			if (SelectedLocation is { } current && nodes.ContainsKey (current) && SearchAnchor (current, search.Area) == search.Anchor)
+			if (current != null && nodes.ContainsKey (current) && SearchAnchor (current, search.Area) == search.Anchor)
 				return current;
 
 			return nodes.Keys.FirstOrDefault (target => SearchAnchor (target, search.Area) == search.Anchor);
 		}
 
 		/// <summary>
-		/// Selects the search anchor without starting an unfiltered folder load before the saved query runs.
+		/// Selects a pinned search or its real mailbox without starting an unfiltered folder load.
 		/// </summary>
-		internal void SelectSearchTarget (Location target)
+		internal void SelectSearchTarget (Location target, SavedSearch? saved = null)
 		{
-			if (SelectedLocation != target)
+			if (saved != null && smartRows.TryGetValue (saved, out var row)) {
+				// A shortcut may arrive before a rebuilt branch has realized its selected mailbox.
+				if (Folders.SelectedItem is TreeViewItem { IsLoaded: false })
+					Folders.UpdateLayout ();
+
+				smartTarget = target;
+				SelectCanonicalRow (row);
+			} else if (SelectedSmartFolder != null || SelectedLocation != target) {
 				SelectCanonicalRow (nodes[target]);
+			}
 		}
 
 		/// <summary>
@@ -276,12 +284,13 @@ namespace DoodleMail.Desktop {
 		/// Gets the destination represented by the selected node.
 		/// </summary>
 		/// <remarks>
-		/// Account groups and other structural nodes are not selectable mailbox destinations.
+		/// A smart folder keeps its resolved mailbox for message operations. Account groups
+		/// and other structural nodes are not selectable mailbox destinations.
 		/// </remarks>
 		/// <value>The selected location, or null if the selection has no destination.</value>
 		internal Location? SelectedLocation {
 			get {
-				return (Folders.SelectedItem as TreeViewItem)?.Tag as Location;
+				return SelectedSmartFolder != null ? smartTarget : (Folders.SelectedItem as TreeViewItem)?.Tag as Location;
 			}
 		}
 
@@ -300,7 +309,12 @@ namespace DoodleMail.Desktop {
 
 		void OnFolderSelected (object? sender, SelectionChangedEventArgs e)
 		{
-			if (!rebuilding && Folders.SelectedItem is TreeViewItem node)
+			if (rebuilding || Folders.SelectedItem is not TreeViewItem node)
+				return;
+
+			if (node.Tag is SavedSearch saved)
+				SmartFolderSelected?.Invoke (saved);
+			else
 				FolderSelected?.Invoke (node.Tag as Location);
 		}
 
@@ -314,8 +328,10 @@ namespace DoodleMail.Desktop {
 		/// <param name="count">Unread messages at the destination.</param>
 		internal void SetUnread (Location target, int count)
 		{
-			if (nodes.TryGetValue (target, out var node))
+			if (nodes.TryGetValue (target, out var node) && Unread (node) != count) {
 				ShowUnread (node, TextSearch.GetText (node) ?? "", count);
+				MailboxUnreadChanged?.Invoke ();
+			}
 
 			if (aliases.TryGetValue (target, out var alias))
 				ShowUnread (alias, TextSearch.GetText (alias) ?? "", count);
@@ -437,7 +453,7 @@ namespace DoodleMail.Desktop {
 			label.FontWeight = label.Classes.Contains ("Heading") || node.IsSelected || Unread (node) > 0 ? FontWeight.Bold : FontWeight.Normal;
 		}
 
-		static void ShowUnread (TreeViewItem node, string name, int count)
+		static void ShowUnread (TreeViewItem node, string name, int count, bool partial = false)
 		{
 			var header = (DockPanel) node.Header!;
 			var text = Label (node);
@@ -449,12 +465,14 @@ namespace DoodleMail.Desktop {
 				var badge = (TextBlock) actions.Children[0];
 				var button = (Button) actions.Children[1];
 
-				badge.Text = count > 0 ? count.ToString ("N0") : "";
-				badge.IsVisible = count > 0;
+				badge.Text = partial ? (count > 0 ? $"{count:N0}+" : "?") : count > 0 ? count.ToString ("N0") : "";
+				badge.IsVisible = count > 0 || partial;
 				AutomationProperties.SetName (button, $"Actions for {name}");
 			}
 
-			AutomationProperties.SetName (node, count > 0 ? $"{name}, {count:N0} unread" : name);
+			var description = count > 0 ? $"{name}, {count:N0} unread" : name;
+
+			AutomationProperties.SetName (node, partial ? $"{description}, incomplete count" : description);
 		}
 
 		TreeViewItem AddNode (TreeViewItem parent, string name, Location value, string key, string iconKey,
@@ -497,12 +515,20 @@ namespace DoodleMail.Desktop {
 			favoritesRoot.IsVisible = preferences.ShowFavorites;
 			RememberExpansion (favoritesRoot, "favorites", true);
 			Folders.Items.Add (favoritesRoot);
+			smartRows.Clear ();
+			smartTarget = null;
+			smartRoot = FolderNode ("Smart Folders", "Folder", boldLabel: true);
+			smartRoot.IsVisible = false;
+			RememberExpansion (smartRoot, "smartFolders", true);
+			Folders.Items.Add (smartRoot);
 			localRoot = FolderNode ("Local Folders");
+
 			if (NewLocalFolderRequested != null && localRoot.Header is Control header) {
 				var create = new MenuItem { Header = "New local folder..." };
 				create.Click += (_, _) => NewLocalFolderRequested?.Invoke ();
 				header.ContextMenu = new ContextMenu { Items = { create } };
 			}
+
 			RememberExpansion (localRoot, "local", true);
 			Folders.Items.Add (localRoot);
 
@@ -715,6 +741,9 @@ namespace DoodleMail.Desktop {
 
 			if (notify && location?.Account?.Id == account.Id && SelectedLocation != location)
 				FolderSelected?.Invoke (SelectedLocation);
+
+			if (notify && SelectedSmartFolder is { } saved && smartTarget?.Account?.Id == account.Id && SearchTarget (saved, smartTarget) != smartTarget)
+				SmartFolderSelected?.Invoke (saved);
 		}
 
 		/// <summary>

@@ -93,6 +93,7 @@ namespace DoodleMail.Desktop {
 		void PollVisibleFolders (object? sender, EventArgs e)
 		{
 			PollFolderCounts (null);
+			ScheduleSmartFolderCounts ();
 		}
 
 		void PollFolderCounts (Location? changedFolder)

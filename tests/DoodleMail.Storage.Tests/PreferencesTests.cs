@@ -84,6 +84,50 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void SmartFolderPinsAndShortcutsSurviveReloadWithoutChangingTheSearch ()
+		{
+			var preferences = new Preferences (path);
+			var search = new SavedSearch ("Receipts", "subject:receipt", SearchSyntax.Gmail, new SearchArea (SearchScope.Subfolders, true),
+				"local/12", FolderFilter.Flagged, MailSortField.Size, true);
+			var other = search with { Name = "Invoices", Text = "subject:invoice", Pinned = true };
+
+			preferences.AddSavedSearch (search);
+			preferences.AddSavedSearch (other);
+			preferences.SetSmartFolder (search, true, 3);
+
+			var reopened = new Preferences (path);
+			var pinned = search with { Pinned = true, Shortcut = 3 };
+
+			Assert.That (reopened.SavedSearches, Is.EqualTo (new[] { pinned, other }));
+			Assert.Throws<ArgumentException> (() => reopened.SetSmartFolder (other, true, 3));
+			Assert.Throws<ArgumentException> (() => reopened.SetSmartFolder (other, true, 10));
+			Assert.Throws<IOException> (() => preferences.SetSmartFolder (search, true));
+			Assert.That (reopened.SavedSearches, Is.EqualTo (new[] { pinned, other }));
+
+			reopened.SetSmartFolder (pinned, false);
+			preferences.SetSmartFolder (other, true, 3);
+			Assert.That (reopened.SavedSearches, Is.EqualTo (new[] { search, other with { Shortcut = 3 } }));
+		}
+
+		[Test]
+		public void ExistingSavedSearchesStartUnpinned ()
+		{
+			var preferences = new Preferences (path);
+
+			File.WriteAllText (path, """
+				{"savedSearches":[{"name":"Receipts","text":"subject:receipt","syntax":0,
+				 "area":{"scope":0,"includeJunkAndTrash":false},"anchor":"local/12","filter":0,"field":1,"descending":true}]}
+				""");
+
+			var search = preferences.SavedSearches.Single ();
+
+			Assert.That (search.Pinned, Is.False);
+			Assert.That (search.Shortcut, Is.Zero);
+			preferences.SetSmartFolder (search, true);
+			Assert.That (preferences.SavedSearches.Single (), Is.EqualTo (search with { Pinned = true }));
+		}
+
+		[Test]
 		public void UndoSendDefaultsToTenSecondsAndPersistsOffAndDelays ()
 		{
 			var preferences = new Preferences (path);

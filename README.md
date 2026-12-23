@@ -172,6 +172,14 @@ always searches the last seven days. If the original folder or account is
 unavailable, DoodleMail tells you instead of searching a different mailbox.
 **Delete saved search** removes only the saved definition, not any messages.
 
+Choose **Pin to Smart Folders** when saving, or use the same submenu in the
+bookmark menu to pin an existing search. **Smart Folders** appears below
+Favorites while at least one search is pinned. Select a smart folder to run
+it. Its **...** menu lets you assign **Ctrl+Shift+1** through **Ctrl+Shift+9**
+or unpin it without deleting the search. Unread badges use local mail and
+cached IMAP data only. A `+` means the count is incomplete; `?` means no
+count is available yet.
+
 Right-click a message and choose **Find messages like this...** to start a fresh search
 in the selected scope. Search options suggests the identifier from the `List-Id` header
 (for example, `offers.shop.example`), or the From address when there is no usable list ID.

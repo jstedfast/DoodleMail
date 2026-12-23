@@ -81,6 +81,9 @@ namespace DoodleMail.Desktop {
 			Messages.SetSortFolder (FolderSortPreference.Local (LocalMailbox.Inbox));
 
 			FolderTree.FolderSelected += OnFolderSelected;
+			FolderTree.SmartFolderSelected += OpenSavedSearch;
+			FolderTree.SmartFolderChanged += ChangeSmartFolder;
+			FolderTree.MailboxUnreadChanged += ScheduleSmartFolderCounts;
 			FolderTree.NewLocalFolderRequested += OnNewLocalFolder;
 			Activated += (_, _) => AcknowledgeTaskbarEnvelope (FolderTree.SelectedLocation);
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
@@ -197,6 +200,7 @@ namespace DoodleMail.Desktop {
 				try {
 					await Task.WhenAll (TimeWorkerStopAsync (delivery, timing, "outbox-stopped"),
 						TimeWorkerStopAsync (contactRefresh, timing, "contact-refresh-stopped"),
+						TimeWorkerStopAsync (smartCountWork, timing, "smart-folder-counts-stopped"),
 						TimeWorkerStopAsync (folderWork, timing, "folder-work-stopped"),
 						TimeWorkerStopAsync (summaryWork, timing, "summaries-stopped"),
 						TimeWorkerStopAsync (queryReaderWork, timing, "reader-stopped"),
@@ -247,7 +251,11 @@ namespace DoodleMail.Desktop {
 		{
 			DeferPreviews ();
 
-			if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.Alt) {
+			if (MailWorkspace.IsVisible && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) &&
+				e.Key is >= Key.D1 and <= Key.D9 && FolderTree.SmartFolders.FirstOrDefault (item => item.Shortcut == e.Key - Key.D0) is { } saved) {
+				e.Handled = true;
+				OpenSavedSearch (saved);
+			} else if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.Alt) {
 				FileMenu.Focus ();
 				FileMenu.Open ();
 				e.Handled = true;
@@ -771,7 +779,8 @@ namespace DoodleMail.Desktop {
 				reading?.Cancel ();
 				summaryStop?.Cancel ();
 
-				await Task.WhenAll (folderWork, summaryWork, queryReaderWork, viewportWork);
+				smartCountStop?.Cancel ();
+				await Task.WhenAll (folderWork, summaryWork, queryReaderWork, viewportWork, smartCountWork);
 
 				if (connection.For (account.Id) != null)
 					connection.Dispose ();
@@ -817,6 +826,7 @@ namespace DoodleMail.Desktop {
 				return profiles;
 			} finally {
 				statusTimer.Start ();
+				ScheduleSmartFolderCounts ();
 
 				if (!removed && search == null && previous != null && previous.Target == location) {
 					SearchBox.Text = previous.Text;
@@ -854,6 +864,7 @@ namespace DoodleMail.Desktop {
 				return profiles;
 			} finally {
 				statusTimer.Start ();
+				ScheduleSmartFolderCounts ();
 
 				if (IsRemote)
 					QueueFolderWork (previous => previous);
@@ -868,6 +879,8 @@ namespace DoodleMail.Desktop {
 		void OnRefreshFolder (object sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.RefreshFolder");
+
+			ScheduleSmartFolderCounts ();
 
 			if (IsRemote && IsDraftFolder (location) && search?.Target == location) {
 				StartSortedList (search.Text, retainDraftRows: true);

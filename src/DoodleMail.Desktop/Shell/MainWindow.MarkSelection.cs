@@ -276,6 +276,8 @@ namespace DoodleMail.Desktop {
 
 		void EndMark (CancellationTokenSource request)
 		{
+			ScheduleSmartFolderCounts ();
+
 			if (marking == request)
 				marking = null;
 

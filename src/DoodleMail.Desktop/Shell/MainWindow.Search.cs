@@ -258,6 +258,7 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MainWindow.ClearSearch");
 
+			LeaveSmartFolder ();
 			LeaveSavedSearch ();
 			SearchBox.Clear ();
 
@@ -374,6 +375,9 @@ namespace DoodleMail.Desktop {
 
 			// Keep the displayed dialect and scope while editing, but don't carry the saved
 			// list overrides into a different query. A rejected edit leaves the results intact.
+			if (search != null && (search.Text != text || search.Area != area))
+				LeaveSmartFolder ();
+
 			if (areaBeforeSavedSearch.HasValue && search != null && search.Text != text) {
 				Messages.RestoreFolderView ();
 				query = query with { Field = Messages.SortField, Descending = Messages.Descending, Filter = Messages.Filter };

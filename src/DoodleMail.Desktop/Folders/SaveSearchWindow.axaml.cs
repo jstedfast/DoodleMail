@@ -10,11 +10,17 @@ namespace DoodleMail.Desktop {
 	internal partial class SaveSearchWindow : Window
 	{
 		/// <summary>
+		/// Gets whether the named search should also appear in the folder tree.
+		/// </summary>
+		internal bool Pinned => PinSearch.IsChecked == true;
+
+		/// <summary>
 		/// Initializes the name editor for the XAML loader.
 		/// </summary>
 		public SaveSearchWindow ()
 		{
 			InitializeComponent ();
+
 			Opened += (_, _) => SearchName.Focus ();
 			CancelButton.Click += (_, _) => Close (false);
 			SearchName.TextChanged += (_, _) => {
@@ -34,7 +40,7 @@ namespace DoodleMail.Desktop {
 			Expression.Text = search.Text;
 			SaveButton.Click += (_, _) => {
 				try {
-					Preferences.User.AddSavedSearch (search with { Name = SearchName.Text ?? string.Empty });
+					Preferences.User.AddSavedSearch (search with { Name = SearchName.Text ?? string.Empty, Pinned = Pinned });
 					Close (true);
 				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) {
 					ErrorText.Text = ex.Message;

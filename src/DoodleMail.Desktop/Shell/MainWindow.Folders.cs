@@ -26,7 +26,7 @@ namespace DoodleMail.Desktop {
 
 		void OnEmptyFolder (object sender, RoutedEventArgs e)
 		{
-			if (FolderTree.SelectedLocation == location)
+			if (FolderTree.SelectedSmartFolder == null && FolderTree.SelectedLocation == location)
 				ConfirmEmptyFolder (location);
 		}
 
@@ -122,6 +122,7 @@ namespace DoodleMail.Desktop {
 			foreach (var account in profiles.Where (a => a.Provider != MailHost.Pop3))
 				UpdateBranches (account);
 
+			ReloadSmartFolders ();
 			UpdateLocalCounts ();
 			lastAccount = profiles.Find (account => account.Id == lastAccount?.Id);
 			SendEml.ItemsSource = profiles;
@@ -146,11 +147,22 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Shows the selected mailbox's leaf name and favorite state, or clears the header for a grouping node.
+		/// Shows the selected mailbox or smart folder name. Only a real mailbox has folder actions and totals.
 		/// </summary>
 		void UpdateFolderHeader ()
 		{
-			if (FolderTree.SelectedLocation is { } target && FolderTree.ContainsLocation (target))
+			bool smart = FolderTree.SelectedSmartFolder != null;
+			bool outbox = FolderTree.SelectedLocation?.Kind == Destination.Outbox;
+
+			SendEml.IsVisible = !smart && outbox;
+			Import.IsVisible = !smart && !outbox;
+
+			// Keep the status text aligned when folder totals don't apply.
+			FolderTotals.Opacity = !smart && FolderTree.SelectedLocation != null ? 1 : 0;
+
+			if (FolderTree.SelectedSmartFolder is { } saved)
+				Messages.SetFolderHeader (saved.Name, null);
+			else if (FolderTree.SelectedLocation is { } target && FolderTree.ContainsLocation (target))
 				Messages.SetFolderHeader (FolderTree.FolderLabel (target), FolderTree.FavoriteState (target));
 			else
 				Messages.SetFolderHeader (null, null);
@@ -167,7 +179,7 @@ namespace DoodleMail.Desktop {
 
 		void UpdateEmptyButton ()
 		{
-			EmptyFolder.IsVisible = FolderTree.SelectedLocation == location && CanEmptyFolder (location);
+			EmptyFolder.IsVisible = FolderTree.SelectedSmartFolder == null && FolderTree.SelectedLocation == location && CanEmptyFolder (location);
 		}
 
 		void UpdateLocalCounts ()
@@ -347,6 +359,9 @@ namespace DoodleMail.Desktop {
 
 		void OnFolderSelected (Location? selected)
 		{
+			if (FolderTree.SelectedSmartFolder != null)
+				LeaveSmartFolder ();
+
 			OpenFolder (selected, null);
 		}
 
@@ -362,17 +377,11 @@ namespace DoodleMail.Desktop {
 			UpdateFolderHeader ();
 			DeliveryPanel.IsVisible = false;
 
-			bool outbox = selected?.Kind == Destination.Outbox;
-			SendEml.IsVisible = outbox;
-			Import.IsVisible = !outbox;
-
 			if (selected != location || !FolderTotals.IsHitTestVisible) {
 				FolderTotal.Text = "Messages: —";
 				FolderUnread.Text = "Unread: —";
 			}
 
-			// Hide the totals without collapsing them, so the status text keeps its column.
-			FolderTotals.Opacity = selected == null ? 0 : 1;
 			FolderTotals.IsHitTestVisible = selected != null;
 			EmptyFolder.IsVisible = false;
 			ArchiveButton.IsEnabled = JunkButton.IsEnabled = DeleteButton.IsEnabled = false;

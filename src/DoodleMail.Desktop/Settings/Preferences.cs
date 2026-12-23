@@ -1816,7 +1816,8 @@ namespace DoodleMail.Desktop {
 		{
 			return search != null && !string.IsNullOrWhiteSpace (search.Name) && !string.IsNullOrWhiteSpace (search.Text) &&
 				!string.IsNullOrWhiteSpace (search.Anchor) && Enum.IsDefined (search.Syntax) && Enum.IsDefined (search.Area.Scope) &&
-				Enum.IsDefined (search.Filter) && Enum.IsDefined (search.Field);
+				Enum.IsDefined (search.Filter) && Enum.IsDefined (search.Field) &&
+				(search.Shortcut == 0 || (search.Pinned && search.Shortcut is >= 1 and <= 9));
 		}
 
 		/// <summary>
@@ -1833,9 +1834,10 @@ namespace DoodleMail.Desktop {
 
 					var searches = node?.Deserialize (PreferencesJson.Default.SavedSearchArray) ?? throw new IOException ("Invalid saved searches.");
 					var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+					var shortcuts = new HashSet<int> ();
 
 					foreach (var search in searches) {
-						if (!ValidSearch (search) || !names.Add (search.Name))
+						if (!ValidSearch (search) || !names.Add (search.Name) || (search.Shortcut != 0 && !shortcuts.Add (search.Shortcut)))
 							throw new IOException ("Invalid saved searches.");
 					}
 
@@ -1865,7 +1867,38 @@ namespace DoodleMail.Desktop {
 				if (searches.Any (item => item.Name.Equals (search.Name, StringComparison.OrdinalIgnoreCase)))
 					throw new ArgumentException ("A saved search already has this name.");
 
+				if (search.Shortcut != 0 && searches.Any (item => item.Shortcut == search.Shortcut))
+					throw new ArgumentException ("Another smart folder already uses this shortcut.");
+
 				edit.Set<SavedSearch[]> ("savedSearches", [.. searches, search]);
+			});
+		}
+
+		/// <summary>
+		/// Pins or unpins an unchanged saved search, reserving its shortcut only while pinned.
+		/// </summary>
+		/// <param name="search">The exact definition shown when the menu opened.</param>
+		/// <param name="pinned">Whether to show the search under Smart Folders.</param>
+		/// <param name="shortcut">An unused digit from 1 to 9, or zero to release the shortcut.</param>
+		internal void SetSmartFolder (SavedSearch search, bool pinned, int shortcut = 0)
+		{
+			var changed = search with { Pinned = pinned, Shortcut = shortcut };
+
+			if (!ValidSearch (changed))
+				throw new ArgumentException ("Invalid smart folder shortcut.");
+
+			Update (edit => {
+				var searches = edit.SavedSearches;
+				int index = Array.IndexOf (searches, search);
+
+				if (index < 0)
+					throw new IOException ("The saved search was changed or deleted. Reopen the saved searches menu.");
+
+				if (shortcut != 0 && searches.Any (item => item != search && item.Shortcut == shortcut))
+					throw new ArgumentException ("Another smart folder already uses this shortcut.");
+
+				searches[index] = changed;
+				edit.Set ("savedSearches", searches);
 			});
 		}
 

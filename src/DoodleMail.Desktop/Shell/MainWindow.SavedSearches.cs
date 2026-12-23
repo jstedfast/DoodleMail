@@ -13,10 +13,10 @@ namespace DoodleMail.Desktop {
 	{
 		SearchArea? areaBeforeSavedSearch;
 
-		static MenuItem SavedSearchItem (SavedSearch saved, string icon)
+		static MenuItem SavedSearchItem (SavedSearch saved, string? icon)
 		{
 			var label = new TextBlock { Text = saved.Name, MaxWidth = 320, TextTrimming = TextTrimming.CharacterEllipsis };
-			var item = new MenuItem { Header = label, Icon = MenuIcon (icon) };
+			var item = new MenuItem { Header = label, Icon = icon != null ? MenuIcon (icon) : null };
 
 			AutomationProperties.SetName (item, saved.Name);
 			ToolTip.SetTip (item, saved.Text);
@@ -27,10 +27,12 @@ namespace DoodleMail.Desktop {
 		{
 			var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
 			var save = new MenuItem { Header = "Save current search...", Icon = MenuIcon ("Save"), IsEnabled = !string.IsNullOrWhiteSpace (SearchBox.Text) };
+			var pins = new MenuItem { Header = "Pin to Smart Folders", Icon = MenuIcon ("PinGlyph") };
 			var remove = new MenuItem { Header = "Delete saved search", Icon = MenuIcon ("Delete") };
 			SavedSearch[] searches;
 
 			CloseSearchSuggestions ();
+
 			try {
 				searches = Preferences.User.SavedSearches;
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
@@ -43,17 +45,24 @@ namespace DoodleMail.Desktop {
 
 			if (searches.Length > 0) {
 				menu.Items.Add (new Separator ());
+
 				foreach (var saved in searches.OrderBy (item => item.Name, StringComparer.CurrentCultureIgnoreCase)) {
 					var open = SavedSearchItem (saved, "Search");
+					var pin = SavedSearchItem (saved, null);
 					var delete = SavedSearchItem (saved, "Delete");
 
+					pin.ToggleType = MenuItemToggleType.CheckBox;
+					pin.IsChecked = saved.Pinned;
+					pin.Click += (_, _) => ChangeSmartFolder (saved, saved.Pinned ? null : 0);
 					open.Click += (_, _) => OpenSavedSearch (saved);
 					delete.Click += (_, _) => DeleteSavedSearch (saved);
 					menu.Items.Add (open);
+					pins.Items.Add (pin);
 					remove.Items.Add (delete);
 				}
 
 				menu.Items.Add (new Separator ());
+				menu.Items.Add (pins);
 				menu.Items.Add (remove);
 			}
 
@@ -86,7 +95,8 @@ namespace DoodleMail.Desktop {
 			};
 			var dialog = new SaveSearchWindow (saved, scope);
 
-			await dialog.ShowDialog<bool?> (owner);
+			if (await dialog.ShowDialog<bool?> (owner) == true && dialog.Pinned)
+				ReloadSmartFolders (reveal: true);
 		}
 
 		async void DeleteSavedSearch (SavedSearch saved)
@@ -97,16 +107,60 @@ namespace DoodleMail.Desktop {
 
 			try {
 				Preferences.User.RemoveSavedSearch (saved);
+
+				if (saved.Pinned)
+					ReloadSmartFolders ();
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot delete saved search", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
+		void ReloadSmartFolders (bool reveal = false)
+		{
+			try {
+				var searches = Preferences.User.SavedSearches;
+
+				FolderTree.SetSmartFolders (searches, reveal);
+				UpdateFolderHeader ();
+				UpdateEmptyButton ();
+				ScheduleSmartFolderCounts ();
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+				Status.Text = $"Cannot load smart folders: {ex.Message}";
+			}
+		}
+
+		async void ChangeSmartFolder (SavedSearch saved, int? shortcut)
+		{
+			try {
+				Preferences.User.SetSmartFolder (saved, shortcut.HasValue, shortcut ?? 0);
+				ReloadSmartFolders (reveal: !saved.Pinned);
+			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) {
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot change smart folder", MessageBoxButton.OK, MessageBoxImage.Error);
+			}
+		}
+
+		void LeaveSmartFolder ()
+		{
+			if (FolderTree.SelectedSmartFolder == null)
+				return;
+
+			if (FolderTree.ContainsLocation (location))
+				FolderTree.SelectSearchTarget (location);
+			else
+				FolderTree.SelectSmartFolderHeading ();
+
+			UpdateFolderHeader ();
+			UpdateEmptyButton ();
+		}
+
 		async void OpenSavedSearch (SavedSearch saved)
 		{
-			var target = FolderTree.SearchTarget (saved);
+			var target = FolderTree.SearchTarget (saved, location);
 
 			if (target == null || archive == null || target == emptyingFolder) {
+				if (FolderTree.SelectedSmartFolder == saved)
+					LeaveSmartFolder ();
+
 				await MessageBox.ShowAsync (this, "The original folder or account is unavailable.", "Cannot open saved search");
 				return;
 			}
@@ -116,11 +170,14 @@ namespace DoodleMail.Desktop {
 
 				FolderQuery.Parse (saved.Text, saved.Field, saved.Descending, saved.Filter, saved.Syntax, saved.Area.CanSearchRemote (remote));
 			} catch (FormatException ex) {
+				if (FolderTree.SelectedSmartFolder == saved)
+					LeaveSmartFolder ();
+
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot open saved search", MessageBoxButton.OK, MessageBoxImage.Warning);
 				return;
 			}
 
-			FolderTree.SelectSearchTarget (target);
+			FolderTree.SelectSearchTarget (target, saved);
 			OpenFolder (target, saved);
 		}
 

@@ -70,6 +70,14 @@ namespace DoodleMail.Desktop {
 
 		void ConfigureMailbox (TreeViewItem row, Location target, string key, MailboxDetails details, int unread)
 		{
+			SetRowKey (row, key);
+			row.Tag = target;
+			((DockPanel) row.Header!).Tag = details;
+			AddRowActions (row, unread).Click += OnFolderActions;
+		}
+
+		Button AddRowActions (TreeViewItem row, int unread)
+		{
 			var header = (DockPanel) row.Header!;
 			var actions = new Grid ();
 			var count = new TextBlock {
@@ -83,17 +91,14 @@ namespace DoodleMail.Desktop {
 			count.Bind (TextBlock.ForegroundProperty, count.GetResourceObservable (SystemTheme.HighContrast ? "TextFillColorPrimaryBrush" : "UnreadForeground"));
 			button.Classes.Add ("FolderActions");
 			ToolTip.SetTip (button, "Folder actions");
-			button.Click += OnFolderActions;
 			actions.Children.Add (count);
 			actions.Children.Add (button);
 
-			SetRowKey (row, key);
-			row.Tag = target;
-			header.Tag = details;
 			DockPanel.SetDock (actions, Dock.Right);
 			header.Children.Insert (1, actions);
 
 			ShowUnread (row, TextSearch.GetText (row) ?? "", unread);
+			return button;
 		}
 
 		void OnFolderActions (object? sender, RoutedEventArgs e)
@@ -518,7 +523,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				foreach (TreeViewItem root in Folders.Items.Cast<TreeViewItem> ()) {
-					if (root != favoritesRoot)
+					if (root != favoritesRoot && root != smartRoot)
 						SortBranch (root);
 				}
 

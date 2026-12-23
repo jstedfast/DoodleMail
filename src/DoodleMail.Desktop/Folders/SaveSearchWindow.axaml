@@ -10,6 +10,7 @@
     <TextBlock x:Name="ScopeLabel" TextWrapping="Wrap" FontWeight="SemiBold"/>
     <TextBlock x:Name="Expression" TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis"
                Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    <CheckBox x:Name="PinSearch" Content="_Pin to Smart Folders"/>
     <TextBlock x:Name="ErrorText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                Foreground="{DynamicResource SystemFillColorCriticalBrush}"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">

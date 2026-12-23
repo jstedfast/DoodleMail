@@ -110,7 +110,18 @@ namespace DoodleMail.Desktop {
 	/// Parse the expression again on each run so relative dates use the new search time.
 	/// </remarks>
 	internal sealed record SavedSearch (string Name, string Text, SearchSyntax Syntax, SearchArea Area, string Anchor,
-		FolderFilter Filter, MailSortField Field, bool Descending);
+		FolderFilter Filter, MailSortField Field, bool Descending)
+	{
+		/// <summary>
+		/// Gets whether the search appears under Smart Folders in the folder tree.
+		/// </summary>
+		public bool Pinned { get; init; }
+
+		/// <summary>
+		/// Gets the Ctrl+Shift digit assigned to this smart folder, or zero for no shortcut.
+		/// </summary>
+		public int Shortcut { get; init; }
+	}
 
 	/// <summary>
 	/// Captures optional criteria that narrow an existing folder search.
