@@ -488,7 +488,7 @@
                   <Button x:Name="FolderSettings" DockPanel.Dock="Right" Content="Choose filing folders…" Click="OnReviewFolders" IsVisible="False"/>
                   <StackPanel x:Name="FromSelector" Orientation="Horizontal">
                     <Label Classes="from" Target="{Binding #AccountList}" Content="_From"/>
-                    <ComboBox x:Name="AccountList" MinWidth="150" DisplayMemberBinding="{Binding Label, DataType=storage:MailAccount}" AutomationProperties.Name="Sending account"/>
+                    <ComboBox x:Name="AccountList" MinWidth="150" DisplayMemberBinding="{Binding Label, DataType=storage:SendingIdentity}" AutomationProperties.Name="From address"/>
                   </StackPanel>
                 </DockPanel>
               </Border>

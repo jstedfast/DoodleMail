@@ -4,10 +4,13 @@ using System.Buffers.Text;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using DoodleMail.Storage;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -307,8 +310,95 @@ namespace DoodleMail.Desktop {
 				return JsonDocument.Parse (bytes);
 			} catch (JsonException ex) {
 				response.EnsureSuccessStatusCode ();
-				throw new InvalidOperationException ("Google returned an invalid JSON response during sign-in.", ex);
+				throw new InvalidOperationException ("Google returned an invalid JSON response.", ex);
 			}
+		}
+
+		static string ReadMailbox (string? value)
+		{
+			if (string.IsNullOrWhiteSpace (value) || value.Any (char.IsControl) ||
+				!MailboxAddress.TryParse (value, out var mailbox) || mailbox.Domain.Length == 0 || mailbox.Address != value)
+				throw new InvalidDataException ("Gmail returned an invalid sending address.");
+
+			return mailbox.Address;
+		}
+
+		/// <summary>
+		/// Reads the primary address and verified custom From addresses for the authenticated Gmail account.
+		/// </summary>
+		/// <remarks>
+		/// Requests only identity fields, not signatures or relay settings. The supplied client remains
+		/// caller-owned and must not follow redirects. No account settings are changed at Google.
+		/// </remarks>
+		/// <param name="account">The profile whose login must match Gmail's primary mailbox.</param>
+		/// <param name="token">The account's mail access token.</param>
+		/// <param name="cancellationToken">Cancels the request and response read.</param>
+		/// <param name="http">An optional client in place of the shared Google client.</param>
+		/// <returns>A complete snapshot of usable sending identities.</returns>
+		/// <exception cref="InvalidDataException">
+		/// The response is incomplete, ambiguous, or belongs to another mailbox.
+		/// </exception>
+		internal static async Task<List<SendingIdentity>> GetSendingIdentitiesAsync (MailAccount account, string token,
+			CancellationToken cancellationToken, HttpClient? http = null)
+		{
+			const string url = "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs" +
+				"?fields=sendAs(sendAsEmail,displayName,replyToAddress,isPrimary,isDefault,verificationStatus)";
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (cancellationToken);
+			using var request = new HttpRequestMessage (HttpMethod.Get, url);
+
+			http ??= client;
+			timeout.CancelAfter (http.Timeout);
+			request.Headers.Authorization = new AuthenticationHeaderValue ("Bearer", token);
+
+			using var response = await http.SendAsync (request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait (false);
+
+			if (response.StatusCode == HttpStatusCode.Forbidden)
+				throw new InvalidOperationException ("Gmail denied access to sending identities. Check that the Gmail API is enabled for the Google OAuth project.");
+
+			response.EnsureSuccessStatusCode ();
+
+			using var data = await ReadJsonAsync (response, timeout.Token).ConfigureAwait (false);
+			var root = data.RootElement;
+			var identities = new List<SendingIdentity> ();
+			var addresses = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+			string? primaryName = null;
+
+			if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty ("sendAs", out var sendAs) || sendAs.ValueKind != JsonValueKind.Array)
+				throw new InvalidDataException ("Gmail returned no sending identities.");
+
+			foreach (var item in sendAs.EnumerateArray ()) {
+				bool primary = item.TryGetProperty ("isPrimary", out var isPrimary) && isPrimary.GetBoolean ();
+
+				if (!primary && Text (item, "verificationStatus") != "accepted")
+					continue;
+
+				var address = ReadMailbox (Text (item, "sendAsEmail"));
+				var name = Text (item, "displayName") ?? "";
+				var reply = Text (item, "replyToAddress");
+				bool defaultSender = item.TryGetProperty ("isDefault", out var isDefault) && isDefault.GetBoolean ();
+
+				if (!addresses.Add (address) || name.Any (char.IsControl))
+					throw new InvalidDataException ("Gmail returned a duplicate address or invalid display name.");
+
+				if (primary) {
+					if (!address.Equals (account.Login, StringComparison.OrdinalIgnoreCase))
+						throw new InvalidDataException ("Gmail returned identities for a different mailbox.");
+
+					primaryName = name.Length == 0 ? account.DisplayName : name;
+				}
+
+				identities.Add (new SendingIdentity (account, address, name, string.IsNullOrEmpty (reply) ? null : ReadMailbox (reply), defaultSender, true));
+			}
+
+			if (primaryName == null || identities.Count (identity => identity.IsDefault) != 1)
+				throw new InvalidDataException ("Gmail did not return a primary address and a unique usable default sender.");
+
+			for (int i = 0; i < identities.Count; i++) {
+				if (identities[i].DisplayName.Length == 0)
+					identities[i] = identities[i] with { DisplayName = primaryName };
+			}
+
+			return identities;
 		}
 
 		static async Task<GoogleTokens> RequestTokenAsync (HttpClient http, KeyValuePair<string, string>[] form, CancellationToken cancellationToken)

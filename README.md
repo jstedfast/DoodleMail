@@ -923,7 +923,7 @@ underlying mailbox.
 **New mail** opens the composer. In HTML mode, **Insert picture** places a local PNG
 or JPEG at the cursor. The draft keeps the picture even if the source file is moved
 or deleted. Recipients see it inline without fetching an external image.
-Choose a sending account, add recipients and
+Choose a **From** address, add recipients and
 attachments, and use **Send** to save the message in the local **Outbox**.
 By default, a countdown appears above the status bar for ten seconds. Choose
 **Undo** to cancel delivery and return to the editor, or **Send now** to skip
@@ -931,6 +931,18 @@ the remaining delay. Each message has its own countdown. **Settings → Mail →
 Compose → Undo send** offers Off, 5, 10, 20 or 30 seconds. This delays SMTP
 submission; it cannot recall mail after delivery starts. Closing DoodleMail
 leaves the message queued with its original deadline.
+
+For Gmail, the **From** list includes your primary address and verified
+**Send mail as** aliases. Add and verify addresses in Gmail. DoodleMail
+refreshes them in the background at startup, after sign-in and every six
+hours. To refresh immediately or choose a different default on this device,
+open **Settings → Accounts → Your accounts → Manage → Sending identities**.
+Choose **Save** to keep your default. This does not change Gmail's settings.
+
+Replies prefer the receiving account's matching To or Cc address. Reply All
+excludes your own addresses. Drafts and scheduled messages retain the chosen
+From address; the original account still handles sign-in and filing. If a
+draft's address is no longer available, choose a new one before sending.
 
 The arrow beside **Send** opens a menu with **Send** and
 **Schedule Send**. Choose **Schedule Send** to open a local date
@@ -1108,7 +1120,8 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    the seven-day test-token expiry and cannot be converted to a public app;
    use a separate project for release. To test multiple accounts instead,
    choose **External** and leave the app in **Testing**. Under **Audience → Test
-   users**, add each test address. Enable the **People API** in the project.
+   users**, add each test address. Enable the **People API** for contacts
+   and the **Gmail API** for sending identities in the project.
    Under **Data Access**, add `https://mail.google.com/`,
    `https://www.googleapis.com/auth/contacts`, `https://www.googleapis.com/auth/directory.readonly`, `openid`, and `email`.
    With these scopes, External Testing refresh tokens

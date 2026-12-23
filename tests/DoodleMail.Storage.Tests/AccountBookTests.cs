@@ -530,6 +530,8 @@ namespace DoodleMail.Storage.Tests {
 					cmd.ExecuteNonQuery ();
 					File.Delete (cachePath);
 					cmd.CommandText = """
+						DROP TABLE sending_identities;
+						ALTER TABLE sender_names DROP COLUMN preferred_sender;
 						ALTER TABLE contact_details DROP COLUMN birthday;
 						ALTER TABLE contact_details DROP COLUMN websites;
 						ALTER TABLE contact_details DROP COLUMN notes;
@@ -926,6 +928,58 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
+		/// <summary>
+		/// Upgrading an existing account preserves its login and local override across provider refreshes.
+		/// Deleted addresses cannot remain selected or leak into another profile.
+		/// </summary>
+		[Test]
+		public void SendingIdentitiesFollowTheAccountAcrossRefreshAndRestart ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "me@example.org", "imap.gmail.com", 993);
+				var other = new MailAccount (Guid.NewGuid (), MailHost.Other, "local", "imap.example.org", 993) { EmailAddress = "work@example.org" };
+				var primary = new SendingIdentity (account, account.Login, "Me", null, false, true);
+				var alias = new SendingIdentity (account, "work@example.org", "Work", "reply@example.org", true, true);
+
+				book.Save (account, [1]);
+				book.Save (other, [2]);
+				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "accounts.db")};Pooling=False")) {
+					db.Open ();
+					using var cmd = db.CreateCommand ();
+
+					cmd.CommandText = "DROP TABLE sending_identities; ALTER TABLE sender_names DROP COLUMN preferred_sender; PRAGMA user_version=6;";
+					cmd.ExecuteNonQuery ();
+				}
+
+				Assert.That (book.GetSendingIdentities ([account]).Single ().Address, Is.EqualTo (account.Login));
+				book.ReplaceSendingIdentities (account, [primary, alias]);
+				Assert.That (book.GetSendingIdentities ([account, other]), Is.EqualTo (new[] { alias, primary, SendingIdentity.FromAccount (other) }));
+				book.UpdateSettings (account with { PreferredSender = account.Login }, null, null, false);
+				book.ReplaceSendingIdentities (account, [alias, primary]);
+
+				var reopened = new AccountBook (root.FullName);
+				var saved = reopened.List ().Single (profile => profile.Id == account.Id);
+
+				Assert.That (reopened.GetSendingIdentities ([saved]).First ().Address, Is.EqualTo (account.Login));
+				Assert.That (reopened.ReadCredential (account.Id), Is.EqualTo (new byte[] { 1 }));
+				Assert.Throws<SqliteException> (() => reopened.ReplaceSendingIdentities (account, [alias, primary, primary]));
+				Assert.That (reopened.GetSendingIdentities ([saved]), Has.Count.EqualTo (2));
+
+				reopened.UpdateSettings (saved with { PreferredSender = alias.Address }, null, null, false);
+				reopened.ReplaceSendingIdentities (account, [primary with { IsDefault = true }]);
+				Assert.That (reopened.List ().Single (profile => profile.Id == account.Id).PreferredSender, Is.Null);
+				reopened.Delete (account.Id);
+				Assert.Throws<KeyNotFoundException> (() => reopened.ReplaceSendingIdentities (account, [alias, primary]));
+				reopened.Save (account, [3]);
+				Assert.That (reopened.GetSendingIdentities ([account]).Single ().IsProviderManaged, Is.False);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		[Test]
 		public void StoresSentCopyDefaultsAndExplicitOverrides ()
 		{
@@ -943,7 +997,7 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (6));
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (7));
 				}
 
 				var accounts = book.List ();
@@ -978,7 +1032,13 @@ namespace DoodleMail.Storage.Tests {
 				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "accounts.db")};Pooling=False")) {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
-					cmd.CommandText = "DROP TABLE contact_grants; DROP TABLE contact_addresses; DROP TABLE contact_details; ALTER TABLE sender_names DROP COLUMN description; PRAGMA user_version=1;";
+					cmd.CommandText = """
+						DROP TABLE sending_identities;
+						ALTER TABLE sender_names DROP COLUMN preferred_sender;
+						DROP TABLE contact_grants; DROP TABLE contact_addresses; DROP TABLE contact_details;
+						ALTER TABLE sender_names DROP COLUMN description;
+						PRAGMA user_version=1;
+						""";
 					cmd.ExecuteNonQuery ();
 				}
 

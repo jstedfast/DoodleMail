@@ -96,7 +96,7 @@ namespace DoodleMail.Desktop {
 			CloseRecipientSuggestions ();
 
 			if (!IsActive || !field.IsFocused || field.SelectionStart != field.SelectionEnd ||
-				field.Text is not { Length: > 0 } text || AccountList.SelectedItem is not MailAccount account)
+				field.Text is not { Length: > 0 } text || SelectedSender?.Account is not { } account)
 				return;
 
 			var (start, end) = RecipientToken (text, field.CaretIndex);
@@ -126,7 +126,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			if (version != suggestionVersion || !field.IsFocused || account.Id != (AccountList.SelectedItem as MailAccount)?.Id)
+			if (version != suggestionVersion || !field.IsFocused || account.Id != SelectedSender?.Account.Id)
 				return;
 
 			var suggestions = new List<RecipientSuggestion> (matches.Count + lists.Count);

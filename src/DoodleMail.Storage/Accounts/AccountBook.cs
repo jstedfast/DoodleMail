@@ -58,7 +58,7 @@ namespace DoodleMail.Storage {
 					cmd.Transaction = null;
 				}
 
-				if (version is not (1 or 2 or 3 or 4 or 5 or 6))
+				if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7))
 					throw new NotSupportedException ($"Unsupported DoodleMail account database version {version}. Preserve the database for recovery.");
 
 				// Pre-release v1 did not include the Archive mapping.
@@ -66,7 +66,7 @@ namespace DoodleMail.Storage {
 				if (cmd.ExecuteScalar () == null)
 					throw new InvalidDataException ("Unrecognized account database schema; preserve the database for recovery.");
 
-				if (version < 6) {
+				if (version < 7) {
 					using var transaction = db.BeginTransaction ();
 					cmd.Transaction = transaction;
 					cmd.CommandText = "PRAGMA user_version";
@@ -91,6 +91,8 @@ namespace DoodleMail.Storage {
 						AddContactFields (cmd);
 					if (version < 6)
 						AddContactPersonalDetails (cmd);
+					if (version < 7)
+						CreateSendingIdentities (cmd);
 
 					transaction.Commit ();
 				}
@@ -132,6 +134,7 @@ namespace DoodleMail.Storage {
 			CreateContactSchema (cmd);
 			AddContactFields (cmd);
 			AddContactPersonalDetails (cmd);
+			CreateSendingIdentities (cmd);
 		}
 
 		/// <summary>
@@ -151,7 +154,7 @@ namespace DoodleMail.Storage {
 
 			cmd.CommandText = """
 				SELECT id,provider,login,profiles.host,profiles.port,coalesce(starttls,0),coalesce(configured,0),sent,drafts,
-					s.host,s.port,s.security,s.username,address,coalesce(name,''),coalesce(server_saves_sent,0),archive,coalesce(description,'')
+					s.host,s.port,s.security,s.username,address,coalesce(name,''),coalesce(server_saves_sent,0),archive,coalesce(description,''),preferred_sender
 					FROM profiles LEFT JOIN options USING(id) LEFT JOIN account_addresses USING(id)
 					LEFT JOIN sender_names USING(id)
 					LEFT JOIN submission_settings s USING(id) ORDER BY login,profiles.host
@@ -168,6 +171,7 @@ namespace DoodleMail.Storage {
 					EmailAddress = reader.IsDBNull (13) ? null : reader.GetString (13),
 					DisplayName = reader.GetString (14),
 					Description = reader.GetString (17),
+					PreferredSender = reader.IsDBNull (18) ? null : reader.GetString (18),
 					ServerSavesSent = reader.GetBoolean (15),
 					Archive = reader.IsDBNull (16) ? null : reader.GetString (16),
 					Sent = reader.IsDBNull (7) ? null : reader.GetString (7),
@@ -200,6 +204,7 @@ namespace DoodleMail.Storage {
 				DELETE FROM options WHERE id=$id;
 				DELETE FROM submission_settings WHERE id=$id;
 				DELETE FROM sender_names WHERE id=$id;
+				DELETE FROM sending_identities WHERE id=$id;
 				DELETE FROM photo_grants WHERE id=$id;
 				DELETE FROM contact_grants WHERE id=$id;
 				DELETE FROM contacts.addresses WHERE id=$id;
@@ -388,7 +393,7 @@ namespace DoodleMail.Storage {
 			cmd.CommandText = """
 				INSERT OR REPLACE INTO options (id,starttls,configured,sent,drafts,server_saves_sent,archive)
 					VALUES ($id,$security,$configured,$sent,$drafts,$serverSavesSent,$archive);
-				INSERT OR REPLACE INTO sender_names (id,name,description) VALUES ($id,$name,$description);
+				INSERT OR REPLACE INTO sender_names (id,name,description,preferred_sender) VALUES ($id,$name,$description,$preferred);
 				""";
 			cmd.Parameters.AddWithValue ("$security", (int) account.Security);
 			cmd.Parameters.AddWithValue ("$archive", (object?) account.Archive ?? DBNull.Value);
@@ -398,6 +403,7 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$serverSavesSent", account.ServerSavesSent);
 			cmd.Parameters.AddWithValue ("$name", account.DisplayName);
 			cmd.Parameters.AddWithValue ("$description", account.Description);
+			cmd.Parameters.AddWithValue ("$preferred", (object?) account.PreferredSender ?? DBNull.Value);
 			cmd.ExecuteNonQuery ();
 
 			if (account.Smtp is { } smtp) {
@@ -587,7 +593,8 @@ namespace DoodleMail.Storage {
 				ON CONFLICT(id) DO UPDATE SET credential=excluded.credential;
 				INSERT OR REPLACE INTO options (id,starttls,configured,sent,drafts,server_saves_sent,archive)
 					VALUES ($id,$starttls,$configured,$sent,$drafts,$serverSavesSent,$archive);
-				INSERT INTO sender_names (id,name,description) VALUES ($id,$name,$description) ON CONFLICT(id) DO NOTHING;
+				INSERT INTO sender_names (id,name,description,preferred_sender)
+					VALUES ($id,$name,$description,$preferred) ON CONFLICT(id) DO NOTHING;
 				""";
 			cmd.Parameters.AddWithValue ("$id", account.Id);
 			cmd.Parameters.AddWithValue ("$provider", (int) account.Provider);
@@ -598,6 +605,7 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$starttls", (int) account.Security);
 			cmd.Parameters.AddWithValue ("$name", account.DisplayName);
 			cmd.Parameters.AddWithValue ("$description", account.Description);
+			cmd.Parameters.AddWithValue ("$preferred", (object?) account.PreferredSender ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$archive", (object?) account.Archive ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$serverSavesSent", account.ServerSavesSent);
 			cmd.Parameters.AddWithValue ("$configured", account.FoldersConfigured);

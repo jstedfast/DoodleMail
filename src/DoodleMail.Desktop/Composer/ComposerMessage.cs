@@ -278,7 +278,7 @@ namespace DoodleMail.Desktop {
 	/// <see cref="BodyBuilder"/> produces the body and its plain-text alternative before
 	/// attachments are added. This keeps alternative renderings together as one child of multipart/mixed.
 	/// </remarks>
-	/// <param name="Account">Sender identity; may be absent for local drafts.</param>
+	/// <param name="Account">The account used for submission and filing; may be absent for local drafts.</param>
 	/// <param name="To">Primary recipients as entered in the editor.</param>
 	/// <param name="Cc">Carbon-copy recipient text.</param>
 	/// <param name="Bcc">Blind-copy recipient text.</param>
@@ -293,6 +293,55 @@ namespace DoodleMail.Desktop {
 		string Subject, string Text, TextFormat Format, IReadOnlyList<ComposerAttachment> Attachments, MimeMessage? Initial, byte[]? Rtf = null, string? DefaultFamily = null)
 	{
 		static readonly ParserOptions strict = new ParserOptions () { AddressParserComplianceMode = RfcComplianceMode.Strict };
+
+		/// <summary>
+		/// Gets the selected From identity. Without a selection, a draft keeps its original
+		/// From header; a new message uses the account's configured mailbox.
+		/// </summary>
+		internal SendingIdentity? Identity { get; init; }
+
+		/// <summary>
+		/// Selects a From choice from the cached identities, ordered with each account's default first.
+		/// </summary>
+		/// <remarks>
+		/// A draft must match its saved owner and From address. For replies, prefer an address in To
+		/// or Cc belonging to the receiving account, never an alias from an unrelated mailbox.
+		/// </remarks>
+		/// <param name="identities">The available From choices.</param>
+		/// <param name="accountId">The preferred account, or null for mail without an account context.</param>
+		/// <param name="draft">The saved draft being edited, if any.</param>
+		/// <param name="replyTo">The original message for a reply or reply-all, if any.</param>
+		/// <returns>The selected identity, or null if an explicit choice is required.</returns>
+		internal static SendingIdentity? SelectSender (IReadOnlyList<SendingIdentity> identities, Guid? accountId,
+			MimeMessage? draft, MimeMessage? replyTo)
+		{
+			var choices = identities.Where (identity => identity.Account.Id == accountId).ToList ();
+
+			if (draft != null) {
+				if (draft.From.Count == 0)
+					return choices.FirstOrDefault ();
+
+				if (draft.From.Count != 1 || draft.From[0] is not MailboxAddress from)
+					return null;
+
+				return choices.Find (identity => identity.Address.Equals (from.Address, StringComparison.OrdinalIgnoreCase));
+			}
+
+			if (replyTo != null) {
+				foreach (var recipient in replyTo.To.Mailboxes.Concat (replyTo.Cc.Mailboxes)) {
+					var match = choices.Find (identity => identity.Address.Equals (recipient.Address, StringComparison.OrdinalIgnoreCase));
+
+					if (match != null)
+						return match;
+				}
+
+				if (replyTo.From.Count == 1 && replyTo.From[0] is MailboxAddress author &&
+					choices.Find (identity => identity.Address.Equals (author.Address, StringComparison.OrdinalIgnoreCase)) is { } sender)
+					return sender;
+			}
+
+			return choices.FirstOrDefault () ?? identities.FirstOrDefault ();
+		}
 
 		/// <summary>
 		/// Creates a message addressed to individual contacts or one named list in the supplied order.
@@ -1002,17 +1051,32 @@ namespace DoodleMail.Desktop {
 			if (!draft && Account == null)
 				throw new FormatException ("Choose a sending account before sending this message.");
 
-			if (Account != null) {
-				if (MailboxAddress.TryParse (strict, Account.EmailAddress ?? Account.Login, out var sender) && sender.Domain.Length > 0) {
-					message.From.Add (new MailboxAddress (Account.DisplayName, sender.Address));
+			if (Identity != null && Identity.Account.Id != Account?.Id)
+				throw new FormatException ("The From address does not belong to the selected sending account.");
+
+			if (draft && Identity == null && Initial?.From.Count > 0) {
+				message.From.AddRange (Initial.From);
+			} else if (Account != null) {
+				if (MailboxAddress.TryParse (strict, Identity?.Address ?? Account.EmailAddress ?? Account.Login, out var sender) && sender.Domain.Length > 0) {
+					message.From.Add (new MailboxAddress (Identity?.DisplayName ?? Account.DisplayName, sender.Address));
 
 					if (RequestReadReceipt)
 						message.Headers[HeaderId.DispositionNotificationTo] = sender.Address;
 				} else if (!draft) {
 					throw new FormatException ("The selected account needs a valid sender email address.");
 				}
-			} else if (draft && Initial != null) {
-				message.From.AddRange (Initial.From);
+			}
+
+			// A draft's Reply-To belongs to its original sender, not to a newly selected alias.
+			if (Initial != null && Initial.ReplyTo.Count > 0 && (Identity == null ||
+				Initial.From.Count == 1 && Initial.From[0] is MailboxAddress original &&
+				Identity.Address.Equals (original.Address, StringComparison.OrdinalIgnoreCase))) {
+				message.ReplyTo.AddRange (Initial.ReplyTo);
+			} else if (Identity?.ReplyTo is { } reply) {
+				if (!MailboxAddress.TryParse (strict, reply, out var mailbox) || mailbox.Domain.Length == 0)
+					throw new FormatException ("The selected identity needs a valid Reply-To address.");
+
+				message.ReplyTo.Add (mailbox);
 			}
 
 			if (draft && RequestReadReceipt && !message.Headers.Contains (HeaderId.DispositionNotificationTo))
@@ -1036,8 +1100,6 @@ namespace DoodleMail.Desktop {
 
 				if (Initial.Headers[HeaderId.References] is string references)
 					message.Headers[HeaderId.References] = references;
-
-				message.ReplyTo.AddRange (Initial.ReplyTo);
 
 				if (Initial.MessageId != null)
 					message.MessageId = Initial.MessageId;

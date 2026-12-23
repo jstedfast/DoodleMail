@@ -18,6 +18,79 @@ namespace DoodleMail.Storage.Tests {
 		readonly ComposerMessage blank = new ComposerMessage (null, "", "", "", "", "", TextFormat.Plain, [], null);
 
 		/// <summary>
+		/// Replies use a matching mailbox on the receiving account and omit all of the user's addresses.
+		/// </summary>
+		[Test]
+		public void ReplySelectsTheReceivingAliasAndExcludesOwnAddresses ()
+		{
+			var primary = SendingIdentity.FromAccount (account);
+			var alias = new SendingIdentity (account, "team@example.org", "Team", null, false, true);
+			var other = alias with { Account = account with { Id = Guid.NewGuid () } };
+			SendingIdentity[] identities = [other, primary, alias];
+			using var original = new MimeMessage ();
+
+			original.From.Add (MailboxAddress.Parse ("writer@example.org"));
+			original.To.Add (MailboxAddress.Parse ("TEAM@example.org"));
+			original.Cc.Add (MailboxAddress.Parse (account.Login));
+			original.Cc.Add (MailboxAddress.Parse ("reader@example.org"));
+
+			Assert.That (ComposerMessage.SelectSender (identities, account.Id, null, null), Is.SameAs (primary));
+			Assert.That (ComposerMessage.SelectSender (identities, account.Id, null, original), Is.SameAs (alias));
+
+			using var reply = MessageResponse.Create (original, ResponseKind.ReplyAll, null, identities.Select (identity => identity.Address));
+
+			Assert.That (reply.To.Mailboxes.Single ().Address, Is.EqualTo ("writer@example.org"));
+			Assert.That (reply.Cc.Mailboxes.Single ().Address, Is.EqualTo ("reader@example.org"));
+		}
+
+		/// <summary>
+		/// Reopening a draft restores the alias rather than the default. Scheduling preserves the MIME
+		/// sender while the owning account supplies the SMTP login and filing settings.
+		/// </summary>
+		[Test]
+		public void AliasSurvivesDraftAndScheduledSubmission ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var owner = account with { Provider = MailHost.Gmail, Sent = "Sent", Drafts = "Drafts" };
+				var primary = SendingIdentity.FromAccount (owner);
+				var alias = new SendingIdentity (owner, "work@example.org", "Work", "replies@example.org", false, true);
+				var composer = blank with { Account = owner, Identity = alias, To = "reader@example.org", RequestReadReceipt = true };
+				using var draft = RoundTrip (composer, true);
+				var selected = ComposerMessage.SelectSender ([primary, alias], owner.Id, draft, null);
+
+				Assert.That (selected, Is.SameAs (alias));
+				Assert.That (ComposerMessage.SelectSender ([primary], owner.Id, draft, null), Is.Null);
+				Assert.That (ComposerMessage.SelectSender ([alias], null, draft, null), Is.Null);
+				Assert.Throws<FormatException> (() => RoundTrip (composer with { Account = owner with { Id = Guid.NewGuid () } }, false));
+
+				var reopened = composer with { Initial = draft, Identity = selected };
+				using var changed = RoundTrip (reopened with { Identity = primary }, false);
+				using var store = new LocalStore (root.FullName);
+				var saved = (reopened with { Identity = null }).Save (store, true, root.FullName, default);
+				using var savedStream = store.OpenMessage (saved.EmailId);
+				using var autosaved = MimeMessage.Load (savedStream);
+				var row = reopened.Save (store, false, root.FullName, default, DateTimeOffset.UtcNow.AddHours (1));
+				using var stream = store.OpenMessage (row.EmailId);
+				using var queued = MimeMessage.Load (stream);
+
+				Assert.That (changed.ReplyTo, Is.Empty);
+				Assert.That (store.GetDraftAccount (saved.EmailId, saved.Uid), Is.EqualTo (owner.Id));
+				Assert.That (autosaved.From.Mailboxes.Single ().Address, Is.EqualTo (alias.Address));
+				Assert.That (autosaved.ReplyTo.Mailboxes.Single ().Address, Is.EqualTo (alias.ReplyTo));
+				Assert.That (store.GetSendingAccount (row.EmailId), Is.EqualTo (owner.Id));
+				Assert.That (AccountSignIn.SubmissionSettings (owner).Username, Is.EqualTo (owner.Login));
+				Assert.That (queued.From.Mailboxes.Single ().Address, Is.EqualTo (alias.Address));
+				Assert.That (queued.From.Mailboxes.Single ().Name, Is.EqualTo (alias.DisplayName));
+				Assert.That (queued.ReplyTo.Mailboxes.Single ().Address, Is.EqualTo (alias.ReplyTo));
+				Assert.That (queued.Headers[HeaderId.DispositionNotificationTo], Is.EqualTo (alias.Address));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Each contact stays a separate To recipient when a pre-addressed message goes through the composer.
 		/// </summary>
 		[Test]

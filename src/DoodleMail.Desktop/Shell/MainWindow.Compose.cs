@@ -33,12 +33,13 @@ namespace DoodleMail.Desktop {
 				folder is { Kind: Destination.Account, Account: { Provider: not MailHost.Pop3 } account } && folder.Folder == account.Drafts;
 		}
 
-		async Task ShowComposerAsync (IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null,
+		async Task ShowComposerAsync (IReadOnlyList<SendingIdentity> identities, MailAccount? preferred, MimeMessage? initial = null,
 			ReplyTarget? target = null, DraftRevision? revision = null, bool response = false,
-			bool? originalDraftUsesPgp = null, bool focusSubjectOnOpen = false)
+			bool? originalDraftUsesPgp = null, bool focusSubjectOnOpen = false, MimeMessage? replyTo = null)
 		{
-			var composer = new ComposerWindow (archive!, accounts, preferred, initial, target, revision, response) {
-				ReviewFolders = (account, owner) => ShowAccountAsync (account, owner, true),
+			var composer = new ComposerWindow (archive!, identities, preferred, initial, target, revision, response, replyTo) {
+				ReviewFolders = async (account, owner) => await ShowAccountAsync (account, owner, true) is { } profiles
+					? book.GetSendingIdentities (profiles) : null,
 				OpenMailSettings = ShowSettings,
 				OfferUndoSendAsync = OfferUndoSendAsync,
 				OriginalDraftUsesPgp = originalDraftUsesPgp,
@@ -82,7 +83,7 @@ namespace DoodleMail.Desktop {
 		async void OnNewMail (object sender, RoutedEventArgs e)
 		{
 			try {
-				await ShowComposerAsync (book.List (), location.Account ?? lastAccount);
+				await ShowComposerAsync (book.GetSendingIdentities (book.List ()), location.Account ?? lastAccount);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
@@ -101,7 +102,7 @@ namespace DoodleMail.Desktop {
 				var preferred = ContactSendingAccount (accounts, account);
 				using var initial = ComposerMessage.CreateContactShare (contacts);
 
-				await ShowComposerAsync (accounts, preferred, initial);
+				await ShowComposerAsync (book.GetSendingIdentities (accounts), preferred, initial);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot share contact", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
@@ -114,7 +115,7 @@ namespace DoodleMail.Desktop {
 				var preferred = ContactSendingAccount (accounts, account);
 				using var initial = ComposerMessage.CreateContactMessage (recipients, listName);
 
-				await ShowComposerAsync (accounts, preferred, initial, focusSubjectOnOpen: true);
+				await ShowComposerAsync (book.GetSendingIdentities (accounts), preferred, initial, focusSubjectOnOpen: true);
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FormatException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot compose message", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
@@ -126,7 +127,7 @@ namespace DoodleMail.Desktop {
 				if (destination.StartsWith ("mailto:", StringComparison.OrdinalIgnoreCase)) {
 					using var initial = ReaderLink.CreateMessage (destination);
 
-					await ShowComposerAsync (book.List (), location.Account ?? lastAccount, initial,
+					await ShowComposerAsync (book.GetSendingIdentities (book.List ()), location.Account ?? lastAccount, initial,
 						focusSubjectOnOpen: string.IsNullOrWhiteSpace (initial.Subject));
 				} else if (!DesktopLauncher.Open (destination)) {
 					throw new InvalidOperationException ("The system could not open the default web browser.");
@@ -169,6 +170,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				var accounts = book.List ();
+				var identities = book.GetSendingIdentities (accounts);
 				var preferred = folder.Account;
 
 				if (row is ArchiveRow local) {
@@ -201,10 +203,10 @@ namespace DoodleMail.Desktop {
 
 				if (draft.Body is MultipartEncrypted || draft.Body is ApplicationPkcs7Mime { SecureMimeType: SecureMimeType.EnvelopedData or SecureMimeType.Unknown }) {
 					if (preferred == null && draft.From.Count == 1 && draft.From[0] is MailboxAddress from) {
-						var matches = accounts.Where (a => string.Equals (a.EmailAddress ?? a.Login, from.Address, StringComparison.OrdinalIgnoreCase)).ToList ();
+						var matches = identities.Where (identity => identity.Address.Equals (from.Address, StringComparison.OrdinalIgnoreCase)).ToList ();
 
 						if (matches.Count == 1)
-							preferred = matches[0];
+							preferred = matches[0].Account;
 					}
 
 					bool pgp = draft.Body is MultipartEncrypted;
@@ -226,7 +228,7 @@ namespace DoodleMail.Desktop {
 				preparing = preparingResponse = false;
 				UpdateResponseButtons ();
 
-				await ShowComposerAsync (accounts, preferred, draft, archive!.GetDraftReplyTarget (revision), revision, originalDraftUsesPgp: originalDraftUsesPgp);
+				await ShowComposerAsync (identities, preferred, draft, archive!.GetDraftReplyTarget (revision), revision, originalDraftUsesPgp: originalDraftUsesPgp);
 			} catch (OperationCanceledException) when (deliveryStop.IsCancellationRequested) {
 				return;
 			} catch (Exception ex) when (IsConnectionError (ex) || OpenPgpProfile.IsKeyError (ex) || ex is PrivateKeyNotFoundException) {
@@ -369,20 +371,19 @@ namespace DoodleMail.Desktop {
 				if ((card == null ? Body.OriginalSource : Body.CardSource (card)) != source || FolderTree.SelectedLocation != location || MessageFolder != folder || Messages.SelectedItem is not IFolderEntry)
 					return;
 
-				var accounts = book.List ();
-				var identities = accounts.Select (a => a.EmailAddress ?? a.Login);
+				var identities = book.GetSendingIdentities (book.List ());
 				var recipients = original.To.Mailboxes.Concat (original.Cc.Mailboxes).Select (m => m.Address).ToHashSet (StringComparer.OrdinalIgnoreCase);
-				var preferred = folder.Account ?? accounts.FirstOrDefault (a => recipients.Contains (a.EmailAddress ?? a.Login))
+				var preferred = folder.Account ?? identities.FirstOrDefault (identity => recipients.Contains (identity.Address))?.Account
 					?? lastAccount;
 
-				using var initial = await Task.Run (() => MessageResponse.Create (original, kind, selection, identities));
+				using var initial = await Task.Run (() => MessageResponse.Create (original, kind, selection, identities.Select (identity => identity.Address)));
 
 				if (IsVisible && (card == null ? Body.OriginalSource : Body.CardSource (card)) == source && FolderTree.SelectedLocation == location && MessageFolder == folder &&
 					(card != null || ReaderEntry is { } current && ConversationRow.Key (current) == ConversationRow.Key (row)) && !deliveryStop.IsCancellationRequested) {
 					preparing = preparingResponse = false;
 					UpdateResponseButtons ();
 
-					await ShowComposerAsync (accounts, preferred, initial, target, response: true);
+					await ShowComposerAsync (identities, preferred, initial, target, response: true, replyTo: replying ? original : null);
 				}
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or JsonException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot prepare message", MessageBoxButton.OK, MessageBoxImage.Error);

@@ -32,6 +32,7 @@ namespace DoodleMail.Desktop {
 		readonly DispatcherTimer autosave = new DispatcherTimer { Interval = TimeSpan.FromSeconds (30) };
 		readonly ObservableCollection<ComposerAttachment> attachments;
 		readonly MimeMessage? initial;
+		readonly MailAccount? draftOwner;
 		readonly LocalStore store;
 		readonly ReplyTarget? replyTarget;
 		readonly string compositionId;
@@ -103,7 +104,11 @@ namespace DoodleMail.Desktop {
 		/// Accepting the settings reloads the account choices without discarding the message being composed.
 		/// </remarks>
 		/// <value>The account review callback, or null if folder review is unavailable.</value>
-		internal Func<MailAccount, Window, Task<List<MailAccount>?>>? ReviewFolders { get; init; }
+		internal Func<MailAccount, Window, Task<List<SendingIdentity>?>>? ReviewFolders { get; init; }
+
+		SendingIdentity? SelectedSender {
+			get { return AccountList.SelectedItem as SendingIdentity; }
+		}
 
 		/// <summary>
 		/// Gets the callback that opens Mail settings with this composer as the owner, optionally focusing signatures.
@@ -148,7 +153,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="preferred">The identity to select if available.</param>
 		/// <param name="initial">Optional initial message. The caller retains ownership and keeps it available until the dialog closes.</param>
 		public ComposerWindow (LocalStore store, IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial = null)
-			: this (store, accounts, preferred, initial, null, null, initial != null)
+			: this (store, accounts.Select (SendingIdentity.FromAccount).ToArray (), preferred, initial, null, null, initial != null, null)
 		{
 		}
 
@@ -160,14 +165,15 @@ namespace DoodleMail.Desktop {
 		/// never defaults to an unrelated account if its original sending profile is unavailable.
 		/// </remarks>
 		/// <param name="store">Local store for drafts and queued submissions.</param>
-		/// <param name="accounts">Available sender identities.</param>
-		/// <param name="preferred">Sender to select if its profile is still available.</param>
+		/// <param name="identities">Available From addresses and their owning accounts.</param>
+		/// <param name="preferred">The preferred sending profile or the owner of the draft.</param>
 		/// <param name="initial">Borrowed message supplying the initial content, or null for a blank message.</param>
 		/// <param name="target">Original membership to mark Answered after acceptance, or null for a message that is not a tracked reply.</param>
 		/// <param name="revision">Membership of the draft being edited, or null for a new composition.</param>
 		/// <param name="response">Whether a new composition uses the reply or forward signature.</param>
-		internal ComposerWindow (LocalStore store, IReadOnlyList<MailAccount> accounts, MailAccount? preferred, MimeMessage? initial,
-			ReplyTarget? target, DraftRevision? revision, bool response)
+		/// <param name="replyTo">Original message whose recipients guide the initial From choice for a reply.</param>
+		internal ComposerWindow (LocalStore store, IReadOnlyList<SendingIdentity> identities, MailAccount? preferred, MimeMessage? initial,
+			ReplyTarget? target, DraftRevision? revision, bool response, MimeMessage? replyTo)
 		{
 			InitializeComponent ();
 			Loaded += (_, _) => ApplyComposeSurfaces ();
@@ -211,10 +217,13 @@ namespace DoodleMail.Desktop {
 
 			WindowSizePreference.Attach (this, "composerWindowSize");
 
-			AccountList.ItemsSource = accounts;
-			AccountList.SelectedItem = accounts.FirstOrDefault (a => a.Id == preferred?.Id) ?? (editingDraft ? null : accounts.FirstOrDefault ());
+			AccountList.ItemsSource = identities;
+			AccountList.SelectedItem = ComposerMessage.SelectSender (identities, preferred?.Id, editingDraft ? initial : null, replyTo);
 
-			if (accounts.Count == 0)
+			if (editingDraft)
+				draftOwner = identities.FirstOrDefault (identity => identity.Account.Id == preferred?.Id)?.Account;
+
+			if (identities.Count == 0)
 				Status.Text = "No sending account is configured. You can still save a local draft.";
 
 			ToField.Text = editingDraft ? ComposerMessage.DraftAddresses (initial!, HeaderId.To) : ComposerMessage.FormatRecipients (initial?.To ?? []);
@@ -253,7 +262,7 @@ namespace DoodleMail.Desktop {
 
 			if (editingDraft) {
 				Status.Text = "Editing saved draft." +
-					(AccountList.SelectedItem == null ? " Choose a sending account before sending." : "");
+					(SelectedSender == null ? " Choose an available From address before sending." : "");
 			}
 
 			InitializeFormatting ();
@@ -398,7 +407,7 @@ namespace DoodleMail.Desktop {
 
 		void UpdateFolderSettings ()
 		{
-			FolderSettings.IsVisible = ReviewFolders != null && AccountList.SelectedItem is MailAccount account &&
+			FolderSettings.IsVisible = ReviewFolders != null && SelectedSender?.Account is { } account &&
 				account.Provider != MailHost.Pop3 && (string.IsNullOrEmpty (account.Sent) || string.IsNullOrEmpty (account.Drafts));
 			FromSelector.IsVisible = !(AccountList.ItemCount == 1 && AccountList.SelectedItem != null && !Preferences.User.AlwaysShowFrom);
 			FromRow.IsVisible = FromSelector.IsVisible || FolderSettings.IsVisible;
@@ -406,11 +415,17 @@ namespace DoodleMail.Desktop {
 
 		async void OnReviewFolders (object? sender, RoutedEventArgs e)
 		{
-			if (ReviewFolders != null && AccountList.SelectedItem is MailAccount account &&
-				await ReviewFolders (account, this) is { } profiles) {
-				AccountList.ItemsSource = profiles;
-				AccountList.SelectedItem = profiles.FirstOrDefault (a => a.Id == account.Id);
+			try {
+				if (ReviewFolders == null || SelectedSender is not { } selected ||
+					await ReviewFolders (selected.Account, this) is not { } identities)
+					return;
+
+				AccountList.ItemsSource = identities;
+				AccountList.SelectedItem = identities.Find (identity => identity.Account.Id == selected.Account.Id &&
+					identity.Address.Equals (selected.Address, StringComparison.OrdinalIgnoreCase));
 				UpdateFolderSettings ();
+			} catch (Exception ex) when (MainWindow.IsConnectionError (ex)) {
+				Status.Text = "Cannot reload sending identities: " + ex.Message;
 			}
 		}
 
@@ -887,15 +902,17 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async Task<ComposerMessage> CaptureMessageAsync ()
+		async Task<ComposerMessage> CaptureMessageAsync (bool draft)
 		{
 			bool html = FormatList.SelectedIndex == 0;
 			var content = html ? await HtmlField.CaptureAsync () : null;
-			var account = AccountList.SelectedItem as MailAccount;
+			var identity = SelectedSender;
+			var account = identity?.Account ?? (draft ? draftOwner : null);
 
 			return new ComposerMessage (account, RecipientText (ToField), RecipientText (CcField),
 				RecipientText (BccField), SubjectField.Text ?? string.Empty, content?.Text ?? BodyField.Text ?? string.Empty, html ? TextFormat.Html : TextFormat.Plain,
 				attachments.ToArray (), initial) {
+				Identity = identity,
 				DraftHtml = html && !bodyEdited ? draftHtml : null,
 				Html = content == null ? null : DraftDocument (content.Html),
 				Pictures = content?.Pictures ?? [],
@@ -942,7 +959,7 @@ namespace DoodleMail.Desktop {
 
 				stop.Token.ThrowIfCancellationRequested ();
 
-				var message = await CaptureMessageAsync ();
+				var message = await CaptureMessageAsync (true);
 
 				Status.Text = "Exporting message…";
 				await Task.Run (() => message.ExportTo (path, stop.Token));
@@ -967,7 +984,7 @@ namespace DoodleMail.Desktop {
 			Status.Text = draft ? "Saving draft…" : scheduled.HasValue ? "Scheduling message…" : "Preparing to send…";
 
 			try {
-				var message = await CaptureMessageAsync ();
+				var message = await CaptureMessageAsync (draft);
 				var directory = Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Composition");
 				Func<MimeEntity, CancellationToken, MultipartSigned>? signer = null;
 				var preview = displayedPlan;
@@ -976,7 +993,7 @@ namespace DoodleMail.Desktop {
 
 				if (!draft && message.SignWithOpenPgp) {
 					var account = message.Account ?? throw new FormatException ("Choose a sending account.");
-					var mailbox = account.EmailAddress ?? account.Login;
+					var mailbox = message.Identity?.Address ?? account.EmailAddress ?? account.Login;
 					var keys = new OpenPgpKeyStore (Path.GetDirectoryName (directory)!);
 					var fingerprint = keys.GetPreferredFingerprint (account.Id) ?? throw new InvalidOperationException (
 						"Select a personal key for this account in Settings → Mail → OpenPGP.");

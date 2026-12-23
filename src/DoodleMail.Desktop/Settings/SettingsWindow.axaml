@@ -389,7 +389,7 @@
               </DockPanel>
             </Border>
             <DockPanel x:Name="ManageActions" DockPanel.Dock="Bottom" Margin="20,8,16,12">
-              <Button DockPanel.Dock="Left" Content="_Delete" Click="OnDeleteAccount" Padding="10,4"/>
+              <Button x:Name="DeleteAccountButton" DockPanel.Dock="Left" Content="_Delete" Click="OnDeleteAccount" Padding="10,4"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
               <Button Click="OnBackToList" Padding="8,4" Margin="0,0,8,0" ToolTip.Tip="Return to the account list without saving changes">
                 <StackPanel Orientation="Horizontal">
@@ -398,7 +398,7 @@
                   <AccessText Text="_Back to list" VerticalAlignment="Center"/>
                 </StackPanel>
               </Button>
-              <Button Content="_Save" Click="OnSaveAccount" Padding="10,4"/>
+              <Button x:Name="SaveAccountButton" Content="_Save" Click="OnSaveAccount" Padding="10,4"/>
             </StackPanel>
             </DockPanel>
             <TextBlock DockPanel.Dock="Bottom" x:Name="DeleteStatus" IsVisible="False" TextWrapping="Wrap" Margin="20,0,16,0"/>
@@ -412,6 +412,20 @@
                 <Label Target="{Binding #AccountDescription}">Account description</Label><TextBox x:Name="AccountDescription"/>
                 <StackPanel x:Name="SenderIdentity">
                   <Label Target="{Binding #SenderName}">Display name for outgoing mail</Label><TextBox x:Name="SenderName"/>
+                </StackPanel>
+                <StackPanel x:Name="SendingIdentities" IsVisible="False">
+                  <Border Classes="SectionDivider">
+                    <TextBlock Classes="SectionTitle" Text="Sending identities"/>
+                  </Border>
+                  <Label Target="{Binding #DefaultSender}">Default From address on this device</Label>
+                  <DockPanel>
+                    <Button x:Name="RefreshSenders" DockPanel.Dock="Right" Content="_Refresh" Margin="8,0,0,0"
+                            AutomationProperties.Name="Refresh Gmail sending identities" Click="OnRefreshSenders"/>
+                    <ComboBox x:Name="DefaultSender" HorizontalAlignment="Stretch" AutomationProperties.Name="Default From address"/>
+                  </DockPanel>
+                  <TextBlock Text="Add or verify addresses under Send mail as in Gmail, then refresh here. You can also choose From when composing."
+                             TextWrapping="Wrap" Margin="0,6,0,0"/>
+                  <TextBlock x:Name="SenderStatus" TextWrapping="Wrap" Margin="0,4,0,0"/>
                 </StackPanel>
                 <Expander x:Name="ServerSection" Header="Advanced settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                   <local:ServerSettingsForm x:Name="Servers"/>

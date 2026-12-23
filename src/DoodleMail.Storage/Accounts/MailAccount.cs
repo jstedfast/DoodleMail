@@ -48,6 +48,14 @@ namespace DoodleMail.Storage {
 		public string DisplayName { get; init; } = "";
 
 		/// <summary>
+		/// Gets the preferred From address on this device, or null to follow the provider's default.
+		/// </summary>
+		/// <remarks>
+		/// This choice never changes the login, the submission credentials or the destination for sent mail.
+		/// </remarks>
+		public string? PreferredSender { get; init; }
+
+		/// <summary>
 		/// Gets the local account description shown in settings and the folder tree.
 		/// </summary>
 		/// <value>An optional label that is never included in outgoing mail.</value>

@@ -348,7 +348,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal static Task<(string Token, DateTimeOffset Expires)> GetPeopleAccessAsync (AccountBook book, MailAccount account, bool directory, CancellationToken cancellationToken)
 		{
-			return AcquirePeopleAccessAsync (book, account, directory, false, false, cancellationToken);
+			return AcquireServiceAccessAsync (book, account, directory, false, false, cancellationToken);
 		}
 
 		/// <summary>
@@ -371,35 +371,58 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal static async Task<string> GetCategoryTokenAsync (AccountBook book, MailAccount account, bool interactive, CancellationToken cancellationToken)
 		{
-			return (await AcquirePeopleAccessAsync (book, account, false, true, interactive, cancellationToken).ConfigureAwait (false)).Token;
+			return (await AcquireServiceAccessAsync (book, account, false, true, interactive, cancellationToken).ConfigureAwait (false)).Token;
 		}
 
 		/// <summary>
-		/// Obtains access to the requested contact services and updates the saved credential if needed.
+		/// Refreshes the locally cached Gmail From addresses without opening a browser.
+		/// </summary>
+		/// <remarks>
+		/// The saved mail credential is renewed independently of the identity snapshot. A failed
+		/// or canceled request leaves the previous set of sending identities available offline.
+		/// </remarks>
+		/// <param name="book">The account book containing the profile and protected credential.</param>
+		/// <param name="account">The Gmail account whose aliases should be refreshed.</param>
+		/// <param name="cancellationToken">Cancels authorization or retrieval before saving the snapshot.</param>
+		internal static async Task RefreshSendingIdentitiesAsync (AccountBook book, MailAccount account, CancellationToken cancellationToken)
+		{
+			if (account.Provider != MailHost.Gmail)
+				throw new NotSupportedException ("Only Gmail supports automatic sending identity discovery.");
+
+			var access = await AcquireServiceAccessAsync (book, account, false, false, false, cancellationToken, contacts: false).ConfigureAwait (false);
+			var identities = await GoogleOAuth.GetSendingIdentitiesAsync (account, access.Token, cancellationToken).ConfigureAwait (false);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+			book.ReplaceSendingIdentities (account, identities);
+		}
+
+		/// <summary>
+		/// Obtains access to the requested provider service and updates the saved credential if needed.
 		/// </summary>
 		/// <remarks>
 		/// The refreshed credential replaces the one read at the start of the operation. The temporary
 		/// unprotected credential buffers are cleared even if authorization is canceled.
 		/// </remarks>
 		/// <param name="book">The account book that stores the mailbox credentials.</param>
-		/// <param name="account">The mailbox whose contacts are being accessed.</param>
+		/// <param name="account">The mailbox whose provider service is being accessed.</param>
 		/// <param name="directory">True to request directory photo access.</param>
 		/// <param name="categories">True to request access to Outlook master categories.</param>
 		/// <param name="interactive">True to allow a browser prompt when silent authorization fails.</param>
 		/// <param name="cancellationToken">The token that cancels the operation.</param>
+		/// <param name="contacts">True for contacts, or false for mail settings.</param>
 		/// <returns>The access token and its expiration time.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// Microsoft requires additional consent and the token could not be acquired silently.
 		/// </exception>
-		static async Task<(string Token, DateTimeOffset Expires)> AcquirePeopleAccessAsync (AccountBook book, MailAccount account,
-			bool directory, bool categories, bool interactive, CancellationToken cancellationToken)
+		static async Task<(string Token, DateTimeOffset Expires)> AcquireServiceAccessAsync (AccountBook book, MailAccount account,
+			bool directory, bool categories, bool interactive, CancellationToken cancellationToken, bool contacts = true)
 		{
 			var previous = book.ReadCredential (account.Id);
 			var saved = CredentialProtection.Unprotect (previous, account.Id.ToByteArray ());
 			byte[]? next = null;
 
 			try {
-				var result = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken, contacts: true, directory: directory, categories: categories).ConfigureAwait (false);
+				var result = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken, contacts: contacts, directory: directory, categories: categories).ConfigureAwait (false);
 
 				next = result.Cache;
 				SaveRenewedCredential (book, account.Id, previous, saved, next);

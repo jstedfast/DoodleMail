@@ -55,7 +55,7 @@ namespace DoodleMail.Desktop {
 			internal bool Encrypt;
 		}
 
-		static void CheckCertificates (EncryptionPlan plan, MailAccount? account, IReadOnlyList<MailboxAddress> addresses,
+		static void CheckCertificates (EncryptionPlan plan, SendingIdentity? identity, IReadOnlyList<MailboxAddress> addresses,
 			bool eligible, EncryptionPlan? previous, CancellationToken token = default)
 		{
 			if (addresses.Count == 0)
@@ -68,8 +68,8 @@ namespace DoodleMail.Desktop {
 					? cached : context.CanEncrypt (mailbox, token);
 			}
 
-			plan.EncryptWithCertificates = eligible && plan.Certificates.Values.All (valid => valid) && account != null &&
-				MailboxAddress.TryParse (account.EmailAddress ?? account.Login, out var from) && context.CanEncrypt (from, token);
+			plan.EncryptWithCertificates = eligible && plan.Certificates.Values.All (valid => valid) && identity != null &&
+				MailboxAddress.TryParse (identity.Address, out var from) && context.CanEncrypt (from, token);
 		}
 
 		(EncryptionPlan Plan, List<string> Problems) CheckSubmission (ComposerMessage message, EncryptionPlan? preview, CancellationToken token)
@@ -77,11 +77,11 @@ namespace DoodleMail.Desktop {
 			var addresses = message.EncryptionRecipients ();
 			bool visibleRecipientsOnly = string.IsNullOrWhiteSpace (message.Bcc);
 			bool require = message.EncryptionMode == PgpEncryptionMode.Require;
-			var plan = message.Encrypt ? new EncryptionPlan () : ResolvePlan (message.Account, addresses, visibleRecipientsOnly, require);
+			var plan = message.Encrypt ? new EncryptionPlan () : ResolvePlan (message.Identity, addresses, visibleRecipientsOnly, require);
 			var problems = new List<string> ();
 
 			if (message.Encrypt)
-				CheckCertificates (plan, message.Account, addresses, visibleRecipientsOnly, null, token);
+				CheckCertificates (plan, message.Identity, addresses, visibleRecipientsOnly, null, token);
 
 			if (require || message.Encrypt) {
 				foreach (var address in addresses) {
@@ -106,7 +106,7 @@ namespace DoodleMail.Desktop {
 			return (plan, problems);
 		}
 
-		EncryptionPlan ResolvePlan (MailAccount? account, IEnumerable<MailboxAddress> addresses, bool eligible, bool require,
+		EncryptionPlan ResolvePlan (SendingIdentity? identity, IEnumerable<MailboxAddress> addresses, bool eligible, bool require,
 			EncryptionPlan? previous = null)
 		{
 			var plan = new EncryptionPlan ();
@@ -118,7 +118,7 @@ namespace DoodleMail.Desktop {
 
 				bool distrusted = false;
 				var key = previous?.Recipients.GetValueOrDefault (address.Address) ??
-					recipientKeys.ResolveEncryptionKey (address, out distrusted, accountId: account?.Id);
+					recipientKeys.ResolveEncryptionKey (address, out distrusted, accountId: identity?.Account.Id);
 
 				if (key != null) {
 					plan.Recipients.Add (address.Address, key);
@@ -128,13 +128,13 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			if (!eligible || account == null || seen.Count == 0 || seen.Count != plan.Keys.Count ||
+			if (!eligible || identity == null || seen.Count == 0 || seen.Count != plan.Keys.Count ||
 				(!require && (!Preferences.User.AutoEncryptOpenPgp || plan.Recipients.Values.Any (key => !key.PrefersEncryption))) ||
-				!MailboxAddress.TryParse (account.EmailAddress ?? account.Login, out var from) ||
-				recipientKeys.GetPreferredFingerprint (account.Id) is not { } fingerprint)
+				!MailboxAddress.TryParse (identity.Address, out var from) ||
+				recipientKeys.GetPreferredFingerprint (identity.Account.Id) is not { } fingerprint)
 				return plan;
 
-			var personal = recipientKeys.ResolvePersonalEncryptionKey (account.Id, from, fingerprint, OpenPgpProfile.UnprotectSecret);
+			var personal = recipientKeys.ResolvePersonalEncryptionKey (identity.Account.Id, from, fingerprint, OpenPgpProfile.UnprotectSecret);
 
 			if (personal == null || (plan.Keys.TryGetValue (from.Address, out var self) && !self.HasFingerprint (personal.Key.GetFingerprint ())))
 				return plan;
@@ -208,7 +208,7 @@ namespace DoodleMail.Desktop {
 			if (version != lookupVersion)
 				return;
 
-			var account = AccountList.SelectedItem as MailAccount;
+			var identity = SelectedSender;
 			var addresses = new List<MailboxAddress> ();
 			bool require = pgpMode == PgpEncryptionMode.Require;
 			bool smimeRequired = encrypt;
@@ -235,10 +235,10 @@ namespace DoodleMail.Desktop {
 			try {
 				var previous = recipientPreview;
 				var plan = await Task.Run (() => {
-					var result = smimeRequired ? new EncryptionPlan () : ResolvePlan (account, addresses, eligible && pgpEligible, require, previous);
+					var result = smimeRequired ? new EncryptionPlan () : ResolvePlan (identity, addresses, eligible && pgpEligible, require, previous);
 
 					if (checkSmime && !result.Encrypt)
-						CheckCertificates (result, account, addresses, eligible && smimeRequired, previous);
+						CheckCertificates (result, identity, addresses, eligible && smimeRequired, previous);
 
 					return result;
 				});
@@ -301,7 +301,7 @@ namespace DoodleMail.Desktop {
 			};
 
 			avatar.Bind (ContentControl.ContentProperty, AccountList.GetObservable (ComboBox.SelectedItemProperty,
-				account => SenderBadge.ForRecipient (SenderBadge.NameOf (mailbox), mailbox.Address, (account as MailAccount)?.Id)));
+				identity => SenderBadge.ForRecipient (SenderBadge.NameOf (mailbox), mailbox.Address, (identity as SendingIdentity)?.Account.Id)));
 
 			return avatar;
 		}

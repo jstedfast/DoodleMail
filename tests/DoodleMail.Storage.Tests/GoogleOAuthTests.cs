@@ -41,6 +41,58 @@ namespace DoodleMail.Storage.Tests {
 			return new HttpResponseMessage (status) { Content = new StringContent (json, Encoding.UTF8, "application/json") };
 		}
 
+		/// <summary>
+		/// Only the primary address and accepted aliases are selectable, even when Gmail lists the primary last.
+		/// </summary>
+		[Test]
+		public async Task GmailReturnsVerifiedSendersWithTheirOwnReplyAddresses ()
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "owner@example.org", "imap.gmail.com", 993);
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect ((request, _) => {
+				Assert.That (request.Method, Is.EqualTo (HttpMethod.Get));
+				Assert.That (request.RequestUri!.GetLeftPart (UriPartial.Path), Is.EqualTo ("https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs"));
+				Assert.That (request.Headers.Authorization!.ToString (), Is.EqualTo ("Bearer mail-token"));
+
+				return Json ("""
+					{"sendAs":[
+						{"sendAsEmail":"work@example.org","verificationStatus":"accepted","isDefault":true,"replyToAddress":"team@example.org"},
+						{"sendAsEmail":"waiting@example.org","verificationStatus":"pending"},
+						{"sendAsEmail":"other@example.org"},
+						{"sendAsEmail":"owner@example.org","displayName":"Owner","isPrimary":true}
+					]}
+					""");
+			});
+
+			var result = await GoogleOAuth.GetSendingIdentitiesAsync (account, "mail-token", default, http);
+
+			Assert.That (result, Is.EqualTo (new[] {
+				new SendingIdentity (account, "work@example.org", "Owner", "team@example.org", true, true),
+				new SendingIdentity (account, account.Login, "Owner", null, false, true)
+			}));
+		}
+
+		/// <summary>
+		/// A wrong mailbox, malformed address or incomplete response must not replace a cached set.
+		/// </summary>
+		[TestCase ("other@example.org", "reply@example.org", true)]
+		[TestCase ("owner@example.org", "one@example.org,two@example.org", true)]
+		[TestCase ("owner@example.org", "reply@example.org", false)]
+		public void GmailRejectsInvalidIdentitySnapshots (string owner, string reply, bool hasDefault)
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "owner@example.org", "imap.gmail.com", 993);
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect ((_, _) => Json ($$"""
+				{"sendAs":[{"sendAsEmail":"{{owner}}","isPrimary":true,"isDefault":{{hasDefault.ToString ().ToLowerInvariant ()}},"replyToAddress":"{{reply}}"}]}
+				"""));
+
+			Assert.ThrowsAsync<InvalidDataException> (() => GoogleOAuth.GetSendingIdentitiesAsync (account, "mail-token", default, http));
+		}
+
 		static Dictionary<string, string> Form (string body)
 		{
 			var form = HttpUtility.ParseQueryString (body);

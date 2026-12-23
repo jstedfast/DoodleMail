@@ -94,6 +94,7 @@ namespace DoodleMail.Desktop {
 		string[] savedImageHosts = [];
 		bool showingTypography;
 		bool smtpPrefilled;
+		CancellationTokenSource? senderRefresh;
 
 		static readonly Dictionary<string, Bitmap> providerLogos = [];
 
@@ -216,7 +217,10 @@ namespace DoodleMail.Desktop {
 			Servers.SmtpHost.TextChanged += OnOutgoingIdentityChanged;
 			Servers.SmtpUser.TextChanged += OnOutgoingIdentityChanged;
 			this.book = book;
-			Closed += (_, _) => ClearPasswords ();
+			Closed += (_, _) => {
+				senderRefresh?.Cancel ();
+				ClearPasswords ();
+			};
 			this.setLayout = setLayout;
 			savedBelow = below;
 			this.setGravatar = setGravatar;
@@ -1319,6 +1323,7 @@ namespace DoodleMail.Desktop {
 			EmailAddress.Text = row.Address;
 			AccountDescription.Text = account.Description;
 			SenderIdentity.IsVisible = account.Provider is MailHost.Other or MailHost.Pop3;
+			SendingIdentities.IsVisible = account.Provider == MailHost.Gmail;
 			SenderName.Text = account.DisplayName;
 			ServerSection.IsExpanded = false;
 			ServerSection.IsVisible = account.Provider != MailHost.Gmail;
@@ -1330,7 +1335,9 @@ namespace DoodleMail.Desktop {
 			ServerSection.Margin = inline ? new Thickness (0) : new Thickness (0, 10, 0, 0);
 
 			try {
-				if (account.Provider != MailHost.Gmail) {
+				if (account.Provider == MailHost.Gmail) {
+					LoadSenders (account, account.PreferredSender);
+				} else {
 					Servers.LoadAccount (account);
 
 					// OAuth profiles store a token cache rather than an incoming password.
@@ -1345,7 +1352,7 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or
 				CryptographicException or KeyNotFoundException) {
 				ClearPasswords ();
-				await MessageBox.ShowAsync (this, "Cannot load the saved passwords: " + ex.Message, "Manage account", MessageBoxButton.OK, MessageBoxImage.Error);
+				await MessageBox.ShowAsync (this, "Cannot load the saved account settings: " + ex.Message, "Manage account", MessageBoxButton.OK, MessageBoxImage.Error);
 
 				return;
 			}
@@ -1360,6 +1367,52 @@ namespace DoodleMail.Desktop {
 			ManagePage.IsVisible = true;
 			EditScroll.ScrollToHome ();
 			AccountDescription.Focus ();
+		}
+
+		void LoadSenders (MailAccount account, string? preferred)
+		{
+			var senders = book.GetSendingIdentities ([account]);
+			var providerDefault = senders.Single (identity => identity.IsDefault);
+			var choices = new List<ComboBoxItem> ();
+
+			choices.Add (new ComboBoxItem { Content = $"Use Gmail default ({providerDefault.Address})" });
+			foreach (var identity in senders.Where (identity => identity.IsProviderManaged))
+				choices.Add (new ComboBoxItem { Content = identity.Label, Tag = identity.Address });
+
+			DefaultSender.ItemsSource = choices;
+			DefaultSender.SelectedItem = choices.FirstOrDefault (item => preferred != null &&
+				preferred.Equals (item.Tag as string, StringComparison.OrdinalIgnoreCase)) ?? choices[0];
+			SenderStatus.Text = providerDefault.IsProviderManaged ? "" : "No Gmail identities cached yet. Refresh to retrieve them.";
+		}
+
+		async void OnRefreshSenders (object? sender, RoutedEventArgs e)
+		{
+			if (!ManageActions.IsEnabled || senderRefresh != null || ManagePage.DataContext is not AccountRow { Account.Provider: MailHost.Gmail } row)
+				return;
+
+			using var stop = new CancellationTokenSource ();
+			var preferred = (DefaultSender.SelectedItem as ComboBoxItem)?.Tag as string;
+
+			senderRefresh = stop;
+			RefreshSenders.IsEnabled = DefaultSender.IsEnabled = SaveAccountButton.IsEnabled = DeleteAccountButton.IsEnabled = false;
+			SenderStatus.Text = "Refreshing sending identities...";
+
+			try {
+				await Task.Run (() => AccountSignIn.RefreshSendingIdentitiesAsync (book, row.Account, stop.Token), stop.Token);
+
+				if (!stop.IsCancellationRequested) {
+					LoadSenders (row.Account, preferred);
+					SenderStatus.Text = "Sending identities refreshed.";
+				}
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				// The account editor closed.
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+				if (!stop.IsCancellationRequested)
+					SenderStatus.Text = "Cannot refresh sending identities: " + ex.Message;
+			} finally {
+				senderRefresh = null;
+				RefreshSenders.IsEnabled = DefaultSender.IsEnabled = SaveAccountButton.IsEnabled = DeleteAccountButton.IsEnabled = true;
+			}
 		}
 
 		void LoadFilingFolders (MailAccount account)
@@ -1443,6 +1496,7 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("SettingsWindow.BackToList");
 
+			senderRefresh?.Cancel ();
 			ClearPasswords ();
 
 			ManagePage.IsVisible = false;
@@ -1465,6 +1519,8 @@ namespace DoodleMail.Desktop {
 
 			if (account.Provider is MailHost.Other or MailHost.Pop3)
 				updated = updated with { DisplayName = (SenderName.Text ?? "").Trim () };
+			else if (account.Provider == MailHost.Gmail)
+				updated = updated with { PreferredSender = (DefaultSender.SelectedItem as ComboBoxItem)?.Tag as string };
 
 			string password = "", outgoing = "";
 			bool clear = false;
