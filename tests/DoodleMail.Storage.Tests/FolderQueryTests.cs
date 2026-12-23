@@ -350,6 +350,26 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Named headers round-trip through Advanced options and stay IMAP substrings even on Gmail.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "header:Message-Id:x", "Message-Id", "x")]
+		[TestCase (SearchSyntax.Outlook, "header:Message-Id:<abc@example.org>", "Message-Id", "<abc@example.org>")]
+		[TestCase (SearchSyntax.Gmail, "header:X-Note:\"status: in progress\"", "X-Note", "status: in progress")]
+		public void HeaderSearchPreservesTheCompleteValue (SearchSyntax syntax, string text, string name, string value)
+		{
+			var completion = SearchSuggestion.Find ("head", 4, syntax, false).Single ();
+			var (remaining, rules) = FolderQuery.SplitRules (text, syntax, false);
+			var term = rules!.Operands.Single ();
+			var edited = FolderQuery.Condition (term.Field, term.Value!, term.Negated, syntax);
+			var query = FolderQuery.Parse (edited, MailSortField.Index, false, FolderFilter.All, syntax, true);
+			var header = (HeaderSearchQuery) query.Criteria (false, Gmail).Candidates;
+
+			Assert.That (completion.Text, Is.EqualTo ("header:"));
+			Assert.That (remaining, Is.Empty);
+			Assert.That ((header.Field, header.Value), Is.EqualTo ((name, value)));
+		}
+
+		/// <summary>
 		/// Gmail's spelling resolves to the single editable field without adding another completion.
 		/// </summary>
 		[Test]

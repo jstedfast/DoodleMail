@@ -235,6 +235,9 @@ Use `recipient:amy` to search To, Cc and Bcc together, or `participant:amy`
 to include From as well. `sender:` and `replyto:` search the Sender and
 Reply-To headers separately.
 
+Use `header:X-Mailer:Thunderbird` or `header:Received:"from mail.example.org"`
+in either syntax to find text in a specific message header.
+
 Use `messageid:abc@example.org` to find a message by its complete Message-ID
 or `references:abc@example.org` to find replies that list the identifier in
 References or In-Reply-To. DoodleMail translates `messageid:` to Gmail's

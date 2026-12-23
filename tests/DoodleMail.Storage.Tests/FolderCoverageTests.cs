@@ -219,6 +219,8 @@ namespace DoodleMail.Storage.Tests
 		/// Identifier searches use the base summary. Sender and Reply-To require explicit header results.
 		/// </summary>
 		[TestCase ("-sender:relay -replyto:support", 3, true)]
+		[TestCase ("-header:Sender:relay -header:Reply-To:support", 3, true)]
+		[TestCase ("header:x-mailer:thunder", 2, true)]
 		[TestCase ("-references:root@example.org", 1, false)]
 		[TestCase ("references:first@example.org", 3, false)]
 		[TestCase ("messageid:root@example.org", 1, false)]
@@ -248,7 +250,7 @@ namespace DoodleMail.Storage.Tests
 					Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.False);
 					Assert.That (matches, Is.Empty);
 
-					cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["Sender", "Reply-To"])));
+					cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["Sender", "Reply-To", "X-Mailer"])));
 					await cache.RefreshCachedPageExtrasAsync (client, key, ids, stop.Token);
 				}
 				await client.DisconnectAsync (true, stop.Token);
@@ -1461,9 +1463,9 @@ namespace DoodleMail.Storage.Tests
 					await writer.WriteLineAsync ("* 3 EXISTS\r\n* FLAGS (\\Seen \\Flagged \\Deleted)\r\n* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)] flags\r\n* OK [UIDVALIDITY 17] valid");
 				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("REPLY-TO") && command.Contains ("SENDER")) {
 					for (int uid = 1; uid <= 3; uid++) {
-						string header = uid == 1 ? "Sender: relay@example.org\r\n\r\n" : uid == 2 ? "Reply-To: support@example.org\r\n\r\n" : "\r\n";
+						string header = uid == 1 ? "Sender: relay@example.org\r\n\r\n" : uid == 2 ? "Reply-To: support@example.org\r\nX-Mailer: Thunderbird\r\n\r\n" : "\r\n";
 
-						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (SENDER REPLY-TO)] {{{header.Length}}}\r\n{header})");
+						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (SENDER REPLY-TO X-MAILER)] {{{header.Length}}}\r\n{header})");
 					}
 				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("LIST-UNSUBSCRIBE")) {
 					for (int uid = 1; uid <= 3; uid++) {

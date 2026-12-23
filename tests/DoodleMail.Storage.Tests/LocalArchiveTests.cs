@@ -472,6 +472,38 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Header substrings match individual decoded fields, not body text or inferred threading links.
+		/// </summary>
+		[Test]
+		public void NamedHeadersSearchRepeatedFieldsAndReuseIndexedValues ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-headers-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var mail = Import (store, "Test\r\nX-Note: first\r\nX-Note: =?utf-8?Q?Cafe=CC=81?=\r\n project\r\n" +
+					"X-Mailer: Thunderbird\r\nMessage-Id: <abc@example.org>\r\nIn-Reply-To: <parent@example.org>\r\n" +
+					"To: Team <team@example.org>\r\nContent-Type: text/plain");
+				var other = Import (store, "Other\r\nReferences: <parent@example.org>");
+
+				Assert.That (StructuredQuery (folder, "header:x-note:\"CAF\u00c9 project\" header:X-Mailer:thunder", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { mail.Uid }));
+				Assert.That (StructuredQuery (folder, "header:\"X-Note:first Caf\u00e9\" OR header:X-Note:needle", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (StructuredQuery (folder, "header:Message-Id:abc header:Content-Type:text/ body:needle", SearchSyntax.Outlook),
+					Is.EqualTo (new[] { mail.Uid }));
+				Assert.That (StructuredQuery (folder, "header:References:parent", SearchSyntax.Gmail), Is.EqualTo (new[] { other.Uid }));
+				Assert.That (StructuredQuery (folder, "-header:X-Note:first", SearchSyntax.Gmail), Is.EqualTo (new[] { other.Uid }));
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (folder, "header:TO:team header:in-reply-to:parent", SearchSyntax.Gmail), Is.EqualTo (new[] { mail.Uid }));
+				Assert.That (StructuredQuery (folder, "header:X-Note:missing subject:absent", SearchSyntax.Outlook), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Message IDs and references match complete identifiers independently of the folder UID and subject.
 		/// </summary>
 		[Test]
@@ -723,6 +755,8 @@ namespace DoodleMail.Storage.Tests {
 					Is.EqualTo (new[] { inline, attached }));
 				Assert.That (StructuredQuery (folder, "to:pat OR bcc:sales OR cc:amy", SearchSyntax.Gmail), Is.Empty);
 				Assert.That (StructuredQuery (folder, "body:private", SearchSyntax.Outlook), Is.EqualTo (new[] { inline }));
+				Assert.That (StructuredQuery (folder, "(has:attachment header:Content-Type:multipart) OR (-has:attachment header:MIME-Version:1.0)", SearchSyntax.Gmail),
+					Is.EqualTo (new[] { inline, attached }));
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (StructuredQuery (folder, "has:attachment OR subject:invoice", SearchSyntax.Gmail),
 					Is.EqualTo (new[] { attached, other.Uid }));

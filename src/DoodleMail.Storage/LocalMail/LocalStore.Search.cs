@@ -11,6 +11,64 @@ using MimeKit.Utils;
 namespace DoodleMail.Storage {
 	public sealed partial class LocalStore
 	{
+		static readonly Dictionary<string, HeaderId> indexedHeaders = new Dictionary<string, HeaderId> (StringComparer.OrdinalIgnoreCase) {
+			{ "Subject", HeaderId.Subject },
+			{ "From", HeaderId.From },
+			{ "To", HeaderId.To },
+			{ "Cc", HeaderId.Cc },
+			{ "Bcc", HeaderId.Bcc },
+			{ "List-Id", HeaderId.ListId },
+			{ "Sender", HeaderId.Sender },
+			{ "Reply-To", HeaderId.ReplyTo },
+			{ "In-Reply-To", HeaderId.InReplyTo }
+		};
+
+		/// <summary>
+		/// Reuses one reader across a search, retaining only occurrences of unindexed fields it needs.
+		/// </summary>
+		sealed class SearchHeaderReader : MimeReader
+		{
+			readonly HashSet<string> fields = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+			readonly List<Header> headers = new List<Header> ();
+
+			/// <summary>
+			/// Creates a reader before the first candidate file is opened.
+			/// </summary>
+			internal SearchHeaderReader () : base (Stream.Null, MimeFormat.Entity)
+			{
+			}
+
+			/// <summary>
+			/// Requests all occurrences of a field for both attachment branches.
+			/// </summary>
+			internal void Include (string field)
+			{
+				fields.Add (field);
+			}
+
+			/// <summary>
+			/// Retains matching headers without decoding unrelated values or parsing the body.
+			/// </summary>
+			protected override void OnHeaderRead (Header header, int beginLineNumber, CancellationToken cancellationToken)
+			{
+				if (fields.Contains (header.Field))
+					headers.Add (header);
+			}
+
+			/// <summary>
+			/// Reads the outer headers from a caller-owned message stream.
+			/// </summary>
+			/// <returns>The selected headers, valid only until the next call.</returns>
+			internal IList<Header> ReadSelected (Stream stream, CancellationToken cancellationToken)
+			{
+				headers.Clear ();
+				SetStream (stream, MimeFormat.Entity);
+				ReadHeaders (cancellationToken);
+
+				return headers;
+			}
+		}
+
 		/// <summary>
 		/// Describes the immutable search fields shared by every copy of one archived message.
 		/// </summary>
@@ -102,8 +160,9 @@ namespace DoodleMail.Storage {
 		/// <param name="ReferenceTime">The reference time shared by all rows in the query.</param>
 		/// <param name="MimeColumn">First column of the filename, MIME type and protection fields, or -1 if not requested.</param>
 		/// <param name="Metadata">Values obtained after the scan's SQLite snapshot was opened.</param>
+		/// <param name="Headers">Outer headers read for this row only, never persisted as a complete set.</param>
 		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, bool Answered, long Size, long InternalTicks,
-			DateTimeOffset ReferenceTime, int MimeColumn, SearchMetadata? Metadata = null)
+			DateTimeOffset ReferenceTime, int MimeColumn, SearchMetadata? Metadata = null, IList<Header>? Headers = null)
 		{
 			/// <summary>
 			/// Gets whether the Date header was examined with the recipients, even if no date was valid.
@@ -172,7 +231,7 @@ namespace DoodleMail.Storage {
 			/// The chain can contain the first In-Reply-To ID as a fallback. The references: operator
 			/// also checks In-Reply-To independently, including when a References chain exists.
 			/// </remarks>
-			public bool MatchesIdentifier (HeaderSearchQuery query)
+			public bool MatchesIdentifier (MailSearchPlan.IdentifierSearchQuery query)
 			{
 				var id = query.Value.AsSpan ()[1..^1];
 
@@ -186,6 +245,28 @@ namespace DoodleMail.Storage {
 
 				foreach (var reference in chain) {
 					if (id.Equals (reference, StringComparison.OrdinalIgnoreCase))
+						return true;
+				}
+
+				return false;
+			}
+
+			/// <summary>
+			/// Searches each occurrence separately, returning null until the requested headers are available.
+			/// </summary>
+			public bool? MatchesHeader (HeaderSearchQuery query)
+			{
+				if (indexedHeaders.TryGetValue (query.Field, out var field))
+					return Header (field)?.Contains (query.Value, StringComparison.OrdinalIgnoreCase);
+
+				if (Headers == null)
+					return null;
+
+				for (int i = 0; i < Headers.Count; i++) {
+					var item = Headers[i];
+
+					if (item.Field.Equals (query.Field, StringComparison.OrdinalIgnoreCase) &&
+						item.Value.Normalize ().Contains (query.Value, StringComparison.OrdinalIgnoreCase))
 						return true;
 				}
 
@@ -214,17 +295,17 @@ namespace DoodleMail.Storage {
 		}
 
 		[return: NotNullIfNotNull (nameof (query))]
-		static SearchQuery? NormalizeHeaderTerms (SearchQuery? query)
+		static SearchQuery? NormalizeHeaderTerms (SearchQuery? query, ref SearchHeaderReader? reader)
 		{
 			if (query is BinarySearchQuery binary) {
-				var left = NormalizeHeaderTerms (binary.Left);
-				var right = NormalizeHeaderTerms (binary.Right);
+				var left = NormalizeHeaderTerms (binary.Left, ref reader);
+				var right = NormalizeHeaderTerms (binary.Right, ref reader);
 
 				return left == binary.Left && right == binary.Right ? query : new BinarySearchQuery (binary.Term, left, right);
 			}
 
 			if (query is UnarySearchQuery unary) {
-				var operand = NormalizeHeaderTerms (unary.Operand);
+				var operand = NormalizeHeaderTerms (unary.Operand, ref reader);
 
 				return operand == unary.Operand ? query : new UnarySearchQuery (unary.Term, operand);
 			}
@@ -232,8 +313,14 @@ namespace DoodleMail.Storage {
 			if (query is HeaderSearchQuery header) {
 				var normalized = header.Value.Normalize ();
 
+				if (header is not MailSearchPlan.IdentifierSearchQuery && !indexedHeaders.ContainsKey (header.Field)) {
+					reader ??= new SearchHeaderReader ();
+					reader.Include (header.Field);
+				}
+
 				if (normalized != header.Value)
-					return SearchQuery.HeaderContains (header.Field, normalized);
+					return header is MailSearchPlan.IdentifierSearchQuery ? new MailSearchPlan.IdentifierSearchQuery (header.Field, normalized) :
+						SearchQuery.HeaderContains (header.Field, normalized);
 			}
 
 			if (query is TextSearchQuery text && text.Term != SearchTerm.BodyContains) {
@@ -246,15 +333,20 @@ namespace DoodleMail.Storage {
 			return query;
 		}
 
-		static bool UsesMessageHeaders (SearchQuery? query, string? field = null)
+		static bool UsesMessageHeaders (SearchQuery? query, Func<HeaderSearchQuery, bool>? predicate = null)
 		{
 			return query switch {
-				BinarySearchQuery binary => UsesMessageHeaders (binary.Left, field) || UsesMessageHeaders (binary.Right, field),
-				UnarySearchQuery unary => UsesMessageHeaders (unary.Operand, field),
-				HeaderSearchQuery header => field == null || header.Field == field,
-				_ => field == null && query?.Term is SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains or
+				BinarySearchQuery binary => UsesMessageHeaders (binary.Left, predicate) || UsesMessageHeaders (binary.Right, predicate),
+				UnarySearchQuery unary => UsesMessageHeaders (unary.Operand, predicate),
+				HeaderSearchQuery header => predicate == null || predicate (header),
+				_ => predicate == null && query?.Term is SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains or
 					SearchTerm.SentOn or SearchTerm.SentSince or SearchTerm.SentBefore
 			};
+		}
+
+		static bool UsesReferences (HeaderSearchQuery header)
+		{
+			return header is MailSearchPlan.IdentifierSearchQuery { Field: "References" };
 		}
 
 		static bool MatchesDate (DateSearchQuery query, DateTime date)
@@ -316,18 +408,10 @@ namespace DoodleMail.Storage {
 				return row.Header (HeaderId.Subject)?.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
 				return row.Header (HeaderId.From)?.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
-			case SearchTerm.HeaderContains when query is HeaderSearchQuery { Field: "Message-Id" or "References" } identifier:
+			case SearchTerm.HeaderContains when query is MailSearchPlan.IdentifierSearchQuery identifier:
 				return row.MatchesIdentifier (identifier);
 			case SearchTerm.HeaderContains when query is HeaderSearchQuery header:
-				var field = header.Field switch {
-					"List-Id" => HeaderId.ListId,
-					"Sender" => HeaderId.Sender,
-					"Reply-To" => HeaderId.ReplyTo,
-					"In-Reply-To" => HeaderId.InReplyTo,
-					_ => throw new NotSupportedException ($"Unsupported local search header: {header.Field}.")
-				};
-
-				return row.Header (field)?.Contains (header.Value, StringComparison.OrdinalIgnoreCase);
+				return row.MatchesHeader (header);
 			case SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains when query is TextSearchQuery recipient:
 				var id = recipient.Term == SearchTerm.ToContains ? HeaderId.To :
 					recipient.Term == SearchTerm.CcContains ? HeaderId.Cc : HeaderId.Bcc;
@@ -356,7 +440,7 @@ namespace DoodleMail.Storage {
 			return result == Matches (without, row, null, cancellationToken) ? result : null;
 		}
 
-		bool MatchesPlan (SearchQuery? with, SearchQuery? without, SearchRow row, bool usesHeaders,
+		bool MatchesPlan (SearchQuery? with, SearchQuery? without, SearchRow row, bool usesHeaders, SearchHeaderReader? headerReader,
 			Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken)
 		{
 			if (MatchesWithoutBody (with, without, row, cancellationToken) is bool result)
@@ -378,8 +462,12 @@ namespace DoodleMail.Storage {
 				var metadata = ReadSearchMetadata (headers, null, cancellationToken);
 
 				backfill[email] = metadata;
-				row = row with { Metadata = metadata };
+				row = row with { Headers = headers, Metadata = metadata };
+			} else if (headerReader != null) {
+				row = row with { Headers = headerReader.ReadSelected (file, cancellationToken) };
+			}
 
+			if (row.Headers != null) {
 				if (MatchesWithoutBody (with, without, row, cancellationToken) is bool headerResult)
 					return headerResult;
 
@@ -432,7 +520,8 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		/// <remarks>
 		/// Indexed flags, decoded headers, attachment state, size and receipt time are checked before opening the MIME file.
-		/// Legacy archives acquire missing headers and attachment metadata on demand. Cancellation preserves committed batches.
+		/// Unindexed header searches read the outer headers only, once per candidate membership.
+		/// Legacy archives acquire missing indexed headers and attachment metadata on demand. Cancellation preserves committed batches.
 		/// Received-date tests use the local day of receipt; sent-date tests use the day in the original
 		/// Date header. A missing or invalid Date header cannot satisfy a sent-date test. Each MIME file
 		/// stays open only during its evaluation. Neither flags nor MIME files are changed.
@@ -462,10 +551,11 @@ namespace DoodleMail.Storage {
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
-			var with = NormalizeHeaderTerms (plan.WithAttachments);
-			var without = plan.WithAttachments == plan.WithoutAttachments ? with : NormalizeHeaderTerms (plan.WithoutAttachments);
+			SearchHeaderReader? headerReader = null;
+			var with = NormalizeHeaderTerms (plan.WithAttachments, ref headerReader);
+			var without = plan.WithAttachments == plan.WithoutAttachments ? with : NormalizeHeaderTerms (plan.WithoutAttachments, ref headerReader);
 			var usesHeaders = UsesMessageHeaders (with) || UsesMessageHeaders (without);
-			var usesReferences = usesHeaders && (UsesMessageHeaders (with, "References") || UsesMessageHeaders (without, "References"));
+			var usesReferences = usesHeaders && (UsesMessageHeaders (with, UsesReferences) || UsesMessageHeaders (without, UsesReferences));
 			var usesMime = MimeSearchQuery.ContainsFilter (with) || MimeSearchQuery.ContainsFilter (without);
 
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
@@ -488,7 +578,7 @@ namespace DoodleMail.Storage {
 					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5), reader.GetBoolean (answeredColumn),
 						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn);
 
-					if (MatchesPlan (with, without, row, usesHeaders, backfill, cancellationToken))
+					if (MatchesPlan (with, without, row, usesHeaders, headerReader, backfill, cancellationToken))
 						uids.Add (reader.GetInt64 (0));
 
 					if (backfill.Count >= 256)

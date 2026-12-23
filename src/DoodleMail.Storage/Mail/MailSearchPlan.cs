@@ -150,6 +150,19 @@ namespace DoodleMail.Storage {
 		/// <value>False for plain text, Outlook syntax, and expressions using portable-only syntax.</value>
 		public bool CanUseGmailRaw { get; }
 
+		/// <summary>
+		/// Marks complete identifiers so a header: substring search never becomes an exact ID lookup.
+		/// </summary>
+		internal sealed class IdentifierSearchQuery : HeaderSearchQuery
+		{
+			/// <summary>
+			/// Searches the specified header for a validated identifier including its angle brackets.
+			/// </summary>
+			internal IdentifierSearchQuery (string field, string bracketed) : base (field, bracketed)
+			{
+			}
+		}
+
 		static string? GmailMessageId (string bracketed)
 		{
 			var id = bracketed.AsSpan ()[1..^1];
@@ -164,7 +177,7 @@ namespace DoodleMail.Storage {
 		[return: NotNullIfNotNull (nameof (query))]
 		static SearchQuery? TranslateMessageIds (SearchQuery? query)
 		{
-			if (query is HeaderSearchQuery { Field: "Message-Id" } header && GmailMessageId (header.Value) is { } term)
+			if (query is IdentifierSearchQuery { Field: "Message-Id" } header && GmailMessageId (header.Value) is { } term)
 				return SearchQuery.GMailRawSearch (term);
 
 			if (query is BinarySearchQuery binary) {
@@ -341,6 +354,8 @@ namespace DoodleMail.Storage {
 		/// In both dialects, <c>recipient:</c> searches To, Cc and Bcc, and <c>participant:</c>
 		/// also searches From. Only <c>sender:</c> and <c>replyto:</c> search the corresponding
 		/// Sender and Reply-To headers; neither falls back to From.
+		/// <c>header:Name:text</c> searches for a substring in any occurrence of the named
+		/// message header. Quote the text or the whole name and value to include spaces.
 		/// <c>messageid:</c> matches the complete MIME Message-ID. Gmail syntax also accepts
 		/// <c>rfc822msgid:</c> as an alias. <c>references:</c> looks
 		/// for that identifier in either References or In-Reply-To, not the message's own ID.
@@ -523,7 +538,7 @@ namespace DoodleMail.Storage {
 			return (left, right) switch {
 				(BinarySearchQuery a, BinarySearchQuery b) => SamePredicate (a.Left, b.Left) && SamePredicate (a.Right, b.Right),
 				(UnarySearchQuery a, UnarySearchQuery b) => SamePredicate (a.Operand, b.Operand),
-				(HeaderSearchQuery a, HeaderSearchQuery b) => a.Field == b.Field && a.Value == b.Value,
+				(HeaderSearchQuery a, HeaderSearchQuery b) => a.GetType () == b.GetType () && a.Field == b.Field && a.Value == b.Value,
 				(TextSearchQuery a, TextSearchQuery b) => a.Text == b.Text,
 				(DateSearchQuery a, DateSearchQuery b) => a.Date == b.Date,
 				(NumericSearchQuery a, NumericSearchQuery b) => a.Value == b.Value,
@@ -850,6 +865,13 @@ namespace DoodleMail.Storage {
 							gmailExtension |= offset < text.Length && char.IsWhiteSpace (text[offset]);
 							continue;
 						}
+
+						// Keep header:Name:"two words" as one editable Name:value operand.
+						if (key == "header" && offset < text.Length && text[offset] == '"' && word.IndexOf (':') == word.Length - 1) {
+							offset++;
+							tokens.Add (new Token (Kind.Word, word.ToString () + ReadQuoted (ref offset), start));
+							continue;
+						}
 					} else {
 						kind = word switch {
 							"AND" => Kind.And, "OR" => Kind.Or, "NOT" => Kind.Not,
@@ -1147,7 +1169,7 @@ namespace DoodleMail.Storage {
 				var result = Field (key, value);
 
 				// Replace only parsed operands, not quoted text or values that look like fields.
-				if (!capture && syntax == SearchSyntax.Gmail && result.WithAttachments is HeaderSearchQuery { Field: "Message-Id" } header) {
+				if (!capture && syntax == SearchSyntax.Gmail && result.WithAttachments is IdentifierSearchQuery { Field: "Message-Id" } header) {
 					if (GmailMessageId (header.Value) is { } term) {
 						gmailText ??= new StringBuilder (text.Length);
 						gmailText.Append (text, gmailOffset, start - gmailOffset).Append (term);
@@ -1391,15 +1413,28 @@ namespace DoodleMail.Storage {
 					var id = MailingListId.Normalize (value) ?? throw InvalidValue (key);
 
 					return Both (SearchQuery.HeaderContains ("List-Id", "<" + id + ">"));
+				case "header":
+					int separator = value.IndexOf (':');
+
+					gmailExtension = true;
+
+					if (separator <= 0 || value.AsSpan (separator + 1).IsWhiteSpace () || value.AsSpan ().ContainsAny ('\r', '\n'))
+						throw new FormatException ("Expected header:Name:text, such as header:X-Mailer:Thunderbird.");
+
+					try {
+						return Both (SearchQuery.HeaderContains (value[..separator], value[(separator + 1)..]));
+					} catch (ArgumentException ex) {
+						throw new FormatException ("The header: search requires a valid header name.", ex);
+					}
 				case "messageid" or "references":
 					gmailExtension |= field.Name == "references";
 					var messageId = NormalizeMessageId (value) ?? throw InvalidValue (key);
 					var token = "<" + messageId + ">";
 
 					if (field.Name == "messageid")
-						return Both (SearchQuery.HeaderContains ("Message-Id", token));
+						return Both (new IdentifierSearchQuery ("Message-Id", token));
 
-					return Both (SearchQuery.HeaderContains ("References", token).Or (SearchQuery.HeaderContains ("In-Reply-To", token)));
+					return Both (new IdentifierSearchQuery ("References", token).Or (SearchQuery.HeaderContains ("In-Reply-To", token)));
 				case "from": return Both (SearchQuery.FromContains (value));
 				case "to": return Both (SearchQuery.ToContains (value));
 				case "cc": return Both (SearchQuery.CcContains (value));

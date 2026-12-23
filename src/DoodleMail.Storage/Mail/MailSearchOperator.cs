@@ -147,6 +147,7 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("replyto", null, SearchValueKind.Address, "Name or address in Reply-To", "support@example.com"),
 			new MailSearchOperator ("sender", null, SearchValueKind.Address, "Name or address in the Sender header", "notifications@example.com"),
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
+			new MailSearchOperator ("header", null, SearchValueKind.Text, "Header name and text to find, separated by a colon", "X-Mailer:Thunderbird"),
 			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
 			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),
 			new MailSearchOperator ("messageid", null, SearchValueKind.MessageId, "Complete Message-ID of a message", "abc@example.org"),
@@ -170,7 +171,6 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("label", SearchSyntax.Gmail, SearchValueKind.Label, "Gmail label", "family", SearchRequirement.Gmail),
 			new MailSearchOperator ("list", SearchSyntax.Gmail, SearchValueKind.Text, "Mailing list", "team@example.com", SearchRequirement.Gmail),
 			new MailSearchOperator ("deliveredto", SearchSyntax.Gmail, SearchValueKind.Address, "Delivery address", "amy@example.com", SearchRequirement.Gmail),
-			new MailSearchOperator ("header", SearchSyntax.Gmail, SearchValueKind.Text, "Message header", "List-Id:team.example.com", SearchRequirement.Gmail),
 
 			new MailSearchOperator ("body", SearchSyntax.Outlook, SearchValueKind.Text, "Text in the message body", "invoice", aliases: ["content"]),
 			new MailSearchOperator ("read", SearchSyntax.Outlook, SearchValueKind.Boolean, "Read status", "no", aliases: ["isread"]),

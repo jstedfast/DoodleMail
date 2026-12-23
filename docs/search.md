@@ -75,6 +75,27 @@ To find a list identifier without reading headers, right-click a message
 and choose **Find messages like this...**. DoodleMail suggests its List-Id
 or, if unavailable, its From address.
 
+## Search any message header
+
+Use `header:Name:text` in either syntax. For example:
+
+| Find | Search |
+| --- | --- |
+| Mail sent with Thunderbird | `header:X-Mailer:Thunderbird` |
+| A phrase in any Received header | `header:Received:"from mail.example.org"` |
+| Part of a Message-ID | `header:Message-ID:example.org` |
+| A custom field containing a colon | `header:"X-Status:review: pending"` |
+
+In **Advanced options**, choose **Header** and enter `Name:text` in the
+value box. The name and text are case-insensitive. Each occurrence is
+searched separately, not combined with other headers or message body text.
+Unlike `references:`, `header:References:` only searches References, not
+In-Reply-To.
+
+Local searches reuse indexed fields or read the message's outer headers
+on demand. IMAP searches use cached headers or the server's `HEADER` search.
+An unfetched header is unknown offline, even when the search is negated.
+
 ## Find a message and its replies
 
 Use the complete **Message-ID** from a message's headers, with or without
