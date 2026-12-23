@@ -225,6 +225,7 @@ namespace DoodleMail.Desktop {
 
 		void ResetSearch ()
 		{
+			LeaveSavedSearch ();
 			prefetchStop?.Cancel ();
 			summaryStop?.Cancel ();
 			findingSimilar?.Cancel ();
@@ -257,6 +258,7 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MainWindow.ClearSearch");
 
+			LeaveSavedSearch ();
 			SearchBox.Clear ();
 
 			if (search is { Text.Length: > 0 }) {
@@ -276,8 +278,10 @@ namespace DoodleMail.Desktop {
 		async void OpenSearchOptions (string text, FolderSearchOptions? seed = null)
 		{
 			var target = location;
-			var syntax = Preferences.User.SearchSyntax;
+			var syntax = searchSyntax;
 			var dialog = new SearchOptionsWindow (text, syntax, IsRemote, ScopePicker.Area, seed, CreateSearchLookup ());
+
+			dialog.SaveRequested += (query, area) => SaveSearch (dialog, target, query, area, syntax);
 
 			if (await dialog.ShowDialog<bool?> (this) != true || location != target)
 				return;
@@ -314,7 +318,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			StartSortedList (text, submittedSyntax: Preferences.User.SearchSyntax);
+			StartSortedList (text, submittedSyntax: searchSyntax);
 		}
 
 		/// <summary>
@@ -366,6 +370,13 @@ namespace DoodleMail.Desktop {
 				Status.Text = $"Search not applied. {ex.Message}";
 				Messages.SetSearchFeedback (Status.Text);
 				return;
+			}
+
+			// Keep the displayed dialect and scope while editing, but don't carry the saved
+			// list overrides into a different query. A rejected edit leaves the results intact.
+			if (areaBeforeSavedSearch.HasValue && search != null && search.Text != text) {
+				Messages.RestoreFolderView ();
+				query = query with { Field = Messages.SortField, Descending = Messages.Descending, Filter = Messages.Filter };
 			}
 
 			loadingExtras?.Cancel ();

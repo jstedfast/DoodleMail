@@ -46,6 +46,44 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void SavedSearchesRetainScopeAndQueryAcrossRestarts ()
+		{
+			var preferences = new Preferences (path) { SearchSyntax = SearchSyntax.Outlook };
+			var area = new SearchArea (SearchScope.Subfolders, true);
+			var search = new SavedSearch ("Receipts", "subject:receipt newer_than:30d", SearchSyntax.Gmail, area, "local/12",
+				FolderFilter.Unread, MailSortField.Size, true);
+			var other = search with { Name = "Invoices", Text = "subject:invoice", Anchor = "local/13" };
+
+			preferences.AddSavedSearch (search with { Name = " Receipts " });
+			new Preferences (path).AddSavedSearch (other);
+
+			var reopened = new Preferences (path);
+
+			Assert.That (reopened.SearchSyntax, Is.EqualTo (SearchSyntax.Outlook));
+			Assert.That (reopened.SavedSearches, Is.EqualTo (new[] { search, other }));
+			Assert.Throws<ArgumentException> (() => reopened.AddSavedSearch (other with { Name = "receipts" }));
+			Assert.Throws<ArgumentException> (() => reopened.AddSavedSearch (other with { Name = "Incomplete", Text = " " }));
+			Assert.Throws<IOException> (() => reopened.RemoveSavedSearch (search with { Anchor = "local/14" }));
+			Assert.That (reopened.SavedSearches, Is.EqualTo (new[] { search, other }));
+
+			preferences.RemoveSavedSearch (search);
+			Assert.That (new Preferences (path).SavedSearches, Is.EqualTo (new[] { other }));
+		}
+
+		[TestCase ("""{"savedSearches":[{"name":"Existing"}]}""")]
+		[TestCase ("""{"savedSearches":null}""")]
+		public void SavingDoesNotOverwriteMalformedSearches (string malformed)
+		{
+			var preferences = new Preferences (path);
+			var search = new SavedSearch ("Unread", "is:unread", SearchSyntax.Gmail, default, "local/1", FolderFilter.All, MailSortField.Date, false);
+
+			File.WriteAllText (path, malformed);
+			Assert.Throws<IOException> (() => preferences.AddSavedSearch (search));
+			Assert.Throws<IOException> (() => preferences.RemoveSavedSearch (search));
+			Assert.That (File.ReadAllText (path), Is.EqualTo (malformed));
+		}
+
+		[Test]
 		public void UndoSendDefaultsToTenSecondsAndPersistsOffAndDelays ()
 		{
 			var preferences = new Preferences (path);

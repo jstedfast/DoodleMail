@@ -54,7 +54,7 @@ namespace DoodleMail.Desktop {
 					}
 
 					if (search == state && MailWorkspace.IsVisible && !stop.IsCancellationRequested) {
-						var (query, options) = criteria.ForDialog (Preferences.User.SearchSyntax);
+						var (query, options) = criteria.ForDialog (searchSyntax);
 
 						Status.Text = FolderListStatus (state);
 						OpenSearchOptions (query, options);

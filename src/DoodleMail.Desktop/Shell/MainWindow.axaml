@@ -181,6 +181,12 @@
             <Path Width="16" Height="16" StrokeThickness="1.5" Stroke="{Binding $parent[Button].Foreground}"
                   Data="M1,3 H15 M5,0.5 V5.5 M1,8 H15 M11,5.5 V10.5 M1,13 H15 M6,10.5 V15.5"/>
           </Button>
+          <Button DockPanel.Dock="Right" x:Name="SavedSearchesButton" Click="OnSavedSearches" Width="28" Padding="0"
+                  Background="Transparent" BorderThickness="0" VerticalAlignment="Stretch"
+                  ToolTip.Tip="Saved searches" AutomationProperties.Name="Saved searches">
+            <Path Width="16" Height="16" StrokeThickness="1.5" Stroke="{Binding $parent[Button].Foreground}"
+                  StrokeJoin="Round" Data="M3,1.5 H13 V14.5 L8,11 L3,14.5 Z"/>
+          </Button>
           <Button DockPanel.Dock="Right" Click="OnClearSearch" Width="28" Padding="0" Background="Transparent" BorderThickness="0"
                   HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Stretch"
                   IsVisible="{Binding #SearchBox.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"

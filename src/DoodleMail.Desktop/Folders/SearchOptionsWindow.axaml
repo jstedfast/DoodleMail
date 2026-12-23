@@ -65,10 +65,13 @@
       <TextBox x:Name="Preview" IsReadOnly="True" TextWrapping="Wrap" MinHeight="54" MaxHeight="100"
                ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Search query preview"/>
       <TextBlock x:Name="ErrorText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-        <Button IsCancel="True" Padding="12,4" Margin="4" Content="_Cancel" Click="OnCancel"/>
-        <Button x:Name="SearchButton" IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch" Theme="{StaticResource AccentActionButton}"/>
-      </StackPanel>
+      <DockPanel>
+        <Button x:Name="SaveSearchButton" Classes="MailAction" Tag="{StaticResource Save}" Content="Save search..." Click="OnSaveSearch"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button IsCancel="True" Padding="12,4" Margin="4" Content="_Cancel" Click="OnCancel"/>
+          <Button x:Name="SearchButton" IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch" Theme="{StaticResource AccentActionButton}"/>
+        </StackPanel>
+      </DockPanel>
     </StackPanel>
     <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
       <Grid.ColumnDefinitions>

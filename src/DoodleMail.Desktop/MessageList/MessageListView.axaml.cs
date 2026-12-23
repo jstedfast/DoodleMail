@@ -178,6 +178,7 @@ namespace DoodleMail.Desktop {
 		int anchor = -1;
 		int unseenArrivals;
 		FolderFilter queryFilter;
+		FolderFilter? filterBeforeSavedSearch;
 		string? filterQueryText;
 		double? unfilteredOffset;
 		bool userMovedViewport;
@@ -1596,10 +1597,12 @@ namespace DoodleMail.Desktop {
 		{
 			using var action = ActionTiming.Begin ("MessageListView.SetSort");
 
-			try {
-				sortFolder.Save (Preferences.User, field, descending);
-			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				Trace.TraceWarning ("Cannot save message sort preference: {0}", ex.Message);
+			if (!filterBeforeSavedSearch.HasValue) {
+				try {
+					sortFolder.Save (Preferences.User, field, descending);
+				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+					Trace.TraceWarning ("Cannot save message sort preference: {0}", ex.Message);
+				}
 			}
 
 			hasExplicitSort = field.HasValue;
@@ -1631,6 +1634,32 @@ namespace DoodleMail.Desktop {
 				field = showRecipients ? MailSortField.To : MailSortField.From;
 
 			ApplySort (field, sort?.Descending ?? true);
+		}
+
+		/// <summary>
+		/// Applies a saved filter and ordering without writing them to the source folder's preferences or starting a query.
+		/// </summary>
+		internal void ApplySavedSearch (SavedSearch saved)
+		{
+			filterBeforeSavedSearch = Filter;
+			ResetFilter ();
+			ApplyFilter (saved.Filter);
+			hasExplicitSort = true;
+			ApplySort (saved.Field, saved.Descending);
+		}
+
+		/// <summary>
+		/// Restores the folder's previous filter and ordering if a saved search temporarily replaced them.
+		/// </summary>
+		internal void RestoreFolderView ()
+		{
+			if (filterBeforeSavedSearch is not { } filter)
+				return;
+
+			filterBeforeSavedSearch = null;
+			ResetFilter ();
+			ApplyFilter (filter);
+			SetSortFolder (sortFolder, ShowRecipients);
 		}
 
 		void ApplySort (MailSortField field, bool descending)

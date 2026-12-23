@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.SaveSearchWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Save search" Width="420" SizeToContent="Height" CanResize="False" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <StackPanel Margin="16" Spacing="8">
+    <Label Content="Search _name" Target="{Binding #SearchName}"/>
+    <TextBox x:Name="SearchName"/>
+    <TextBlock x:Name="ScopeLabel" TextWrapping="Wrap" FontWeight="SemiBold"/>
+    <TextBlock x:Name="Expression" TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis"
+               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    <TextBlock x:Name="ErrorText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+               Foreground="{DynamicResource SystemFillColorCriticalBrush}"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="CancelButton" Content="_Cancel" IsCancel="True" Padding="12,4"/>
+      <Button x:Name="SaveButton" Content="_Save" IsDefault="True" IsEnabled="False" Padding="12,4"
+              Theme="{StaticResource AccentActionButton}"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

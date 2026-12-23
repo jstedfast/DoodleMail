@@ -44,6 +44,30 @@ namespace DoodleMail.Desktop {
 	internal readonly record struct SearchArea (SearchScope Scope, bool IncludeJunkAndTrash)
 	{
 		/// <summary>
+		/// Gets the persistent identity of this scope for a saved search.
+		/// </summary>
+		/// <remarks>
+		/// POP downloads belong to Local Folders for account-wide searches. The reserved IMAP
+		/// Inbox name works even before a cached folder listing supplies a mailbox key.
+		/// </remarks>
+		/// <param name="account">The owning account, or null for Local Folders.</param>
+		/// <param name="folder">The canonical mailbox name, using INBOX for the IMAP Inbox.</param>
+		/// <param name="key">The stable tree row key, independent of the displayed folder path.</param>
+		internal string Anchor (MailAccount? account, string folder, string key)
+		{
+			if (Scope == SearchScope.AllAccounts)
+				return "all";
+
+			if (Scope == SearchScope.CurrentAccount)
+				return account is { Provider: not MailHost.Pop3 } ? account.Id.ToString ("N") : "local";
+
+			if (account is { Provider: not MailHost.Pop3 } && folder == "INBOX")
+				return $"{account.Id:N}/inbox";
+
+			return key;
+		}
+
+		/// <summary>
 		/// Determines whether the scope can include an IMAP mailbox and thus allow server-only operators.
 		/// </summary>
 		/// <param name="remoteFolder">Whether the selected folder belongs to an IMAP account.</param>
@@ -77,6 +101,16 @@ namespace DoodleMail.Desktop {
 			};
 		}
 	}
+
+	/// <summary>
+	/// Stores a named search definition, not its results or a parsed plan.
+	/// </summary>
+	/// <remarks>
+	/// The anchor identifies the original folder or account independently of the selected tree row.
+	/// Parse the expression again on each run so relative dates use the new search time.
+	/// </remarks>
+	internal sealed record SavedSearch (string Name, string Text, SearchSyntax Syntax, SearchArea Area, string Anchor,
+		FolderFilter Filter, MailSortField Field, bool Descending);
 
 	/// <summary>
 	/// Captures optional criteria that narrow an existing folder search.

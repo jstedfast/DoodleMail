@@ -226,6 +226,37 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets the stable folder or account identity for a saved search.
+		/// </summary>
+		internal string SearchAnchor (Location target, SearchArea area)
+		{
+			return area.Anchor (target.Account, target.Folder, RowKey (nodes[target]));
+		}
+
+		/// <summary>
+		/// Finds a live destination for a saved search, or null if its original mailbox or account is unavailable.
+		/// </summary>
+		/// <remarks>
+		/// Prefer the current row when it represents the same scope. Never substitute a similarly named mailbox.
+		/// </remarks>
+		internal Location? SearchTarget (SavedSearch search)
+		{
+			if (SelectedLocation is { } current && nodes.ContainsKey (current) && SearchAnchor (current, search.Area) == search.Anchor)
+				return current;
+
+			return nodes.Keys.FirstOrDefault (target => SearchAnchor (target, search.Area) == search.Anchor);
+		}
+
+		/// <summary>
+		/// Selects the search anchor without starting an unfiltered folder load before the saved query runs.
+		/// </summary>
+		internal void SelectSearchTarget (Location target)
+		{
+			if (SelectedLocation != target)
+				SelectCanonicalRow (nodes[target]);
+		}
+
+		/// <summary>
 		/// Gets the displayed leaf name of a mailbox without its unread badge.
 		/// </summary>
 		/// <remarks>

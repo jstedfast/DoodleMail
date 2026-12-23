@@ -163,6 +163,15 @@ body. For example, `from:amy OR budget` becomes a **Match any** group with
 **From** and **Anywhere** conditions. Expressions the editor cannot represent,
 such as Gmail's `budget AROUND 5 forecast`, stay in **Current query**.
 
+To save a search, select the bookmark in the search bar and choose **Save
+current search...**, or choose **Save search...** in **Search options**.
+Give it a name, then select that name from the bookmark menu to run it again.
+The search remembers its original folder or account, scope, syntax, message
+filter and sort order. It saves the query, not the results, so `newer_than:7d`
+always searches the last seven days. If the original folder or account is
+unavailable, DoodleMail tells you instead of searching a different mailbox.
+**Delete saved search** removes only the saved definition, not any messages.
+
 Right-click a message and choose **Find messages like this...** to start a fresh search
 in the selected scope. Search options suggests the identifier from the `List-Id` header
 (for example, `offers.shop.example`), or the From address when there is no usable list ID.

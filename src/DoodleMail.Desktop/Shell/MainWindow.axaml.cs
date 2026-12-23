@@ -706,7 +706,10 @@ namespace DoodleMail.Desktop {
 				settings.TrustedImageHostsChanged += Body.SetTrustedImageHosts;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
-				settings.SearchSyntaxChanged += UpdateSearchHint;
+				settings.SearchSyntaxChanged += syntax => {
+					if (!areaBeforeSavedSearch.HasValue)
+						UpdateSearchHint (syntax);
+				};
 				settings.AutoReadChanged += () => {
 					autoReadMode = Preferences.User.AutomaticRead;
 					autoReadSeconds = Preferences.User.AutoReadSeconds;
@@ -872,7 +875,7 @@ namespace DoodleMail.Desktop {
 				OnFolderSelected (location);
 			} else {
 				SearchBox.Text = search.Text;
-				StartSortedList (search.Text, submittedSyntax: Preferences.User.SearchSyntax,
+				StartSortedList (search.Text, submittedSyntax: searchSyntax,
 					changedFolders: search.Combined ? null : new HashSet<Location> { location });
 			}
 		}
@@ -884,11 +887,11 @@ namespace DoodleMail.Desktop {
 			ShowAccount (lastAccount);
 		}
 
-		void LoadPage (ActionTiming? timing = null)
+		void LoadPage (ActionTiming? timing = null, SavedSearch? saved = null)
 		{
 			Import.IsEnabled = true;
 
-			StartSortedList (string.Empty, timing);
+			StartSortedList (saved?.Text ?? string.Empty, timing, submittedSyntax: saved?.Syntax);
 		}
 
 

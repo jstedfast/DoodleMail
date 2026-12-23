@@ -535,6 +535,7 @@ namespace DoodleMail.Desktop {
 	[JsonSerializable (typeof (Dictionary<string, string[]>))]
 	[JsonSerializable (typeof (MailTypography))]
 	[JsonSerializable (typeof (MailSignature[]))]
+	[JsonSerializable (typeof (SavedSearch[]))]
 	[JsonSerializable (typeof (FolderSortPreference.SavedSort))]
 	[JsonSerializable (typeof (WindowDimensions))]
 	[JsonSerializable (typeof (MessageColumnWidths))]
@@ -1809,6 +1810,78 @@ namespace DoodleMail.Desktop {
 				}
 			}
 			set { Set ("signatures", value); }
+		}
+
+		static bool ValidSearch (SavedSearch? search)
+		{
+			return search != null && !string.IsNullOrWhiteSpace (search.Name) && !string.IsNullOrWhiteSpace (search.Text) &&
+				!string.IsNullOrWhiteSpace (search.Anchor) && Enum.IsDefined (search.Syntax) && Enum.IsDefined (search.Area.Scope) &&
+				Enum.IsDefined (search.Filter) && Enum.IsDefined (search.Field);
+		}
+
+		/// <summary>
+		/// Gets the saved search definitions, with case-insensitively unique names.
+		/// </summary>
+		/// <exception cref="IOException">
+		/// The file cannot be read or the saved searches are malformed. Do not overwrite them.
+		/// </exception>
+		internal SavedSearch[] SavedSearches {
+			get {
+				try {
+					if (!Load ().TryGetPropertyValue ("savedSearches", out var node))
+						return [];
+
+					var searches = node?.Deserialize (PreferencesJson.Default.SavedSearchArray) ?? throw new IOException ("Invalid saved searches.");
+					var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+
+					foreach (var search in searches) {
+						if (!ValidSearch (search) || !names.Add (search.Name))
+							throw new IOException ("Invalid saved searches.");
+					}
+
+					return searches;
+				} catch (JsonException ex) {
+					throw new IOException ("Cannot read saved searches.", ex);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Adds a validated search to the latest settings without replacing another search of the same name.
+		/// </summary>
+		/// <exception cref="ArgumentException">
+		/// The search is incomplete or the name is already in use.
+		/// </exception>
+		internal void AddSavedSearch (SavedSearch search)
+		{
+			if (!ValidSearch (search))
+				throw new ArgumentException ("A saved search requires a name, query and valid scope.");
+
+			search = search with { Name = search.Name.Trim () };
+
+			Update (edit => {
+				var searches = edit.SavedSearches;
+
+				if (searches.Any (item => item.Name.Equals (search.Name, StringComparison.OrdinalIgnoreCase)))
+					throw new ArgumentException ("A saved search already has this name.");
+
+				edit.Set<SavedSearch[]> ("savedSearches", [.. searches, search]);
+			});
+		}
+
+		/// <summary>
+		/// Removes only the confirmed definition, leaving mail and other saved searches untouched.
+		/// </summary>
+		internal void RemoveSavedSearch (SavedSearch search)
+		{
+			Update (edit => {
+				var searches = edit.SavedSearches.ToList ();
+
+				if (!searches.Remove (search))
+					throw new IOException ("The saved search was changed or deleted. Reopen the saved searches menu.");
+
+				edit.Set ("savedSearches", searches.ToArray ());
+			});
 		}
 
 		/// <summary>

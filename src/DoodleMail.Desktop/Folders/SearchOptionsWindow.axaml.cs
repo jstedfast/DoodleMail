@@ -111,6 +111,11 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal SearchArea Area { get; private set; }
 
+		/// <summary>
+		/// Requests a name for the current valid preview without submitting or closing the dialog.
+		/// </summary>
+		internal event Action<string, SearchArea>? SaveRequested;
+
 		bool AllowsRemote => Area.CanSearchRemote (remoteFolder);
 
 		void OnScopeChanged (object? sender, RoutedEventArgs e)
@@ -259,6 +264,15 @@ namespace DoodleMail.Desktop {
 				Preview.Text = expression ?? string.Empty;
 
 			EditQuery.IsEnabled = expression != null && missingField == null;
+			SaveSearchButton.IsEnabled = SearchButton.IsEnabled && !string.IsNullOrWhiteSpace (expression);
+		}
+
+		void OnSaveSearch (object? sender, RoutedEventArgs e)
+		{
+			UpdatePreview ();
+
+			if (SaveSearchButton.IsEnabled && Preview.Text is { } text)
+				SaveRequested?.Invoke (text.Trim (), Area);
 		}
 
 		void OnSearch (object? sender, RoutedEventArgs e)

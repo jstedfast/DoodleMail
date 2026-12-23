@@ -275,6 +275,34 @@ namespace DoodleMail.Storage.Tests {
 		/// Checks the selected branch, its siblings, and a mailbox in a different account.
 		/// </summary>
 		[Test]
+		public void SavedFolderFollowsTheMailboxKeyRatherThanItsName ()
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "user", "imap.example", 993);
+			var area = new SearchArea (SearchScope.Subfolders, true);
+			var original = area.Anchor (account, "Projects", "key1");
+
+			Assert.That (area.Anchor (account, "Renamed", "key1"), Is.EqualTo (original));
+			Assert.That (area.Anchor (account, "Projects", "key2"), Is.Not.EqualTo (original));
+			Assert.That (area.Anchor (account, "INBOX", ""), Is.EqualTo (area.Anchor (account, "INBOX", "key3")));
+			Assert.That (area.Anchor (null, "Projects", "local/8"), Is.Not.EqualTo (area.Anchor (null, "Projects", "local/9")));
+		}
+
+		[Test]
+		public void SavedAccountDoesNotFollowTheSelectedFolderIntoAnotherAccount ()
+		{
+			var first = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "user", "imap.example", 993);
+			var second = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "user", "imap.example", 993);
+			var pop = new MailAccount (Guid.NewGuid (), MailHost.Pop3, "user", "pop.example", 995);
+			var area = new SearchArea (SearchScope.CurrentAccount, false);
+			var all = area with { Scope = SearchScope.AllAccounts };
+
+			Assert.That (area.Anchor (first, "INBOX", ""), Is.EqualTo (area.Anchor (first, "Archive", "key1")));
+			Assert.That (area.Anchor (first, "INBOX", ""), Is.Not.EqualTo (area.Anchor (second, "INBOX", "")));
+			Assert.That (area.Anchor (pop, "INBOX", "pop"), Is.EqualTo (area.Anchor (null, "Inbox", "local/1")));
+			Assert.That (all.Anchor (first, "INBOX", ""), Is.EqualTo (all.Anchor (null, "Inbox", "local/1")));
+		}
+
+		[Test]
 		public void ScopesUseTreeAncestryAndAccountIdentity ()
 		{
 			var folder = new SearchArea (SearchScope.CurrentFolder, false);

@@ -347,9 +347,15 @@ namespace DoodleMail.Desktop {
 
 		void OnFolderSelected (Location? selected)
 		{
+			OpenFolder (selected, null);
+		}
+
+		void OpenFolder (Location? selected, SavedSearch? saved)
+		{
 			if (selected != location) {
 				MarkDisplayedOnLeave ();
 				autoReadTimer.Stop ();
+				LeaveSavedSearch ();
 				Messages.ResetFilter ();
 			}
 
@@ -388,7 +394,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			var timing = ActionTiming.Start ("folder.open");
-			bool refreshing = selected == location && search is { Text.Length: 0 } current && current.Target == selected;
+			bool refreshing = saved == null && selected == location && search is { Text.Length: 0 } current && current.Target == selected;
 
 			ResetSearch ();
 			location = selected;
@@ -410,10 +416,18 @@ namespace DoodleMail.Desktop {
 			if (selected.Account != null)
 				lastAccount = selected.Account;
 
+			if (saved != null) {
+				areaBeforeSavedSearch = ScopePicker.Area;
+				ScopePicker.Area = saved.Area;
+				UpdateSearchHint (saved.Syntax);
+				SearchBox.Text = saved.Text;
+				Messages.ApplySavedSearch (saved);
+			}
+
 			if (IsRemote) {
 				Import.IsEnabled = false;
 
-				StartSortedList (string.Empty, timing, preserveViewport: refreshing);
+				StartSortedList (saved?.Text ?? string.Empty, timing, submittedSyntax: saved?.Syntax, preserveViewport: refreshing);
 
 				try {
 					if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))
@@ -427,7 +441,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				UpdateLocalCounts ();
-				LoadPage (timing);
+				LoadPage (timing, saved);
 			} catch (Exception ex) when (IsMailError (ex)) {
 				Status.Text = ex.Message;
 			}
