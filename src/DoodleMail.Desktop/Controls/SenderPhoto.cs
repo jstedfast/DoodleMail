@@ -6,7 +6,7 @@ using Avalonia.VisualTree;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// The photo layer of a sender avatar, filled in asynchronously from local contacts or a permitted online source.
+	/// Displays a contact photo or a sender image from a permitted online source.
 	/// </summary>
 	/// <remarks>
 	/// The control registers with the application while it is in the visual tree, so that changing photo permissions
@@ -37,6 +37,12 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <value>The current photo key, or null while the binding has no usable identity.</value>
 		internal SenderPhotoKey? Key => Address as SenderPhotoKey;
+
+		/// <summary>
+		/// Distinguishes lookups for the same row before and after a message body becomes available.
+		/// </summary>
+		/// <value>The most recent request number for this control.</value>
+		internal int LookupVersion { get; set; }
 
 		/// <summary>
 		/// Checks whether this avatar still needs the requested sender.

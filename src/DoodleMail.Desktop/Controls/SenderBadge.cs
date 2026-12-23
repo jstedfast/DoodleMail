@@ -17,7 +17,8 @@ namespace DoodleMail.Desktop {
 	/// <param name="AccountId">Account or address book that scopes the lookup, or null if unknown.</param>
 	/// <param name="Address">Trimmed, lower-case mailbox address, or an empty string for a card without one.</param>
 	/// <param name="ContactId">Saved card identifier, or null for an address-only lookup.</param>
-	internal sealed record SenderPhotoKey (Guid? AccountId, string Address, string? ContactId = null);
+	/// <param name="MessageKey">IMAP cache key or local archive ID for a sender, never the MIME Message-Id. Contacts and recipients have no message key.</param>
+	internal sealed record SenderPhotoKey (Guid? AccountId, string Address, string? ContactId = null, Guid? MessageKey = null);
 
 	/// <summary>
 	/// Formats a sender address as a display name, initials, or badge color.
@@ -233,8 +234,14 @@ namespace DoodleMail.Desktop {
 					return new SenderPhotoKey (saved.AccountId, display.Address?.Trim ().ToLowerInvariant () ?? string.Empty, saved.Id);
 
 				var id = (value as Recipient)?.AccountId ?? (value as InboxRow)?.Headers.AccountId ?? (value as MessageHeaders)?.AccountId;
+				var message = value switch {
+					InboxRow inbox => inbox.Key,
+					ArchiveRow local => local.EmailId,
+					MessageHeaders fields => fields.MessageKey,
+					_ => null
+				};
 
-				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant ()) : string.Empty;
+				return display.Address is { } mailbox ? new SenderPhotoKey (id, mailbox.Trim ().ToLowerInvariant (), MessageKey: message) : string.Empty;
 			}
 
 			return Equals (parameter, "background") ? display.Background : display.Format (Equals (parameter, "initials"), culture);

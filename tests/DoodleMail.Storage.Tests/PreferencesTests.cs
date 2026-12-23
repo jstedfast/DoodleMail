@@ -61,6 +61,24 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (File.Exists (path), Is.False);
 		}
 
+		/// <summary>
+		/// Neither existing Gravatar consent nor enabling one logo source authorizes the other.
+		/// </summary>
+		[Test]
+		public void SenderLogosRequireSeparateConsentEvenWithGravatarEnabled ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.SenderPhotos, Is.EqualTo ((false, false, false)));
+			preferences.Set ("gravatarPhotos", true);
+			Assert.That (preferences.SenderPhotos, Is.EqualTo ((false, true, false)));
+			preferences.Set ("bimiLogos", true);
+			Assert.That (new Preferences (path).SenderPhotos, Is.EqualTo ((true, true, false)));
+			preferences.Set ("senderFavicons", true);
+			preferences.Set ("bimiLogos", false);
+			Assert.That (new Preferences (path).SenderPhotos, Is.EqualTo ((false, true, true)));
+		}
+
 		[Test]
 		public void SavedSearchesRetainScopeAndQueryAcrossRestarts ()
 		{

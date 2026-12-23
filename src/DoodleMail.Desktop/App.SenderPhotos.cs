@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using DoodleMail.Storage;
@@ -30,7 +31,7 @@ namespace DoodleMail.Desktop
 		/// <remarks>
 		/// Multiple badges may share the cached bitmap. A badge must not dispose it when the sender changes.
 		/// </remarks>
-		/// <param name="Source">Decoded photo, or null to keep the initials badge.</param>
+		/// <param name="Source">Decoded photo or logo, or null to keep the initials badge.</param>
 		/// <param name="Status">Identifies the photo source or explains why no image was displayed.</param>
 		internal sealed record PhotoResult (Bitmap? Source, string Status);
 
@@ -82,12 +83,50 @@ namespace DoodleMail.Desktop
 			}
 		}
 
+		// Accessed on the UI thread. Sharing downloaded artwork must never share a message's DMARC verdict.
+		sealed class PhotoCache<TKey> where TKey : notnull
+		{
+			readonly Dictionary<TKey, (Task<PhotoResult> Photo, DateTime Expires)> entries = [];
+
+			/// <summary>
+			/// Shares in-flight work and caches completed photos and misses for fifteen minutes.
+			/// </summary>
+			/// <param name="key">Identity appropriate to this source.</param>
+			/// <param name="load">Starts the lookup on a cache miss.</param>
+			/// <returns>The shared lookup, including a new attempt after cancellation or failure.</returns>
+			internal Task<PhotoResult> GetAsync (TKey key, Func<Task<PhotoResult>> load)
+			{
+				if (entries.TryGetValue (key, out var entry) && entry.Expires > DateTime.UtcNow && !entry.Photo.IsFaulted && !entry.Photo.IsCanceled)
+					return entry.Photo;
+
+				if (entries.Count >= 256 && entries.FirstOrDefault (pair => pair.Value.Photo.IsCompleted) is { Value.Photo: not null } oldest)
+					entries.Remove (oldest.Key);
+
+				var task = load ();
+
+				entries[key] = (task, DateTime.UtcNow.AddMinutes (15));
+				return task;
+			}
+
+			/// <summary>
+			/// Forgets results and pending requests when permissions change.
+			/// </summary>
+			internal void Clear ()
+			{
+				entries.Clear ();
+			}
+		}
+
 		readonly SemaphoreSlim photoSlots = new SemaphoreSlim (4);
-		readonly Dictionary<SenderPhotoKey, (Task<PhotoResult> Photo, DateTime Expires)> photos = new Dictionary<SenderPhotoKey, (Task<PhotoResult>, DateTime)> ();
+		readonly PhotoCache<SenderPhotoKey> photos = new PhotoCache<SenderPhotoKey> ();
+		readonly PhotoCache<SenderPhotoKey> bimi = new PhotoCache<SenderPhotoKey> ();
+		readonly PhotoCache<string> gravatars = new PhotoCache<string> ();
+		readonly PhotoCache<(bool Bimi, string Url)> logos = new PhotoCache<(bool, string)> ();
+		readonly Lazy<DkimDnsResolver> logoDns = new Lazy<DkimDnsResolver> ();
 		readonly Dictionary<Guid, PhotoGrant> grants = new Dictionary<Guid, PhotoGrant> ();
 		readonly HashSet<SenderPhoto> badges = new HashSet<SenderPhoto> ();
 		CancellationTokenSource photoSession = new CancellationTokenSource ();
-		bool useGravatar;
+		(bool Bimi, bool Gravatar, bool Favicons) photoOptions;
 
 		/// <summary>
 		/// Requests that HTML conversation badges discard photos and reapply current permissions.
@@ -95,15 +134,14 @@ namespace DoodleMail.Desktop
 		internal event Action? PhotoPermissionsChanged;
 
 		/// <summary>
-		/// Enables or disables Gravatar for realized message badges.
+		/// Applies the saved network permissions for sender images to all visible badges.
 		/// </summary>
 		/// <remarks>
-		/// Changing this independent fallback restarts visible badges with the new privacy setting.
+		/// All permissions are applied together so saving several changes cannot start a lookup under intermediate settings.
 		/// </remarks>
-		/// <param name="enabled">Whether badges may query Gravatar for a sender photo.</param>
-		internal void SetGravatar (bool enabled)
+		internal void ApplySenderPhotos ()
 		{
-			useGravatar = enabled;
+			photoOptions = Preferences.User.SenderPhotos;
 			RestartPhotos ();
 		}
 
@@ -131,6 +169,9 @@ namespace DoodleMail.Desktop
 			photoSession.Cancel ();
 			photoSession.Dispose ();
 			photos.Clear ();
+			bimi.Clear ();
+			gravatars.Clear ();
+			logos.Clear ();
 
 			foreach (var grant in grants.Values)
 				grant.Refresh = null;
@@ -171,8 +212,22 @@ namespace DoodleMail.Desktop
 			UpdatePhoto (image);
 		}
 
+		/// <summary>
+		/// Retries visible IMAP sender badges that could not check BIMI before the reader cached the message.
+		/// </summary>
+		/// <param name="key">The offline IMAP membership key, not a server UID.</param>
+		internal void MessageCached (Guid key)
+		{
+			if (photoOptions.Bimi) {
+				foreach (var image in badges.Where (image => image.Key?.MessageKey == key))
+					UpdatePhoto (image);
+			}
+		}
+
 		async void UpdatePhoto (SenderPhoto image)
 		{
+			var request = ++image.LookupVersion;
+
 			image.Source = null;
 			ToolTip.SetTip (image, "No sender address to look up.");
 
@@ -181,9 +236,9 @@ namespace DoodleMail.Desktop
 
 			ToolTip.SetTip (image, "Looking up sender photo...");
 
-			var result = await ReadBadgeAsync (address, () => image.CanLoad (address));
+			var result = await ReadBadgeAsync (address, () => request == image.LookupVersion && image.CanLoad (address));
 
-			if (result != null && Equals (image.Key, address)) {
+			if (result != null && request == image.LookupVersion && Equals (image.Key, address)) {
 				image.Source = result.Source;
 				ToolTip.SetTip (image, result.Status);
 			}
@@ -198,43 +253,132 @@ namespace DoodleMail.Desktop
 		/// </remarks>
 		/// <param name="address">The sender key identifying the mailbox, address and optional contact.</param>
 		/// <param name="current">Checks whether the badge may still display a result for this key.</param>
-		/// <returns>The photo or fallback status, or null if the badge is stale or the photo session was canceled.</returns>
+		/// <returns>The photo, sender logo or initials status, or null if the badge is stale or the photo session was canceled.</returns>
 		internal async Task<PhotoResult?> ReadBadgeAsync (SenderPhotoKey address, Func<bool> current)
 		{
-			var grant = address.AccountId.HasValue ? grants.GetValueOrDefault (address.AccountId.Value) : null;
-
 			if (!current ())
 				return null;
 
 			var stop = photoSession.Token;
 
 			try {
-				if (!photos.TryGetValue (address, out var entry) || entry.Expires <= DateTime.UtcNow) {
-					await photoSlots.WaitAsync (stop);
+				await photoSlots.WaitAsync (stop);
 
-					try {
-						if (stop.IsCancellationRequested || !current ())
-							return null;
+				try {
+					if (stop.IsCancellationRequested || !current ())
+						return null;
 
-						if (!photos.TryGetValue (address, out entry) || entry.Expires <= DateTime.UtcNow) {
-							// Keep active requests shared even when the completed cache is full.
-							if (photos.Count >= 256 && photos.FirstOrDefault (pair => pair.Value.Photo.IsCompleted).Key is { } oldest)
-								photos.Remove (oldest);
+					var result = await LookupBadgeAsync (address, current, stop);
 
-							photos[address] = entry = (LookupPhotoAsync (grant, address, useGravatar, stop), DateTime.UtcNow.AddMinutes (15));
-						}
-
-						await entry.Photo;
-					} finally {
-						photoSlots.Release ();
-					}
+					return !stop.IsCancellationRequested && current () ? result : null;
+				} finally {
+					photoSlots.Release ();
 				}
-
-				var result = await entry.Photo;
-
-				return !stop.IsCancellationRequested && current () ? result : null;
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				return null;
+			}
+		}
+
+		async Task<PhotoResult> LookupBadgeAsync (SenderPhotoKey key, Func<bool> current, CancellationToken stop)
+		{
+			var grant = key.AccountId.HasValue ? grants.GetValueOrDefault (key.AccountId.Value) : null;
+			var contact = key with { MessageKey = null };
+			var result = await photos.GetAsync (contact, () => LookupPhotoAsync (grant, contact, stop));
+
+			stop.ThrowIfCancellationRequested ();
+			if (result.Source != null || key.Address.Length == 0 || key.ContactId != null && key.AccountId == Guid.Empty || !current ())
+				return result;
+
+			var domain = key.MessageKey.HasValue && (photoOptions.Bimi || photoOptions.Favicons) ? SenderLogos.Domain (key.Address) : null;
+
+			if (photoOptions.Bimi && domain != null && key.MessageKey is { } id && MainWindow is MailWindow window &&
+				window.CachedSenderSource (key.AccountId, id) is { } open) {
+				try {
+					result = await bimi.GetAsync (key, () => LookupBimiAsync (open, domain, stop));
+				} catch (FileNotFoundException) {
+					// The reader can retry this message once its original MIME bytes are available.
+					result = new PhotoResult (null, "BIMI needs a locally available message.");
+				}
+
+				stop.ThrowIfCancellationRequested ();
+
+				if (result.Source != null || !current ())
+					return result;
+			}
+
+			if (photoOptions.Gravatar) {
+				var photo = await gravatars.GetAsync (key.Address, () => LoadPhotoAsync (key.Address, stop));
+
+				stop.ThrowIfCancellationRequested ();
+
+				result = photo with { Status = result.Status + " " + photo.Status };
+
+				if (result.Source != null || !current ())
+					return result;
+			}
+
+			if (photoOptions.Favicons && domain != null) {
+				var icon = await LoadLogoAsync (SenderLogos.Favicon (domain), false, stop);
+
+				return icon.Source != null ? icon : icon with { Status = result.Status + " " + icon.Status };
+			}
+
+			return result;
+		}
+
+		async Task<PhotoResult> LookupBimiAsync (Func<Stream> open, string domain, CancellationToken stop)
+		{
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (stop);
+
+			timeout.CancelAfter (TimeSpan.FromSeconds (10));
+
+			try {
+				var uri = await Task.Run (async () => {
+					using var source = open ();
+
+					return await SenderLogos.FindBimiAsync (source, domain, logoDns.Value, timeout.Token);
+				}, timeout.Token);
+
+				stop.ThrowIfCancellationRequested ();
+
+				if (uri != null)
+					return await LoadLogoAsync (uri, true, stop);
+
+				return new PhotoResult (null, "No eligible BIMI logo for this message.");
+			} catch (Exception ex) when (ex is not FileNotFoundException && (MailWindow.IsConnectionError (ex) || ex is ArgumentException)) {
+				stop.ThrowIfCancellationRequested ();
+				Trace.TraceWarning ("BIMI lookup failed ({0}).", ex.GetType ().Name);
+				return new PhotoResult (null, "Could not check BIMI for this message.");
+			}
+		}
+
+		Task<PhotoResult> LoadLogoAsync (Uri uri, bool brand, CancellationToken stop)
+		{
+			return logos.GetAsync ((brand, uri.AbsoluteUri), () => DownloadLogoAsync (uri, brand, stop));
+		}
+
+		static async Task<PhotoResult> DownloadLogoAsync (Uri uri, bool brand, CancellationToken stop)
+		{
+			using var timeout = CancellationTokenSource.CreateLinkedTokenSource (stop);
+			var name = brand ? "BIMI logo" : "website icon";
+
+			timeout.CancelAfter (TimeSpan.FromSeconds (10));
+
+			try {
+				var bytes = await SenderLogos.DownloadAsync (RemoteImageDownload.Client, uri, brand, timeout.Token).ConfigureAwait (false);
+
+				if (bytes == null)
+					return new PhotoResult (null, $"No {name} available.");
+
+				using var stream = new MemoryStream (bytes, false);
+				var hint = brand ? "BIMI logo published by the domain. No mark certificate was checked." :
+					"Website icon from Google based on the email domain. This does not verify the sender.";
+
+				return new PhotoResult (new Bitmap (stream), hint);
+			} catch (Exception ex) when (MailWindow.IsConnectionError (ex) || ex is XmlException or ArgumentException or OverflowException or COMException) {
+				stop.ThrowIfCancellationRequested ();
+				Trace.TraceWarning ("Sender {0} download failed ({1}).", name, ex.GetType ().Name);
+				return new PhotoResult (null, $"Could not load the {name}.");
 			}
 		}
 
@@ -280,7 +424,7 @@ namespace DoodleMail.Desktop
 				: Bitmap.DecodeToWidth (stream, Math.Min (size, codec.Info.Width), BitmapInterpolationMode.MediumQuality);
 		}
 
-		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, SenderPhotoKey key, bool fallback, CancellationToken cancellationToken)
+		static async Task<PhotoResult> LookupPhotoAsync (PhotoGrant? grant, SenderPhotoKey key, CancellationToken cancellationToken)
 		{
 			bool providerContact = key.ContactId != null && key.AccountId != Guid.Empty && grant != null;
 
@@ -297,14 +441,14 @@ namespace DoodleMail.Desktop
 					return new PhotoResult (null, "Could not read the local contact photo.");
 				}
 
-				if (key.ContactId != null && key.AccountId == Guid.Empty || grant == null && !fallback || key.Address.Length == 0)
+				if (key.ContactId != null && key.AccountId == Guid.Empty || key.Address.Length == 0)
 					return new PhotoResult (null, "No local contact photo.");
 			}
 
 			var address = key.Address;
 
 			if (grant == null)
-				return await LoadPhotoAsync (address, cancellationToken);
+				return new PhotoResult (null, "No local contact photo.");
 
 			var provider = grant.Account.Provider == MailHost.Gmail ? "Google People" : "Microsoft Graph";
 			string status;
@@ -328,7 +472,7 @@ namespace DoodleMail.Desktop
 				}
 
 				if (providerContact && address.Length > 0)
-					return await LookupPhotoAsync (grant, key with { ContactId = null }, fallback, cancellationToken);
+					return await LookupPhotoAsync (grant, key with { ContactId = null }, cancellationToken);
 
 				status = $"{provider} has no matching photo.";
 			} catch (Exception ex) when (MailWindow.IsConnectionError (ex) ||
@@ -341,12 +485,7 @@ namespace DoodleMail.Desktop
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			if (!fallback || address.Length == 0)
-				return new PhotoResult (null, status);
-
-			var photo = await LoadPhotoAsync (address, cancellationToken).ConfigureAwait (false);
-
-			return photo with { Status = status + " " + photo.Status };
+			return new PhotoResult (null, status);
 		}
 
 		static Bitmap DecodePhoto (Stream stream)

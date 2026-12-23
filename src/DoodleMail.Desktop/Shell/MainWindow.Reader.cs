@@ -490,8 +490,12 @@ namespace DoodleMail.Desktop {
 					return;
 				}
 
-				if (row is InboxRow remote)
-					content = content with { Headers = content.Headers with { AccountId = remote.Headers.AccountId } };
+				var messageKey = row is InboxRow remote ? remote.Key : ((ArchiveRow) row).EmailId;
+
+				content = content with { Headers = content.Headers with { AccountId = (row as InboxRow)?.Headers.AccountId, MessageKey = messageKey } };
+
+				if (row is InboxRow)
+					App.Current.MessageCached (messageKey);
 
 				pendingReceipt = content.Receipt is { } receipt ? (target, selected, receipt) : null;
 				progress.Update ("Rendering message");
@@ -648,6 +652,26 @@ namespace DoodleMail.Desktop {
 
 			if (unread.Length > 0)
 				MarkSelection (true, automatic: true, explicitRows: unread);
+		}
+
+		/// <summary>
+		/// Captures a local-only source for checking a sender's BIMI eligibility off the UI thread.
+		/// </summary>
+		/// <remarks>
+		/// Opening the stream never borrows the IMAP client or downloads content. A missing body is
+		/// a cache miss, not permission to fetch it. The caller must dispose the returned stream.
+		/// </remarks>
+		/// <param name="accountId">The IMAP account ID, or null for the local archive.</param>
+		/// <param name="key">IMAP membership key or immutable archive message ID.</param>
+		/// <returns>A stream factory, or null if the account is no longer available.</returns>
+		internal Func<Stream>? CachedSenderSource (Guid? accountId, Guid key)
+		{
+			if (accountId == null)
+				return archive is { } store ? () => store.OpenMessage (key) : null;
+
+			var account = notificationAccounts.FirstOrDefault (candidate => candidate.Id == accountId);
+
+			return account == null ? null : () => ImapInbox.OpenCachedContent (account, key);
 		}
 
 		/// <summary>

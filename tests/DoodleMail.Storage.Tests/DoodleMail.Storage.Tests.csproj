@@ -23,6 +23,8 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Contacts\ProviderContactsApi.Groups.cs" Link="ProviderContactsApi.Groups.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Contacts\ProviderPhotoApi.cs" Link="ProviderPhotoApi.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Contacts\RecipientContact.cs" Link="RecipientContact.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Controls\SenderLogoImage.cs" Link="SenderLogoImage.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\Controls\SenderLogos.cs" Link="SenderLogos.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Diagnostics\DeveloperMode.cs" Link="DeveloperMode.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Diagnostics\ImapDiagnostics.cs" Link="ImapDiagnostics.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Diagnostics\ParserErrorLog.cs" Link="ParserErrorLog.cs" />
@@ -66,5 +68,8 @@
     <PackageReference Include="AngleSharp" Version="1.10.0" />
     <PackageReference Include="NUnit" Version="4.5.1" />
     <PackageReference Include="NUnit3TestAdapter" Version="6.2.0" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
+    <PackageReference Include="Svg.Skia" Version="4.9.1" />
   </ItemGroup>
 </Project>

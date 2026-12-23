@@ -310,7 +310,7 @@ namespace DoodleMail.Desktop {
 			Resources["ReceivedTimePattern"] = Preferences.User.ReceivedTimePattern;
 			Resources["IndentConversations"] = Preferences.User.ListGrouping == MessageGrouping.Thread;
 			Resources["ListSenderDisplay"] = Preferences.User.ListSenderDisplay;
-			SetGravatar (Preferences.User.Get<bool> ("gravatarPhotos"));
+			ApplySenderPhotos ();
 			parserErrors = new ParserErrorLog (Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Logs"));
 
 			if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) {

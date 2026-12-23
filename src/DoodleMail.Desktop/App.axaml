@@ -123,15 +123,16 @@
         </Style>
       </ControlTheme>
       <sys:Double x:Key="FontFamilyPickerWidth">224</sys:Double>
-      <!-- Circular sender avatar: initials on a colored disc, covered by a photo when one is found. -->
       <DataTemplate x:Key="SenderAvatar">
         <Viewbox>
           <Grid Width="32" Height="32" ToolTip.Tip="{Binding #SenderPhoto.(ToolTip.Tip)}">
-            <Border CornerRadius="16" Background="{Binding Converter={StaticResource Badge}, ConverterParameter=background}">
+            <Border CornerRadius="16" Background="{Binding Converter={StaticResource Badge}, ConverterParameter=background}"
+                    IsVisible="{Binding #SenderPhoto.Source, Converter={x:Static ObjectConverters.IsNull}}">
               <TextBlock Text="{Binding Converter={StaticResource Badge}, ConverterParameter=initials}" Foreground="White"
                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <local:SenderPhoto x:Name="SenderPhoto" Stretch="UniformToFill" IsHitTestVisible="False"
+                               RenderOptions.BitmapInterpolationMode="HighQuality"
                                Address="{Binding Converter={StaticResource Badge}, ConverterParameter=address}">
               <local:SenderPhoto.Clip><EllipseGeometry Center="16,16" RadiusX="16" RadiusY="16"/></local:SenderPhoto.Clip>
             </local:SenderPhoto>

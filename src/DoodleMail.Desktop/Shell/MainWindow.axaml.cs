@@ -703,7 +703,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				var before = Preferences.User.Typography;
-				var settings = new SettingsWindow (book, BelowLayout.IsChecked, SetLayout, App.Current.SetGravatar, owner => ShowAccountAsync (null, owner),
+				var settings = new SettingsWindow (book, BelowLayout.IsChecked, SetLayout, App.Current.ApplySenderPhotos, owner => ShowAccountAsync (null, owner),
 					SaveAccountSettingsAsync, DeleteAccountAsync);
 
 				selectPage?.Invoke (settings);

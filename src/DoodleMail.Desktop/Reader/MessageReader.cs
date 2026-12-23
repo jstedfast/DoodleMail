@@ -40,6 +40,12 @@ namespace DoodleMail.Desktop {
 		internal Guid? AccountId { get; init; }
 
 		/// <summary>
+		/// Identifies the original message for per-message sender authentication.
+		/// </summary>
+		/// <value>The IMAP cache key or archive-wide local ID, or null without a backing message.</value>
+		internal Guid? MessageKey { get; init; }
+
+		/// <summary>
 		/// Gets the mailing list actions supplied by the original message.
 		/// </summary>
 		/// <value>Unverified commands, or null for an envelope or a message without usable links.</value>

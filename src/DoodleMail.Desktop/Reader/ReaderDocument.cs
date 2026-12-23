@@ -76,8 +76,8 @@ namespace DoodleMail.Desktop {
 		{
 			var id = WebUtility.HtmlEncode (token);
 			string fold = addresses == null ? "aria-expanded=\"false\"" : $"aria-expanded=\"true\" data-fold=\"{id}\"";
-			string button = $"<button class=\"card\" data-card=\"{id}\" {fold}><span class=\"avatar\" style=\"background:{WebUtility.HtmlEncode (color)}\">" +
-				$"{WebUtility.HtmlEncode (initials)}</span><strong>{WebUtility.HtmlEncode (sender)}</strong><time>{WebUtility.HtmlEncode (date)}</time>" +
+			string button = $"<button class=\"card\" data-card=\"{id}\" {fold}><span class=\"avatar\"><span style=\"background:{WebUtility.HtmlEncode (color)}\">" +
+				$"{WebUtility.HtmlEncode (initials)}</span></span><strong>{WebUtility.HtmlEncode (sender)}</strong><time>{WebUtility.HtmlEncode (date)}</time>" +
 				$"<span class=\"snippet\" data-preview=\"{WebUtility.HtmlEncode (preview)}\">{WebUtility.HtmlEncode (preview)}</span></button>";
 
 			if (addresses != null)
@@ -218,8 +218,10 @@ namespace DoodleMail.Desktop {
 					.card {box-sizing:border-box;width:100%;margin:6px 0;align-items:center;text-align:start;
 						color:inherit;background:Canvas;border:1px solid color-mix(in srgb,CanvasText 18%,Canvas);border-radius:8px;font:inherit;cursor:pointer}
 					.card[aria-expanded=false]:hover {background:ButtonFace}
-					.avatar {grid-area:1/1/3/2;position:relative;display:grid;place-items:center;width:36px;height:36px;border-radius:50%;color:white}
-					.avatar img {position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;object-fit:cover}
+					.avatar {grid-area:1/1/3/2;width:36px;height:36px;border-radius:50%;overflow:hidden}
+					.avatar span {display:grid;place-items:center;height:100%;color:white}
+					.avatar:has(img) span {display:none}
+					.avatar img {display:block;width:100%;height:100%;object-fit:cover}
 					.card strong,.snippet {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 					.card strong {grid-area:1/2}
 					.card[aria-expanded=false] strong {grid-column:2/4}
@@ -390,8 +392,9 @@ namespace DoodleMail.Desktop {
 			};
 			window.showBadge = (token,src,title) => {
 				const avatar = document.querySelector(`button[data-card="${token}"] .avatar`);
-				if (!avatar) return;
+				if (!avatar || avatar.querySelector('img')) return;
 				const img = document.createElement('img'); img.src = src; img.title = title; img.alt = '';
+				img.onerror = () => img.remove();
 				avatar.append(img);
 			};
 			let toggle;

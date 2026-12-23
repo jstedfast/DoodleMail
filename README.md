@@ -527,12 +527,27 @@ and trusted image hosts. DoodleMail no longer reads the pre-release `.txt`
 preference files. Accounts, credentials, and mail are not stored in
 `settings.json`.
 
-**Settings > Mail > Images and privacy > Sender photos** can replace initials in the message list and reader with
-Gravatar photos. This is off by default: when enabled, DoodleMail sends Gravatar
-a SHA-256 hash of each displayed sender's email address. Photos and misses are
-cached in memory; disabling the setting stops Gravatar lookups.
-Hover over a sender badge to see whether Gravatar returned a photo, had no
-G-rated photo for that address, or could not complete the lookup.
+**Settings > Mail > Images and privacy > Sender photos** has three independent
+options, all off by default. After checking contact and directory photos,
+the message list and reader try the enabled sources in this order:
+
+1. **BIMI brand logos.** DoodleMail uses MimeKit to check the original message
+   locally. It requires a full, aligned DKIM signature and a passing, enforcing
+   DMARC policy (quarantine or reject at 100%). It never downloads a message
+   just to check a logo. DNS lookups disclose the domains being checked, and the
+   domain's logo host can learn your IP address and when you view mail.
+   DoodleMail looks up the default BIMI selector and accepts static SVG Tiny PS
+   artwork over HTTPS. It does not validate mark certificates.
+2. **Gravatar.** DoodleMail sends Gravatar a SHA-256 hash of the email address
+   to request a G-rated photo.
+3. **Website icons.** DoodleMail sends Google the sender's domain, not the
+   mailbox address, to request its favicon. Common personal mail domains such
+   as `gmail.com` and `outlook.com` are skipped for both kinds of logos.
+
+Otherwise the badge shows colored initials. Hover over it to see the source.
+Logos are not proof of identity and are never saved as contact photos.
+Images and misses are cached in memory; saving changed permissions cancels
+pending requests and refreshes visible badges.
 
 On the same page, **Remote images** controls which domains may load images
 automatically in message bodies. The original image URL must match a listed
@@ -543,8 +558,8 @@ This permission is independent of sender photos.
 The list and reader first check for an imported photo in **Local Contacts** by exact email
 address. That lookup works offline, even with Gravatar off. For a Microsoft or Google
 OAuth mailbox, they next look in the mailbox's contacts using the mailbox sign-in,
-then its organization directory, then Gravatar only if independently enabled.
-Local folders and password-based accounts never send addresses to Graph or Google.
+then its organization directory. Local folders and password-based accounts
+never send addresses to Graph or Google People.
 For an existing mailbox, select its Inbox in Mail and choose **View > Reconnect**
 to grant the additional permissions. Photo lookups never open a consent prompt.
 

@@ -87,7 +87,7 @@ namespace DoodleMail.Desktop {
 		readonly Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount;
 		readonly Func<Window, MailAccount, Task<List<MailAccount>>> deleteAccount;
 		readonly Func<Window, Task<List<MailAccount>?>> addAccount;
-		readonly Action<bool> setGravatar;
+		readonly Action applySenderPhotos;
 		readonly Action<bool> setLayout;
 		readonly AccountBook book;
 
@@ -123,11 +123,11 @@ namespace DoodleMail.Desktop {
 		/// <param name="book">Account book used to populate the initial list.</param>
 		/// <param name="below">Whether the reader starts below the list.</param>
 		/// <param name="setLayout">Applies the chosen reading pane position.</param>
-		/// <param name="setGravatar">Updates sender photo lookups after the preference is saved.</param>
+		/// <param name="applySenderPhotos">Refreshes sender photos after the permissions are saved.</param>
 		/// <param name="addAccount">Runs account setup with the dialog as owner.</param>
 		/// <param name="saveAccount">Saves profile and credential changes and returns the refreshed account list.</param>
 		/// <param name="deleteAccount">Removes a confirmed account and returns the resulting list.</param>
-		internal SettingsWindow (AccountBook book, bool below, Action<bool> setLayout, Action<bool> setGravatar, Func<Window, Task<List<MailAccount>?>> addAccount,
+		internal SettingsWindow (AccountBook book, bool below, Action<bool> setLayout, Action applySenderPhotos, Func<Window, Task<List<MailAccount>?>> addAccount,
 			Func<MailAccount, byte[]?, byte[]?, bool, Task<List<MailAccount>>> saveAccount, Func<Window, MailAccount, Task<List<MailAccount>>> deleteAccount)
 		{
 			InitializeComponent ();
@@ -168,7 +168,9 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Message List → Preview text", "layout snippet off inline one two lines", MailTab, PreviewChoice),
 				new SearchEntry ("Mail → Message List → Display order", "layout sender name first subject first", MailTab, SenderFirstChoice),
 				new SearchEntry ("Mail → Message List → Show date headers", "day headings today yesterday", MailTab, DateHeaders),
+				new SearchEntry ("Mail → Images and privacy → Brand logos", "sender photos BIMI authentication", MailTab, BimiLogos),
 				new SearchEntry ("Mail → Images and privacy → Sender photos", "gravatar initials pictures", MailTab, GravatarPhotos),
+				new SearchEntry ("Mail → Images and privacy → Website icons", "sender domain logos Google favicons", MailTab, SenderFavicons),
 				new SearchEntry ("Mail → Images and privacy → Remote images", "automatic download pictures allowed trusted domains hosts privacy block", MailTab, ImageHostName),
 				new SearchEntry ("Mail → Search → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
@@ -224,8 +226,8 @@ namespace DoodleMail.Desktop {
 			};
 			this.setLayout = setLayout;
 			savedBelow = below;
-			this.setGravatar = setGravatar;
-			GravatarPhotos.IsChecked = Preferences.User.Get<bool> ("gravatarPhotos");
+			this.applySenderPhotos = applySenderPhotos;
+			ShowSenderPhotos (Preferences.User.SenderPhotos);
 			ShowSearchSyntax (Preferences.User.SearchSyntax);
 			this.addAccount = addAccount;
 			this.saveAccount = saveAccount;
@@ -1038,10 +1040,22 @@ namespace DoodleMail.Desktop {
 				ShowListDensity, App.Current.ApplyListDensity);
 		}
 
-		void OnGravatar (object? sender, RoutedEventArgs e)
+		void ShowSenderPhotos ((bool Bimi, bool Gravatar, bool Favicons) options)
 		{
-			Edit (Preferences.User.Get<bool> ("gravatarPhotos"), GravatarPhotos.IsChecked == true, (p, v) => p.Set ("gravatarPhotos", v),
-				v => GravatarPhotos.IsChecked = v, setGravatar);
+			BimiLogos.IsChecked = options.Bimi;
+			GravatarPhotos.IsChecked = options.Gravatar;
+			SenderFavicons.IsChecked = options.Favicons;
+		}
+
+		void OnSenderPhotos (object? sender, RoutedEventArgs e)
+		{
+			var options = (Bimi: BimiLogos.IsChecked == true, Gravatar: GravatarPhotos.IsChecked == true, Favicons: SenderFavicons.IsChecked == true);
+
+			Edit (Preferences.User.SenderPhotos, options, (p, v) => {
+				p.Set ("bimiLogos", v.Bimi);
+				p.Set ("gravatarPhotos", v.Gravatar);
+				p.Set ("senderFavicons", v.Favicons);
+			}, ShowSenderPhotos, _ => applySenderPhotos ());
 		}
 
 		void ShowTypography ()

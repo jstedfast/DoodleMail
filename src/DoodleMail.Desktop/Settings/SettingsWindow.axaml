@@ -1002,8 +1002,13 @@
             <StackPanel>
               <StackPanel.Styles><StyleInclude Source="avares://DoodleMail.Desktop/Security/KeyListStyles.axaml"/></StackPanel.Styles>
               <TextBlock Classes="SectionTitle" Text="Sender photos"/>
-              <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnGravatar"/>
-              <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Sends a hash of each displayed sender's email address to Gravatar. Colored initials are shown when no photo is available."/>
+              <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Text="When no contact photo is available, DoodleMail tries the sources below in order, then shows colored initials. A logo does not verify the sender's identity."/>
+              <CheckBox Name="BimiLogos" Content="Show brand logos from _BIMI" Click="OnSenderPhotos"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Checks message authentication using DNS and downloads the logo from the site specified by the sender's domain. That site can learn your IP address and when you view mail."/>
+              <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnSenderPhotos"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Sends a hash of the email address to Gravatar."/>
+              <CheckBox Name="SenderFavicons" Content="Show website icons (_favicons) from Google" Click="OnSenderPhotos"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,4,0,0" Text="Sends the sender's email domain to Google, not the full address. Google can learn which domains send you mail."/>
               <Border Classes="SectionDivider">
                 <TextBlock Classes="SectionTitle" Text="Remote images"/>
               </Border>

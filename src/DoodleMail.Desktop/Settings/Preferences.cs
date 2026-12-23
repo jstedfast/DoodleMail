@@ -43,7 +43,7 @@ namespace DoodleMail.Desktop {
 	internal enum SenderDisplay
 	{
 		/// <summary>
-		/// Shows a participant photo when available and initials otherwise.
+		/// Shows a participant photo, a permitted sender logo or colored initials.
 		/// </summary>
 		SenderImages,
 
@@ -681,6 +681,13 @@ namespace DoodleMail.Desktop {
 		/// <value>A case-insensitively sorted, distinct array without blank entries, or an empty array if no hosts are trusted.</value>
 		internal string[] TrustedImageHosts => (Get<string[]> ("trustedImageHosts") ?? [])
 			.Where (host => !string.IsNullOrWhiteSpace (host)).Distinct (StringComparer.OrdinalIgnoreCase).Order (StringComparer.OrdinalIgnoreCase).ToArray ();
+
+		/// <summary>
+		/// Gets the independent permissions for network lookups beyond contact photos.
+		/// </summary>
+		/// <value>Each lookup is disabled unless explicitly enabled.</value>
+		internal (bool Bimi, bool Gravatar, bool Favicons) SenderPhotos =>
+			(Get<bool> ("bimiLogos"), Get<bool> ("gravatarPhotos"), Get<bool> ("senderFavicons"));
 
 		/// <summary>
 		/// Updates only the specified image permissions, preserving unrelated changes made since the editor opened.

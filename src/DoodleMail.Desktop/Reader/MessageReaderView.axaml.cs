@@ -832,7 +832,7 @@ namespace DoodleMail.Desktop {
 
 			if (!retain && summary != null) {
 				Attachments.ItemsSource = null;
-				ShowHeaders (summary.Headers);
+				ShowHeaders (summary.Headers with { MessageKey = summary.Key });
 
 				if (browser != null) {
 					plainText = true;
