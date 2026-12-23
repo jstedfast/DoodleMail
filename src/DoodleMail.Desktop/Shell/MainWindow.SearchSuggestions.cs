@@ -34,9 +34,9 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		IFolderEntry[] CaptureSearchSummaries ()
+		IFolderEntry[] CaptureSearchSummaries (SearchArea area)
 		{
-			if (search == null || search.Target != location || (search.Combined && search.Area != searchArea))
+			if (search == null || search.Target != location || (search.Combined && search.Area != area))
 				return [];
 
 			var source = Messages.ItemsSource is VirtualMessageList list ? list.ResidentRows : Messages.ItemsSource;
@@ -108,19 +108,19 @@ namespace DoodleMail.Desktop {
 		SearchValueLookup CreateSearchLookup ()
 		{
 			var target = location;
-			var area = searchArea;
+			var original = ScopePicker.Area;
 			var accountId = target.Account?.Id ?? Guid.Empty;
 
-			return async (request, stop) => {
-				if (location != target || searchArea != area)
+			return async (area, request, stop) => {
+				if (location != target || ScopePicker.Area != original)
 					return [];
 
-				var rows = CaptureSearchSummaries ();
+				var rows = CaptureSearchSummaries (area);
 				var others = area.Scope == SearchScope.AllAccounts && request.Kind == SearchValueKind.Address
 					? notificationAccounts.Select (account => account.Id).Where (id => id != accountId).ToArray () : [];
 				var matches = await Task.Run (() => FindSearchValues (request, rows, accountId, others, stop), stop);
 
-				return location == target && searchArea == area ? matches : [];
+				return location == target && ScopePicker.Area == original ? matches : [];
 			};
 		}
 
@@ -137,11 +137,11 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			bool all = searchArea.Scope == SearchScope.AllAccounts;
-			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, IsRemote || all, out var request);
+			var area = ScopePicker.Area;
+			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, area.CanSearchRemote (IsRemote), out var request);
 
 			if (request != null)
-				await SearchPopup.SuggestValuesAsync (SearchBox, request, CreateSearchLookup ());
+				await SearchPopup.SuggestValuesAsync (SearchBox, area, request, CreateSearchLookup ());
 			else
 				SearchPopup.ShowMatches (SearchBox, matches);
 		}

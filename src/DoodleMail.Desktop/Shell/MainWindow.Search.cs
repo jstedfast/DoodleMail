@@ -214,19 +214,10 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? loadingExtras;
 		int foregroundRequests;
 		FolderSearch? search;
-		SearchArea searchArea;
 
-		void OnSearchScope (object? sender, RoutedEventArgs e)
+		void OnSearchScope (object? sender, EventArgs e)
 		{
-			if (sender is Avalonia.Controls.MenuItem { CommandParameter: SearchScope scope } item) {
-				ScopeLabel.Text = item.Header?.ToString ();
-				IncludeJunkAndTrash.IsEnabled = scope != SearchScope.CurrentFolder;
-				searchArea = new SearchArea (scope, IncludeJunkAndTrash.IsChecked);
-			} else {
-				searchArea = searchArea with { IncludeJunkAndTrash = IncludeJunkAndTrash.IsChecked };
-			}
-
-			if (search is { Text.Length: > 0 } active && active.Area != searchArea)
+			if (search is { Text.Length: > 0 } active && active.Area != ScopePicker.Area)
 				StartSortedList (active.Text);
 
 			SearchBox.Focus ();
@@ -286,11 +277,12 @@ namespace DoodleMail.Desktop {
 		{
 			var target = location;
 			var syntax = Preferences.User.SearchSyntax;
-			var dialog = new SearchOptionsWindow (text, syntax, IsRemote || searchArea.Scope == SearchScope.AllAccounts, ScopeLabel.Text!, seed, CreateSearchLookup ());
+			var dialog = new SearchOptionsWindow (text, syntax, IsRemote, ScopePicker.Area, seed, CreateSearchLookup ());
 
 			if (await dialog.ShowDialog<bool?> (this) != true || location != target)
 				return;
 
+			ScopePicker.Area = dialog.Area;
 			SearchBox.Text = dialog.Query;
 			SearchBox.Focus ();
 
@@ -365,11 +357,11 @@ namespace DoodleMail.Desktop {
 			}
 
 			var syntax = submittedSyntax ?? (search?.Text == text ? search.Query.Syntax : Preferences.User.SearchSyntax);
-			var area = text.Length == 0 ? default : searchArea;
+			var area = text.Length == 0 ? default : ScopePicker.Area;
 			FolderQuery query;
 
 			try {
-				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, IsRemote || area.Scope == SearchScope.AllAccounts);
+				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote));
 			} catch (FormatException ex) {
 				Status.Text = $"Search not applied. {ex.Message}";
 				Messages.SetSearchFeedback (Status.Text);

@@ -102,6 +102,19 @@ namespace DoodleMail.Desktop {
 			}
 
 			/// <summary>
+			/// Refreshes the available fields and values in every nested group without rebuilding the rules.
+			/// </summary>
+			internal void UpdateScope ()
+			{
+				foreach (var row in rows.Children) {
+					if (row is RuleGroup group)
+						group.UpdateScope ();
+					else
+						((RuleCondition) row).UpdateScope ();
+				}
+			}
+
+			/// <summary>
 			/// Removes one condition or a whole nested group and recomputes the displayed expression.
 			/// </summary>
 			internal void Remove (Control row)
@@ -135,6 +148,8 @@ namespace DoodleMail.Desktop {
 			readonly ComboBox comparison = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
 			readonly ComboBox choices = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
 			readonly TextBox input = new TextBox ();
+			MailSearchOperator?[] fields = [];
+			bool updatingScope;
 
 			/// <summary>
 			/// Creates a field, comparison and value row for the selected dialect and folder scope.
@@ -159,8 +174,7 @@ namespace DoodleMail.Desktop {
 
 				AutomationProperties.SetName (field, "Search field");
 				AutomationProperties.SetName (comparison, "Comparison");
-				field.ItemsSource = dialog.fields.Select (FieldLabel).ToArray ();
-				field.SelectedIndex = Array.IndexOf (dialog.fields, initial == null ? MailSearchOperator.Find ("from") : initial.Field);
+				SetFields (initial == null ? MailSearchOperator.Find ("from") : initial.Field);
 				UpdateField ();
 
 				if (initial?.Value is { } value) {
@@ -181,16 +195,57 @@ namespace DoodleMail.Desktop {
 
 				remove.Click += (_, _) => parent.Remove (this);
 				field.SelectionChanged += (_, _) => {
+					if (updatingScope)
+						return;
+
 					UpdateField ();
 					dialog.UpdatePreview ();
 				};
 				comparison.SelectionChanged += (_, _) => dialog.UpdatePreview ();
 				input.PropertyChanged += dialog.OnTextChanged;
-				dialog.WatchSearchValue (input, () => dialog.fields[field.SelectedIndex]?.ValueKind ?? SearchValueKind.Text);
+				dialog.WatchSearchValue (input, () => fields[field.SelectedIndex]?.ValueKind ?? SearchValueKind.Text);
 				choices.PropertyChanged += (_, e) => {
-					if (e.Property == (choices.IsEditable ? ComboBox.TextProperty : ComboBox.SelectedItemProperty))
+					if (!updatingScope && e.Property == (choices.IsEditable ? ComboBox.TextProperty : ComboBox.SelectedItemProperty))
 						dialog.UpdatePreview ();
 				};
+			}
+
+			void SetFields (MailSearchOperator? selected)
+			{
+				var available = MailSearchOperator.ForSyntax (dialog.syntax);
+
+				fields = [null, .. available.Where (item => dialog.AllowsRemote || item.Requirement == SearchRequirement.None || item == selected)];
+				field.ItemsSource = fields.Select (FieldLabel).ToArray ();
+				field.SelectedIndex = Array.IndexOf (fields, selected);
+			}
+
+			string[] Values (MailSearchOperator? selected, string? current = null)
+			{
+				if (selected == null)
+					return [];
+
+				return selected.PortableSuggestions.Concat (selected.GmailOnlyValues.Where (item => dialog.AllowsRemote || item.Value == current))
+					.Select (item => item.Value).ToArray ();
+			}
+
+			/// <summary>
+			/// Keeps an unavailable selection visible so validation can explain it instead of silently changing the query.
+			/// </summary>
+			internal void UpdateScope ()
+			{
+				var selected = fields[field.SelectedIndex];
+
+				updatingScope = true;
+				SetFields (selected);
+
+				if (selected?.GmailOnlyValues.Count > 0) {
+					var value = choices.SelectedItem as string;
+
+					choices.ItemsSource = Values (selected, value);
+					choices.SelectedItem = value;
+				}
+
+				updatingScope = false;
 			}
 
 			/// <summary>
@@ -250,14 +305,10 @@ namespace DoodleMail.Desktop {
 
 			void UpdateField ()
 			{
-				var selected = dialog.fields[field.SelectedIndex];
+				var selected = fields[field.SelectedIndex];
 				var kind = selected?.ValueKind ?? SearchValueKind.Text;
-				var values = selected?.PortableSuggestions.Select (item => item.Value) ?? [];
 				var description = selected?.Description ?? "Text in the subject, sender or body";
 				var example = selected == null ? "release notes" : selected.Example[(selected.Name.Length + 1)..].Trim ('"');
-
-				if (dialog.remote && selected != null)
-					values = values.Concat (selected.GmailOnlyValues.Select (item => item.Value));
 
 				ToolTip.SetTip (field, description + " (" + (selected?.Example ?? FolderQuery.Quote (example)) + ")");
 				comparison.ItemsSource = kind switch {
@@ -272,7 +323,7 @@ namespace DoodleMail.Desktop {
 				input.Text = string.Empty;
 				input.InnerRightContent = kind is SearchValueKind.Date or SearchValueKind.DateRange ? CreateDateButton () : null;
 				input.PlaceholderText = kind == SearchValueKind.SizeComparison ? example[1..] : example;
-				choices.ItemsSource = values.ToArray ();
+				choices.ItemsSource = Values (selected);
 				choices.IsEditable = kind is SearchValueKind.Extension or SearchValueKind.MimeType;
 				choices.PlaceholderText = example;
 				choices.IsVisible = choices.ItemCount > 0;
@@ -292,7 +343,7 @@ namespace DoodleMail.Desktop {
 			/// <param name="missingField">Records this field if it is the first blank condition in the form.</param>
 			internal string Expression (ref string? missingField)
 			{
-				var selected = dialog.fields[field.SelectedIndex];
+				var selected = fields[field.SelectedIndex];
 				var value = input.IsVisible ? input.Text : choices.IsEditable ? choices.Text : choices.SelectedItem as string;
 				bool negative = comparison.SelectedIndex == 1;
 

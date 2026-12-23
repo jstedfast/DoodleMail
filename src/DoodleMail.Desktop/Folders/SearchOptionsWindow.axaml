@@ -56,7 +56,7 @@
       </Style>
     </Style>
   </Window.Styles>
-  <DockPanel Margin="16">
+  <DockPanel Margin="16" Grid.IsSharedSizeScope="True">
     <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
       <DockPanel Margin="0,0,0,4">
         <Button DockPanel.Dock="Right" x:Name="EditQuery" Classes="MailAction" Classes.revert="{Binding !#Preview.IsReadOnly}" Click="OnEditQuery"/>
@@ -70,12 +70,28 @@
         <Button x:Name="SearchButton" IsDefault="True" Padding="12,4" Margin="4" Content="_Search" Click="OnSearch" Theme="{StaticResource AccentActionButton}"/>
       </StackPanel>
     </StackPanel>
-    <Grid x:Name="Form" RowDefinitions="Auto,Auto,Auto,*" Grid.IsSharedSizeScope="True">
-      <DockPanel Margin="0,0,0,8">
-        <HyperlinkButton x:Name="SwitchOptions" DockPanel.Dock="Right" Content="Advanced options" Padding="0" Click="OnSwitchOptions"/>
-        <TextBlock x:Name="ScopeHint" VerticalAlignment="Center"/>
-      </DockPanel>
-      <Grid Grid.Row="1" Margin="0,0,0,8">
+    <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" SharedSizeGroup="FieldLabel"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <Label Target="{Binding #ScopePicker}" Content="Search in" VerticalAlignment="Top" MinHeight="32" Margin="0,0,8,0"/>
+      <WrapPanel Grid.Column="1">
+        <ComboBox x:Name="ScopePicker" MinWidth="170" Margin="0,0,12,0" AutomationProperties.Name="Search scope"
+                  SelectedValueBinding="{Binding Tag, DataType=ComboBoxItem}" Background="{DynamicResource SolidBackgroundFillColorQuarternaryBrush}">
+          <ComboBoxItem Tag="{x:Static local:SearchScope.CurrentFolder}">Current folder</ComboBoxItem>
+          <ComboBoxItem Tag="{x:Static local:SearchScope.Subfolders}">Subfolders</ComboBoxItem>
+          <ComboBoxItem Tag="{x:Static local:SearchScope.CurrentAccount}">Current account</ComboBoxItem>
+          <ComboBoxItem Tag="{x:Static local:SearchScope.AllAccounts}">All accounts</ComboBoxItem>
+        </ComboBox>
+        <CheckBox x:Name="IncludeJunkAndTrash" Content="Include Junk and Trash" Margin="0,0,12,0"/>
+      </WrapPanel>
+      <HyperlinkButton x:Name="SwitchOptions" Grid.Column="2" Content="Advanced options" Padding="0" VerticalAlignment="Top" MinHeight="32"
+                       IsEnabled="{Binding #Preview.IsReadOnly}" Click="OnSwitchOptions"/>
+    </Grid>
+    <Grid x:Name="Form" RowDefinitions="Auto,Auto,*">
+      <Grid Margin="0,0,0,8">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto" SharedSizeGroup="FieldLabel"/>
           <ColumnDefinition Width="*"/>
@@ -83,8 +99,8 @@
         <Label Target="{Binding #BaseQuery}" Content="Current _query" VerticalAlignment="Center" Margin="0,2,8,2"/>
         <TextBox x:Name="BaseQuery" Grid.Column="1"/>
       </Grid>
-      <TextBlock Grid.Row="2" x:Name="OptionsHint" Margin="0,0,0,8" TextWrapping="Wrap"/>
-      <ScrollViewer Grid.Row="3" x:Name="BasicOptions" VerticalScrollBarVisibility="Auto">
+      <TextBlock Grid.Row="1" x:Name="OptionsHint" Margin="0,0,0,8" TextWrapping="Wrap"/>
+      <ScrollViewer Grid.Row="2" x:Name="BasicOptions" VerticalScrollBarVisibility="Auto">
         <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" SharedSizeGroup="FieldLabel"/>
@@ -136,7 +152,7 @@
           </WrapPanel>
         </Grid>
       </ScrollViewer>
-      <ScrollViewer Grid.Row="3" x:Name="AdvancedOptions" IsVisible="False" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+      <ScrollViewer Grid.Row="2" x:Name="AdvancedOptions" IsVisible="False" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
       <local:SearchSuggestionPopup x:Name="ValuePopup"/>
     </Grid>
   </DockPanel>

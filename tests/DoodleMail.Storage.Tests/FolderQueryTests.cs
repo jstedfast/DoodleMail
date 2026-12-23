@@ -292,6 +292,30 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Broadening a local search to all accounts makes server-only terms editable and valid for submission.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "label:pending")]
+		[TestCase (SearchSyntax.Outlook, "fuzzy:budget")]
+		public void SearchScopeControlsServerOnlyRules (SearchSyntax syntax, string text)
+		{
+			var account = new SearchArea (SearchScope.CurrentAccount, true);
+			var all = account with { Scope = SearchScope.AllAccounts };
+			var local = account.CanSearchRemote (false);
+
+			Assert.That (FolderQuery.SplitRules (text, syntax, local).Text, Is.EqualTo (text));
+			Assert.That (() => FolderQuery.Parse (text, MailSortField.Date, false, FolderFilter.All, syntax, local), Throws.InstanceOf<FormatException> ());
+
+			foreach (var remote in new[] { all.CanSearchRemote (false), account.CanSearchRemote (true) }) {
+				var (remaining, rules) = FolderQuery.SplitRules (text, syntax, remote);
+				var query = FolderQuery.Parse (text, MailSortField.Date, false, FolderFilter.All, syntax, remote);
+
+				Assert.That (remaining, Is.Empty);
+				Assert.That (rules!.Operands.Single ().Text, Is.EqualTo (text));
+				Assert.That (query.Text, Is.EqualTo (text));
+			}
+		}
+
+		/// <summary>
 		/// A direct search still works in Junk or Trash; broader searches require opting in.
 		/// </summary>
 		[TestCase (FolderAttributes.Junk)]

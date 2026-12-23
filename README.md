@@ -134,11 +134,13 @@ matches and indicates when the results are partial.
 
 To narrow the results without
 learning operators, select the **Search options** sliders at the right of the search
-box. The dialog lets you filter by sender, recipient, subject, mailing list ID, included or excluded
+box. Use **Search in** to change the scope or include Junk and Trash without
+leaving the dialog. The scope applies to both forms and to direct query edits.
+The dialog lets you filter by sender, recipient, subject, mailing list ID, included or excluded
 phrase, message size, received date, unread state, and attachments. A date interval
 includes the selected day and the specified number of days on either side. Choose
-**Search** to apply the options or **Cancel** to leave the search alone. The resulting query
-stays in the search box for editing.
+**Search** to apply the query and scope to the search bar, or **Cancel** to
+leave both unchanged.
 
 Select **Advanced options** to replace the basic form with a rule editor.
 Choose **Match all** or **Match any** for each group and check **Negate group**

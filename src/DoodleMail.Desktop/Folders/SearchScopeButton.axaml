@@ -1,0 +1,25 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Button x:Class="DoodleMail.Desktop.SearchScopeButton" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:DoodleMail.Desktop"
+        ToolTip.Tip="Search scope" AutomationProperties.Name="Search scope">
+  <StackPanel Orientation="Horizontal" Spacing="6">
+    <TextBlock x:Name="ScopeLabel" VerticalAlignment="Center"/>
+    <Path Theme="{StaticResource ToolbarMenuChevron}" Margin="0"/>
+  </StackPanel>
+  <Button.Flyout>
+    <MenuFlyout Placement="BottomEdgeAlignedLeft">
+      <MenuItem Header="Current folder" ToggleType="Radio" GroupName="SearchScope"
+                CommandParameter="{x:Static local:SearchScope.CurrentFolder}" Click="OnSelection"/>
+      <MenuItem Header="Subfolders" ToggleType="Radio" GroupName="SearchScope"
+                CommandParameter="{x:Static local:SearchScope.Subfolders}" Click="OnSelection"/>
+      <MenuItem Header="Current account" ToggleType="Radio" GroupName="SearchScope"
+                CommandParameter="{x:Static local:SearchScope.CurrentAccount}" Click="OnSelection"/>
+      <MenuItem Header="All accounts" ToggleType="Radio" GroupName="SearchScope"
+                CommandParameter="{x:Static local:SearchScope.AllAccounts}" Click="OnSelection"/>
+      <Separator/>
+      <MenuItem x:Name="IncludeJunkAndTrash" Header="Include Junk and Trash" ToggleType="CheckBox" Click="OnSelection"/>
+    </MenuFlyout>
+  </Button.Flyout>
+</Button>

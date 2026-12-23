@@ -8,7 +8,7 @@ namespace DoodleMail.Desktop {
 	/// <summary>
 	/// Looks up addresses or mailing list IDs from cached data for the current search scope.
 	/// </summary>
-	internal delegate Task<List<SearchSuggestion>> SearchValueLookup (SearchValueRequest request, CancellationToken stop);
+	internal delegate Task<List<SearchSuggestion>> SearchValueLookup (SearchArea area, SearchValueRequest request, CancellationToken stop);
 
 	/// <summary>
 	/// Displays search completions without taking focus from the active query or value editor.
@@ -74,7 +74,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Requests cached values after a short typing pause. Only the latest focused editor may display results.
 		/// </summary>
-		internal async Task SuggestValuesAsync (TextBox editor, SearchValueRequest request, SearchValueLookup lookup)
+		internal async Task SuggestValuesAsync (TextBox editor, SearchArea area, SearchValueRequest request, SearchValueLookup lookup)
 		{
 			using var source = new CancellationTokenSource ();
 
@@ -83,7 +83,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				await Task.Delay (150, source.Token);
-				var matches = await lookup (request, source.Token);
+				var matches = await lookup (area, request, source.Token);
 
 				if (!source.IsCancellationRequested && editor.IsFocused)
 					ShowMatches (editor, matches);

@@ -15,10 +15,9 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal partial class SearchOptionsWindow : Window
 	{
-		readonly MailSearchOperator?[] fields;
 		readonly SearchValueLookup? lookup;
 		readonly SearchSyntax syntax;
-		readonly bool remote;
+		readonly bool remoteFolder;
 		RuleGroup? rules;
 		(string Original, string Remaining, string Rules)? imported;
 
@@ -28,7 +27,7 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Defaults to Gmail syntax. Supply the active expression and dialect when opening the dialog for a folder.
 		/// </remarks>
-		public SearchOptionsWindow () : this (string.Empty, SearchSyntax.Gmail, false, "Current folder")
+		public SearchOptionsWindow () : this (string.Empty, SearchSyntax.Gmail, false, default)
 		{
 		}
 
@@ -41,21 +40,26 @@ namespace DoodleMail.Desktop {
 		/// </remarks>
 		/// <param name="text">Editable base expression from the folder search box.</param>
 		/// <param name="syntax">Dialect used for the generated expression.</param>
-		/// <param name="remote">Whether the selected scope can include IMAP folders.</param>
-		/// <param name="scope">The scope currently displayed in the search bar.</param>
+		/// <param name="remoteFolder">Whether the selected folder belongs to an IMAP account.</param>
+		/// <param name="area">The initial search scope and special-folder preference.</param>
 		/// <param name="seed">Suggested sender or mailing list from the selected messages.</param>
-		/// <param name="lookup">Looks up addresses and mailing list IDs in the current scope's cached data.</param>
-		internal SearchOptionsWindow (string text, SearchSyntax syntax, bool remote, string scope, FolderSearchOptions? seed = null, SearchValueLookup? lookup = null)
+		/// <param name="lookup">Provides cached address and mailing list suggestions for the chosen scope.</param>
+		internal SearchOptionsWindow (string text, SearchSyntax syntax, bool remoteFolder, SearchArea area, FolderSearchOptions? seed = null,
+			SearchValueLookup? lookup = null)
 		{
 			this.syntax = syntax;
-			this.remote = remote;
+			this.remoteFolder = remoteFolder;
 			this.lookup = lookup;
-
-			fields = [null, .. MailSearchOperator.ForSyntax (syntax).Where (field => remote || field.Requirement == SearchRequirement.None)];
 
 			InitializeComponent ();
 
-			ScopeHint.Text = $"Search in: {scope}";
+			Area = area;
+			ScopePicker.SelectedValue = area.Scope;
+			IncludeJunkAndTrash.IsChecked = area.IncludeJunkAndTrash;
+			IncludeJunkAndTrash.IsEnabled = area.Scope != SearchScope.CurrentFolder;
+			ScopePicker.SelectionChanged += OnScopeChanged;
+			IncludeJunkAndTrash.IsCheckedChanged += OnScopeChanged;
+
 			QueryLabel.Content = $"{syntax} query";
 			BaseQuery.Text = text;
 			SenderText.Text = seed?.From ?? string.Empty;
@@ -102,6 +106,30 @@ namespace DoodleMail.Desktop {
 		/// <value>The query for the selected scope and dialect.</value>
 		internal string Query { get; private set; } = string.Empty;
 
+		/// <summary>
+		/// Gets the pending scope to apply with the query only when the dialog is accepted.
+		/// </summary>
+		internal SearchArea Area { get; private set; }
+
+		bool AllowsRemote => Area.CanSearchRemote (remoteFolder);
+
+		void OnScopeChanged (object? sender, RoutedEventArgs e)
+		{
+			if (ScopePicker.SelectedValue is not SearchScope scope)
+				return;
+
+			var previous = AllowsRemote;
+
+			ValuePopup.Dismiss ();
+			Area = new SearchArea (scope, IncludeJunkAndTrash.IsChecked == true);
+			IncludeJunkAndTrash.IsEnabled = scope != SearchScope.CurrentFolder;
+
+			if (AllowsRemote != previous)
+				rules?.UpdateScope ();
+
+			UpdatePreview ();
+		}
+
 		void WatchSearchValue (TextBox editor, Func<SearchValueKind> getKind)
 		{
 			editor.AddHandler (KeyDownEvent, (_, e) => ValuePopup.HandleKey (e), RoutingStrategies.Tunnel);
@@ -114,7 +142,7 @@ namespace DoodleMail.Desktop {
 				var prefix = editor.Text?.Trim ();
 
 				if (kind is SearchValueKind.Address or SearchValueKind.ListId && !string.IsNullOrEmpty (prefix))
-					await ValuePopup.SuggestValuesAsync (editor, new SearchValueRequest (0, null, prefix, kind), lookup);
+					await ValuePopup.SuggestValuesAsync (editor, Area, new SearchValueRequest (0, null, prefix, kind), lookup);
 				else
 					ValuePopup.Dismiss ();
 			};
@@ -134,7 +162,7 @@ namespace DoodleMail.Desktop {
 		{
 			if (rules == null) {
 				var text = BaseQuery.Text ?? string.Empty;
-				var (remaining, group) = FolderQuery.SplitRules (text, syntax, remote);
+				var (remaining, group) = FolderQuery.SplitRules (text, syntax, AllowsRemote);
 
 				rules = new RuleGroup (this, null, group);
 				AdvancedOptions.Content = rules;
@@ -216,7 +244,7 @@ namespace DoodleMail.Desktop {
 				else
 					expression = BuildBasicQuery ();
 
-				var query = FolderQuery.Parse (expression.Trim (), MailSortField.Date, false, FolderFilter.All, syntax, remote);
+				var query = FolderQuery.Parse (expression.Trim (), MailSortField.Date, false, FolderFilter.All, syntax, AllowsRemote);
 
 				ErrorText.Text = missingField != null ? $"Enter a value for {missingField} or remove the condition." :
 					query.Unsupported != null ? "This search requires an online Gmail folder." :

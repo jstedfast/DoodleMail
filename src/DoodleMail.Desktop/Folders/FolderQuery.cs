@@ -44,6 +44,16 @@ namespace DoodleMail.Desktop {
 	internal readonly record struct SearchArea (SearchScope Scope, bool IncludeJunkAndTrash)
 	{
 		/// <summary>
+		/// Determines whether the scope can include an IMAP mailbox and thus allow server-only operators.
+		/// </summary>
+		/// <param name="remoteFolder">Whether the selected folder belongs to an IMAP account.</param>
+		/// <returns>True for an IMAP folder or a search across all accounts.</returns>
+		internal bool CanSearchRemote (bool remoteFolder)
+		{
+			return remoteFolder || Scope == SearchScope.AllAccounts;
+		}
+
+		/// <summary>
 		/// Tests a canonical mailbox against the selected tree branch and account.
 		/// </summary>
 		/// <remarks>
