@@ -477,6 +477,43 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Saves refreshed folder counts together without rewriting the account or its credential.
+		/// </summary>
+		/// <remarks>
+		/// Counts for unreported folders are unchanged. If the account was deleted during the refresh,
+		/// no counts are written.
+		/// </remarks>
+		/// <param name="id">The saved account identifier.</param>
+		/// <param name="unread">Unread counts keyed by full server folder name.</param>
+		/// <exception cref="SqliteException">
+		/// The account database could not be opened or updated.
+		/// </exception>
+		public void SetFolderUnreadCounts (Guid id, IReadOnlyDictionary<string, int> unread)
+		{
+			using var db = Open ();
+			using var transaction = db.BeginTransaction ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.Transaction = transaction;
+			cmd.Parameters.AddWithValue ("$id", id);
+			WriteFolderUnreadCounts (cmd, unread);
+			transaction.Commit ();
+		}
+
+		static void WriteFolderUnreadCounts (SqliteCommand cmd, IReadOnlyDictionary<string, int> unread)
+		{
+			cmd.CommandText = "INSERT OR REPLACE INTO folder_status (id,folder,unread) SELECT id,$folder,$unread FROM profiles WHERE id=$id";
+			var folder = cmd.Parameters.Add ("$folder", SqliteType.Text);
+			var count = cmd.Parameters.Add ("$unread", SqliteType.Integer);
+
+			foreach (var pair in unread) {
+				folder.Value = pair.Key;
+				count.Value = pair.Value;
+				cmd.ExecuteNonQuery ();
+			}
+		}
+
+		/// <summary>
 		/// Reads saved expansion choices for the folder tree.
 		/// </summary>
 		/// <remarks>
@@ -587,17 +624,8 @@ namespace DoodleMail.Storage {
 				cmd.ExecuteNonQuery ();
 			}
 
-			if (unread != null) {
-				cmd.CommandText = "INSERT OR REPLACE INTO folder_status VALUES ($id,$folder,$unread)";
-				var folder = cmd.Parameters.Add ("$folder", SqliteType.Text);
-				var count = cmd.Parameters.Add ("$unread", SqliteType.Integer);
-
-				foreach (var pair in unread) {
-					folder.Value = pair.Key;
-					count.Value = pair.Value;
-					cmd.ExecuteNonQuery ();
-				}
-			}
+			if (unread != null)
+				WriteFolderUnreadCounts (cmd, unread);
 
 			transaction.Commit ();
 		}

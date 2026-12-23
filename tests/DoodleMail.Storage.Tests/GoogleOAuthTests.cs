@@ -180,6 +180,27 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// A replacement refresh token is used for the next renewal and survives an empty response field.
+		/// </summary>
+		[Test]
+		public async Task RefreshRetainsTheLastUsableReplacement ()
+		{
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect ((_, _) => Json ("""{"access_token":"first","refresh_token":"replacement"}"""));
+			transport.Expect ((_, body) => {
+				Assert.That (Form (body)["refresh_token"], Is.EqualTo ("replacement"));
+				return Json ("""{"access_token":"second","refresh_token":""}""");
+			});
+
+			var first = await GoogleOAuth.RefreshAsync (ClientId, "secret", "saved", default, http);
+			var second = await GoogleOAuth.RefreshAsync (ClientId, "secret", first.RefreshToken!, default, http);
+
+			Assert.That (second.RefreshToken, Is.EqualTo ("replacement"));
+		}
+
+		/// <summary>
 		/// An OAuth error keeps its code so sign-in can fall back to the browser on a revoked grant.
 		/// </summary>
 		[Test]

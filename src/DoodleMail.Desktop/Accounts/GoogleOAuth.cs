@@ -181,7 +181,7 @@ namespace DoodleMail.Desktop {
 				new ("client_id", clientId), new ("client_secret", clientSecret)
 			], cancellationToken).ConfigureAwait (false);
 
-			return tokens.RefreshToken == null ? tokens with { RefreshToken = refreshToken } : tokens;
+			return string.IsNullOrWhiteSpace (tokens.RefreshToken) ? tokens with { RefreshToken = refreshToken } : tokens;
 		}
 
 		/// <summary>

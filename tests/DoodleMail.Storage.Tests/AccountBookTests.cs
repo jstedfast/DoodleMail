@@ -601,6 +601,35 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void BackgroundFolderRefreshPreservesRenewedCredentialsAndAccountRemoval ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-oauth-poll-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "user", "imap.example", 993);
+				var counts = new Dictionary<string, int> { ["INBOX"] = 3, ["Work"] = 0 };
+
+				book.Save (account, [1], new Dictionary<string, int> { ["Other"] = 2 });
+				book.UpdateOAuthCredential (account.Id, [1], [2]);
+				book.SetFolderUnreadCounts (account.Id, counts);
+
+				var reopened = new AccountBook (root.FullName);
+
+				Assert.That (reopened.ReadCredential (account.Id), Is.EqualTo (new byte[] { 2 }));
+				Assert.That (reopened.FolderUnreadCounts (account.Id), Is.EquivalentTo (new Dictionary<string, int> {
+					["INBOX"] = 3, ["Work"] = 0, ["Other"] = 2
+				}));
+
+				reopened.Delete (account.Id);
+				book.SetFolderUnreadCounts (account.Id, counts);
+				Assert.That (reopened.FolderUnreadCounts (account.Id), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void StaleOAuthRenewalCannotOverwriteAReconnectedAccount ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-oauth-renew-");

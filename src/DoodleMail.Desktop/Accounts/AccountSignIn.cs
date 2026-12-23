@@ -224,6 +224,8 @@ namespace DoodleMail.Desktop {
 							}
 						} catch (GoogleTokenException ex) when (interactive && ex.Error is "invalid_grant" or "invalid_scope") {
 							tokens = null;
+						} catch (GoogleTokenException ex) when (ex.Error == "invalid_grant") {
+							throw new InvalidOperationException ("Google no longer accepts this account's saved sign-in. Choose Reconnect... to sign in again.", ex);
 						}
 					}
 
@@ -302,6 +304,12 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		static void SaveRenewedCredential (AccountBook book, Guid id, byte[] previous, byte[] saved, byte[] renewed)
+		{
+			if (!renewed.AsSpan ().SequenceEqual (saved))
+				book.UpdateOAuthCredential (id, previous, CredentialProtection.Protect (renewed, id.ToByteArray ()));
+		}
+
 		/// <summary>
 		/// Silently acquires a contacts token from the mailbox credential without opening a browser.
 		/// </summary>
@@ -336,7 +344,7 @@ namespace DoodleMail.Desktop {
 		/// The requested contact or directory permissions require additional consent.
 		/// </exception>
 		/// <exception cref="OperationCanceledException">
-		/// Authorization was canceled before completing the credential update.
+		/// Authorization was canceled. An already renewed credential remains saved.
 		/// </exception>
 		internal static Task<(string Token, DateTimeOffset Expires)> GetPeopleAccessAsync (AccountBook book, MailAccount account, bool directory, CancellationToken cancellationToken)
 		{
@@ -394,11 +402,8 @@ namespace DoodleMail.Desktop {
 				var result = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken, contacts: true, directory: directory, categories: categories).ConfigureAwait (false);
 
 				next = result.Cache;
-
+				SaveRenewedCredential (book, account.Id, previous, saved, next);
 				cancellationToken.ThrowIfCancellationRequested ();
-
-				if (!next.AsSpan ().SequenceEqual (saved))
-					book.UpdateOAuthCredential (account.Id, previous, CredentialProtection.Protect (next, account.Id.ToByteArray ()));
 
 				return (result.Token, result.Expires);
 			} catch (MsalUiRequiredException ex) {
@@ -416,6 +421,8 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// For IMAP, a status request takes precedence over a body download, and both bypass summary paging.
+		/// Silent OAuth reconnects save a replacement credential before starting IMAP work, even if that
+		/// work later fails or is canceled. Saving unread counts must not undo a concurrent renewal.
 		/// For POP3 the message count comes from the maildrop, independently of whether messages are downloaded.
 		/// </remarks>
 		/// <param name="book">The account and protected credential store.</param>
@@ -453,7 +460,9 @@ namespace DoodleMail.Desktop {
 			ReaderConnection? connection = null, string[]? statusFolders = null, string? smtpPassword = null, MessageReadProgress? progress = null,
 			Func<MailService, Task>? checkInbox = null)
 		{
-			byte[]? saved = existing ? CredentialProtection.Unprotect (book.ReadCredential (account.Id), account.Id.ToByteArray ()) : null;
+			var previous = existing ? book.ReadCredential (account.Id) : null;
+			var saved = previous != null ? CredentialProtection.Unprotect (previous, account.Id.ToByteArray ()) : null;
+			bool saveProfile = true;
 			MailService? client = null;
 			string login = account.Login;
 			string? accessToken = null;
@@ -464,6 +473,11 @@ namespace DoodleMail.Desktop {
 				case MailHost.Gmail:
 				case MailHost.Microsoft365:
 					(login, accessToken, next, _) = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken);
+
+					if (!interactive && previous != null && saved != null) {
+						SaveRenewedCredential (book, account.Id, previous, saved, next);
+						saveProfile = false;
+					}
 					break;
 				case MailHost.Other:
 				case MailHost.Pop3:
@@ -520,8 +534,12 @@ namespace DoodleMail.Desktop {
 				if (folders != null && chooseFolders != null)
 					account = await chooseFolders (account, folders) ?? throw new OperationCanceledException ();
 
-				book.Save (account, CredentialProtection.Protect (next, account.Id.ToByteArray ()), unread,
-					string.IsNullOrEmpty (smtpPassword) ? null : ProtectPassword (smtpPassword, account.Id));
+				if (saveProfile) {
+					book.Save (account, CredentialProtection.Protect (next, account.Id.ToByteArray ()), unread,
+						string.IsNullOrEmpty (smtpPassword) ? null : ProtectPassword (smtpPassword, account.Id));
+				} else if (unread != null) {
+					book.SetFolderUnreadCounts (account.Id, unread);
+				}
 
 				if (connection != null && client is ImapClient authenticated) {
 					connection.Keep (account.Id, authenticated);
@@ -687,7 +705,8 @@ namespace DoodleMail.Desktop {
 		/// Authenticates a caller-owned IMAP session without replacing the folder connection.
 		/// </summary>
 		/// <remarks>
-		/// Sign-in is noninteractive. The caller disposes the client even if authentication fails.
+		/// Sign-in is noninteractive. A renewed credential is saved before connecting. The caller disposes
+		/// the client even if authentication fails.
 		/// </remarks>
 		/// <param name="book">Store containing the current incoming account settings and protected credentials.</param>
 		/// <param name="account">Account whose saved endpoint and login must still match.</param>
@@ -722,8 +741,10 @@ namespace DoodleMail.Desktop {
 				string login = account.Login;
 				string? token = null;
 
-				if (account.Provider != MailHost.Other)
+				if (account.Provider != MailHost.Other) {
 					(login, token, cache, _) = await AcquireOAuthAsync (account, saved, false, false, cancellationToken).ConfigureAwait (false);
+					SaveRenewedCredential (book, account.Id, encrypted, saved, cache);
+				}
 
 				await ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, cancellationToken).ConfigureAwait (false);
 			} catch (Exception ex) when (ex is MsalUiRequiredException or GoogleTokenException) {
@@ -785,7 +806,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				await client.ConnectAsync (smtp.Host, smtp.Port, options, cancellationToken).ConfigureAwait (false);
-				await AuthenticateSubmissionAsync (client, account, smtp, encrypted ?? book.ReadCredential (account.Id), oauth, cancellationToken).ConfigureAwait (false);
+				await AuthenticateSubmissionAsync (client, book, account, smtp, encrypted ?? book.ReadCredential (account.Id), oauth, cancellationToken).ConfigureAwait (false);
 				await SubmitAsync (client, message, cancellationToken).ConfigureAwait (false);
 				accepted = true;
 			} finally {
@@ -797,7 +818,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		static async Task AuthenticateSubmissionAsync (SmtpClient client, MailAccount account, SmtpSettings smtp, byte[] encrypted,
+		static async Task AuthenticateSubmissionAsync (SmtpClient client, AccountBook book, MailAccount account, SmtpSettings smtp, byte[] encrypted,
 			bool oauth, CancellationToken cancellationToken)
 		{
 			var saved = CredentialProtection.Unprotect (encrypted, account.Id.ToByteArray ());
@@ -808,6 +829,7 @@ namespace DoodleMail.Desktop {
 					string token;
 
 					(_, token, cache, _) = await AcquireOAuthAsync (account, saved, false, true, cancellationToken).ConfigureAwait (false);
+					SaveRenewedCredential (book, account.Id, encrypted, saved, cache);
 
 					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")
 						? new SaslMechanismOAuthBearer (smtp.Username, token) : new SaslMechanismOAuth2 (smtp.Username, token);
