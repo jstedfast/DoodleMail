@@ -16,6 +16,7 @@ namespace DoodleMail.Desktop {
 	internal partial class SearchOptionsWindow : Window
 	{
 		readonly SearchValueLookup? lookup;
+		readonly IReadOnlyList<SavedSearch> searches;
 		readonly SearchSyntax syntax;
 		readonly bool remoteFolder;
 		RuleGroup? rules;
@@ -44,12 +45,14 @@ namespace DoodleMail.Desktop {
 		/// <param name="area">The initial search scope and special-folder preference.</param>
 		/// <param name="seed">Suggested sender or mailing list from the selected messages.</param>
 		/// <param name="lookup">Provides cached address and mailing list suggestions for the chosen scope.</param>
+		/// <param name="searches">Saved definitions for choosing and validating query: references.</param>
 		internal SearchOptionsWindow (string text, SearchSyntax syntax, bool remoteFolder, SearchArea area, FolderSearchOptions? seed = null,
-			SearchValueLookup? lookup = null)
+			SearchValueLookup? lookup = null, IReadOnlyList<SavedSearch>? searches = null)
 		{
 			this.syntax = syntax;
 			this.remoteFolder = remoteFolder;
 			this.lookup = lookup;
+			this.searches = searches ?? [];
 
 			InitializeComponent ();
 
@@ -116,7 +119,9 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal event Action<string, SearchArea>? SaveRequested;
 
-		bool AllowsRemote => Area.CanSearchRemote (remoteFolder);
+		bool AllowsRemote {
+			get { return Area.CanSearchRemote (remoteFolder); }
+		}
 
 		void OnScopeChanged (object? sender, RoutedEventArgs e)
 		{
@@ -198,7 +203,7 @@ namespace DoodleMail.Desktop {
 			if (options.Days != 0 && !options.Date.HasValue)
 				throw new FormatException ("Choose a received date for the selected interval.");
 
-			return FolderQuery.AddFilters (BaseQuery.Text ?? string.Empty, options, syntax);
+			return FolderQuery.AddFilters (BaseQuery.Text ?? string.Empty, options, syntax, searches: searches);
 		}
 
 		string BuildAdvancedQuery (string advanced)
@@ -214,7 +219,7 @@ namespace DoodleMail.Desktop {
 				return text.Length == 0 ? advanced : advanced.Length == 0 ? text : text + " " + advanced;
 			}
 
-			return FolderQuery.AddFilters (text, new FolderSearchOptions (), syntax, advanced);
+			return FolderQuery.AddFilters (text, new FolderSearchOptions (), syntax, advanced, searches);
 		}
 
 		void OnTextChanged (object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -249,7 +254,7 @@ namespace DoodleMail.Desktop {
 				else
 					expression = BuildBasicQuery ();
 
-				var query = FolderQuery.Parse (expression.Trim (), MailSortField.Date, false, FolderFilter.All, syntax, AllowsRemote);
+				var query = FolderQuery.Parse (expression.Trim (), MailSortField.Date, false, FolderFilter.All, syntax, AllowsRemote, searches);
 
 				ErrorText.Text = missingField != null ? $"Enter a value for {missingField} or remove the condition." :
 					query.Unsupported != null ? "This search requires an online Gmail folder." :

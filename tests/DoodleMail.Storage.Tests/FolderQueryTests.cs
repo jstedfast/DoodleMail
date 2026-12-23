@@ -12,6 +12,54 @@ namespace DoodleMail.Storage.Tests {
 	{
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
+		/// <summary>
+		/// Completion inserts a quoted name, and the editor keeps the reference rather than its current contents.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void SavedSearchNamesRoundTripThroughSuggestionsAndRules (SearchSyntax syntax)
+		{
+			var saved = new SavedSearch ("Team \"A\"", "release notes", syntax, default, "other", FolderFilter.Unread, MailSortField.Subject, true);
+			const string text = "query:te OR from:amy";
+
+			SearchSuggestion.Find (text, 8, syntax, false, out var request);
+			var match = request!.SavedSearches ([saved]).Single ();
+			var completed = text[..match.Start] + match.Text + text[match.End..];
+			var (_, rules) = FolderQuery.SplitRules (completed, syntax, false);
+			var term = rules!.Operands[0];
+
+			Assert.That (request.Kind, Is.EqualTo (SearchValueKind.SavedSearch));
+			Assert.That (completed, Is.EqualTo ("query:\"Team \\\"A\\\"\" OR from:amy"));
+			Assert.That (term.Value, Is.EqualTo (saved.Name));
+			Assert.That (FolderQuery.Condition (term.Field, term.Value!, term.Negated, syntax), Is.EqualTo (match.Label));
+
+			var narrowed = FolderQuery.AddFilters (completed, new FolderSearchOptions (Subject: "project"), syntax, searches: [saved]);
+			var query = FolderQuery.Parse (narrowed, MailSortField.Date, false, FolderFilter.All, syntax, false, [saved]);
+
+			Assert.That (narrowed, Is.EqualTo ($"({completed}) subject:\"project\""));
+			Assert.That (query.CanSearchCache, Is.True);
+			Assert.That (query.Criteria (false, Gmail).Candidates.Term, Is.EqualTo (SearchTerm.And));
+		}
+
+		/// <summary>
+		/// Only a native saved expression, not its local name or the outer query, can be sent to Gmail.
+		/// </summary>
+		[Test]
+		public void GmailOnlyReferenceIsNotSearchedInTheCache ()
+		{
+			var saved = new SavedSearch ("Private", "label:travel", SearchSyntax.Gmail, default, "other", FolderFilter.All, MailSortField.Date, false);
+			const string text = "query:Private OR body:trip";
+			var query = FolderQuery.Parse (text, MailSortField.Date, false, FolderFilter.All, SearchSyntax.Outlook, true, [saved]);
+			var criteria = (BinarySearchQuery) query.Criteria (false, Gmail).Candidates;
+
+			Assert.That (query.CanSearchCache, Is.False);
+			Assert.That (criteria.Term, Is.EqualTo (SearchTerm.Or));
+			Assert.That (criteria.Left.Term, Is.EqualTo (SearchTerm.GMailRaw));
+			Assert.That (((TextSearchQuery) criteria.Left).Text, Is.EqualTo ("label:travel"));
+			Assert.Throws<InvalidOperationException> (() => query.Criteria (false));
+			Assert.Throws<FormatException> (() => FolderQuery.Parse (text, MailSortField.Date, false, FolderFilter.All, SearchSyntax.Outlook, false, [saved]));
+		}
+
 		[TestCase ("from:amy (Fi| OR subject:notes)", "from:amy (filename: OR subject:notes)")]
 		[TestCase ("{from:bob -fi|:*.patch}", "{from:bob -filename:*.patch}")]
 		[TestCase ("subject:\"a \\\"quote\\\"\" newer_t|", "subject:\"a \\\"quote\\\"\" newer_than:")]

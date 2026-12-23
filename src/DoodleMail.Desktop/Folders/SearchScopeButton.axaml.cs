@@ -21,7 +21,9 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the standard button theme key for the scope selector.
 		/// </summary>
-		protected override Type StyleKeyOverride => typeof (Button);
+		protected override Type StyleKeyOverride {
+			get { return typeof (Button); }
+		}
 
 		/// <summary>
 		/// Raised when the user changes the scope from the menu, not when applying Search options.
@@ -56,6 +58,7 @@ namespace DoodleMail.Desktop {
 			var scope = sender is MenuItem { CommandParameter: SearchScope selected } ? selected : previous.Scope;
 
 			Area = new SearchArea (scope, IncludeJunkAndTrash.IsChecked);
+
 			if (Area != previous)
 				AreaChanged?.Invoke (this, EventArgs.Empty);
 		}

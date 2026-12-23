@@ -99,7 +99,12 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// A MIME Message-ID rather than a folder UID.
 		/// </summary>
-		MessageId
+		MessageId,
+
+		/// <summary>
+		/// The name of a saved search whose criteria apply in the current scope.
+		/// </summary>
+		SavedSearch
 	}
 
 	/// <summary>
@@ -138,6 +143,7 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("cc", null, SearchValueKind.Address, "Recipient in Cc", "team@example.com"),
 			new MailSearchOperator ("bcc", null, SearchValueKind.Address, "Recipient in Bcc", "amy@example.com"),
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
+			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
 			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),
 			new MailSearchOperator ("filename", null, SearchValueKind.FileName, "Attachment name or wildcard pattern", "*.pdf"),
 			new MailSearchOperator ("ext", null, SearchValueKind.Extension, "Attachment file extension", "pdf"),

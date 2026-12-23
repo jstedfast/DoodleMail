@@ -30,6 +30,32 @@ namespace DoodleMail.Storage {
 	}
 
 	/// <summary>
+	/// Supplies the criteria of a named search independently of its original scope and sort order.
+	/// </summary>
+	public interface ISavedSearch
+	{
+		/// <summary>
+		/// Gets the case-insensitively unique name used by the query: operator.
+		/// </summary>
+		string Name { get; }
+
+		/// <summary>
+		/// Gets the original expression, including any relative dates or nested references.
+		/// </summary>
+		string Text { get; }
+
+		/// <summary>
+		/// Gets the dialect in which the expression was saved.
+		/// </summary>
+		SearchSyntax Syntax { get; }
+
+		/// <summary>
+		/// Gets the membership filter that must match alongside the saved expression.
+		/// </summary>
+		FolderFilter Filter { get; }
+	}
+
+	/// <summary>
 	/// Indicates that a well-formed native Gmail expression requires the Gmail search engine.
 	/// </summary>
 	/// <remarks>
@@ -167,7 +193,19 @@ namespace DoodleMail.Storage {
 		/// fallback: the server decides what counts as an approximate match.
 		/// </remarks>
 		/// <value>True if a remaining predicate contains FUZZY, including within Boolean expressions.</value>
-		public bool RequiresFuzzy => ContainsTerm (SearchTerm.Fuzzy);
+		public bool RequiresFuzzy {
+			get { return ContainsTerm (SearchTerm.Fuzzy); }
+		}
+
+		/// <summary>
+		/// Gets whether a referenced search requires native Gmail evaluation.
+		/// </summary>
+		/// <remarks>
+		/// Only the referenced expression is sent as X-GM-RAW, never the name of the saved search.
+		/// </remarks>
+		public bool RequiresGmail {
+			get { return ContainsTerm (SearchTerm.GMailRaw); }
+		}
 
 		/// <summary>
 		/// Gets whether either possible attachment state requires a relative internal-date comparison.
@@ -177,7 +215,9 @@ namespace DoodleMail.Storage {
 		/// a rolling interval. Compare their internal dates using <see cref="MatchesAge"/>.
 		/// </remarks>
 		/// <value>True if a remaining predicate contains an RFC 5032 OLDER or YOUNGER term.</value>
-		public bool RequiresWithin => ContainsTerm (SearchTerm.Older, SearchTerm.Younger);
+		public bool RequiresWithin {
+			get { return ContainsTerm (SearchTerm.Older, SearchTerm.Younger); }
+		}
 
 		bool ContainsTerm (SearchTerm first, SearchTerm? second = null)
 		{
@@ -249,7 +289,28 @@ namespace DoodleMail.Storage {
 		/// </example>
 		public static MailSearchPlan Parse (string text, SearchSyntax syntax)
 		{
-			var plan = CreateParser (text, syntax).Parse ();
+			return ParseWithSavedSearches (text, syntax, []);
+		}
+
+		/// <summary>
+		/// Parses an expression with named searches available as query: operands.
+		/// </summary>
+		/// <remarks>
+		/// Each reference matches its own expression and flag filter as one operand. Nested searches
+		/// share the outer query's clock and parsing limits. No saved folder or sort order is applied.
+		/// </remarks>
+		/// <param name="text">The expression to evaluate.</param>
+		/// <param name="syntax">The outer expression's dialect.</param>
+		/// <param name="searches">Saved definitions with case-insensitively unique names.</param>
+		/// <returns>The combined predicates for both attachment states.</returns>
+		/// <exception cref="FormatException">
+		/// A reference is missing or circular, the expression is malformed, or expansion exceeds parser limits.
+		/// </exception>
+		public static MailSearchPlan ParseWithSavedSearches (string text, SearchSyntax syntax, IReadOnlyList<ISavedSearch> searches)
+		{
+			ArgumentNullException.ThrowIfNull (searches);
+
+			var plan = CreateParser (text, syntax, searches.Count == 0 ? null : new References (searches)).Parse ();
 
 			plan.ReferenceTime = DateTimeOffset.UtcNow;
 			return plan;
@@ -279,7 +340,7 @@ namespace DoodleMail.Storage {
 			return CreateParser (text, syntax).ParseExpression ();
 		}
 
-		static Parser CreateParser (string text, SearchSyntax syntax)
+		static Parser CreateParser (string text, SearchSyntax syntax, References? references = null)
 		{
 			ArgumentNullException.ThrowIfNull (text);
 
@@ -292,7 +353,7 @@ namespace DoodleMail.Storage {
 			if (text.Any (c => char.IsControl (c) && !char.IsWhiteSpace (c)))
 				throw new FormatException ("Control characters are not allowed in search text.");
 
-			return new Parser (text, syntax);
+			return new Parser (text, syntax, references);
 		}
 
 		static MailSearchPlan Both (SearchQuery query, bool structured = true)
@@ -459,19 +520,76 @@ namespace DoodleMail.Storage {
 
 		readonly record struct Token (Kind Kind, string Value, int Start);
 
+		sealed class References
+		{
+			readonly HashSet<string> active = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+			readonly IReadOnlyList<ISavedSearch> searches;
+			int remaining = 256;
+
+			/// <summary>
+			/// Shares the saved definitions and expansion budget for a single search.
+			/// </summary>
+			internal References (IReadOnlyList<ISavedSearch> searches)
+			{
+				this.searches = searches;
+			}
+
+			/// <summary>
+			/// Counts repeated references too, so a branching chain cannot expand exponentially.
+			/// </summary>
+			internal void CountTokens (int count)
+			{
+				remaining -= count;
+
+				if (remaining < 0)
+					throw new FormatException ("The search expression has too many terms.");
+			}
+
+			/// <summary>
+			/// Parses one referenced expression and applies its filter before any outer negation.
+			/// </summary>
+			internal MailSearchPlan Resolve (string name, int depth)
+			{
+				var saved = searches.FirstOrDefault (item => item.Name.Equals (name, StringComparison.OrdinalIgnoreCase))
+					?? throw new FormatException ($"No saved search named \"{name}\".");
+
+				if (!active.Add (name))
+					throw new FormatException ($"Circular saved search reference: \"{name}\".");
+
+				MailSearchPlan plan;
+
+				try {
+					plan = CreateParser (saved.Text, saved.Syntax, this).Parse (depth);
+				} catch (UnsupportedSearchOperatorException) when (saved.Syntax == SearchSyntax.Gmail) {
+					plan = Both (SearchQuery.GMailRawSearch (saved.Text));
+				}
+
+				active.Remove (name);
+
+				return saved.Filter switch {
+					FolderFilter.All => plan,
+					FolderFilter.Unread => Combine (plan, Both (SearchQuery.NotSeen), true),
+					FolderFilter.Flagged => Combine (plan, Both (SearchQuery.Flagged), true),
+					_ => throw new FormatException ($"Invalid filter in saved search \"{name}\".")
+				};
+			}
+		}
+
 		sealed class Parser
 		{
 			static readonly string[] GmailDates = { "yyyy/M/d", "M/d/yyyy", "yyyy-MM-dd" };
 			static readonly string[] OutlookDates = { "M/d/yyyy", "yyyy-MM-dd" };
 			readonly List<Token> tokens = new List<Token> ();
+			readonly References? references;
 			readonly SearchSyntax syntax;
 			readonly string text;
-			int index;
+
+			MailSearchExpression? expression;
 			string? unsupported;
 			bool gmailExtension;
 			bool inFuzzyGroup;
 			bool capture;
-			MailSearchExpression? expression;
+			int index;
 
 			/// <summary>
 			/// Creates a parser for one search box expression.
@@ -482,13 +600,17 @@ namespace DoodleMail.Storage {
 			/// </remarks>
 			/// <param name="text">Original text, retained for literal whole-phrase matching.</param>
 			/// <param name="syntax">Dialect used to interpret fields, units and provider-specific operators.</param>
-			internal Parser (string text, SearchSyntax syntax)
+			/// <param name="references">The saved searches and remaining budget for this expression, if available.</param>
+			internal Parser (string text, SearchSyntax syntax, References? references)
 			{
 				this.text = text;
 				this.syntax = syntax;
+				this.references = references;
 			}
 
-			Token Current => tokens[index];
+			Token Current {
+				get { return tokens[index]; }
+			}
 
 			static bool Delimiter (char c)
 			{
@@ -675,27 +797,31 @@ namespace DoodleMail.Storage {
 			/// Otherwise adjacent operands imply AND. Structured input permits at most 256 tokens
 			/// (excluding the end marker); recursive operand depth above 32 is rejected.
 			/// </remarks>
-			/// <returns>The portable search plan.</returns>
+			/// <param name="depth">The enclosing operand depth when following a saved search reference.</param>
+			/// <returns>The search plan.</returns>
 			/// <exception cref="UnsupportedSearchOperatorException">
 			/// The complete expression is valid native Gmail syntax but requires Gmail to evaluate it.
 			/// </exception>
 			/// <exception cref="FormatException">
 			/// A token, value, group, or combination of operators is invalid for this dialect.
 			/// </exception>
-			internal MailSearchPlan Parse ()
+			internal MailSearchPlan Parse (int depth = 0)
 			{
 				Tokenize ();
 
 				if (Current.Kind == Kind.End)
 					return Both (SearchQuery.All, false);
 
-				if (tokens.All (t => t.Kind is Kind.Word or Kind.End))
+				if (tokens.All (t => t.Kind is Kind.Word or Kind.End)) {
+					references?.CountTokens (1);
 					return Both (Phrase (text), false);
+				}
 
 				if (tokens.Count > 257)
 					throw new FormatException ("The search expression has too many terms.");
 
-				var result = ParseOr (0, null);
+				references?.CountTokens (tokens.Count - 1);
+				var result = ParseOr (depth, null);
 
 				if (Current.Kind != Kind.End)
 					throw new FormatException ("Unexpected delimiter in the search expression.");
@@ -811,6 +937,7 @@ namespace DoodleMail.Storage {
 
 					while (Current.Kind != Kind.CloseAny) {
 						alternatives?.Add (expression!);
+
 						if (Current.Kind == Kind.Or)
 							index++;
 
@@ -887,6 +1014,19 @@ namespace DoodleMail.Storage {
 
 					if (Current.Kind is not (Kind.Word or Kind.Quoted))
 						throw new FormatException ($"Expected a value for {token.Value}:.");
+
+					if (field?.ValueKind == SearchValueKind.SavedSearch) {
+						var name = tokens[index++].Value;
+
+						gmailExtension = true;
+
+						if (capture) {
+							expression = new MailSearchExpression (Source (token.Start), field, name, false, false, []);
+							return Both (SearchQuery.All);
+						}
+
+						return references?.Resolve (name, depth + 1) ?? throw new FormatException ($"No saved search named \"{name}\".");
+					}
 
 					return ReadField (token.Start, token.Value, tokens[index++].Value);
 				default:

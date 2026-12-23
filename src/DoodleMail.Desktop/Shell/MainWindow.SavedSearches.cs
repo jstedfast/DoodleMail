@@ -11,6 +11,7 @@ using DoodleMail.Storage;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
+		readonly List<SavedSearch> savedSearches = new List<SavedSearch> ();
 		SearchArea? areaBeforeSavedSearch;
 
 		static MenuItem SavedSearchItem (SavedSearch saved, string? icon)
@@ -34,7 +35,7 @@ namespace DoodleMail.Desktop {
 			CloseSearchSuggestions ();
 
 			try {
-				searches = Preferences.User.SavedSearches;
+				searches = ReadSavedSearches ();
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot read saved searches", MessageBoxButton.OK, MessageBoxImage.Error);
 				return;
@@ -77,7 +78,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote));
+				FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches);
 			} catch (FormatException ex) {
 				await MessageBox.ShowAsync (owner, ex.Message, "Cannot save search", MessageBoxButton.OK, MessageBoxImage.Warning);
 				return;
@@ -95,8 +96,8 @@ namespace DoodleMail.Desktop {
 			};
 			var dialog = new SaveSearchWindow (saved, scope);
 
-			if (await dialog.ShowDialog<bool?> (owner) == true && dialog.Pinned)
-				ReloadSmartFolders (reveal: true);
+			if (await dialog.ShowDialog<bool?> (owner) == true)
+				ReloadSmartFolders (reveal: dialog.Pinned);
 		}
 
 		async void DeleteSavedSearch (SavedSearch saved)
@@ -108,17 +109,25 @@ namespace DoodleMail.Desktop {
 			try {
 				Preferences.User.RemoveSavedSearch (saved);
 
-				if (saved.Pinned)
-					ReloadSmartFolders ();
+				ReloadSmartFolders ();
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
 				await MessageBox.ShowAsync (this, ex.Message, "Cannot delete saved search", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
+		SavedSearch[] ReadSavedSearches ()
+		{
+			var searches = Preferences.User.SavedSearches;
+
+			savedSearches.Clear ();
+			savedSearches.AddRange (searches);
+			return searches;
+		}
+
 		void ReloadSmartFolders (bool reveal = false)
 		{
 			try {
-				var searches = Preferences.User.SavedSearches;
+				var searches = ReadSavedSearches ();
 
 				FolderTree.SetSmartFolders (searches, reveal);
 				UpdateFolderHeader ();
@@ -168,7 +177,7 @@ namespace DoodleMail.Desktop {
 			try {
 				bool remote = target.Account is { Provider: not MailHost.Pop3 };
 
-				FolderQuery.Parse (saved.Text, saved.Field, saved.Descending, saved.Filter, saved.Syntax, saved.Area.CanSearchRemote (remote));
+				FolderQuery.Parse (saved.Text, saved.Field, saved.Descending, saved.Filter, saved.Syntax, saved.Area.CanSearchRemote (remote), savedSearches);
 			} catch (FormatException ex) {
 				if (FolderTree.SelectedSmartFolder == saved)
 					LeaveSmartFolder ();

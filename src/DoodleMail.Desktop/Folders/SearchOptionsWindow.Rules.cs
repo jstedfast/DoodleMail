@@ -224,6 +224,9 @@ namespace DoodleMail.Desktop {
 				if (selected == null)
 					return [];
 
+				if (selected.ValueKind == SearchValueKind.SavedSearch)
+					return dialog.searches.Select (item => item.Name).Order (StringComparer.CurrentCultureIgnoreCase).ToArray ();
+
 				return selected.PortableSuggestions.Concat (selected.GmailOnlyValues.Where (item => dialog.AllowsRemote || item.Value == current))
 					.Select (item => item.Value).ToArray ();
 			}
@@ -266,6 +269,7 @@ namespace DoodleMail.Desktop {
 					return "Anywhere";
 
 				return field.Name switch {
+					"query" => "Saved search",
 					"listid" => "Mailing list ID",
 					"filename" => "Attachment name",
 					"ext" => "File extension",
@@ -313,7 +317,7 @@ namespace DoodleMail.Desktop {
 				ToolTip.SetTip (field, description + " (" + (selected?.Example ?? FolderQuery.Quote (example)) + ")");
 				comparison.ItemsSource = kind switch {
 					SearchValueKind.Address or SearchValueKind.Text => new[] { "contains", "doesn't contain" },
-					SearchValueKind.FileName or SearchValueKind.FuzzyText => new[] { "matches", "doesn't match" },
+					SearchValueKind.FileName or SearchValueKind.FuzzyText or SearchValueKind.SavedSearch => new[] { "matches", "doesn't match" },
 					SearchValueKind.Date or SearchValueKind.Age or SearchValueKind.Size => new[] { "include", "exclude" },
 					SearchValueKind.SizeComparison => new[] { "greater than", "less than" },
 					_ => new[] { "is", "is not" }
@@ -324,7 +328,7 @@ namespace DoodleMail.Desktop {
 				input.InnerRightContent = kind is SearchValueKind.Date or SearchValueKind.DateRange ? CreateDateButton () : null;
 				input.PlaceholderText = kind == SearchValueKind.SizeComparison ? example[1..] : example;
 				choices.ItemsSource = Values (selected);
-				choices.IsEditable = kind is SearchValueKind.Extension or SearchValueKind.MimeType;
+				choices.IsEditable = kind is SearchValueKind.Extension or SearchValueKind.MimeType or SearchValueKind.SavedSearch;
 				choices.PlaceholderText = example;
 				choices.IsVisible = choices.ItemCount > 0;
 				input.IsVisible = !choices.IsVisible;

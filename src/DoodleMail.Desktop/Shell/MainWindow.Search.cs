@@ -280,7 +280,7 @@ namespace DoodleMail.Desktop {
 		{
 			var target = location;
 			var syntax = searchSyntax;
-			var dialog = new SearchOptionsWindow (text, syntax, IsRemote, ScopePicker.Area, seed, CreateSearchLookup ());
+			var dialog = new SearchOptionsWindow (text, syntax, IsRemote, ScopePicker.Area, seed, CreateSearchLookup (), savedSearches);
 
 			dialog.SaveRequested += (query, area) => SaveSearch (dialog, target, query, area, syntax);
 
@@ -366,7 +366,7 @@ namespace DoodleMail.Desktop {
 			FolderQuery query;
 
 			try {
-				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote));
+				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches);
 			} catch (FormatException ex) {
 				Status.Text = $"Search not applied. {ex.Message}";
 				Messages.SetSearchFeedback (Status.Text);
@@ -465,7 +465,7 @@ namespace DoodleMail.Desktop {
 			var timing = first ? state.Timing : ActionTiming.Start ("list.next-page");
 			var request = searchRequest = new CancellationTokenSource ();
 			var remote = first ? state.Folder as ImapFolderSource : null;
-			bool useCache = remote != null && state.Query.Plan is { RequiresFuzzy: false } && movePreview == null && !retainDraftRows &&
+			bool useCache = remote != null && state.Query.CanSearchCache && movePreview == null && !retainDraftRows &&
 				!(state.PreserveViewport && state.Query.IsFiltered);
 			bool deferDraftCache = useCache && !state.Query.IsFiltered && IsDraftFolder (state.Target) &&
 				connection.For (state.Target.Account!.Id) != null;

@@ -1,0 +1,166 @@
+# Search syntax
+
+Choose **Settings → Mail → Search → Search syntax** to switch between
+**Gmail-style** (the default) and **Outlook-style**. You can use either
+syntax with any account, including Local Folders. The setting changes how
+DoodleMail reads your query, not which mailboxes it searches.
+
+For example, to find unread PDF invoices from Amy, try:
+
+| Syntax | Query |
+| --- | --- |
+| Gmail | `from:amy subject:invoice ext:pdf is:unread` |
+| Outlook | `from:amy subject:invoice ext:pdf read:no` |
+
+Choose **Current folder**, **Subfolders**, **Current account** or **All
+accounts** to the left of the search box. Broader scopes skip the Outbox
+and exclude Junk and Trash unless you include them. The active message
+filter also applies. A message filed in two folders can appear twice, with
+different read or flagged states.
+
+Type part of a field name or a colon to see suggestions. **Tab** accepts
+the first suggestion, **Up** and **Down** select another, and **Enter**
+searches when no suggestion is selected. **Esc** dismisses suggestions
+before it clears the search. To build a query visually, open **Search
+options** and try **Advanced options**. The preview shows the equivalent
+text without running the search.
+
+## Words, phrases and groups
+
+Plain text such as `release notes` searches for the **whole phrase** in the
+subject, sender or body. Once you add an operator, adjacent terms mean
+`AND`. Use quotes to keep words together.
+
+| Find | Example |
+| --- | --- |
+| One phrase from a particular sender | `from:amy "release notes"` |
+| Both words, in either order | `release AND notes` |
+| Both words in the subject | `subject:(release notes)` |
+| Either subject, from Amy only | `from:amy (subject:invoice OR subject:receipt)` |
+| Neither drafts nor reminders in the subject | `NOT subject:(draft OR reminder)` |
+| Literal field-like text in the subject | `subject:"query:Receipts"` |
+
+Use uppercase `AND`, `OR` and `NOT`. Negation binds first, then `AND`,
+then `OR`. `-from:amy` is shorthand for `NOT from:amy`. In Gmail syntax,
+`{from:amy from:lee}` means `from:amy OR from:lee`. Inside a quoted value,
+write `\"` for a literal quote and `\\` for a backslash.
+
+## People, subjects and mailing lists
+
+| Field | Example | Matches |
+| --- | --- | --- |
+| `from:` | `from:"Amy Lee"` | Name or address in From |
+| `to:` | `to:team@example.org` | To recipients only |
+| `cc:` | `cc:(amy OR lee)` | Either name in Cc |
+| `bcc:` | `bcc:amy@example.org` | Bcc, when present in the message |
+| `subject:` | `subject:"[PATCH]"` | Text in the subject |
+| `listid:` | `listid:gcc.gcc.gnu.org` | The complete List-Id identifier, not the list's display name |
+| `body:` (Outlook only) | `body:"order number"` | Message body only; `content:` is an alias |
+
+To find a list identifier without reading headers, right-click a message
+and choose **Find messages like this...**. DoodleMail suggests its List-Id
+or, if unavailable, its From address.
+
+## Message state and attachments
+
+| Find | Gmail | Outlook |
+| --- | --- | --- |
+| Unread | `is:unread` | `read:no` or `unread:yes` |
+| Read | `is:read` | `read:yes` |
+| Starred or flagged | `is:starred` or `is:flagged` | `flagged:yes` |
+| Not flagged | `is:unstarred` or `is:unflagged` | `flagged:no` |
+| Has an attachment | `has:attachment` | `hasattachment:yes` |
+| No attachment | `-has:attachment` | `hasattachment:no` |
+
+Outlook Boolean fields accept `yes`/`no` or `true`/`false`. Aliases include
+`isread:`, `isunread:`, `isflagged:`, `flag:`, `hasflag:` and `hasattachments:`.
+
+These attachment and MIME fields work in **both** syntaxes:
+
+| Example | Matches |
+| --- | --- |
+| `filename:"quarterly report"` | That phrase anywhere in a decoded attachment name |
+| `filename:gcc-*.tar.*` | The whole filename, with each `*` matching zero or more characters |
+| `ext:(pdf OR docx)` | A final extension of `.pdf` or `.docx`; not `report.pdf.zip` |
+| `mimetype:application/pdf` | A part declared as PDF, even without a filename |
+| `mimetype:image/*` | Any image part, including inline images |
+
+`mimetype:` checks the declared type of a MIME part, not the contents of
+an attachment. For example, `mimetype:text/calendar` can find an invitation
+even when `has:attachment` would not.
+
+## Dates and sizes
+
+| Find | Gmail | Outlook |
+| --- | --- | --- |
+| Received on June 1 | `after:2026/06/01 before:2026/06/02` | `received:2026-06-01` |
+| Received during June | `after:2026/06/01 before:2026/07/01` | `received:2026-06-01..2026-06-30` |
+| Sent during June | No separate sent-date field | `sent:2026-06-01..2026-06-30` |
+| Larger than 5 MB | `larger:5M` | `messagesize:>5MB` |
+| Smaller than 500 KB | `smaller:500K` | `messagesize:<500 KB` |
+
+Gmail's `after:` includes the specified day and `before:` excludes it.
+`newer:` and `older:` are aliases. Outlook ranges include both endpoints.
+Both syntaxes accept `YYYY-MM-DD` and `MM/DD/YYYY`; Gmail also accepts
+`YYYY/MM/DD`. Received dates use the mailbox's internal date, usually the
+import date for archived mail. `sent:` uses the message's Date header.
+
+In Gmail syntax, `newer_than:7d` means the last seven 24-hour periods and
+`older_than:30d` means at least 30 days old. These move with each search.
+Choosing **Yesterday** in the calendar instead inserts a **fixed date**.
+Month and year intervals such as `older_than:1y` require online Gmail.
+
+Sizes refer to the entire message, not an individual attachment. Comparisons
+are strict. Use a whole number of bytes or a suffix: `B`, `K`/`KB`, `M`/`MB`
+or `G`/`GB`. Each unit is 1,024 times the preceding one.
+
+## Reuse a saved search with `query:`
+
+Use the bookmark menu's **Save current search...** command to save these
+two searches in either syntax:
+
+| Name | Search |
+| --- | --- |
+| GCC | `listid:gcc.gcc.gnu.org` |
+| Patches | `ext:(patch OR diff) OR subject:"[PATCH]"` |
+
+Now try `query:GCC AND query:Patches is:unread` in Gmail syntax, or
+`query:GCC AND query:Patches read:no` in Outlook syntax. Each reference
+acts as one grouped condition, so the subject alternative in **Patches**
+cannot bypass the mailing list or unread requirement.
+
+Type `query:` to see saved names, or choose **Saved search** in Advanced
+options. Names ignore case. Quote names containing spaces, as in
+`query:"Work mail"`. `NOT query:"Work mail"` excludes those matches.
+
+**Opening** a bookmark or pinned smart folder restores its original scope
+and sort order. **Referencing** it with `query:` keeps the current scope
+and sort order. Each reference uses its own saved syntax and message
+filter, even if the outer query uses the other syntax. Relative dates are
+evaluated again each time. You can save a query that references another
+one. Missing names and circular references produce errors.
+
+## Server requirements and offline results
+
+DoodleMail checks local mail and cached IMAP data first when possible.
+Missing data is not a negative match: for example, a message whose MIME
+structure is unknown cannot yet be counted as having no attachments.
+When a server cannot be reached, results may be partial. Smart folder
+unread counts use cached data only: `+` indicates a partial count and `?`
+means a count is unavailable.
+
+**Online Gmail.** Native searches include `label:travel`, `in:inbox`,
+`category:promotions`, `from:me`, `list:team@example.org`,
+`deliveredto:amy@example.org`, `rfc822msgid:abc@example.org`, `is:important`,
+`has:drive`, `+invoice` and `budget AROUND 5 forecast`. They require Gmail
+syntax and a server supporting `X-GM-EXT-1`. They do not expand the selected
+folder scope. DoodleMail cannot send a mixed expression such as
+`label:travel ext:pdf` directly to Gmail. Save `label:travel` as **Travel**
+and use `query:Travel ext:pdf` to evaluate the label on Gmail and the
+extension in DoodleMail.
+
+**Fuzzy matching.** In either syntax, `fuzzy:invoice` or
+`fuzzy:(subject:invoice OR from:amy)` requests approximate text matching
+from an IMAP server supporting `SEARCH=FUZZY`. Keep non-text filters
+outside the group, as in `fuzzy:invoice ext:pdf`. DoodleMail reports when
+fuzzy matching is unavailable rather than substituting an exact search.

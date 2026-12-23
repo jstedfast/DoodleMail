@@ -115,6 +115,9 @@ namespace DoodleMail.Desktop {
 				if (location != target || ScopePicker.Area != original)
 					return [];
 
+				if (request.Kind == SearchValueKind.SavedSearch)
+					return request.SavedSearches (savedSearches);
+
 				var rows = CaptureSearchSummaries (area);
 				var others = area.Scope == SearchScope.AllAccounts && request.Kind == SearchValueKind.Address
 					? notificationAccounts.Select (account => account.Id).Where (id => id != accountId).ToArray () : [];

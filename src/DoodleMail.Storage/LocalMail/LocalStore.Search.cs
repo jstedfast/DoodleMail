@@ -365,7 +365,7 @@ namespace DoodleMail.Storage {
 		/// <param name="cancellationToken">A token checked while scanning the folder and reading MIME data.</param>
 		/// <returns>Matching folder-local UIDs at query time.</returns>
 		/// <exception cref="InvalidOperationException">
-		/// A remaining predicate requires server-defined fuzzy matching, which the archive cannot evaluate.
+		/// A remaining predicate requires server-defined fuzzy matching or native Gmail evaluation.
 		/// </exception>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested; no partial UID array is returned.
@@ -376,6 +376,9 @@ namespace DoodleMail.Storage {
 
 			if (plan.RequiresFuzzy)
 				throw new InvalidOperationException ("The local archive does not support fuzzy search. Choose an IMAP account that supports SEARCH=FUZZY.");
+
+			if (plan.RequiresGmail)
+				throw new InvalidOperationException ("A saved search requires an online Gmail folder.");
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();

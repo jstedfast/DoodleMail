@@ -302,7 +302,7 @@ namespace DoodleMail.Storage {
 		/// The plan is null.
 		/// </exception>
 		/// <exception cref="InvalidOperationException">
-		/// The plan requires server-defined fuzzy matching, which is not available in the archive.
+		/// The plan requires server-defined fuzzy matching or native Gmail evaluation.
 		/// </exception>
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The sort field or filter is unsupported.

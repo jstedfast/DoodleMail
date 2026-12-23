@@ -5,12 +5,12 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Captures a value prefix for a deferred lookup in cached contacts and loaded summaries.
+	/// Captures a value prefix for a lookup in saved searches, cached contacts or loaded summaries.
 	/// </summary>
 	/// <param name="Start">The first character of the value to replace.</param>
 	/// <param name="Field">The operator spelling without the colon, or null for a plain value input in Search options.</param>
 	/// <param name="Prefix">The unquoted text between the start of the value and the caret.</param>
-	/// <param name="Kind">Whether the lookup needs mailboxes or mailing list identifiers.</param>
+	/// <param name="Kind">The kind of cached value to suggest.</param>
 	internal sealed record SearchValueRequest (int Start, string? Field, string Prefix, SearchValueKind Kind)
 	{
 		const StringComparison Comparison = StringComparison.OrdinalIgnoreCase;
@@ -24,6 +24,21 @@ namespace DoodleMail.Desktop {
 			var text = FolderQuery.FieldValue (value);
 
 			return new SearchSuggestion (Start, Start + Prefix.Length, text, Field + ":" + text, description, string.Empty);
+		}
+
+		/// <summary>
+		/// Suggests saved names in any scope, quoting the inserted name rather than expanding its query.
+		/// </summary>
+		/// <param name="searches">The definitions already loaded for the bookmark menu and smart folders.</param>
+		/// <returns>Up to ten matching names, with prefix matches first.</returns>
+		internal List<SearchSuggestion> SavedSearches (IEnumerable<SavedSearch> searches)
+		{
+			return searches.Where (item => item.Name.Contains (Prefix, Comparison) && !item.Name.Equals (Prefix, Comparison))
+				.OrderByDescending (item => item.Name.StartsWith (Prefix, Comparison))
+				.ThenBy (item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+				.Take (10)
+				.Select (item => Suggest (item.Name, item.Text))
+				.ToList ();
 		}
 
 		/// <summary>
@@ -116,6 +131,7 @@ namespace DoodleMail.Desktop {
 				return null;
 
 			name = text[start..^1].ToString ();
+
 			return MailSearchOperator.Find (name);
 		}
 
@@ -226,7 +242,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Finds immediate completions and identifies address or list values that need cached data.
+		/// Finds immediate completions and identifies values that need cached data.
 		/// </summary>
 		/// <param name="text">The entire editable query.</param>
 		/// <param name="caret">The insertion point at the end of a possible operator or value prefix.</param>
@@ -277,7 +293,7 @@ namespace DoodleMail.Desktop {
 					return matches;
 				}
 
-				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId) {
+				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.SavedSearch) {
 					if (!valuePrefix.Contains ('"') && (group == null || valuePrefix is not ("AND" or "OR" or "NOT")))
 						request = new SearchValueRequest (start, key, valuePrefix.ToString (), owner.ValueKind);
 

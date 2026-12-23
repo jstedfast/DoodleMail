@@ -110,7 +110,7 @@ namespace DoodleMail.Desktop {
 	/// Parse the expression again on each run so relative dates use the new search time.
 	/// </remarks>
 	internal sealed record SavedSearch (string Name, string Text, SearchSyntax Syntax, SearchArea Area, string Anchor,
-		FolderFilter Filter, MailSortField Field, bool Descending)
+		FolderFilter Filter, MailSortField Field, bool Descending) : ISavedSearch
 	{
 		/// <summary>
 		/// Gets whether the search appears under Smart Folders in the folder tree.
@@ -204,7 +204,7 @@ namespace DoodleMail.Desktop {
 	internal sealed record FolderQuery (string Text, MailSortField Field, bool Descending, FolderFilter Filter, SearchSyntax Syntax)
 	{
 		/// <summary>
-		/// Gets the parsed criteria, or null for an expression only a live Gmail server can evaluate.
+		/// Gets the parsed criteria, or null when the entire expression must be sent to Gmail.
 		/// </summary>
 		/// <value>The portable plan, or <see langword="null"/> for a deferred Gmail expression.</value>
 		internal MailSearchPlan? Plan { get; private init; }
@@ -214,6 +214,13 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <value>The reason native evaluation is required, or <see langword="null"/> for a portable plan.</value>
 		internal string? Unsupported { get; private init; }
+
+		/// <summary>
+		/// Gets whether cached mail can be searched without server-only criteria.
+		/// </summary>
+		internal bool CanSearchCache {
+			get { return Plan is { RequiresFuzzy: false, RequiresGmail: false }; }
+		}
 
 		/// <summary>
 		/// Gets whether the text or the active membership filter can exclude rows.
@@ -367,11 +374,12 @@ namespace DoodleMail.Desktop {
 		/// <param name="options">Text, state, size and date restrictions to add.</param>
 		/// <param name="syntax">Dialect selected for this search.</param>
 		/// <param name="rules">The grouped advanced conditions, or an empty string for none.</param>
+		/// <param name="searches">Definitions available to query: references in the current search.</param>
 		/// <returns>Editable search text in the selected dialect.</returns>
 		/// <exception cref="FormatException">
 		/// The existing expression cannot be parsed or a size or date interval cannot be represented.
 		/// </exception>
-		internal static string AddFilters (string text, FolderSearchOptions options, SearchSyntax syntax, string rules = "")
+		internal static string AddFilters (string text, FolderSearchOptions options, SearchSyntax syntax, string rules = "", IReadOnlyList<SavedSearch>? searches = null)
 		{
 			var terms = new List<string> ();
 			bool gmail = syntax == SearchSyntax.Gmail;
@@ -448,7 +456,7 @@ namespace DoodleMail.Desktop {
 				bool structured;
 
 				try {
-					structured = MailSearchPlan.Parse (text, syntax).IsStructured;
+					structured = MailSearchPlan.ParseWithSavedSearches (text, syntax, searches ?? []).IsStructured;
 				} catch (UnsupportedSearchOperatorException) {
 					structured = true;
 				}
@@ -472,6 +480,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="filter">Additional folder membership filter.</param>
 		/// <param name="syntax">Dialect in which to interpret the text, regardless of provider.</param>
 		/// <param name="remote">True for an IMAP folder, even when currently offline; false for the local archive.</param>
+		/// <param name="searches">Saved criteria to resolve in this search's scope, regardless of their original locations.</param>
 		/// <returns>The view settings and either a parsed plan or a deferred Gmail diagnostic.</returns>
 		/// <exception cref="ArgumentNullException">
 		/// <paramref name="text"/> is null.
@@ -485,15 +494,20 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="FormatException">
 		/// The expression is invalid for this dialect, exceeds parser limits, or requests fuzzy matching in a local archive.
 		/// </exception>
-		internal static FolderQuery Parse (string text, MailSortField field, bool descending, FolderFilter filter, SearchSyntax syntax, bool remote)
+		internal static FolderQuery Parse (string text, MailSortField field, bool descending, FolderFilter filter, SearchSyntax syntax, bool remote,
+			IReadOnlyList<SavedSearch>? searches = null)
 		{
 			try {
-				var plan = MailSearchPlan.Parse (text, syntax);
+				var plan = MailSearchPlan.ParseWithSavedSearches (text, syntax, searches ?? []);
+				var unsupported = plan.RequiresGmail ? "A saved search requires an online Gmail folder." : null;
+
+				if (!remote && unsupported != null)
+					throw new FormatException (unsupported);
 
 				if (!remote && plan.RequiresFuzzy)
 					throw new FormatException ("Fuzzy search requires an online IMAP server advertising SEARCH=FUZZY.");
 
-				return new FolderQuery (text, field, descending, filter, syntax) { Plan = plan };
+				return new FolderQuery (text, field, descending, filter, syntax) { Plan = plan, Unsupported = unsupported };
 			} catch (UnsupportedSearchOperatorException ex) when (remote && syntax == SearchSyntax.Gmail) {
 				return new FolderQuery (text, field, descending, filter, syntax) { Unsupported = ex.Message };
 			}
@@ -535,6 +549,9 @@ namespace DoodleMail.Desktop {
 
 			if (Plan == null)
 				throw new InvalidOperationException (Unsupported + " This search requires an online Gmail folder.");
+
+			if (Plan.RequiresGmail && capabilities?.Contains (ImapCapability.GMailExt1) != true)
+				throw new InvalidOperationException (Unsupported);
 
 			if (Plan.RequiresFuzzy && capabilities?.Contains (ImapCapability.FuzzySearch) != true)
 				throw new InvalidOperationException ("This search requires an online IMAP server advertising SEARCH=FUZZY.");

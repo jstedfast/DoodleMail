@@ -112,6 +112,9 @@ and only for the messages counted, not later arrivals.
 
 ## Folder search
 
+See the [DoodleMail search syntax guide](docs/search.md) for supported
+operators, examples in both syntaxes, and server requirements.
+
 Type a word or phrase and press Enter to search the **Current folder**. Use the
 menu on the left of the search box to change scope. **Subfolders** searches the
 selected folder and all its descendants, including collapsed branches.
@@ -171,6 +174,10 @@ filter and sort order. It saves the query, not the results, so `newer_than:7d`
 always searches the last seven days. If the original folder or account is
 unavailable, DoodleMail tells you instead of searching a different mailbox.
 **Delete saved search** removes only the saved definition, not any messages.
+
+Use `query:Receipts` or `query:"Work mail"` to reuse a saved search's criteria
+and message filter **in the current scope** without changing the sort order.
+Type `query:` to see saved names, or choose **Saved search** in Advanced options.
 
 Choose **Pin to Smart Folders** when saving, or use the same submenu in the
 bookmark menu to pin an existing search. **Smart Folders** appears below

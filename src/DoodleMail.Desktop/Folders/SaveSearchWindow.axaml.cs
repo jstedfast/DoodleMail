@@ -12,7 +12,9 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets whether the named search should also appear in the folder tree.
 		/// </summary>
-		internal bool Pinned => PinSearch.IsChecked == true;
+		internal bool Pinned {
+			get { return PinSearch.IsChecked == true; }
+		}
 
 		/// <summary>
 		/// Initializes the name editor for the XAML loader.

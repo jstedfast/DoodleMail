@@ -28,12 +28,16 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the pinned definitions, excluding ordinary mailboxes and favorite aliases.
 		/// </summary>
-		internal IReadOnlyCollection<SavedSearch> SmartFolders => smartRows.Keys;
+		internal IReadOnlyCollection<SavedSearch> SmartFolders {
+			get { return smartRows.Keys; }
+		}
 
 		/// <summary>
 		/// Gets the selected smart folder, or null for a mailbox or heading.
 		/// </summary>
-		internal SavedSearch? SelectedSmartFolder => (Folders.SelectedItem as TreeViewItem)?.Tag as SavedSearch;
+		internal SavedSearch? SelectedSmartFolder {
+			get { return (Folders.SelectedItem as TreeViewItem)?.Tag as SavedSearch; }
+		}
 
 		/// <summary>
 		/// Leaves a smart folder whose underlying mailbox has disappeared.

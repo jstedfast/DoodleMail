@@ -144,7 +144,7 @@ namespace DoodleMail.Desktop {
 							source = GetFolderSource (target);
 
 							if (source is ImapFolderSource remote) {
-								if (state.Query.Plan is { RequiresFuzzy: false }) {
+								if (state.Query.CanSearchCache) {
 									bool complete = await SearchCombinedCacheAsync (state, target, path, remote, results, interval, token);
 
 									if (complete && changedFolders?.Contains (target) != true)
@@ -153,7 +153,7 @@ namespace DoodleMail.Desktop {
 
 								pending.Add ((target, path, remote));
 							} else {
-								if (state.Query.Plan is not { RequiresFuzzy: false })
+								if (!state.Query.CanSearchCache)
 									throw new NotSupportedException (state.Query.Unsupported ?? "Fuzzy search requires an IMAP server.");
 
 								var result = await source.QueryCachedAsync (state.Query, token);

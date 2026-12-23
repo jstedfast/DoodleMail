@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using MailKit.Search;
+using DoodleMail.Desktop;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests {
@@ -126,13 +127,15 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Outlook)]
 		public void OperatorExamplesAgreeWithParser (SearchSyntax syntax)
 		{
+			var receipts = new SavedSearch ("Receipts", "subject:receipt", syntax, default, "local", FolderFilter.All, MailSortField.Date, false);
+
 			foreach (var field in MailSearchOperator.ForSyntax (syntax)) {
 				if (field.Requirement == SearchRequirement.Gmail) {
 					Assert.Throws<UnsupportedSearchOperatorException> (() => MailSearchPlan.Parse (field.Example, syntax), field.Example);
 					continue;
 				}
 
-				var plan = MailSearchPlan.Parse (field.Example, syntax);
+				var plan = MailSearchPlan.ParseWithSavedSearches (field.Example, syntax, [receipts]);
 
 				Assert.That (plan.IsStructured, Is.True, field.Example);
 				Assert.That (plan.RequiresFuzzy, Is.EqualTo (field.Requirement == SearchRequirement.Fuzzy), field.Example);
@@ -146,6 +149,43 @@ namespace DoodleMail.Storage.Tests {
 					Assert.That (alternate.CanUseGmailRaw, Is.EqualTo (plan.CanUseGmailRaw), text);
 				}
 			}
+		}
+
+		/// <summary>
+		/// References are whole operands in their own dialect, including the saved membership filter.
+		/// </summary>
+		[Test]
+		public void NamedSearchesPreservePrecedenceAndAttachmentBranches ()
+		{
+			var saved = new SavedSearch ("Work mail", "body:invoice OR hasattachment:yes", SearchSyntax.Outlook, default, "other",
+				FolderFilter.Flagged, MailSortField.Subject, true);
+			var recent = saved with { Name = "Recent", Text = "query:\"work MAIL\" newer_than:7d", Syntax = SearchSyntax.Gmail, Filter = FolderFilter.All };
+			var plan = MailSearchPlan.ParseWithSavedSearches ("-query:Recent OR from:amy", SearchSyntax.Gmail, [saved, recent]);
+
+			Assert.That (Describe (plan.WithAttachments), Is.EqualTo ("Or(Not(And(Flagged,Younger:604800)),FromContains:amy)"));
+			Assert.That (Describe (plan.WithoutAttachments), Is.EqualTo ("Or(Not(And(And(BodyContains:invoice,Flagged),Younger:604800)),FromContains:amy)"));
+			Assert.That (plan.CanUseGmailRaw, Is.False);
+			Assert.That (plan.RequiresWithin, Is.True);
+		}
+
+		/// <summary>
+		/// A missing or recursive reference must not turn into a match-all or be passed to Gmail.
+		/// </summary>
+		[Test]
+		public void NamedSearchesRejectMissingCircularAndExcessiveExpansion ()
+		{
+			var a = new SavedSearch ("A", "query:B", SearchSyntax.Gmail, default, "local", FolderFilter.All, MailSortField.Date, false);
+			var b = a with { Name = "B", Text = "query:a" };
+
+			Assert.That (Assert.Throws<FormatException> (() => MailSearchPlan.ParseWithSavedSearches ("-query:A", SearchSyntax.Gmail, [a]))!.Message,
+				Does.Contain ("\"B\""));
+			Assert.That (Assert.Throws<FormatException> (() => MailSearchPlan.ParseWithSavedSearches ("query:A", SearchSyntax.Gmail, [a, b]))!.Message,
+				Does.Contain ("Circular"));
+
+			var wide = a with { Text = string.Concat (Enumerable.Repeat ("subject:test ", 64)) };
+
+			Assert.Throws<FormatException> (() => MailSearchPlan.ParseWithSavedSearches ("query:A OR query:A", SearchSyntax.Outlook, [wide]));
+			Assert.That (MailSearchPlan.Parse ("subject:\"query:A\"", SearchSyntax.Gmail).WithAttachments, Is.TypeOf<TextSearchQuery> ());
 		}
 
 		/// <summary>

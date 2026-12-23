@@ -61,9 +61,9 @@ namespace DoodleMail.Desktop {
 				return (0, false);
 
 			var filter = saved.Filter == FolderFilter.Flagged ? FolderFilter.Flagged : FolderFilter.Unread;
-			var query = FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true);
+			var query = FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true, searches: savedSearches);
 
-			if (query.Plan is not { RequiresFuzzy: false })
+			if (!query.CanSearchCache)
 				return (0, false);
 
 			Location[] folders = saved.Area.Scope == SearchScope.CurrentFolder ? [target] :
