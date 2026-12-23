@@ -176,6 +176,9 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("read", SearchSyntax.Outlook, SearchValueKind.Boolean, "Read status", "no", aliases: ["isread"]),
 			new MailSearchOperator ("unread", SearchSyntax.Outlook, SearchValueKind.Boolean, "Unread status", "yes", aliases: ["isunread"]),
 			new MailSearchOperator ("flagged", SearchSyntax.Outlook, SearchValueKind.Boolean, "Flagged status", "yes", aliases: ["isflagged", "flag", "hasflag"]),
+			new MailSearchOperator ("answered", SearchSyntax.Outlook, SearchValueKind.Boolean, "Answered status", "yes", aliases: ["isanswered"]),
+			new MailSearchOperator ("signed", SearchSyntax.Outlook, SearchValueKind.Boolean, "Signed MIME message", "yes", aliases: ["issigned"]),
+			new MailSearchOperator ("encrypted", SearchSyntax.Outlook, SearchValueKind.Boolean, "Encrypted MIME message", "yes", aliases: ["isencrypted"]),
 			new MailSearchOperator ("hasattachment", SearchSyntax.Outlook, SearchValueKind.Boolean, "Attachment presence", "yes", aliases: ["hasattachments"]),
 			new MailSearchOperator ("received", SearchSyntax.Outlook, SearchValueKind.DateRange, "Date received", "2026-01-01..2026-01-31"),
 			new MailSearchOperator ("sent", SearchSyntax.Outlook, SearchValueKind.DateRange, "Date sent", "2026-01-01"),
@@ -208,6 +211,10 @@ namespace DoodleMail.Storage {
 			const string read = "Messages marked as read";
 			const string flagged = "Messages flagged for follow-up";
 			const string unflagged = "Messages not flagged for follow-up";
+			const string answered = "Messages marked as answered";
+			const string unanswered = "Messages not marked as answered";
+			const string signed = "Messages with a signed MIME wrapper";
+			const string encrypted = "Messages with an encrypted MIME wrapper";
 			const string attachments = "Messages with attachments";
 
 			Name = name;
@@ -222,12 +229,17 @@ namespace DoodleMail.Storage {
 				"is" => [
 					("unread", unread), ("read", read),
 					("starred", "Messages marked with a star"), ("unstarred", "Messages without a star"),
-					("flagged", flagged), ("unflagged", unflagged)
+					("flagged", flagged), ("unflagged", unflagged),
+					("answered", answered), ("unanswered", unanswered),
+					("signed", signed), ("encrypted", encrypted)
 				],
 				"has" => [("attachment", attachments)],
 				"read" => BooleanSuggestions (read, unread),
 				"unread" => BooleanSuggestions (unread, read),
 				"flagged" => BooleanSuggestions (flagged, unflagged),
+				"answered" => BooleanSuggestions (answered, unanswered),
+				"signed" => BooleanSuggestions (signed, "Messages without a signed MIME wrapper"),
+				"encrypted" => BooleanSuggestions (encrypted, "Messages without an encrypted MIME wrapper"),
 				"hasattachment" => BooleanSuggestions (attachments, "Messages without attachments"),
 				"ext" => [
 					("pdf", "PDF documents"), ("patch", "Source code patches"), ("diff", "Source code differences"),

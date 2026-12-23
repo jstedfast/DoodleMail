@@ -104,11 +104,27 @@ Use `messageid:` across accounts. On Gmail, DoodleMail translates it to
 | Read | `is:read` | `read:yes` |
 | Starred or flagged | `is:starred` or `is:flagged` | `flagged:yes` |
 | Not flagged | `is:unstarred` or `is:unflagged` | `flagged:no` |
+| Answered | `is:answered` | `answered:yes` |
+| Unanswered | `is:unanswered` | `answered:no` |
+| Digitally signed | `is:signed` | `signed:yes` |
+| Encrypted | `is:encrypted` | `encrypted:yes` |
 | Has an attachment | `has:attachment` | `hasattachment:yes` |
 | No attachment | `-has:attachment` | `hasattachment:no` |
 
 Outlook Boolean fields accept `yes`/`no` or `true`/`false`. Aliases include
-`isread:`, `isunread:`, `isflagged:`, `flag:`, `hasflag:` and `hasattachments:`.
+`isread:`, `isunread:`, `isflagged:`, `flag:`, `hasflag:`, `isanswered:`,
+`issigned:`, `isencrypted:` and `hasattachments:`.
+
+Answered searches check the **Answered** flag on that copy of the message.
+They don't look for a reply in Sent or elsewhere in the conversation.
+
+Signed and encrypted searches check only the outer MIME type. They recognize
+`multipart/signed`, `multipart/encrypted` and S/MIME `application/pkcs7-mime`
+or `application/x-pkcs7-mime` with a `smime-type` of `signed-data`,
+`enveloped-data` or `authEnveloped-data`. They don't verify signatures,
+decrypt messages or inspect inline PGP or attachments. For example, a signed
+message inside an encrypted wrapper matches `is:encrypted` but not `is:signed`.
+Use `-is:signed` or `signed:no` to exclude messages with a signed wrapper.
 
 These attachment and MIME fields work in **both** syntaxes:
 

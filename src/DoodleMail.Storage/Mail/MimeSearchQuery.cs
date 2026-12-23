@@ -2,10 +2,11 @@
 
 using MailKit;
 using MailKit.Search;
+using MimeKit;
 
 namespace DoodleMail.Storage {
 	/// <summary>
-	/// Tests a decoded attachment filename, its final extension, or a MIME body part's media type.
+	/// Tests an attachment name or extension, a leaf media type, or the message's outer MIME protection.
 	/// </summary>
 	/// <remarks>
 	/// This is a client-side filter, not an IMAP FILTER command. Resolve it from indexed values
@@ -17,7 +18,7 @@ namespace DoodleMail.Storage {
 		readonly string[]? segments;
 
 		/// <summary>
-		/// Validates and normalizes a filename, extension or media-type operand once per search.
+		/// Validates and normalizes a MIME filter operand once per search.
 		/// </summary>
 		internal MimeSearchQuery (string field, string pattern) : base (field)
 		{
@@ -51,9 +52,41 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
-		/// Checks a single filename or media type, never joining values from different parts.
+		/// Gets whether the filter tests the outer Content-Type rather than individual parts.
 		/// </summary>
-		/// <param name="candidate">A decoded filename or a media type without parameters.</param>
+		internal bool IsProtection {
+			get { return Name == "protection"; }
+		}
+
+		/// <summary>
+		/// Classifies the declared outer MIME wrapper without verifying signatures or decrypting content.
+		/// </summary>
+		/// <returns>Signed or encrypted in search syntax, or an empty string if neither is declared.</returns>
+		internal static string GetProtection (ContentType? type)
+		{
+			if (type == null)
+				return string.Empty;
+
+			if (type.IsMimeType ("multipart", "signed"))
+				return "signed";
+
+			if (type.IsMimeType ("multipart", "encrypted"))
+				return "encrypted";
+
+			if (!type.IsMimeType ("application", "pkcs7-mime") && !type.IsMimeType ("application", "x-pkcs7-mime"))
+				return string.Empty;
+
+			return type.Parameters["smime-type"]?.Trim ().ToLowerInvariant () switch {
+				"signed-data" => "signed",
+				"enveloped-data" or "authenveloped-data" => "encrypted",
+				_ => string.Empty
+			};
+		}
+
+		/// <summary>
+		/// Checks a single indexed value, never joining values from different parts.
+		/// </summary>
+		/// <param name="candidate">A decoded filename, media type without parameters or outer protection label.</param>
 		/// <returns>Whether the value matches, ignoring case and Unicode composition differences.</returns>
 		public bool Matches (string? candidate)
 		{
@@ -62,9 +95,13 @@ namespace DoodleMail.Storage {
 			if (string.IsNullOrWhiteSpace (candidate))
 				return false;
 
-			if (IsMimeType)
+			if (IsProtection)
+				return candidate.Equals (value, comparison);
+
+			if (IsMimeType) {
 				return value.EndsWith ('*') ? candidate.AsSpan ().StartsWith (value.AsSpan (0, value.Length - 1), comparison) :
 					candidate.Equals (value, comparison);
+			}
 
 			var name = candidate.Trim ().Normalize ().AsSpan ();
 
@@ -103,6 +140,9 @@ namespace DoodleMail.Storage {
 			if (summary?.Body == null)
 				return null;
 
+			if (IsProtection)
+				return Matches (GetProtection (summary.Body.ContentType));
+
 			return IsMimeType ? summary.BodyParts.Any (part => Matches (part.ContentType.MimeType)) :
 				summary.Attachments.Any (part => Matches (part.FileName));
 		}
@@ -111,12 +151,12 @@ namespace DoodleMail.Storage {
 		/// Determines whether a predicate contains a client-side MIME filter.
 		/// </summary>
 		/// <param name="query">An attachment branch, or null for an impossible branch.</param>
-		/// <param name="typesOnly">Only consider tests requiring media types, not filenames.</param>
+		/// <param name="typesOnly">Only consider tests requiring outer or leaf content types, not filenames.</param>
 		/// <returns>True if the predicate needs the requested metadata.</returns>
 		public static bool ContainsFilter (SearchQuery? query, bool typesOnly = false)
 		{
 			return query switch {
-				MimeSearchQuery mime => !typesOnly || mime.IsMimeType,
+				MimeSearchQuery mime => !typesOnly || mime.IsMimeType || mime.IsProtection,
 				BinarySearchQuery binary => ContainsFilter (binary.Left, typesOnly) || ContainsFilter (binary.Right, typesOnly),
 				UnarySearchQuery unary => ContainsFilter (unary.Operand, typesOnly),
 				_ => false

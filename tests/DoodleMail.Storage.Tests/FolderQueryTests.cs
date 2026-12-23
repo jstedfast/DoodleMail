@@ -98,7 +98,9 @@ namespace DoodleMail.Storage.Tests {
 			var outlook = SearchSuggestion.Find ("is", 2, SearchSyntax.Outlook, false);
 
 			Assert.That (gmail.Single ().Text, Is.EqualTo ("is:"));
-			Assert.That (outlook.Select (match => match.Text), Is.EquivalentTo (new[] { "isread:", "isunread:", "isflagged:" }));
+			Assert.That (outlook.Select (match => match.Text), Is.EquivalentTo (new[] {
+				"isread:", "isunread:", "isflagged:", "isanswered:", "issigned:", "isencrypted:"
+			}));
 			foreach (var match in outlook) {
 				Assert.That (match.Label, Is.EqualTo (match.Text));
 				Assert.That (match.Example, Does.StartWith (match.Text));
@@ -130,6 +132,26 @@ namespace DoodleMail.Storage.Tests {
 
 			Assert.That (completed, Is.EqualTo (expected));
 			Assert.That (MailSearchPlan.Parse (completed, syntax).IsStructured, Is.True);
+		}
+
+		/// <summary>
+		/// State completions remain editable offline, with Outlook aliases resolving to the preferred field.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "is:ans", "is:answered")]
+		[TestCase (SearchSyntax.Gmail, "is:una", "is:unanswered")]
+		[TestCase (SearchSyntax.Gmail, "is:sig", "is:signed")]
+		[TestCase (SearchSyntax.Gmail, "is:enc", "is:encrypted")]
+		[TestCase (SearchSyntax.Outlook, "isanswered:n", "answered:no")]
+		[TestCase (SearchSyntax.Outlook, "issigned:t", "signed:true")]
+		[TestCase (SearchSyntax.Outlook, "isencrypted:f", "encrypted:false")]
+		public void MessageStateCompletionsRoundTripThroughAdvancedRules (SearchSyntax syntax, string prefix, string expected)
+		{
+			var match = SearchSuggestion.Find (prefix, prefix.Length, syntax, false).Single ();
+			var (remaining, rules) = FolderQuery.SplitRules (prefix[..match.Start] + match.Text, syntax, false);
+			var term = rules!.Operands.Single ();
+
+			Assert.That (remaining, Is.Empty);
+			Assert.That (FolderQuery.Condition (term.Field, term.Value!, term.Negated, syntax), Is.EqualTo (expected));
 		}
 
 		[TestCase (SearchSyntax.Gmail, "is:", "unread")]

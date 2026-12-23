@@ -149,17 +149,21 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("ext:(pdf OR docx)", new uint[] { 1 })]
 		[TestCase ("-filename:*.pdf", new uint[] { 2 })]
 		[TestCase ("mimetype:image/*", new uint[] { 2 })]
+		[TestCase ("is:signed", new uint[] { 1 }, true)]
+		[TestCase ("is:encrypted", new uint[] { 2 }, true)]
+		[TestCase ("-is:signed", new uint[] { 2 }, true)]
+		[TestCase ("-is:encrypted", new uint[] { 1 }, true)]
 		[TestCase ("has:attachment -mimetype:image/png", new uint[] { 1 })]
 		[TestCase ("subject:known OR ext:pdf", new uint[] { 2, 1 })]
 		[TestCase ("-(-subject:known -filename:*.pdf)", new uint[] { 2, 1 })]
-		public async Task AttachmentSearchUsesStructureNotBodiesAndOmitsVanishedUids (string text, uint[] expected)
+		public async Task AttachmentSearchUsesStructureNotBodiesAndOmitsVanishedUids (string text, uint[] expected, bool protectedMail = false)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
 			listener.Start ();
 			var wire = new List<string> ();
-			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, attachmentSearch: true);
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, attachmentSearch: true, protectedMail: protectedMail);
 
 			try {
 				using var client = new ImapClient ();
@@ -200,7 +204,7 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (matches.Select (uid => uid.Id), Is.EqualTo (expected));
 				var fetch = wire.Skip (before).Where (s => s.StartsWith ("UID FETCH ")).Single ();
 				Assert.That (fetch, Does.Contain ("BODYSTRUCTURE").And.Not.Contain ("BODY["));
-				Assert.That (fetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }), "The cached inline part must not be fetched again.");
+				Assert.That (fetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }), "The cached structure must not be fetched again.");
 				if (text.Contains ("-subject:known"))
 					Assert.That (wire.Skip (before), Does.Contain ("UID SEARCH NOT SUBJECT known"));
 				else if (text.Contains ("subject:known"))
@@ -1399,8 +1403,14 @@ namespace DoodleMail.Storage.Tests
 			bool initiallySeen = false, List<string>? wire = null, bool cachedModSeq = false, bool notifySeen = false, bool inboxArrivals = false,
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
-			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false)
+			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false,
+			bool protectedMail = false)
 		{
+			const string signed = "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 12 1)(\"APPLICATION\" \"PGP-SIGNATURE\" NIL NIL NIL \"7BIT\" 12) \"SIGNED\" (\"PROTOCOL\" \"application/pgp-signature\"))";
+			const string encrypted = "(\"APPLICATION\" \"PKCS7-MIME\" (\"SMIME-TYPE\" \"enveloped-data\") NIL NIL \"BASE64\" 12)";
+			const string attachment = "(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"Annual Report.PDF\")))";
+			const string image = "(\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL))";
+			var secondBody = protectedMail ? encrypted : image;
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
 			using var reader = new StreamReader (stream, Encoding.ASCII);
@@ -1473,8 +1483,8 @@ namespace DoodleMail.Storage.Tests
 				} else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)")) {
 					await writer.WriteLineAsync ("* 1 FETCH (UID 1 INTERNALDATE \"01-Feb-2025 13:00:00 +1300\")");
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID BODYSTRUCTURE)", StringComparison.Ordinal)) {
-					await writer.WriteLineAsync ("* 1 FETCH (UID 1 BODYSTRUCTURE (\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"Annual Report.PDF\"))))\r\n" +
-						"* 2 FETCH (UID 2 BODYSTRUCTURE (\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL)))");
+					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 BODYSTRUCTURE {(protectedMail ? signed : attachment)})\r\n" +
+						$"* 2 FETCH (UID 2 BODYSTRUCTURE {secondBody})");
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal) && command.EndsWith ("(UID FLAGS)", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 FLAGS (\\Flagged{(seen ? " \\Seen" : "")}))\r\n* 2 FETCH (UID 2 FLAGS ())\r\n* 3 FETCH (UID 3 FLAGS (\\Seen))");
 				} else if (movingToTrash && command.StartsWith ("UID MOVE ")) {
@@ -1519,7 +1529,7 @@ namespace DoodleMail.Storage.Tests
 				} else if (movingToTrash && command.StartsWith ("FETCH ")) {
 					for (int i = 1; i <= count; i++) {
 						int uid = moved && !inTrash ? 2 : i;
-						var structure = attachmentSearch && uid == 2 ? " BODYSTRUCTURE (\"IMAGE\" \"PNG\" NIL NIL NIL \"BASE64\" 12 NIL (\"INLINE\" NIL))" : "";
+						var structure = attachmentSearch && uid == 2 ? " BODYSTRUCTURE " + secondBody : "";
 						var date = ageSearch && uid == 2 ? " INTERNALDATE \"31-Jan-2025 14:00:01 -1000\"" : "";
 						var subject = attachmentSearch && uid == 2 ? "known" : "test";
 						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL NIL NIL){structure}{date})");

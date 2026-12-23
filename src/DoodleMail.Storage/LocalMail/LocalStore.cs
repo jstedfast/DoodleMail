@@ -64,7 +64,7 @@ namespace DoodleMail.Storage {
 
 			if (version == 0) {
 				CreateArchive (cmd);
-			} else if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7)) {
+			} else if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8)) {
 				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
@@ -127,6 +127,12 @@ namespace DoodleMail.Storage {
 					cmd.CommandText = "ALTER TABLE emails ADD COLUMN in_reply_to_headers TEXT; PRAGMA user_version=7";
 					cmd.ExecuteNonQuery ();
 				}
+
+				if (version < 8) {
+					// Leaf media types cannot identify the enclosing signed or encrypted wrapper.
+					cmd.CommandText = "ALTER TABLE emails ADD COLUMN mime_protection TEXT; PRAGMA user_version=8";
+					cmd.ExecuteNonQuery ();
+				}
 			}
 
 			cmd.CommandText = "CREATE TABLE IF NOT EXISTS read_receipts (account TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY(account,original)) WITHOUT ROWID";
@@ -148,7 +154,7 @@ namespace DoodleMail.Storage {
 					message_id TEXT, thread_refs TEXT, size INTEGER NOT NULL DEFAULT 0, importance INTEGER NOT NULL DEFAULT 0,
 					internal_ticks INTEGER NOT NULL DEFAULT 0, list_id_headers TEXT, to_headers TEXT, cc_headers TEXT,
 					bcc_headers TEXT, sent_date TEXT, has_attachments INTEGER, attachment_names TEXT, mime_types TEXT,
-					sender_headers TEXT, reply_to_headers TEXT, in_reply_to_headers TEXT);
+					sender_headers TEXT, reply_to_headers TEXT, in_reply_to_headers TEXT, mime_protection TEXT);
 				CREATE TABLE mailboxes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, next_uid INTEGER NOT NULL,
 					parent_id INTEGER REFERENCES mailboxes(id), uid_validity INTEGER NOT NULL DEFAULT 0);
 				CREATE TABLE memberships (mailbox INTEGER NOT NULL REFERENCES mailboxes, uid INTEGER NOT NULL,
@@ -181,7 +187,7 @@ namespace DoodleMail.Storage {
 					(7,'{LocalMailbox.ArchiveName}',1,1+(random() & 2147483647));
 				INSERT INTO folder_sequence SELECT max(id) FROM mailboxes;
 				PRAGMA application_id={ArchiveApplicationId};
-				PRAGMA user_version=7;
+				PRAGMA user_version=8;
 				""";
 			cmd.ExecuteNonQuery ();
 			CreateReplySchema (cmd);
@@ -1023,9 +1029,9 @@ namespace DoodleMail.Storage {
 				cmd.CommandText = """
 					INSERT INTO emails (id,subject,sender,message_id,thread_refs,size,importance,internal_ticks,list_id_headers,
 						to_headers,cc_headers,bcc_headers,sent_date,has_attachments,attachment_names,mime_types,
-						sender_headers,reply_to_headers,in_reply_to_headers)
+						sender_headers,reply_to_headers,in_reply_to_headers,mime_protection)
 					VALUES ($id,$subject,$sender,$mid,$refs,$size,$importance,$ticks,$lists,$to,$cc,$bcc,$sent,$attached,$names,$types,
-						$senderHeaders,$replyTo,$inReplyTo);
+						$senderHeaders,$replyTo,$inReplyTo,$protection);
 					INSERT INTO memberships(mailbox,uid,email,unread,deleted,flagged,answered,recipients) VALUES ($mailbox,$uid,$id,$unread,$deleted,$flagged,$answered,$recipients);
 					""";
 				cmd.Parameters.AddWithValue ("$id", id.ToString ("N"));

@@ -222,6 +222,14 @@ active filter. For example, these find unread messages from Amy with attachments
 | Gmail-style | Outlook-style |
 |---|---|
 | `from:amy is:unread has:attachment` | `from:amy read:no hasattachment:yes` |
+| `is:unanswered` | `answered:no` |
+| `is:answered` | `answered:yes` |
+| `is:signed` | `signed:yes` |
+| `is:encrypted` | `encrypted:yes` |
+
+Answered searches check the flag on each folder's copy of a message.
+Signed and encrypted searches check the outer MIME wrapper without
+verifying signatures, decrypting messages or downloading message bodies.
 
 Use `recipient:amy` to search To, Cc and Bcc together, or `participant:amy`
 to include From as well. `sender:` and `replyto:` search the Sender and

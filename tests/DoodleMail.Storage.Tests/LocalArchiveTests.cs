@@ -185,9 +185,11 @@ namespace DoodleMail.Storage.Tests {
 			cmd.CommandText = "PRAGMA application_id";
 			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 			cmd.CommandText = "PRAGMA user_version";
-			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (7));
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (8));
 
-			cmd.CommandText = "ALTER TABLE emails DROP COLUMN in_reply_to_headers;";
+			cmd.CommandText = "ALTER TABLE emails DROP COLUMN mime_protection;";
+			if (version < 7)
+				cmd.CommandText += "ALTER TABLE emails DROP COLUMN in_reply_to_headers;";
 			if (version < 6)
 				cmd.CommandText += "ALTER TABLE emails DROP COLUMN sender_headers; ALTER TABLE emails DROP COLUMN reply_to_headers;";
 			if (version < 5)
@@ -223,7 +225,7 @@ namespace DoodleMail.Storage.Tests {
 
 				store.Connect ("localhost");
 				folder.Open (FolderAccess.ReadWrite);
-				folder.AddFlags (new UniqueId ((uint) second), MessageFlags.Seen | MessageFlags.Flagged, true);
+				folder.AddFlags (new UniqueId ((uint) second), MessageFlags.Seen | MessageFlags.Flagged | MessageFlags.Answered, true);
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 
 				Assert.That (StructuredQuery (folder, "subject:memo OR has:attachment", SearchSyntax.Gmail),
@@ -232,6 +234,9 @@ namespace DoodleMail.Storage.Tests {
 					Is.EqualTo (new[] { z.Uid, a.Uid }));
 				Assert.That (StructuredQuery (folder, "read:yes AND subject:memo", SearchSyntax.Outlook, FolderFilter.Flagged),
 					Is.EqualTo (new[] { second }));
+				Assert.That (StructuredQuery (folder, "is:answered", SearchSyntax.Gmail), Is.EqualTo (new[] { second }));
+				Assert.That (StructuredQuery (folder, "is:unanswered", SearchSyntax.Gmail), Is.EqualTo (new[] { z.Uid, a.Uid }));
+				Assert.That (StructuredQuery (folder, "answered:no subject:\"Memo A\"", SearchSyntax.Outlook), Is.EqualTo (new[] { a.Uid }));
 				Assert.That (StructuredQuery (folder, "body:needle AND subject:missing", SearchSyntax.Outlook), Is.Empty);
 
 				var plan = MailSearchPlan.Parse ("has:attachment", SearchSyntax.Gmail);
@@ -492,6 +497,70 @@ namespace DoodleMail.Storage.Tests {
 					Is.EqualTo (new[] { reply.Uid }));
 				Assert.That (StructuredQuery (folder, "references:reply@example.org OR messageid:parent@example.org", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (reply.ThreadReferences, Is.EqualTo (new[] { "root@example.org", "other@example.org" }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Only the outer MIME wrapper counts, independent of signature verification or decryption.
+		/// </summary>
+		[TestCase ("multipart/signed; boundary=x; protocol=\"application/pgp-signature\"", true, false)]
+		[TestCase ("multipart/encrypted; boundary=x; protocol=\"application/pgp-encrypted\"", false, true)]
+		[TestCase ("application/pkcs7-mime; smime-type=signed-data", true, false)]
+		[TestCase ("application/x-pkcs7-mime; smime-type=Enveloped-Data", false, true)]
+		[TestCase ("application/pkcs7-mime; smime-type=authEnveloped-data", false, true)]
+		[TestCase ("application/pkcs7-mime; smime-type=certs-only", false, false)]
+		[TestCase ("multipart/mixed; boundary=x", false, false)]
+		public void ProtectionSearchUsesIndexedOuterContentType (string type, bool signed, bool encrypted)
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-protection-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var raw = $"Subject: Test\r\nMIME-Version: 1.0\r\nContent-Type: {type}\r\n\r\n" +
+					"--x\r\nContent-Type: text/plain\r\n\r\ntext\r\n--x\r\nContent-Type: application/pgp-signature\r\n\r\nsig\r\n--x--\r\n";
+				using var stream = new MemoryStream (Encoding.ASCII.GetBytes (raw));
+
+				folder.Import (stream);
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (folder, "is:signed", SearchSyntax.Gmail).Any (), Is.EqualTo (signed));
+				Assert.That (StructuredQuery (folder, "is:encrypted", SearchSyntax.Gmail).Any (), Is.EqualTo (encrypted));
+				Assert.That (StructuredQuery (folder, "issigned:false", SearchSyntax.Outlook).Any (), Is.EqualTo (!signed));
+				Assert.That (StructuredQuery (folder, "encrypted:no", SearchSyntax.Outlook).Any (), Is.EqualTo (!encrypted));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Older archives retain leaf types and backfill the outer Content-Type on the first protection search.
+		/// </summary>
+		[Test]
+		public void VersionSevenBackfillsProtectionOnDemand ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-legacy-protection-");
+			var messages = Path.Combine (root.FullName, "messages");
+			var offline = Path.Combine (root.FullName, "offline");
+
+			try {
+				long uid;
+
+				using (var store = new LocalStore (root.FullName))
+					uid = Import (store, "Protected\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data").Uid;
+
+				RestoreLegacySchema (root, 7);
+				Directory.Move (messages, offline);
+
+				using var reopened = new LocalStore (root.FullName);
+				var folder = reopened.GetFolder (LocalMailbox.Inbox);
+
+				Assert.That (StructuredQuery (folder, "mimetype:application/*", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+				Directory.Move (offline, messages);
+				Assert.That (StructuredQuery (folder, "-is:encrypted", SearchSyntax.Gmail), Is.Empty);
+				Directory.Move (messages, offline);
+				Assert.That (StructuredQuery (folder, "encrypted:yes signed:no", SearchSyntax.Outlook), Is.EqualTo (new[] { uid }));
 			} finally {
 				root.Delete (true);
 			}
@@ -874,8 +943,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (6, 0, typeof (InvalidDataException))]
 		[TestCase (7, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (7, 0, typeof (InvalidDataException))]
-		[TestCase (8, 0x444D4C41, typeof (NotSupportedException))]
-		[TestCase (8, 0, typeof (NotSupportedException))]
+		[TestCase (8, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (8, 0, typeof (InvalidDataException))]
+		[TestCase (9, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (9, 0, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
 		{

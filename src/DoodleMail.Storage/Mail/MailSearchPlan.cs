@@ -349,6 +349,8 @@ namespace DoodleMail.Storage {
 		/// Both also support <c>filename:</c> for attachment name substrings or whole-name
 		/// patterns containing asterisks, <c>ext:</c> for final extensions and <c>mimetype:</c>
 		/// for body parts including inline parts, such as <c>image/*</c>.
+		/// Answered searches check the folder's Answered flag. Signed and encrypted searches
+		/// check the outer MIME wrapper without verifying signatures or decrypting content.
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
 		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
@@ -1344,6 +1346,14 @@ namespace DoodleMail.Storage {
 						gmailExtension = true;
 
 						return Both (lower == "flagged" ? SearchQuery.Flagged : SearchQuery.NotFlagged);
+					case "answered" or "unanswered":
+						gmailExtension = true;
+
+						return Both (lower == "answered" ? SearchQuery.Answered : SearchQuery.NotAnswered);
+					case "signed" or "encrypted":
+						gmailExtension = true;
+
+						return Both (new MimeSearchQuery ("protection", lower));
 					default: throw InvalidValue (key);
 					}
 				default:
@@ -1408,11 +1418,14 @@ namespace DoodleMail.Storage {
 
 				switch (field.Name) {
 				case "body": return Both (SearchQuery.BodyContains (value));
-				// Outlook read/unread, flag and attachment aliases all take a Boolean.
-				// sent/received take dates, whereas messagesize requires a leading < or >.
 				case "read": return Both (Boolean (value) ? SearchQuery.Seen : SearchQuery.NotSeen);
 				case "unread": return Both (Boolean (value) ? SearchQuery.NotSeen : SearchQuery.Seen);
 				case "flagged": return Both (Boolean (value) ? SearchQuery.Flagged : SearchQuery.NotFlagged);
+				case "answered": return Both (Boolean (value) ? SearchQuery.Answered : SearchQuery.NotAnswered);
+				case "signed" or "encrypted":
+					var protection = Both (new MimeSearchQuery ("protection", field.Name));
+
+					return Boolean (value) ? protection : Negate (protection);
 				case "hasattachment": return Attachment (Boolean (value));
 				case "received" or "sent": return OutlookDate (key, value);
 				case "messagesize":

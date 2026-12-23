@@ -19,7 +19,7 @@ namespace DoodleMail.Storage {
 		/// the MIME structure is unknown. A nameless attachment still counts.
 		/// </remarks>
 		readonly record struct SearchMetadata (string ListIds, string To, string Cc, string Bcc, string Sender, string ReplyTo,
-			string InReplyTo, DateTimeOffset? Sent, bool? HasAttachments, string? AttachmentNames, string? MimeTypes);
+			string InReplyTo, string Protection, DateTimeOffset? Sent, bool? HasAttachments, string? AttachmentNames, string? MimeTypes);
 
 		static MimeMessage? LoadForIndexing (Stream file, CancellationToken cancellationToken)
 		{
@@ -36,9 +36,15 @@ namespace DoodleMail.Storage {
 		static SearchMetadata ReadSearchMetadata (HeaderList headers, MimeMessage? message, CancellationToken cancellationToken)
 		{
 			DateTimeOffset? sent = DateUtils.TryParse (headers[HeaderId.Date], out var date) ? date : null;
+			var type = message?.Body?.ContentType;
+
+			if (type == null && headers[HeaderId.ContentType] is { } contentType)
+				ContentType.TryParse (contentType, out type);
+
 			var metadata = new SearchMetadata (SearchHeaders (headers, HeaderId.ListId), SearchHeaders (headers, HeaderId.To),
 				SearchHeaders (headers, HeaderId.Cc), SearchHeaders (headers, HeaderId.Bcc), SearchHeaders (headers, HeaderId.Sender),
-				SearchHeaders (headers, HeaderId.ReplyTo), SearchHeaders (headers, HeaderId.InReplyTo), sent, null, null, null);
+				SearchHeaders (headers, HeaderId.ReplyTo), SearchHeaders (headers, HeaderId.InReplyTo), MimeSearchQuery.GetProtection (type),
+				sent, null, null, null);
 
 			if (message == null)
 				return metadata;
@@ -77,6 +83,7 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$senderHeaders", metadata.Sender);
 			cmd.Parameters.AddWithValue ("$replyTo", metadata.ReplyTo);
 			cmd.Parameters.AddWithValue ("$inReplyTo", metadata.InReplyTo);
+			cmd.Parameters.AddWithValue ("$protection", metadata.Protection);
 			cmd.Parameters.AddWithValue ("$sent", (object?) metadata.Sent ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$attached", (object?) metadata.HasAttachments ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$names", (object?) metadata.AttachmentNames ?? DBNull.Value);
@@ -89,12 +96,13 @@ namespace DoodleMail.Storage {
 		/// <param name="Reader">The ordered scan, valid only until the next read.</param>
 		/// <param name="Unread">Whether this membership is unread.</param>
 		/// <param name="Flagged">Whether this membership is flagged.</param>
+		/// <param name="Answered">Whether this membership is marked as answered.</param>
 		/// <param name="Size">The archived MIME file length in bytes.</param>
 		/// <param name="InternalTicks">The archive's receipt instant in UTC ticks.</param>
 		/// <param name="ReferenceTime">The reference time shared by all rows in the query.</param>
-		/// <param name="MimeColumn">First column of the filename and MIME type pair, or -1 if not requested.</param>
+		/// <param name="MimeColumn">First column of the filename, MIME type and protection fields, or -1 if not requested.</param>
 		/// <param name="Metadata">Values obtained after the scan's SQLite snapshot was opened.</param>
-		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, long Size, long InternalTicks,
+		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, bool Answered, long Size, long InternalTicks,
 			DateTimeOffset ReferenceTime, int MimeColumn, SearchMetadata? Metadata = null)
 		{
 			/// <summary>
@@ -109,6 +117,13 @@ namespace DoodleMail.Storage {
 			/// </summary>
 			public bool NeedsHeaderIndex {
 				get { return !Metadata.HasValue && Reader.IsDBNull (16); }
+			}
+
+			/// <summary>
+			/// Gets whether reading just the outer headers can supply missing MIME protection metadata.
+			/// </summary>
+			public bool NeedsProtectionIndex {
+				get { return !Metadata.HasValue && MimeColumn >= 0 && Reader.IsDBNull (MimeColumn + 2); }
 			}
 
 			/// <summary>
@@ -133,10 +148,13 @@ namespace DoodleMail.Storage {
 			}
 
 			/// <summary>
-			/// Tests indexed filenames or media types, returning null if the field still needs indexing.
+			/// Tests indexed MIME metadata, returning null if the field still needs indexing.
 			/// </summary>
 			public bool? MatchesMime (MimeSearchQuery query)
 			{
+				if (query.IsProtection)
+					return NeedsProtectionIndex ? null : query.Matches (Metadata?.Protection ?? Reader.GetString (MimeColumn + 2));
+
 				int column = query.IsMimeType ? MimeColumn + 1 : MimeColumn;
 				var json = query.IsMimeType ? Metadata?.MimeTypes : Metadata?.AttachmentNames;
 
@@ -261,6 +279,8 @@ namespace DoodleMail.Storage {
 			case SearchTerm.NotSeen: return row.Unread;
 			case SearchTerm.Flagged: return row.Flagged;
 			case SearchTerm.NotFlagged: return !row.Flagged;
+			case SearchTerm.Answered: return row.Answered;
+			case SearchTerm.NotAnswered: return !row.Answered;
 			case SearchTerm.Filter when query is MimeSearchQuery mime:
 				return row.MatchesMime (mime);
 			case SearchTerm.LargerThan when query is NumericSearchQuery larger:
@@ -353,7 +373,7 @@ namespace DoodleMail.Storage {
 
 			using var file = OpenMessage (email);
 
-			if (usesHeaders && row.NeedsHeaderIndex) {
+			if ((usesHeaders && row.NeedsHeaderIndex) || row.NeedsProtectionIndex) {
 				var headers = HeaderList.Load (file, cancellationToken);
 				var metadata = ReadSearchMetadata (headers, null, cancellationToken);
 
@@ -388,10 +408,10 @@ namespace DoodleMail.Storage {
 			cmd.Transaction = transaction;
 			cmd.CommandText = """
 				UPDATE emails SET list_id_headers=$lists,to_headers=$to,cc_headers=$cc,bcc_headers=$bcc,sent_date=$sent,
-					sender_headers=$senderHeaders,reply_to_headers=$replyTo,in_reply_to_headers=$inReplyTo,
+					sender_headers=$senderHeaders,reply_to_headers=$replyTo,in_reply_to_headers=$inReplyTo,mime_protection=$protection,
 					has_attachments=COALESCE($attached,has_attachments),attachment_names=COALESCE($names,attachment_names),
 					mime_types=COALESCE($types,mime_types)
-				WHERE id=$id AND (in_reply_to_headers IS NULL OR ($attached IS NOT NULL AND
+				WHERE id=$id AND (in_reply_to_headers IS NULL OR mime_protection IS NULL OR ($attached IS NOT NULL AND
 					(has_attachments IS NULL OR attachment_names IS NULL OR mime_types IS NULL)))
 				""";
 
@@ -451,7 +471,8 @@ namespace DoodleMail.Storage {
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
 				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date,sender_headers,reply_to_headers,in_reply_to_headers,message_id" : string.Empty) +
 				(usesReferences ? ",thread_refs" : string.Empty) +
-				(usesMime ? ",attachment_names,mime_types" : string.Empty) +
+				",answered" +
+				(usesMime ? ",attachment_names,mime_types,mime_protection" : string.Empty) +
 				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
 				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
@@ -460,10 +481,11 @@ namespace DoodleMail.Storage {
 			var backfill = new Dictionary<Guid, SearchMetadata> ();
 
 			using (var reader = cmd.ExecuteReader ()) {
-				int mimeColumn = usesMime ? reader.FieldCount - 2 : -1;
+				int answeredColumn = reader.GetOrdinal ("answered");
+				int mimeColumn = usesMime ? reader.GetOrdinal ("attachment_names") : -1;
 
 				while (reader.Read ()) {
-					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5),
+					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5), reader.GetBoolean (answeredColumn),
 						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn);
 
 					if (MatchesPlan (with, without, row, usesHeaders, backfill, cancellationToken))
