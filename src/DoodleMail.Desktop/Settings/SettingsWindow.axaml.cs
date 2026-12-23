@@ -325,7 +325,7 @@ namespace DoodleMail.Desktop {
 			return [
 				YourAccounts, SignaturesNav, LanguageNav, AppearanceNav, NotificationsNav, AccessibilityNav, AboutNav,
 				MessageListNav, ReadingPaneNav, FolderPaneNav, ComposeNav, AttachmentsNav, CustomizeActionsNav, MessageHandlingNav,
-				SecureMailNav, OpenPgpKeysNav, ImagesAndPrivacyNav, MailSearchNav, PeopleViewNav
+				MailSearchNav, ImagesAndPrivacyNav, SecureMailNav, OpenPgpKeysNav, PeopleViewNav
 			];
 		}
 

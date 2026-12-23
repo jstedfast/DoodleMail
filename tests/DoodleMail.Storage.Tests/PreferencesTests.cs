@@ -23,6 +23,22 @@ namespace DoodleMail.Storage.Tests {
 			File.Delete (path);
 		}
 
+		/// <summary>
+		/// A 1080p laptop with a taskbar must fit the entire window, not just its client area.
+		/// The monitor scale applies to physical pixels but not to the measured frame in logical units.
+		/// </summary>
+		[TestCase (1.0, 1032, 1904, 993)]
+		[TestCase (1.25, 1020, 1520, 777)]
+		[TestCase (1.5, 1008, 1264, 633)]
+		[TestCase (1.75, 996, 1081, 530)]
+		[TestCase (2.0, 984, 944, 453)]
+		public void WindowClientFitsScaledWorkArea (double scale, int workHeight, int width, int height)
+		{
+			var limit = WindowDimensions.ClientLimit (1920, workHeight, scale, 16, 39);
+
+			Assert.That (limit, Is.EqualTo (new WindowDimensions (width, height)));
+		}
+
 		[Test]
 		public void FirstRunReadsDefaultsWithoutMissingFileExceptions ()
 		{

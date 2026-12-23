@@ -679,10 +679,10 @@
               <RadioButton x:Name="AttachmentsNav" Theme="{StaticResource SettingsSubpage}" Content="Attachments"/>
               <RadioButton x:Name="CustomizeActionsNav" Theme="{StaticResource SettingsSubpage}" Content="Customize actions"/>
               <RadioButton x:Name="MessageHandlingNav" Theme="{StaticResource SettingsSubpage}" Content="Message handling"/>
+              <RadioButton x:Name="MailSearchNav" Theme="{StaticResource SettingsSubpage}" Content="Search"/>
+              <RadioButton x:Name="ImagesAndPrivacyNav" Theme="{StaticResource SettingsSubpage}" Content="Images and privacy"/>
               <RadioButton x:Name="SecureMailNav" Theme="{StaticResource SettingsSubpage}" Content="S/MIME"/>
               <RadioButton x:Name="OpenPgpKeysNav" Theme="{StaticResource SettingsSubpage}" Content="OpenPGP" IsCheckedChanged="OnKeyPageSelected"/>
-              <RadioButton x:Name="ImagesAndPrivacyNav" Theme="{StaticResource SettingsSubpage}" Content="Images and privacy"/>
-              <RadioButton x:Name="MailSearchNav" Theme="{StaticResource SettingsSubpage}" Content="Search"/>
               </StackPanel>
             </ScrollViewer>
           </Border>

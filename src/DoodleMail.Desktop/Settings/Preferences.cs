@@ -467,7 +467,22 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	/// <param name="Width">Restored width.</param>
 	/// <param name="Height">Restored height.</param>
-	internal sealed record WindowDimensions (double Width, double Height);
+	internal sealed record WindowDimensions (double Width, double Height)
+	{
+		/// <summary>
+		/// Calculates the largest client size that fits the monitor after allowing for window decorations.
+		/// </summary>
+		/// <param name="width">Work area width in physical pixels, excluding the taskbar.</param>
+		/// <param name="height">Work area height in physical pixels, excluding the taskbar.</param>
+		/// <param name="scale">Physical pixels per device-independent pixel on this monitor.</param>
+		/// <param name="borders">Combined left and right borders in device-independent pixels.</param>
+		/// <param name="chrome">Combined title bar and vertical borders in device-independent pixels.</param>
+		/// <returns>Whole device-independent pixels, rounded down to avoid overflowing the work area.</returns>
+		internal static WindowDimensions ClientLimit (int width, int height, double scale, double borders, double chrome)
+		{
+			return new WindowDimensions (Math.Max (1, Math.Floor (width / scale - borders)), Math.Max (1, Math.Floor (height / scale - chrome)));
+		}
+	}
 
 	/// <summary>
 	/// Persists message list column proportions so the table can scale to a different viewport width.

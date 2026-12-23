@@ -97,15 +97,7 @@ namespace DoodleMail.Desktop {
 				Opened += (_, _) => Email.Focus ();
 			}
 
-			Opened += OnOpened;
 			Closed += (_, _) => stop.Cancel ();
-		}
-
-		void OnOpened (object? sender, EventArgs e)
-		{
-			// Keep the size-to-content dialog within the screen's work area; the scroll viewer takes the overflow.
-			if (Screens.ScreenFromWindow (this) is { } screen)
-				MaxHeight = screen.WorkingArea.Height / screen.Scaling;
 		}
 
 		void OnCancel (object? sender, RoutedEventArgs e)

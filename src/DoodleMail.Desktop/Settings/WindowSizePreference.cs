@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -16,24 +17,74 @@ namespace DoodleMail.Desktop {
 	internal static class WindowSizePreference
 	{
 		/// <summary>
-		/// Looks up the window's work area, falling back to the primary screen.
+		/// Fits all desktop windows to the monitor on which they open, including dialogs without a saved size.
 		/// </summary>
-		/// <param name="window">The window used to select the screen.</param>
-		/// <returns>The work area in device-independent pixels, or an unbounded size if no screen is available.</returns>
-		static Size WorkArea (Window window)
+		/// <remarks>
+		/// Register once before creating the main window. Avalonia raises the routed event before assigning
+		/// the owner; the instance Opened event has the owner, initial position and native frame measurements.
+		/// </remarks>
+		internal static void LimitStartupSizes ()
 		{
-			var screen = window.Screens.ScreenFromWindow (window) ?? window.Screens.Primary;
+			Window.WindowOpenedEvent.AddClassHandler<Window> ((window, _) => window.Opened += FitToScreen);
+		}
 
-			if (screen == null) {
+		static void FitToScreen (object? sender, EventArgs e)
+		{
+			var window = (Window) sender!;
+
+			window.Opened -= FitToScreen;
+			if (window.WindowState != WindowState.Normal)
+				return;
+
+			var screen = window.Screens.ScreenFromWindow (window.Owner as Window ?? window) ?? window.Screens.Primary;
+
+			if (screen == null || screen.WorkingArea.Width <= 0 || screen.WorkingArea.Height <= 0) {
 				Trace.TraceWarning ("Cannot determine window monitor; not limiting the window size.");
-				return new Size (double.PositiveInfinity, double.PositiveInfinity);
+				return;
 			}
 
-			return screen.WorkingArea.Size.ToSize (screen.Scaling);
+			var area = screen.WorkingArea;
+			var client = window.ClientSize;
+			var frame = window.FrameSize ?? client;
+			double borders = Math.Max (0, frame.Width - client.Width);
+			double chrome = Math.Max (0, frame.Height - client.Height);
+
+			// Some window managers don't report the size of their title bar and borders.
+			if (chrome == 0 && window.WindowDecorations == WindowDecorations.Full) {
+				borders = Math.Max (borders, 16);
+				chrome = 48;
+			}
+
+			var limit = WindowDimensions.ClientLimit (area.Width, area.Height, screen.Scaling, borders, chrome);
+
+			if (window.MinWidth > limit.Width)
+				window.MinWidth = limit.Width;
+			if (window.MinHeight > limit.Height)
+				window.MinHeight = limit.Height;
+
+			if (window.SizeToContent.HasFlag (SizeToContent.Width))
+				window.MaxWidth = Math.Min (window.MaxWidth, limit.Width);
+			else if (client.Width > limit.Width)
+				window.Width = limit.Width;
+
+			if (window.SizeToContent.HasFlag (SizeToContent.Height))
+				window.MaxHeight = Math.Min (window.MaxHeight, limit.Height);
+			else if (client.Height > limit.Height)
+				window.Height = limit.Height;
+
+			// Centering an oversized window can put its title bar above the work area.
+			var fitted = new Size (Math.Min (client.Width, limit.Width) + borders, Math.Min (client.Height, limit.Height) + chrome);
+			var pixels = PixelSize.FromSize (fitted, screen.Scaling);
+			var position = window.Position;
+			int x = Math.Clamp (position.X, area.X, Math.Max (area.X, area.Right - pixels.Width));
+			int y = Math.Clamp (position.Y, area.Y, Math.Max (area.Y, area.Bottom - pixels.Height));
+
+			if (x != position.X || y != position.Y)
+				window.Position = new PixelPoint (x, y);
 		}
 
 		/// <summary>
-		/// Restores the saved size for <paramref name="key"/> when the window opens and saves it on closing.
+		/// Restores the saved size for <paramref name="key"/> before initial layout and saves it on closing.
 		/// </summary>
 		/// <remarks>
 		/// Only the normal (restored) size is saved: closing a maximized window keeps the size it would restore to.
@@ -43,26 +94,16 @@ namespace DoodleMail.Desktop {
 		/// <param name="key">The settings key shared by windows that should reopen at the same size.</param>
 		internal static void Attach (Window window, string key)
 		{
-			var restored = new Size (window.Width, window.Height);
-
-			window.Opened += (_, _) => {
-				double width = window.Width, height = window.Height;
-
-				if (Preferences.User.Get<WindowDimensions> (key) is { } size) {
-					if (size.Width > 0 && size.Height > 0) {
-						width = size.Width;
-						height = size.Height;
-					} else {
-						Trace.TraceWarning ("Invalid window dimensions for {0}; using defaults.", key);
-					}
+			if (Preferences.User.Get<WindowDimensions> (key) is { } size) {
+				if (size.Width > 0 && size.Height > 0) {
+					window.Width = Math.Max (window.MinWidth, size.Width);
+					window.Height = Math.Max (window.MinHeight, size.Height);
+				} else {
+					Trace.TraceWarning ("Invalid window dimensions for {0}; using defaults.", key);
 				}
+			}
 
-				var area = WorkArea (window.Owner as Window ?? window);
-
-				window.Width = Math.Clamp (width, window.MinWidth, Math.Max (window.MinWidth, area.Width));
-				window.Height = Math.Clamp (height, window.MinHeight, Math.Max (window.MinHeight, area.Height));
-				restored = new Size (window.Width, window.Height);
-			};
+			var restored = new Size (window.Width, window.Height);
 
 			window.PropertyChanged += (_, e) => {
 				if (e.Property == Window.ClientSizeProperty && window.WindowState == WindowState.Normal && window.IsVisible)

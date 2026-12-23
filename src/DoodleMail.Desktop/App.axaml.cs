@@ -314,6 +314,7 @@ namespace DoodleMail.Desktop {
 			parserErrors = new ParserErrorLog (Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "Logs"));
 
 			if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) {
+				WindowSizePreference.LimitStartupSizes ();
 				desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
 				desktop.MainWindow = new MainWindow ();
 				desktop.Exit += OnExit;
