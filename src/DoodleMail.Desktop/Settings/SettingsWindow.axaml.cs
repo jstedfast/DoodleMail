@@ -42,7 +42,8 @@ namespace DoodleMail.Desktop {
 		/// <param name="Address">Address label displayed for the account.</param>
 		/// <param name="Service">Provider label, or the protocol and host for other accounts.</param>
 		/// <param name="Icon">Provider image loaded from the application's Avalonia resources.</param>
-		internal sealed record AccountRow (MailAccount Account, string Address, string Service, IImage Icon)
+		/// <param name="CanReorder">Whether another account is available to move this one past.</param>
+		internal sealed record AccountRow (MailAccount Account, string Address, string Service, IImage Icon, bool CanReorder)
 		{
 			/// <summary>
 			/// Gets the account description followed by its address, or just the address when no distinct description is set.
@@ -133,7 +134,7 @@ namespace DoodleMail.Desktop {
 
 			searchEntries = [
 				new SearchEntry ("People → View → Display contacts as", "contact list name order first last given family", PeopleTab, ContactFirstName),
-				new SearchEntry ("Accounts → Your accounts", "email add manage mailbox", AccountsTab, AddAccountButton),
+				new SearchEntry ("Accounts → Your accounts", "email add manage mailbox reorder drag sort", AccountsTab, AddAccountButton),
 				new SearchEntry ("General → Display language", "language and time English", GeneralTab, DisplayLanguage),
 				new SearchEntry ("General → Date format", "language and time received message list date", GeneralTab, DateFormat),
 				new SearchEntry ("General → Time format", "language and time received message list 12-hour 24-hour clock AM PM", GeneralTab, TimeFormat),
@@ -1257,7 +1258,7 @@ namespace DoodleMail.Desktop {
 
 		void SetAccounts (IReadOnlyList<MailAccount> accounts)
 		{
-			AccountsList.ItemsSource = accounts.Select (Row).ToArray ();
+			AccountsList.ItemsSource = accounts.Select (account => Row (account, accounts.Count > 1)).ToArray ();
 			EmptyNotice.IsVisible = accounts.Count == 0;
 		}
 
@@ -1269,7 +1270,7 @@ namespace DoodleMail.Desktop {
 				SetAccounts (accounts);
 		}
 
-		static AccountRow Row (MailAccount account)
+		static AccountRow Row (MailAccount account, bool canReorder)
 		{
 			string address = account.EmailAddress ?? account.Login;
 			string host = account.Host.TrimEnd ('.').ToLowerInvariant ();
@@ -1294,7 +1295,7 @@ namespace DoodleMail.Desktop {
 				break;
 			}
 
-			return new AccountRow (account, address, service, ProviderLogo (logo));
+			return new AccountRow (account, address, service, ProviderLogo (logo), canReorder);
 		}
 
 		static Bitmap ProviderLogo (string name)

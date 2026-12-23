@@ -712,6 +712,7 @@ namespace DoodleMail.Desktop {
 				settings.ConversationGroupingChanged += ApplyConversationGrouping;
 				settings.ReaderConversationChanged += ApplyReaderConversation;
 				settings.TrustedImageHostsChanged += Body.SetTrustedImageHosts;
+				settings.AccountOrderChanged += OnAccountOrderChanged;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
 				settings.SearchSyntaxChanged += syntax => {

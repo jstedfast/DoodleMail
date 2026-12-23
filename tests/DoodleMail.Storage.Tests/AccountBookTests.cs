@@ -530,6 +530,7 @@ namespace DoodleMail.Storage.Tests {
 					cmd.ExecuteNonQuery ();
 					File.Delete (cachePath);
 					cmd.CommandText = """
+						ALTER TABLE profiles DROP COLUMN sort_order;
 						DROP TABLE sending_identities;
 						ALTER TABLE sender_names DROP COLUMN preferred_sender;
 						ALTER TABLE contact_details DROP COLUMN birthday;
@@ -929,6 +930,76 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		/// <summary>
+		/// Upgraded profiles keep their alphabetical order until reordered. Sender groups follow
+		/// that order across restarts, credential updates, removal and new account setup.
+		/// </summary>
+		[Test]
+		public void AccountOrderSurvivesMigrationAndProfileChanges ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var work = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "work@example.org", "imap.gmail.com", 993);
+				var home = work with { Id = Guid.NewGuid (), Login = "home@example.org" };
+				var alias = new SendingIdentity (work, "alias@example.org", "Alias", null, false, true);
+
+				book.Save (work, [1]);
+				book.Save (home, [2]);
+				book.ReplaceSendingIdentities (work, [alias with { Address = work.Login, IsDefault = true }, alias]);
+
+				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "accounts.db")};Pooling=False")) {
+					db.Open ();
+					using var cmd = db.CreateCommand ();
+
+					cmd.CommandText = "ALTER TABLE profiles DROP COLUMN sort_order; PRAGMA user_version=7;";
+					cmd.ExecuteNonQuery ();
+				}
+
+				Assert.That (book.List (), Is.EqualTo (new[] { home, work }));
+				book.SetAccountOrder ([work.Id, home.Id]);
+				book.Save (work, [3]);
+
+				var reopened = new AccountBook (root.FullName);
+				var senders = reopened.GetSendingIdentities (reopened.List ());
+
+				Assert.That (senders.Select (sender => sender.Address), Is.EqualTo (new[] { work.Login, alias.Address, home.Login }));
+				reopened.Save (work with { Id = Guid.NewGuid (), Login = "b@example.org" }, [5]);
+				reopened.Save (work with { Id = Guid.NewGuid (), Login = "a@example.org" }, [4]);
+				reopened.Delete (home.Id);
+				Assert.That (reopened.List ().Select (account => account.Login), Is.EqualTo (new[] { work.Login, "b@example.org", "a@example.org" }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// An incomplete, duplicate or stale list cannot partially overwrite the saved order.
+		/// </summary>
+		[Test]
+		public void InvalidAccountOrderLeavesAllPositionsUnchanged ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var a = new MailAccount (Guid.NewGuid (), MailHost.Other, "a", "imap.example", 993);
+				var b = a with { Id = Guid.NewGuid (), Login = "b" };
+
+				book.Save (a, [1]);
+				book.Save (b, [2]);
+				book.SetAccountOrder ([b.Id, a.Id]);
+
+				Assert.Throws<ArgumentException> (() => book.SetAccountOrder ([a.Id, a.Id]));
+				Assert.Throws<InvalidOperationException> (() => book.SetAccountOrder ([a.Id]));
+				Assert.Throws<InvalidOperationException> (() => book.SetAccountOrder ([a.Id, Guid.NewGuid ()]));
+				Assert.That (book.List (), Is.EqualTo (new[] { b, a }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Upgrading an existing account preserves its login and local override across provider refreshes.
 		/// Deleted addresses cannot remain selected or leak into another profile.
 		/// </summary>
@@ -950,7 +1021,12 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 
-					cmd.CommandText = "DROP TABLE sending_identities; ALTER TABLE sender_names DROP COLUMN preferred_sender; PRAGMA user_version=6;";
+					cmd.CommandText = """
+						ALTER TABLE profiles DROP COLUMN sort_order;
+						DROP TABLE sending_identities;
+						ALTER TABLE sender_names DROP COLUMN preferred_sender;
+						PRAGMA user_version=6;
+						""";
 					cmd.ExecuteNonQuery ();
 				}
 
@@ -997,7 +1073,7 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = "PRAGMA user_version";
-					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (7));
+					Assert.That (cmd.ExecuteScalar (), Is.EqualTo (8));
 				}
 
 				var accounts = book.List ();
@@ -1033,6 +1109,7 @@ namespace DoodleMail.Storage.Tests {
 					db.Open ();
 					using var cmd = db.CreateCommand ();
 					cmd.CommandText = """
+						ALTER TABLE profiles DROP COLUMN sort_order;
 						DROP TABLE sending_identities;
 						ALTER TABLE sender_names DROP COLUMN preferred_sender;
 						DROP TABLE contact_grants; DROP TABLE contact_addresses; DROP TABLE contact_details;

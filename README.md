@@ -61,7 +61,7 @@ its run number and attempt as the second argument to `publish.ps1`.
 
 ## First release checklist
 
-- [x] Fresh account databases (`accounts.db`) use schema version 6; local mail
+- [x] Fresh account databases (`accounts.db`) use schema version 8; local mail
   archives (`archive.db`) use version 4. Versions 1 through 3 upgrade in place;
   searches fill in missing metadata as needed. Opening a supported version 1 account
   database preserves the old sender name as both the initial local description
@@ -931,6 +931,11 @@ the remaining delay. Each message has its own countdown. **Settings → Mail →
 Compose → Undo send** offers Off, 5, 10, 20 or 30 seconds. This delays SMTP
 submission; it cannot recall mail after delivery starts. Closing DoodleMail
 leaves the message queued with its original deadline.
+
+In **Settings → Accounts → Your accounts**, drag the handle beside an account
+or focus it and press Up or Down. The order is saved immediately and applies
+to the folder tree, People and the **From** list in new compose windows.
+After you reorder accounts, new accounts appear at the end of the list.
 
 For Gmail and Microsoft 365, open **Settings → Accounts → Your accounts →
 Manage → Sending identities**. Choose **Refresh** to retrieve your From

@@ -358,7 +358,7 @@
             <TextBlock Classes="SectionTitle" Text="Email accounts" VerticalAlignment="Center" Margin="0"/>
           </DockPanel>
           <Grid Margin="20,0,16,12">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ScrollViewer x:Name="AccountScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <ItemsControl x:Name="AccountsList" AutomationProperties.Name="Configured accounts">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="local:SettingsWindow+AccountRow">
@@ -366,6 +366,15 @@
                       <DockPanel>
                         <Button DockPanel.Dock="Right" Content="Manage" Width="96" Height="32" Margin="8,0,0,0"
                                 VerticalAlignment="Center" Click="OnManage" Theme="{StaticResource OutlineButton}"/>
+                        <Border x:Name="AccountHandle" Width="28" Height="36" Margin="0,0,8,0" Background="Transparent"
+                                IsVisible="{Binding CanReorder}" Focusable="True" Cursor="SizeNorthSouth"
+                                AutomationProperties.Name="{Binding Title, StringFormat='Reorder {0}'}"
+                                ToolTip.Tip="Drag or use the up and down arrow keys to reorder accounts"
+                                PointerPressed="OnAccountPress" PointerMoved="OnAccountMove" PointerReleased="OnAccountRelease"
+                                PointerCaptureLost="OnAccountCaptureLost" KeyDown="OnAccountKey">
+                          <Path HorizontalAlignment="Center" VerticalAlignment="Center" Fill="{DynamicResource TextFillColorSecondaryBrush}"
+                                Data="M0,0 h3 v3 h-3 Z M6,0 h3 v3 h-3 Z M0,6 h3 v3 h-3 Z M6,6 h3 v3 h-3 Z M0,12 h3 v3 h-3 Z M6,12 h3 v3 h-3 Z"/>
+                        </Border>
                         <Image Width="36" Height="36" Source="{Binding Icon}" Margin="0,0,12,0"/>
                         <StackPanel VerticalAlignment="Center">
                           <TextBlock Text="{Binding Title}" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
@@ -377,6 +386,14 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
             </ScrollViewer>
+            <Canvas IsHitTestVisible="False">
+              <Border x:Name="AccountGhost" IsVisible="False" Opacity="0.82" CornerRadius="6"
+                      Background="{DynamicResource SolidBackgroundFillColorBaseBrush}" BoxShadow="0 3 12 0 #40000000">
+                <Border x:Name="AccountGhostRow"/>
+              </Border>
+            </Canvas>
+            <Border x:Name="AccountDropLine" Height="2" VerticalAlignment="Top" Background="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                    IsHitTestVisible="False" IsVisible="False"/>
             <TextBlock x:Name="EmptyNotice" Text="No accounts yet. Choose Add account to get started."
                        TextWrapping="Wrap" Margin="12" IsHitTestVisible="False"/>
           </Grid>

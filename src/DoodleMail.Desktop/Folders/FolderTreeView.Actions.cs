@@ -269,10 +269,12 @@ namespace DoodleMail.Desktop {
 			var root = FolderNode ("All folders");
 			root.ClearValue (ThemeProperty);
 			root.IsExpanded = true;
-			foreach (var branch in roots.Values.Prepend (localRoot)) {
+
+			foreach (var branch in Folders.Items.Cast<TreeViewItem> ().SkipWhile (row => row != localRoot)) {
 				if (FilingBranch (branch, eligible) is { } copy)
 					root.Items.Add (copy);
 			}
+
 			return root;
 		}
 
@@ -281,6 +283,7 @@ namespace DoodleMail.Desktop {
 			var copy = FolderNode (TextSearch.GetText (row) ?? "", row.Tag is Location ? Details (row).Icon : "Folder");
 			copy.ClearValue (ThemeProperty);
 			copy.IsExpanded = row.IsExpanded;
+
 			if (row.Tag is Location target && eligible.Contains (target))
 				copy.Tag = new MoveFolderChoice (target, false);
 
@@ -288,6 +291,7 @@ namespace DoodleMail.Desktop {
 				if (FilingBranch (child, eligible) is { } branch)
 					copy.Items.Add (branch);
 			}
+
 			return copy.Tag != null || copy.ItemCount > 0 ? copy : null;
 		}
 
@@ -504,6 +508,35 @@ namespace DoodleMail.Desktop {
 			int index = keys.IndexOf (key);
 
 			return index >= 0 ? index : int.MaxValue;
+		}
+
+		/// <summary>
+		/// Orders existing account branches without rebuilding their mailboxes or navigating away from the selection.
+		/// </summary>
+		/// <param name="accounts">Displayed accounts in their saved order, following the fixed Local Folders group.</param>
+		internal void SetAccountOrder (IReadOnlyList<MailAccount> accounts)
+		{
+			var selected = Folders.SelectedItem as TreeViewItem;
+			int start = Folders.Items.IndexOf (localRoot) + 1;
+			bool previous = rebuilding;
+
+			rebuilding = true;
+
+			try {
+				for (int i = 0; i < accounts.Count; i++) {
+					var root = roots[accounts[i].Id];
+
+					if (Folders.Items[start + i] != root) {
+						Folders.Items.Remove (root);
+						Folders.Items.Insert (start + i, root);
+					}
+				}
+
+				if (selected != null)
+					Reselect (selected);
+			} finally {
+				rebuilding = previous;
+			}
 		}
 
 		/// <summary>

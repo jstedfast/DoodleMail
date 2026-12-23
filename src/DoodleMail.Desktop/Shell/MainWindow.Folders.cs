@@ -129,6 +129,15 @@ namespace DoodleMail.Desktop {
 			SendEml.IsEnabled = profiles.Count != 0;
 		}
 
+		void OnAccountOrderChanged (Guid[] order)
+		{
+			var profiles = order.Join (notificationAccounts, id => id, account => account.Id, (_, account) => account).ToList ();
+
+			notificationAccounts = profiles;
+			SendEml.ItemsSource = profiles;
+			FolderTree.SetAccountOrder (profiles);
+		}
+
 		void UpdateBranches (MailAccount account, string? movedTo = null)
 		{
 			var entries = ImapInbox.Folders (account);

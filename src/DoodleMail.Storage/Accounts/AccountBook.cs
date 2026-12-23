@@ -58,7 +58,7 @@ namespace DoodleMail.Storage {
 					cmd.Transaction = null;
 				}
 
-				if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7))
+				if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8))
 					throw new NotSupportedException ($"Unsupported DoodleMail account database version {version}. Preserve the database for recovery.");
 
 				// Pre-release v1 did not include the Archive mapping.
@@ -66,7 +66,7 @@ namespace DoodleMail.Storage {
 				if (cmd.ExecuteScalar () == null)
 					throw new InvalidDataException ("Unrecognized account database schema; preserve the database for recovery.");
 
-				if (version < 7) {
+				if (version < 8) {
 					using var transaction = db.BeginTransaction ();
 					cmd.Transaction = transaction;
 					cmd.CommandText = "PRAGMA user_version";
@@ -93,6 +93,8 @@ namespace DoodleMail.Storage {
 						AddContactPersonalDetails (cmd);
 					if (version < 7)
 						CreateSendingIdentities (cmd);
+					if (version < 8)
+						AddAccountOrder (cmd);
 
 					transaction.Commit ();
 				}
@@ -135,6 +137,16 @@ namespace DoodleMail.Storage {
 			AddContactFields (cmd);
 			AddContactPersonalDetails (cmd);
 			CreateSendingIdentities (cmd);
+			AddAccountOrder (cmd);
+		}
+
+		static void AddAccountOrder (SqliteCommand cmd)
+		{
+			cmd.CommandText = """
+				ALTER TABLE profiles ADD COLUMN sort_order INTEGER;
+				PRAGMA user_version=8;
+				""";
+			cmd.ExecuteNonQuery ();
 		}
 
 		/// <summary>
@@ -143,7 +155,7 @@ namespace DoodleMail.Storage {
 		/// <remarks>
 		/// Each call reads a fresh snapshot. Changing the returned collection does not update saved accounts.
 		/// </remarks>
-		/// <returns>The profiles ordered by login and host.</returns>
+		/// <returns>The profiles in the saved order, or by login and host until an order is saved.</returns>
 		/// <exception cref="SqliteException">
 		/// The account database could not be opened or read.
 		/// </exception>
@@ -157,7 +169,7 @@ namespace DoodleMail.Storage {
 					s.host,s.port,s.security,s.username,address,coalesce(name,''),coalesce(server_saves_sent,0),archive,coalesce(description,''),preferred_sender
 					FROM profiles LEFT JOIN options USING(id) LEFT JOIN account_addresses USING(id)
 					LEFT JOIN sender_names USING(id)
-					LEFT JOIN submission_settings s USING(id) ORDER BY login,profiles.host
+					LEFT JOIN submission_settings s USING(id) ORDER BY sort_order,login,profiles.host
 				""";
 
 			using var reader = cmd.ExecuteReader ();
@@ -180,6 +192,56 @@ namespace DoodleMail.Storage {
 			}
 
 			return accounts;
+		}
+
+		/// <summary>
+		/// Saves the order in which <see cref="List"/> returns accounts.
+		/// </summary>
+		/// <remarks>
+		/// All positions change together. New accounts follow the ordered profiles, and deleting a
+		/// profile leaves the relative order of the remaining accounts unchanged.
+		/// </remarks>
+		/// <param name="ids">Every saved account identifier exactly once, in display order.</param>
+		/// <exception cref="ArgumentException">
+		/// An identifier appears more than once.
+		/// </exception>
+		/// <exception cref="InvalidOperationException">
+		/// The identifiers do not match the current set of accounts. The saved order is unchanged.
+		/// </exception>
+		/// <exception cref="SqliteException">
+		/// The database could not commit the new order.
+		/// </exception>
+		public void SetAccountOrder (IReadOnlyList<Guid> ids)
+		{
+			const string changed = "The set of saved accounts has changed.";
+
+			if (ids.Distinct ().Count () != ids.Count)
+				throw new ArgumentException ("An account cannot appear more than once.", nameof (ids));
+
+			using var db = Open ();
+			using var transaction = db.BeginTransaction ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.Transaction = transaction;
+			cmd.CommandText = "SELECT count(*) FROM profiles";
+
+			if ((long) cmd.ExecuteScalar ()! != ids.Count)
+				throw new InvalidOperationException (changed);
+
+			cmd.CommandText = "UPDATE profiles SET sort_order=$position WHERE id=$id";
+
+			var position = cmd.Parameters.Add ("$position", SqliteType.Integer);
+			var id = cmd.Parameters.Add ("$id", SqliteType.Text);
+
+			for (int i = 0; i < ids.Count; i++) {
+				position.Value = i;
+				id.Value = ids[i];
+
+				if (cmd.ExecuteNonQuery () != 1)
+					throw new InvalidOperationException (changed);
+			}
+
+			transaction.Commit ();
 		}
 
 		/// <summary>
@@ -588,8 +650,10 @@ namespace DoodleMail.Storage {
 			using var cmd = db.CreateCommand ();
 
 			cmd.Transaction = transaction;
+			// Until the first manual reorder, max(sort_order) stays NULL and List sorts by login and host.
 			cmd.CommandText = """
-				INSERT INTO profiles VALUES ($id,$provider,$login,$host,$port,$credential)
+				INSERT INTO profiles (id,provider,login,host,port,credential,sort_order)
+					VALUES ($id,$provider,$login,$host,$port,$credential,(SELECT max(sort_order)+1 FROM profiles))
 				ON CONFLICT(id) DO UPDATE SET credential=excluded.credential;
 				INSERT OR REPLACE INTO options (id,starttls,configured,sent,drafts,server_saves_sent,archive)
 					VALUES ($id,$starttls,$configured,$sent,$drafts,$serverSavesSent,$archive);
