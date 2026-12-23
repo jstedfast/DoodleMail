@@ -29,7 +29,8 @@ namespace DoodleMail.Desktop {
 
 	internal static partial class ImapInbox
 	{
-		static readonly string[] CachedHeaders = [.. ImapSortCache.ImportanceHeaders, "List-Id", "List-Unsubscribe"];
+		// IMAP ENVELOPE substitutes From for absent Sender and Reply-To headers.
+		static readonly string[] CachedHeaders = [.. ImapSortCache.ImportanceHeaders, "List-Id", "List-Unsubscribe", "Sender", "Reply-To"];
 		const int MetadataBatchSize = 256;
 
 		/// <summary>

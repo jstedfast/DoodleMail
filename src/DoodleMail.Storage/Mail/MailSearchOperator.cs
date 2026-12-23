@@ -138,10 +138,14 @@ namespace DoodleMail.Storage {
 	public sealed class MailSearchOperator
 	{
 		static readonly MailSearchOperator[] fields = [
-			new MailSearchOperator ("from", null, SearchValueKind.Address, "Sender name or address", "alice@example.com"),
+			new MailSearchOperator ("from", null, SearchValueKind.Address, "Name or address in From", "alice@example.com"),
 			new MailSearchOperator ("to", null, SearchValueKind.Address, "Recipient in To", "bob@example.com"),
 			new MailSearchOperator ("cc", null, SearchValueKind.Address, "Recipient in Cc", "team@example.com"),
 			new MailSearchOperator ("bcc", null, SearchValueKind.Address, "Recipient in Bcc", "amy@example.com"),
+			new MailSearchOperator ("recipient", null, SearchValueKind.Address, "Recipient in To, Cc or Bcc", "amy@example.com"),
+			new MailSearchOperator ("participant", null, SearchValueKind.Address, "Name or address in From, To, Cc or Bcc", "alice@example.com"),
+			new MailSearchOperator ("replyto", null, SearchValueKind.Address, "Name or address in Reply-To", "support@example.com"),
+			new MailSearchOperator ("sender", null, SearchValueKind.Address, "Name or address in the Sender header", "notifications@example.com"),
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
 			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
 			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),

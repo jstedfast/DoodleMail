@@ -255,6 +255,9 @@ namespace DoodleMail.Storage {
 		/// proximity (word AROUND distance word) searches require Gmail server evaluation.
 		/// Gmail newer_than/older_than accept positive day counts as fixed 24-hour durations;
 		/// months, years and day counts beyond the portable seconds limit require Gmail.
+		/// In both dialects, <c>recipient:</c> searches To, Cc and Bcc, and <c>participant:</c>
+		/// also searches From. Only <c>sender:</c> and <c>replyto:</c> search the corresponding
+		/// Sender and Reply-To headers; neither falls back to From.
 		/// Both dialects accept <c>listid:</c>, which matches a complete bracketed identifier
 		/// in the List-Id header rather than searching its display name.
 		/// Both also support <c>filename:</c> for attachment name substrings or whole-name
@@ -1250,11 +1253,19 @@ namespace DoodleMail.Storage {
 				if (field == null || (field.Syntax.HasValue && field.Syntax != syntax))
 					throw new FormatException ($"Unknown {syntax} search operator: {key}:.");
 
-				// Shared address and subject fields take a word or quoted text. In a
-				// scoped group such as subject:(a OR b), each value arrives separately.
-				// Gmail resolves the special address 'me' using the signed-in identity.
-				if (syntax == SearchSyntax.Gmail && field.ValueKind == SearchValueKind.Address && value.Equals ("me", StringComparison.OrdinalIgnoreCase))
-					return Unsupported (key);
+				if (field.ValueKind == SearchValueKind.Address) {
+					bool native = field.Name is "from" or "to" or "cc" or "bcc" or "deliveredto";
+
+					// Only native Gmail fields can resolve 'me' using the signed-in identity.
+					if (syntax == SearchSyntax.Gmail && value.Equals ("me", StringComparison.OrdinalIgnoreCase)) {
+						if (!native)
+							throw new FormatException ($"Use your email address instead of 'me' with {key}:.");
+
+						return Unsupported (key);
+					}
+
+					gmailExtension |= !native;
+				}
 
 				switch (field.Name) {
 				case "filename" or "ext" or "mimetype":
@@ -1269,6 +1280,12 @@ namespace DoodleMail.Storage {
 				case "to": return Both (SearchQuery.ToContains (value));
 				case "cc": return Both (SearchQuery.CcContains (value));
 				case "bcc": return Both (SearchQuery.BccContains (value));
+				case "recipient" or "participant":
+					var recipients = SearchQuery.ToContains (value).Or (SearchQuery.CcContains (value)).Or (SearchQuery.BccContains (value));
+
+					return Both (field.Name == "participant" ? SearchQuery.FromContains (value).Or (recipients) : recipients);
+				case "replyto": return Both (SearchQuery.HeaderContains ("Reply-To", value));
+				case "sender": return Both (SearchQuery.HeaderContains ("Sender", value));
 				case "subject": return Both (SearchQuery.SubjectContains (value));
 				}
 

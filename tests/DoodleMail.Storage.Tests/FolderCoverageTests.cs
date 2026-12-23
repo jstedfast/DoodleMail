@@ -212,6 +212,47 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		/// <summary>
+		/// Negating a header condition must not include messages whose headers have not been fetched yet.
+		/// </summary>
+		[Test]
+		public async Task CachedAddressSearchDistinguishesMissingHeadersFromUnfetchedHeaders ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, movingToTrash: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+				var query = FolderQuery.Parse ("-sender:relay -replyto:support", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+				var criteria = query.Criteria (false);
+				var matches = new List<Guid> ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+				var ids = page.Select (row => row.UniqueId).ToArray ();
+
+				Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.False);
+				Assert.That (matches, Is.Empty);
+
+				cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["Sender", "Reply-To"])));
+				await cache.RefreshCachedPageExtrasAsync (client, key, ids, stop.Token);
+				await client.DisconnectAsync (true, stop.Token);
+
+				Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.True);
+				Assert.That (cache.GetCachedMembership (matches.Single ())!.Uid, Is.EqualTo (3));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Checks when a single-folder search can replace IMAP SEARCH and SORT with a cached UID snapshot.
 		/// </summary>
 		[Test]
@@ -1403,6 +1444,12 @@ namespace DoodleMail.Storage.Tests
 					await writer.WriteLineAsync ("* LSUB () \"/\" Spam");
 				} else if (command.StartsWith ("SELECT ", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 3 EXISTS\r\n* FLAGS (\\Seen \\Flagged \\Deleted)\r\n* OK [PERMANENTFLAGS (\\Seen \\Flagged \\Deleted)] flags\r\n* OK [UIDVALIDITY 17] valid");
+				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("REPLY-TO") && command.Contains ("SENDER")) {
+					for (int uid = 1; uid <= 3; uid++) {
+						string header = uid == 1 ? "Sender: relay@example.org\r\n\r\n" : uid == 2 ? "Reply-To: support@example.org\r\n\r\n" : "\r\n";
+
+						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (SENDER REPLY-TO)] {{{header.Length}}}\r\n{header})");
+					}
 				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("LIST-UNSUBSCRIBE")) {
 					for (int uid = 1; uid <= 3; uid++) {
 						string token = uid == 2 ? "abc" : "AbC";

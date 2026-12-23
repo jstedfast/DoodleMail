@@ -53,9 +53,23 @@ write `\"` for a literal quote and `\\` for a backslash.
 | `to:` | `to:team@example.org` | To recipients only |
 | `cc:` | `cc:(amy OR lee)` | Either name in Cc |
 | `bcc:` | `bcc:amy@example.org` | Bcc, when present in the message |
+| `recipient:` | `recipient:amy` | To, Cc or Bcc |
+| `participant:` | `participant:amy` | From, To, Cc or Bcc |
+| `sender:` | `sender:notifications` | The Sender header, not From |
+| `replyto:` | `replyto:support@example.org` | The Reply-To header |
 | `subject:` | `subject:"[PATCH]"` | Text in the subject |
 | `listid:` | `listid:gcc.gcc.gnu.org` | The complete List-Id identifier, not the list's display name |
 | `body:` (Outlook only) | `body:"order number"` | Message body only; `content:` is an alias |
+
+Use `participant:amy participant:lee` to find messages involving both
+people, regardless of who wrote them. To find messages where Amy was
+copied but wasn't in To, use `recipient:amy -to:amy`.
+
+`sender:` and `replyto:` match only explicit headers. If a mailing list
+sends a message on Amy's behalf, `from:amy` can match the author while
+`sender:` matches the list and `replyto:` matches its discussion address.
+Neither extra address counts toward `participant:`. In Gmail syntax, use
+an actual address rather than `me` with these four DoodleMail fields.
 
 To find a list identifier without reading headers, right-click a message
 and choose **Find messages like this...**. DoodleMail suggests its List-Id

@@ -269,6 +269,7 @@ namespace DoodleMail.Desktop {
 					return "Anywhere";
 
 				return field.Name switch {
+					"replyto" => "Reply-To",
 					"query" => "Saved search",
 					"listid" => "Mailing list ID",
 					"filename" => "Attachment name",

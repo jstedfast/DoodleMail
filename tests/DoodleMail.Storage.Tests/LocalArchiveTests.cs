@@ -185,9 +185,11 @@ namespace DoodleMail.Storage.Tests {
 			cmd.CommandText = "PRAGMA application_id";
 			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 			cmd.CommandText = "PRAGMA user_version";
-			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (5));
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (6));
 
-			cmd.CommandText = "ALTER TABLE emails DROP COLUMN mime_types;";
+			cmd.CommandText = "ALTER TABLE emails DROP COLUMN sender_headers; ALTER TABLE emails DROP COLUMN reply_to_headers;";
+			if (version < 5)
+				cmd.CommandText += "ALTER TABLE emails DROP COLUMN mime_types;";
 			if (version < 4)
 				cmd.CommandText += """
 					ALTER TABLE emails DROP COLUMN to_headers;
@@ -432,6 +434,63 @@ namespace DoodleMail.Storage.Tests {
 				db.Open ();
 				cmd.CommandText = "SELECT json_extract(attachment_names, '$[0]') FROM emails";
 				Assert.That (cmd.ExecuteScalar (), Is.EqualTo ("Caf\u00e9.txt"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Only From and the three recipient fields count as participants, even for relayed mail.
+		/// </summary>
+		[Test]
+		public void ParticipantSearchExcludesSenderAndReplyTo ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-participants-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var direct = ImportMime (folder, "inline");
+				var list = Import (store, "List\r\nFrom: author@example.org\r\nSender: relay@example.org\r\n" +
+					"Reply-To: =?utf-8?Q?Rene=CC=81?= <support@example.org>");
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (StructuredQuery (folder, "participant:amy recipient:(sales lee pat)", SearchSyntax.Gmail), Is.EqualTo (new[] { direct }));
+				Assert.That (StructuredQuery (folder, "recipient:amy OR participant:(relay OR support)", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (StructuredQuery (folder, "sender:RELAY replyto:Rene\u0301 -from:relay", SearchSyntax.Outlook), Is.EqualTo (new[] { list.Uid }));
+				Assert.That (StructuredQuery (folder, "sender:amy OR replyto:amy", SearchSyntax.Gmail), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Reading an old archive only needs the original file when a new header is first tested.
+		/// </summary>
+		[Test]
+		public void VersionFiveIndexesSenderAndReplyToOnDemandWithoutInvalidatingRecipients ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-legacy-addresses-");
+			var messages = Path.Combine (root.FullName, "messages");
+			var offline = Path.Combine (root.FullName, "offline");
+
+			try {
+				long uid;
+
+				using (var store = new LocalStore (root.FullName))
+					uid = Import (store, "List\r\nTo: amy@example.org\r\nSender: relay@example.org\r\nReply-To: team@example.org").Uid;
+
+				RestoreLegacySchema (root, 5);
+				Directory.Move (messages, offline);
+
+				using var reopened = new LocalStore (root.FullName);
+				var folder = reopened.GetFolder (LocalMailbox.Inbox);
+
+				Assert.That (StructuredQuery (folder, "recipient:amy -sent:2020-01-01", SearchSyntax.Outlook), Is.EqualTo (new[] { uid }));
+				Directory.Move (offline, messages);
+				Assert.That (StructuredQuery (folder, "-sender:relay", SearchSyntax.Gmail), Is.Empty);
+				Directory.Move (messages, offline);
+				Assert.That (StructuredQuery (folder, "replyto:team sender:relay -has:attachment", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
 			} finally {
 				root.Delete (true);
 			}
@@ -746,8 +805,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (4, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (5, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (5, 0, typeof (InvalidDataException))]
-		[TestCase (6, 0x444D4C41, typeof (NotSupportedException))]
-		[TestCase (6, 0, typeof (NotSupportedException))]
+		[TestCase (6, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (6, 0, typeof (InvalidDataException))]
+		[TestCase (7, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (7, 0, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
 		{

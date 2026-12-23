@@ -231,6 +231,9 @@ namespace DoodleMail.Storage.Tests {
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "subject:\"Sue said \\\"OK\\\"\" OR to:one AND (cc:two bcc:three)",
 			"Or(SubjectContains:Sue said \"OK\",And(ToContains:one,And(CcContains:two,BccContains:three)))")]
+		[TestCase (SearchSyntax.Gmail, "-recipient:amy", "Not(Or(Or(ToContains:amy,CcContains:amy),BccContains:amy))")]
+		[TestCase (SearchSyntax.Outlook, "participant:amy", "Or(FromContains:amy,Or(Or(ToContains:amy,CcContains:amy),BccContains:amy))")]
+		[TestCase (SearchSyntax.Gmail, "sender:relay replyto:(\"Amy Lee\" OR team)", "And(Sender:relay,Or(Reply-To:Amy Lee,Reply-To:team))")]
 		[TestCase (SearchSyntax.Gmail, "listid:staff.example.org OR from:Pat", "Or(List-Id:<staff.example.org>,FromContains:Pat)")]
 		[TestCase (SearchSyntax.Gmail, "listid://bad.example", "List-Id:<//bad.example>")]
 		[TestCase (SearchSyntax.Outlook, "NOT listid:\"<Staff.Example.Org>\"", "Not(List-Id:<Staff.Example.Org>)")]
@@ -338,6 +341,10 @@ namespace DoodleMail.Storage.Tests {
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "subject:(release notes) -has:attachment", true)]
 		[TestCase (SearchSyntax.Gmail, "from:ann OR (subject:x listid:staff.example)", false)]
+		[TestCase (SearchSyntax.Gmail, "recipient:amy", false)]
+		[TestCase (SearchSyntax.Gmail, "participant:amy", false)]
+		[TestCase (SearchSyntax.Gmail, "replyto:support", false)]
+		[TestCase (SearchSyntax.Gmail, "sender:relay", false)]
 		[TestCase (SearchSyntax.Gmail, "larger:5M", true)]
 		[TestCase (SearchSyntax.Gmail, "newer_than:2d", true)]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:penguin", false)]
@@ -373,6 +380,7 @@ namespace DoodleMail.Storage.Tests {
 		/// Unknown fields, malformed numeric bounds and invalid calendar dates never go to Gmail.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "labal:friends", "labal")]
+		[TestCase (SearchSyntax.Gmail, "recipient:me", "recipient")]
 		[TestCase (SearchSyntax.Gmail, "listid:news@lists.example", "listid")]
 		[TestCase (SearchSyntax.Outlook, "listid:\"Staff <staff.example>\"", "listid")]
 		[TestCase (SearchSyntax.Gmail, "is:imprtant", "is")]
@@ -417,6 +425,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "label:test OR is:flagged")]
 		[TestCase (SearchSyntax.Gmail, "listid:team.example OR label:team")]
 		[TestCase (SearchSyntax.Gmail, "label:team OR listid:team.example")]
+		[TestCase (SearchSyntax.Gmail, "label:team participant:amy")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:x label:family")]
 		[TestCase (SearchSyntax.Gmail, "older_than:3m fuzzy:(from:bob)")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(label:finance OR subject:report)")]

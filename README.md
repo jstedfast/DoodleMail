@@ -202,7 +202,7 @@ After the colon, try `is:` in Gmail syntax, `read:` in Outlook syntax, or
 For `after:` and `before:` in Gmail syntax or `received:` and `sent:` in Outlook
 syntax, select a suggested date or **Choose a date...** to open the calendar.
 The search box inserts a fixed date, such as `2026/02/01` or `2026-02-01`.
-For `from:`, `to:`, `cc:` and `bcc:`, type part of a name or address to match
+For any address field, type part of a name or address to match
 local contacts, cached contacts from the selected account (**All accounts**
 includes the other accounts), and correspondents from loaded message summaries.
 `listid:` suggests mailing lists from those summaries. The address and mailing
@@ -221,6 +221,10 @@ active filter. For example, these find unread messages from Amy with attachments
 | Gmail-style | Outlook-style |
 |---|---|
 | `from:amy is:unread has:attachment` | `from:amy read:no hasattachment:yes` |
+
+Use `recipient:amy` to search To, Cc and Bcc together, or `participant:amy`
+to include From as well. `sender:` and `replyto:` search the Sender and
+Reply-To headers separately.
 
 In either syntax, `filename:"quarterly report"` finds that phrase anywhere
 in a decoded attachment name. With `*`, the pattern matches the whole name:

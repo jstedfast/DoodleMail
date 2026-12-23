@@ -236,6 +236,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "subject:notes -from:Al| is:read", "subject:notes -from:alice@example.org is:read")]
 		[TestCase (SearchSyntax.Outlook, "to:(bob OR al|)", "to:(bob OR alice@example.org)")]
 		[TestCase (SearchSyntax.Outlook, "cc: al|", "cc: alice@example.org")]
+		[TestCase (SearchSyntax.Gmail, "participant:(bob OR al|)", "participant:(bob OR alice@example.org)")]
+		[TestCase (SearchSyntax.Outlook, "-recipient:al|", "-recipient:alice@example.org")]
+		[TestCase (SearchSyntax.Outlook, "replyto:al|", "replyto:alice@example.org")]
+		[TestCase (SearchSyntax.Gmail, "sender:al|", "sender:alice@example.org")]
 		[TestCase (SearchSyntax.Gmail, "fuzzy:(from:al|)", "fuzzy:(from:alice@example.org)")]
 		public void AddressCompletionMergesContactsAndRecentMailboxes (SearchSyntax syntax, string marked, string expected)
 		{

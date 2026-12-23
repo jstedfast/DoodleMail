@@ -15,11 +15,11 @@ namespace DoodleMail.Storage {
 		/// Describes the immutable search fields shared by every copy of one archived message.
 		/// </summary>
 		/// <remarks>
-		/// Missing recipients are empty and a null Sent means no valid Date. A null HasAttachments means
+		/// Missing address headers are empty and a null Sent means no valid Date. A null HasAttachments means
 		/// the MIME structure is unknown. A nameless attachment still counts.
 		/// </remarks>
-		readonly record struct SearchMetadata (string ListIds, string To, string Cc, string Bcc, DateTimeOffset? Sent,
-			bool? HasAttachments, string? AttachmentNames, string? MimeTypes);
+		readonly record struct SearchMetadata (string ListIds, string To, string Cc, string Bcc, string Sender, string ReplyTo,
+			DateTimeOffset? Sent, bool? HasAttachments, string? AttachmentNames, string? MimeTypes);
 
 		static MimeMessage? LoadForIndexing (Stream file, CancellationToken cancellationToken)
 		{
@@ -37,7 +37,8 @@ namespace DoodleMail.Storage {
 		{
 			DateTimeOffset? sent = DateUtils.TryParse (headers[HeaderId.Date], out var date) ? date : null;
 			var metadata = new SearchMetadata (SearchHeaders (headers, HeaderId.ListId), SearchHeaders (headers, HeaderId.To),
-				SearchHeaders (headers, HeaderId.Cc), SearchHeaders (headers, HeaderId.Bcc), sent, null, null, null);
+				SearchHeaders (headers, HeaderId.Cc), SearchHeaders (headers, HeaderId.Bcc), SearchHeaders (headers, HeaderId.Sender),
+				SearchHeaders (headers, HeaderId.ReplyTo), sent, null, null, null);
 
 			if (message == null)
 				return metadata;
@@ -73,6 +74,8 @@ namespace DoodleMail.Storage {
 			cmd.Parameters.AddWithValue ("$to", metadata.To);
 			cmd.Parameters.AddWithValue ("$cc", metadata.Cc);
 			cmd.Parameters.AddWithValue ("$bcc", metadata.Bcc);
+			cmd.Parameters.AddWithValue ("$senderHeaders", metadata.Sender);
+			cmd.Parameters.AddWithValue ("$replyTo", metadata.ReplyTo);
 			cmd.Parameters.AddWithValue ("$sent", (object?) metadata.Sent ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$attached", (object?) metadata.HasAttachments ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$names", (object?) metadata.AttachmentNames ?? DBNull.Value);
@@ -94,10 +97,17 @@ namespace DoodleMail.Storage {
 			DateTimeOffset ReferenceTime, int MimeColumn, SearchMetadata? Metadata = null)
 		{
 			/// <summary>
-			/// Gets whether the recipient and Date headers were examined, even if none were present.
+			/// Gets whether the Date header was examined with the recipients, even if no date was valid.
 			/// </summary>
-			public bool HeadersIndexed {
+			public bool SentIndexed {
 				get { return Metadata.HasValue || !Reader.IsDBNull (10); }
+			}
+
+			/// <summary>
+			/// Gets whether the archive predates indexing Sender and Reply-To together with the other headers.
+			/// </summary>
+			public bool NeedsHeaderIndex {
+				get { return !Metadata.HasValue && Reader.IsDBNull (14); }
 			}
 
 			/// <summary>
@@ -149,6 +159,8 @@ namespace DoodleMail.Storage {
 					HeaderId.To => Metadata?.To ?? (Reader.IsDBNull (10) ? null : Reader.GetString (10)),
 					HeaderId.Cc => Metadata?.Cc ?? (Reader.IsDBNull (11) ? null : Reader.GetString (11)),
 					HeaderId.Bcc => Metadata?.Bcc ?? (Reader.IsDBNull (12) ? null : Reader.GetString (12)),
+					HeaderId.Sender => Metadata?.Sender ?? (Reader.IsDBNull (14) ? null : Reader.GetString (14)),
+					HeaderId.ReplyTo => Metadata?.ReplyTo ?? (Reader.IsDBNull (15) ? null : Reader.GetString (15)),
 					_ => throw new ArgumentOutOfRangeException (nameof (id))
 				};
 			}
@@ -168,6 +180,13 @@ namespace DoodleMail.Storage {
 				var operand = NormalizeHeaderTerms (unary.Operand);
 
 				return operand == unary.Operand ? query : new UnarySearchQuery (unary.Term, operand);
+			}
+
+			if (query is HeaderSearchQuery header) {
+				var normalized = header.Value.Normalize ();
+
+				if (normalized != header.Value)
+					return SearchQuery.HeaderContains (header.Field, normalized);
 			}
 
 			if (query is TextSearchQuery text && text.Term != SearchTerm.BodyContains) {
@@ -223,7 +242,7 @@ namespace DoodleMail.Storage {
 			case SearchTerm.DeliveredOn or SearchTerm.DeliveredAfter or SearchTerm.DeliveredBefore when query is DateSearchQuery delivered:
 				return MatchesDate (delivered, new DateTimeOffset (row.InternalTicks, TimeSpan.Zero).ToLocalTime ().Date);
 			case SearchTerm.SentOn or SearchTerm.SentSince or SearchTerm.SentBefore when query is DateSearchQuery sent:
-				if (!row.HeadersIndexed)
+				if (!row.SentIndexed)
 					return null;
 
 				return row.Sent is { } date && MatchesDate (sent, date.Date);
@@ -247,8 +266,15 @@ namespace DoodleMail.Storage {
 				return row.Header (HeaderId.Subject)?.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
 				return row.Header (HeaderId.From)?.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
-			case SearchTerm.HeaderContains when query is HeaderSearchQuery { Field: "List-Id" } list:
-				return row.Header (HeaderId.ListId)?.Contains (list.Value, StringComparison.OrdinalIgnoreCase);
+			case SearchTerm.HeaderContains when query is HeaderSearchQuery header:
+				var field = header.Field switch {
+					"List-Id" => HeaderId.ListId,
+					"Sender" => HeaderId.Sender,
+					"Reply-To" => HeaderId.ReplyTo,
+					_ => throw new NotSupportedException ($"Unsupported local search header: {header.Field}.")
+				};
+
+				return row.Header (field)?.Contains (header.Value, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.ToContains or SearchTerm.CcContains or SearchTerm.BccContains when query is TextSearchQuery recipient:
 				var id = recipient.Term == SearchTerm.ToContains ? HeaderId.To :
 					recipient.Term == SearchTerm.CcContains ? HeaderId.Cc : HeaderId.Bcc;
@@ -294,7 +320,7 @@ namespace DoodleMail.Storage {
 
 			using var file = OpenMessage (email);
 
-			if (usesHeaders && !row.HeadersIndexed) {
+			if (usesHeaders && row.NeedsHeaderIndex) {
 				var headers = HeaderList.Load (file, cancellationToken);
 				var metadata = ReadSearchMetadata (headers, null, cancellationToken);
 
@@ -329,9 +355,10 @@ namespace DoodleMail.Storage {
 			cmd.Transaction = transaction;
 			cmd.CommandText = """
 				UPDATE emails SET list_id_headers=$lists,to_headers=$to,cc_headers=$cc,bcc_headers=$bcc,sent_date=$sent,
+					sender_headers=$senderHeaders,reply_to_headers=$replyTo,
 					has_attachments=COALESCE($attached,has_attachments),attachment_names=COALESCE($names,attachment_names),
 					mime_types=COALESCE($types,mime_types)
-				WHERE id=$id AND (to_headers IS NULL OR ($attached IS NOT NULL AND
+				WHERE id=$id AND (sender_headers IS NULL OR ($attached IS NOT NULL AND
 					(has_attachments IS NULL OR attachment_names IS NULL OR mime_types IS NULL)))
 				""";
 
@@ -388,7 +415,7 @@ namespace DoodleMail.Storage {
 			var usesMime = MimeSearchQuery.ContainsFilter (with) || MimeSearchQuery.ContainsFilter (without);
 
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
-				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date" : string.Empty) +
+				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date,sender_headers,reply_to_headers" : string.Empty) +
 				(usesMime ? ",attachment_names,mime_types" : string.Empty) +
 				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
 				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
