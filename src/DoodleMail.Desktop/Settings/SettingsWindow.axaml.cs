@@ -1323,7 +1323,11 @@ namespace DoodleMail.Desktop {
 			EmailAddress.Text = row.Address;
 			AccountDescription.Text = account.Description;
 			SenderIdentity.IsVisible = account.Provider is MailHost.Other or MailHost.Pop3;
-			SendingIdentities.IsVisible = account.Provider == MailHost.Gmail;
+			SendingIdentities.IsVisible = account.Provider is MailHost.Gmail or MailHost.Microsoft365;
+			ManageGmailSenders.IsVisible = account.Provider == MailHost.Gmail;
+			SenderHelp.Text = account.Provider == MailHost.Gmail
+				? "Add, edit or remove addresses under Send mail as. Verify new addresses, then refresh here."
+				: "Microsoft lists the aliases on your mailbox. Your organization must allow sending from aliases or Exchange may use your primary address instead.";
 			SenderName.Text = account.DisplayName;
 			ServerSection.IsExpanded = false;
 			ServerSection.IsVisible = account.Provider != MailHost.Gmail;
@@ -1335,9 +1339,10 @@ namespace DoodleMail.Desktop {
 			ServerSection.Margin = inline ? new Thickness (0) : new Thickness (0, 10, 0, 0);
 
 			try {
-				if (account.Provider == MailHost.Gmail) {
+				if (SendingIdentities.IsVisible)
 					LoadSenders (account, account.PreferredSender);
-				} else {
+
+				if (account.Provider != MailHost.Gmail) {
 					Servers.LoadAccount (account);
 
 					// OAuth profiles store a token cache rather than an incoming password.
@@ -1371,23 +1376,37 @@ namespace DoodleMail.Desktop {
 
 		void LoadSenders (MailAccount account, string? preferred)
 		{
+			var label = account.Provider == MailHost.Gmail ? "Use Gmail default" : "Use primary address";
 			var senders = book.GetSendingIdentities ([account]);
 			var providerDefault = senders.Single (identity => identity.IsDefault);
-			var choices = new List<ComboBoxItem> ();
+			var choices = new List<ComboBoxItem> {
+				new ComboBoxItem { Content = $"{label} ({providerDefault.Address})" }
+			};
 
-			choices.Add (new ComboBoxItem { Content = $"Use Gmail default ({providerDefault.Address})" });
 			foreach (var identity in senders.Where (identity => identity.IsProviderManaged))
 				choices.Add (new ComboBoxItem { Content = identity.Label, Tag = identity.Address });
 
 			DefaultSender.ItemsSource = choices;
 			DefaultSender.SelectedItem = choices.FirstOrDefault (item => preferred != null &&
 				preferred.Equals (item.Tag as string, StringComparison.OrdinalIgnoreCase)) ?? choices[0];
-			SenderStatus.Text = providerDefault.IsProviderManaged ? "" : "No Gmail identities cached yet. Refresh to retrieve them.";
+			SenderStatus.Text = providerDefault.IsProviderManaged ? "" : "Choose Refresh to retrieve your sending identities.";
+		}
+
+		void OnManageSenders (object? sender, RoutedEventArgs e)
+		{
+			if (!ManageActions.IsEnabled || ManagePage.DataContext is not AccountRow { Account.Provider: MailHost.Gmail } row)
+				return;
+
+			var login = Uri.EscapeDataString (row.Account.Login);
+
+			SenderStatus.Text = DesktopLauncher.Open ($"https://mail.google.com/mail/?authuser={login}#settings/accounts")
+				? "Choose Refresh after making changes in Gmail."
+				: "Could not open Gmail settings in your browser.";
 		}
 
 		async void OnRefreshSenders (object? sender, RoutedEventArgs e)
 		{
-			if (!ManageActions.IsEnabled || senderRefresh != null || ManagePage.DataContext is not AccountRow { Account.Provider: MailHost.Gmail } row)
+			if (!ManageActions.IsEnabled || senderRefresh != null || ManagePage.DataContext is not AccountRow { Account.Provider: MailHost.Gmail or MailHost.Microsoft365 } row)
 				return;
 
 			using var stop = new CancellationTokenSource ();
@@ -1395,10 +1414,10 @@ namespace DoodleMail.Desktop {
 
 			senderRefresh = stop;
 			RefreshSenders.IsEnabled = DefaultSender.IsEnabled = SaveAccountButton.IsEnabled = DeleteAccountButton.IsEnabled = false;
-			SenderStatus.Text = "Refreshing sending identities...";
+			SenderStatus.Text = "Refreshing sending identities... Follow any prompts in your browser.";
 
 			try {
-				await Task.Run (() => AccountSignIn.RefreshSendingIdentitiesAsync (book, row.Account, stop.Token), stop.Token);
+				await Task.Run (() => AccountSignIn.RefreshSendingIdentitiesAsync (book, row.Account, interactive: true, stop.Token), stop.Token);
 
 				if (!stop.IsCancellationRequested) {
 					LoadSenders (row.Account, preferred);
@@ -1406,7 +1425,7 @@ namespace DoodleMail.Desktop {
 				}
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				// The account editor closed.
-			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex)) {
+			} catch (Exception ex) when (AddressSuggestions.IsSyncError (ex) || ex is System.ComponentModel.Win32Exception) {
 				if (!stop.IsCancellationRequested)
 					SenderStatus.Text = "Cannot refresh sending identities: " + ex.Message;
 			} finally {
@@ -1444,15 +1463,19 @@ namespace DoodleMail.Desktop {
 			try {
 				var account = row.Account;
 				bool pending = await Task.Run (() => ImapInbox.HasPendingChanges (account));
+
 				if (!IsVisible)
 					return;
 
 				string warning = $"Remove {account.EmailAddress ?? account.Login} ({account.Host}) from DoodleMail and permanently delete its offline cache?";
+
 				if (pending)
 					warning += "\n\nThis cache contains unsynced changes. Deleting it will discard those changes permanently.";
+
 				warning += "\n\nMail on the server, messages in Local Inbox, and queued Outbox messages will not be deleted.";
 
 				DeleteStatus.IsVisible = false;
+
 				if (await MessageBox.ShowAsync (this, warning, "Delete account", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 					return;
 
@@ -1519,7 +1542,7 @@ namespace DoodleMail.Desktop {
 
 			if (account.Provider is MailHost.Other or MailHost.Pop3)
 				updated = updated with { DisplayName = (SenderName.Text ?? "").Trim () };
-			else if (account.Provider == MailHost.Gmail)
+			else if (account.Provider is MailHost.Gmail or MailHost.Microsoft365)
 				updated = updated with { PreferredSender = (DefaultSender.SelectedItem as ComboBoxItem)?.Tag as string };
 
 			string password = "", outgoing = "";

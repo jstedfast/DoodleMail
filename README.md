@@ -932,12 +932,21 @@ Compose → Undo send** offers Off, 5, 10, 20 or 30 seconds. This delays SMTP
 submission; it cannot recall mail after delivery starts. Closing DoodleMail
 leaves the message queued with its original deadline.
 
-For Gmail, the **From** list includes your primary address and verified
-**Send mail as** aliases. Add and verify addresses in Gmail. DoodleMail
-refreshes them in the background at startup, after sign-in and every six
-hours. To refresh immediately or choose a different default on this device,
-open **Settings → Accounts → Your accounts → Manage → Sending identities**.
-Choose **Save** to keep your default. This does not change Gmail's settings.
+For Gmail and Microsoft 365, open **Settings → Accounts → Your accounts →
+Manage → Sending identities**. Choose **Refresh** to retrieve your From
+addresses. If the browser opens, follow the prompts to authorize access.
+Background refreshes at startup, after sign-in and every six hours never
+open a browser. Select an address and choose **Save** to set a default on
+this device without changing the provider's settings.
+
+- **Gmail:** Choose **Manage in Gmail** to add, edit or remove **Send mail as**
+  addresses. Verify new addresses in Gmail, then refresh in DoodleMail.
+- **Microsoft 365:** DoodleMail reads the primary SMTP address and aliases
+  from your Microsoft Graph profile. Your Exchange Online administrator
+  manages aliases and must enable **Sending from aliases** in the Exchange
+  admin center under **Settings → Mail flow**. Otherwise Exchange may
+  replace the selected alias with your primary address. A listed alias
+  isn't a guarantee of permission to send from that address.
 
 Replies prefer the receiving account's matching To or Cc address. Reply All
 excludes your own addresses. Drafts and scheduled messages retain the chosen
@@ -1043,7 +1052,7 @@ For OAuth, mailbox users sign in through their default browser, not by pasting a
 
 | Provider | Registration |
 |---|---|
-| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permissions `Contacts.ReadWrite` and `MailboxSettings.ReadWrite` (Outlook categories). Sign-in requests consent for both services; DoodleMail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
+| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permissions `User.Read` (sending identities), `Contacts.ReadWrite` and `MailboxSettings.ReadWrite` (Outlook categories). Sign-in requests consent for both services; DoodleMail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
 | Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to enable the People API and configure Gmail and contacts access. |
 | Other IMAP / POP3 | The server type selects the incoming settings from Thunderbird's provider profile, with DNS discovery as a fallback. Only the domain is sent for discovery. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
 

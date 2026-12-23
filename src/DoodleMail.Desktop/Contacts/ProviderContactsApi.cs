@@ -7,11 +7,12 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using DoodleMail.Storage;
+using MimeKit;
 using MimeKit.Text;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Synchronizes Google personal contacts or the default Microsoft Graph Contacts folder, never a directory.
+	/// Synchronizes personal contacts and reads the signed-in Microsoft user's own profile, never a directory.
 	/// </summary>
 	/// <remarks>
 	/// Contact IDs, edit versions and synchronization cursors belong to the signed-in mailbox.
@@ -30,6 +31,84 @@ namespace DoodleMail.Desktop {
 		const string EmptyFolder = "graph:empty";
 		const int MaxPageBytes = 8 * 1024 * 1024;
 		const int MaxPages = 4096;
+
+		/// <summary>
+		/// Reads the signed-in Microsoft user's primary SMTP address and mailbox aliases.
+		/// </summary>
+		/// <remarks>
+		/// The sign-in name can differ from the primary SMTP address. Exchange marks the primary
+		/// with uppercase SMTP and secondary addresses with lowercase smtp. The profile identifies
+		/// the addresses but does not report whether the organization permits sending from aliases.
+		/// </remarks>
+		/// <param name="account">The Microsoft 365 account whose profile is being refreshed.</param>
+		/// <param name="token">A delegated Microsoft Graph token with User.Read, not an Exchange token.</param>
+		/// <param name="cancellationToken">Cancels the profile request and response read.</param>
+		/// <param name="http">An optional caller-owned client with redirects and cookies disabled.</param>
+		/// <returns>The primary sender followed by distinct SMTP aliases belonging to this mailbox.</returns>
+		/// <exception cref="InvalidDataException">
+		/// The profile does not match the account or lacks a usable, unambiguous set of addresses.
+		/// </exception>
+		internal static async Task<List<SendingIdentity>> GetGraphSendingIdentitiesAsync (MailAccount account, string token,
+			CancellationToken cancellationToken, HttpClient? http = null)
+		{
+			const string url = "https://graph.microsoft.com/v1.0/me?$select=userPrincipalName,displayName,mail,proxyAddresses";
+			using var data = await ReadPageAsync (http ?? client, url, token, cancellationToken).ConfigureAwait (false);
+			var profile = data.RootElement;
+			var addresses = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+			string? primary = null;
+
+			if (profile.ValueKind != JsonValueKind.Object || !profile.TryGetProperty ("proxyAddresses", out var proxies) ||
+				proxies.ValueKind != JsonValueKind.Array)
+				throw new InvalidDataException ("Microsoft Graph did not return the mailbox addresses.");
+
+			foreach (var entry in proxies.EnumerateArray ()) {
+				if (entry.ValueKind != JsonValueKind.String)
+					throw new InvalidDataException ("Microsoft Graph returned an invalid proxy address.");
+
+				var proxy = entry.GetString ()!;
+
+				if (!proxy.StartsWith ("smtp:", StringComparison.OrdinalIgnoreCase))
+					continue;
+
+				var address = proxy[5..];
+
+				if (proxy.StartsWith ("SMTP:", StringComparison.Ordinal)) {
+					if (primary != null && !primary.Equals (address, StringComparison.OrdinalIgnoreCase))
+						throw new InvalidDataException ("Microsoft Graph returned multiple primary SMTP addresses.");
+
+					primary = address;
+				}
+
+				addresses.Add (address);
+			}
+
+			primary ??= Text (profile, "mail");
+
+			if (string.IsNullOrWhiteSpace (primary))
+				throw new InvalidDataException ("Microsoft Graph did not return a primary SMTP address.");
+
+			if (!string.Equals (Text (profile, "userPrincipalName"), account.Login, StringComparison.OrdinalIgnoreCase) &&
+				!primary.Equals (account.Login, StringComparison.OrdinalIgnoreCase) && !addresses.Contains (account.Login))
+				throw new InvalidDataException ("Microsoft Graph returned identities for a different mailbox.");
+
+			var name = Text (profile, "displayName") ?? account.DisplayName;
+			var identities = new List<SendingIdentity> ();
+
+			if (name.Any (char.IsControl))
+				throw new InvalidDataException ("Microsoft Graph returned an invalid display name.");
+
+			addresses.Remove (primary);
+
+			foreach (var address in addresses.Prepend (primary)) {
+				if (address.Any (char.IsControl) || !MailboxAddress.TryParse (address, out var mailbox) ||
+					mailbox.Domain.Length == 0 || mailbox.Address != address)
+					throw new InvalidDataException ("Microsoft Graph returned an invalid SMTP address.");
+
+				identities.Add (new SendingIdentity (account, address, name, null, address == primary, true));
+			}
+
+			return identities;
+		}
 
 		/// <summary>
 		/// Reads a complete round of changes, starting with a full snapshot if no usable cursor exists.

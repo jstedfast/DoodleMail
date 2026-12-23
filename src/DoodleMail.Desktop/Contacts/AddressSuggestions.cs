@@ -705,7 +705,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Refreshes Gmail sending identities and provider contacts at startup and every six hours.
+		/// Refreshes sending identities and provider contacts at startup and every six hours.
 		/// </summary>
 		/// <remarks>
 		/// <see cref="RequestRefresh"/> wakes the loop early. A recoverable failure for one mailbox
@@ -725,12 +725,10 @@ namespace DoodleMail.Desktop {
 							if (account.Provider is not (MailHost.Gmail or MailHost.Microsoft365))
 								continue;
 
-							if (account.Provider == MailHost.Gmail) {
-								try {
-									await AccountSignIn.RefreshSendingIdentitiesAsync (book, account, cancellationToken).ConfigureAwait (false);
-								} catch (Exception ex) when (IsSyncError (ex) && !cancellationToken.IsCancellationRequested) {
-									Trace.TraceWarning ("Gmail sending identity refresh failed ({0}); keeping cached addresses.", ex.GetType ().Name);
-								}
+							try {
+								await AccountSignIn.RefreshSendingIdentitiesAsync (book, account, interactive: false, cancellationToken).ConfigureAwait (false);
+							} catch (Exception ex) when (IsSyncError (ex) && !cancellationToken.IsCancellationRequested) {
+								Trace.TraceWarning ("Sending identity refresh failed ({0}); keeping cached addresses.", ex.GetType ().Name);
 							}
 
 							try {

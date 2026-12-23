@@ -86,7 +86,9 @@ namespace DoodleMail.Desktop {
 		const string GoogleDirectoryScope = "https://www.googleapis.com/auth/directory.readonly";
 		const string GraphContactsScope = "https://graph.microsoft.com/Contacts.ReadWrite";
 		const string GraphSettingsScope = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
+		const string GraphProfileScope = "https://graph.microsoft.com/User.Read";
 		static readonly string[] GraphPhotoScopes = [GraphContactsScope, "https://graph.microsoft.com/ProfilePhoto.Read.All"];
+		static readonly string[] GraphSignInScopes = [.. GraphPhotoScopes, GraphProfileScope];
 		static readonly string[] GraphCategoryScopes = [GraphContactsScope, GraphSettingsScope];
 
 		/// <summary>
@@ -198,9 +200,11 @@ namespace DoodleMail.Desktop {
 		/// <param name="contacts">True to request contact access instead of mail access.</param>
 		/// <param name="directory">True to request directory photo access.</param>
 		/// <param name="categories">True to include Outlook mailbox settings access for categories.</param>
+		/// <param name="mailSettings">True to read sending identities using Gmail mail access or Microsoft Graph profile access.</param>
 		/// <returns>The authenticated login, access token, reusable credential and token expiration.</returns>
 		static async Task<(string Login, string Token, byte[] Cache, DateTimeOffset Expires)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
-			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false, bool categories = false)
+			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false, bool categories = false,
+			bool mailSettings = false)
 		{
 			string login = account.Login;
 			byte[]? next = null;
@@ -216,11 +220,13 @@ namespace DoodleMail.Desktop {
 						try {
 							tokens = await GoogleOAuth.RefreshAsync (clientId, clientSecret, Encoding.UTF8.GetString (saved), cancellationToken);
 
-							var granted = tokens.Scope?.Split (' ') ?? [];
+							// Refreshing aliases only needs mail access. Google may omit an unchanged scope.
+							if (interactive && (!mailSettings || !string.IsNullOrEmpty (tokens.Scope))) {
+								var granted = tokens.Scope?.Split (' ') ?? [];
+								bool missingContacts = !granted.Contains (GoogleContactsScope) || (requestDirectory && !granted.Contains (GoogleDirectoryScope));
 
-							if (interactive && (!granted.Contains (GoogleMailScope) || !granted.Contains (GoogleContactsScope) ||
-								(requestDirectory && !granted.Contains (GoogleDirectoryScope)))) {
-								tokens = null;
+								if (!granted.Contains (GoogleMailScope) || (!mailSettings && missingContacts))
+									tokens = null;
 							}
 						} catch (GoogleTokenException ex) when (interactive && ex.Error is "invalid_grant" or "invalid_scope") {
 							tokens = null;
@@ -272,20 +278,23 @@ namespace DoodleMail.Desktop {
 							next = args.TokenCache.SerializeMsalV3 ();
 					});
 
-					string[] scopes = categories ? GraphCategoryScopes : directory ? GraphPhotoScopes : contacts ? [GraphContactsScope] : interactive ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
+					bool exchangeSignIn = interactive && !contacts && !mailSettings;
+					string[] scopes = mailSettings ? [GraphProfileScope] : categories ? GraphCategoryScopes :
+						directory ? GraphPhotoScopes : contacts ? [GraphContactsScope] :
+						exchangeSignIn ? [ExchangeScope, SubmissionScope] : [submission ? SubmissionScope : ExchangeScope];
 					AuthenticationResult result;
 
 					try {
-						if (interactive && !contacts)
-							await app.AcquireTokenSilent (GraphPhotoScopes, login).ExecuteAsync (cancellationToken);
+						if (exchangeSignIn)
+							await app.AcquireTokenSilent (GraphSignInScopes, login).ExecuteAsync (cancellationToken);
 
 						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (cancellationToken);
 					} catch (MsalUiRequiredException) when (interactive) {
 						var request = app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false);
 
 						// Only mailbox sign-in needs consent for a second token audience.
-						if (!contacts)
-							request.WithExtraScopesToConsent (GraphPhotoScopes);
+						if (exchangeSignIn)
+							request.WithExtraScopesToConsent (GraphSignInScopes);
 
 						result = await request
 							.WithSystemWebViewOptions (new SystemWebViewOptions { OpenBrowserAsync = OpenSystemBrowserAsync }).ExecuteAsync (cancellationToken);
@@ -375,22 +384,25 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Refreshes the locally cached Gmail From addresses without opening a browser.
+		/// Refreshes the locally cached From addresses for a Gmail or Microsoft 365 account.
 		/// </summary>
 		/// <remarks>
 		/// The saved mail credential is renewed independently of the identity snapshot. A failed
 		/// or canceled request leaves the previous set of sending identities available offline.
 		/// </remarks>
 		/// <param name="book">The account book containing the profile and protected credential.</param>
-		/// <param name="account">The Gmail account whose aliases should be refreshed.</param>
+		/// <param name="account">The account whose aliases should be refreshed.</param>
+		/// <param name="interactive">True for a user-requested refresh that may open browser sign-in; false for background refresh.</param>
 		/// <param name="cancellationToken">Cancels authorization or retrieval before saving the snapshot.</param>
-		internal static async Task RefreshSendingIdentitiesAsync (AccountBook book, MailAccount account, CancellationToken cancellationToken)
+		internal static async Task RefreshSendingIdentitiesAsync (AccountBook book, MailAccount account, bool interactive, CancellationToken cancellationToken)
 		{
-			if (account.Provider != MailHost.Gmail)
-				throw new NotSupportedException ("Only Gmail supports automatic sending identity discovery.");
+			if (account.Provider is not (MailHost.Gmail or MailHost.Microsoft365))
+				throw new NotSupportedException ("This account does not support automatic sending identity discovery.");
 
-			var access = await AcquireServiceAccessAsync (book, account, false, false, false, cancellationToken, contacts: false).ConfigureAwait (false);
-			var identities = await GoogleOAuth.GetSendingIdentitiesAsync (account, access.Token, cancellationToken).ConfigureAwait (false);
+			var access = await AcquireServiceAccessAsync (book, account, false, false, interactive, cancellationToken, contacts: false).ConfigureAwait (false);
+			var identities = account.Provider == MailHost.Gmail
+				? await GoogleOAuth.GetSendingIdentitiesAsync (account, access.Token, cancellationToken).ConfigureAwait (false)
+				: await ProviderContactsApi.GetGraphSendingIdentitiesAsync (account, access.Token, cancellationToken).ConfigureAwait (false);
 
 			cancellationToken.ThrowIfCancellationRequested ();
 			book.ReplaceSendingIdentities (account, identities);
@@ -422,7 +434,8 @@ namespace DoodleMail.Desktop {
 			byte[]? next = null;
 
 			try {
-				var result = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken, contacts: contacts, directory: directory, categories: categories).ConfigureAwait (false);
+				var result = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken, contacts: contacts,
+					directory: directory, categories: categories, mailSettings: !contacts).ConfigureAwait (false);
 
 				next = result.Cache;
 				SaveRenewedCredential (book, account.Id, previous, saved, next);
@@ -430,6 +443,9 @@ namespace DoodleMail.Desktop {
 
 				return (result.Token, result.Expires);
 			} catch (MsalUiRequiredException ex) {
+				if (!contacts)
+					throw new InvalidOperationException ("Choose Refresh under Sending identities to grant Microsoft profile access.", ex);
+
 				throw new InvalidOperationException (categories ? "Choose Add category > Sync Outlook categories to grant access." : "Reconnect this account to grant contacts access.", ex);
 			} finally {
 				CryptographicOperations.ZeroMemory (saved);

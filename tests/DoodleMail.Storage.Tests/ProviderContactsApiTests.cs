@@ -9,6 +9,7 @@ namespace DoodleMail.Storage.Tests {
 	public class ProviderContactsApiTests
 	{
 		const string Graph = "https://graph.microsoft.com/v1.0/me/contactFolders/book/contacts/delta";
+		const string GraphProfile = "https://graph.microsoft.com/v1.0/me?$select=userPrincipalName,displayName,mail,proxyAddresses";
 		const string FirstGraph = "https://graph.microsoft.com/v1.0/me/contacts?$select=parentFolderId&$top=1";
 		const string FirstDelta = Graph + "?$select=displayName,emailAddresses,givenName,surname,companyName,createdDateTime,jobTitle,department,officeLocation,yomiCompanyName," +
 			"homePhones,businessPhones,mobilePhone,homeAddress,businessAddress,otherAddress,birthday,businessHomePage,personalNotes,spouseName,categories";
@@ -39,6 +40,68 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (request.Headers.Authorization?.ToString (), Is.EqualTo ("Bearer test"));
 				return Task.FromResult (new HttpResponseMessage (expected.Status) { Content = new StringContent (expected.Json) });
 			}
+		}
+
+		/// <summary>
+		/// The login identifies the profile but need not be a sending address. Only SMTP proxies
+		/// become From choices, even when a secondary address precedes the primary.
+		/// </summary>
+		[Test]
+		public async Task GraphIdentitiesUseThePrimarySmtpAddressAndDistinctAliases ()
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Microsoft365, "login@example.org", "outlook.office365.com", 993);
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect (GraphProfile, """
+				{"userPrincipalName":"LOGIN@example.org","displayName":"Alice","mail":"alice@example.org",
+				 "proxyAddresses":["smtp:work@example.org","SIP:chat@example.org","X500:/o=Example",
+				                   "SMTP:alice@example.org","smtp:WORK@example.org","smtp:ALICE@example.org"]}
+				""");
+
+			var senders = await ProviderContactsApi.GetGraphSendingIdentitiesAsync (account, "test", default, http);
+
+			Assert.That (senders, Is.EqualTo (new[] {
+				new SendingIdentity (account, "alice@example.org", "Alice", null, true, true),
+				new SendingIdentity (account, "work@example.org", "Alice", null, false, true)
+			}));
+			Assert.That (AccountSignIn.SubmissionSettings (senders[1].Account).Username, Is.EqualTo (account.Login));
+		}
+
+		/// <summary>
+		/// When Graph omits the uppercase SMTP marker, mail supplies the default, not the first alias.
+		/// </summary>
+		[Test]
+		public async Task GraphIdentitiesFallBackToMailWithoutAPrimaryMarker ()
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Microsoft365, "alice@example.org", "outlook.office365.com", 993);
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect (GraphProfile, """{"mail":"alice@example.org","proxyAddresses":["smtp:other@example.org"]}""");
+
+			var senders = await ProviderContactsApi.GetGraphSendingIdentitiesAsync (account, "test", default, http);
+
+			Assert.That (senders.Single (sender => sender.IsDefault).Address, Is.EqualTo (account.Login));
+			Assert.That (senders.Single (sender => !sender.IsDefault).Address, Is.EqualTo ("other@example.org"));
+		}
+
+		/// <summary>
+		/// An incomplete profile, another mailbox or invalid SMTP data must not replace the cached identities.
+		/// </summary>
+		[TestCase ("""{"mail":"alice@example.org"}""")]
+		[TestCase ("""{"proxyAddresses":["SMTP:bob@example.org"]}""")]
+		[TestCase ("""{"proxyAddresses":["smtp:alice@example.org"]}""")]
+		[TestCase ("""{"proxyAddresses":["SMTP:alice@example.org","SMTP:bob@example.org"]}""")]
+		[TestCase ("""{"proxyAddresses":["SMTP:alice@example.org","smtp:one@example.org,two@example.org"]}""")]
+		public void GraphRejectsInvalidSendingIdentities (string profile)
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Microsoft365, "alice@example.org", "outlook.office365.com", 993);
+			var transport = new Transport ();
+			using var http = new HttpClient (transport);
+
+			transport.Expect (GraphProfile, profile);
+			Assert.ThrowsAsync<InvalidDataException> (() => ProviderContactsApi.GetGraphSendingIdentitiesAsync (account, "test", default, http));
 		}
 
 		/// <summary>
