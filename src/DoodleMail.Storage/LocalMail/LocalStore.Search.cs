@@ -359,8 +359,17 @@ namespace DoodleMail.Storage {
 			};
 		}
 
+		sealed class BodyMatch
+		{
+			/// <summary>
+			/// The first positive body match in the current membership, if available.
+			/// </summary>
+			internal string? Snippet;
+		}
+
 		// Null means the available metadata cannot decide this subtree yet.
-		static bool? Matches (SearchQuery? query, in SearchRow row, MimeMessage? message, CancellationToken cancellationToken)
+		static bool? Matches (SearchQuery? query, in SearchRow row, MimeMessage? message, CancellationToken cancellationToken,
+			BodyMatch? match = null, bool negated = false)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -389,21 +398,24 @@ namespace DoodleMail.Storage {
 
 				return row.Sent is { } date && MatchesDate (sent, date.Date);
 			case SearchTerm.And or SearchTerm.Or when query is BinarySearchQuery binary:
-				var left = Matches (binary.Left, row, message, cancellationToken);
+				var previous = match?.Snippet;
+				var left = Matches (binary.Left, row, message, cancellationToken, match, negated);
+				bool and = binary.Term == SearchTerm.And;
+				bool? result = left;
 
-				if (binary.Term == SearchTerm.And) {
-					if (left == false)
-						return false;
+				if (and ? left != false : left != true) {
+					var right = Matches (binary.Right, row, message, cancellationToken, match, negated);
 
-					return left & Matches (binary.Right, row, message, cancellationToken);
+					result = and ? left & right : left | right;
 				}
 
-				if (left == true)
-					return true;
+				// An unsuccessful alternative must not supply the excerpt for a later hit.
+				if (match != null && result == negated)
+					match.Snippet = previous;
 
-				return left | Matches (binary.Right, row, message, cancellationToken);
+				return result;
 			case SearchTerm.Not when query is UnarySearchQuery unary:
-				return !Matches (unary.Operand, row, message, cancellationToken);
+				return !Matches (unary.Operand, row, message, cancellationToken, match, !negated);
 			case SearchTerm.SubjectContains when query is TextSearchQuery subject:
 				return row.Header (HeaderId.Subject)?.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
@@ -418,7 +430,7 @@ namespace DoodleMail.Storage {
 
 				return row.Header (id)?.Contains (recipient.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.BodyContains when query is TextSearchQuery body:
-				return message == null ? null : BodyContains (message, body.Text, cancellationToken);
+				return message == null ? null : BodyContains (message, body.Text, cancellationToken, negated ? null : match);
 			default:
 				throw new NotSupportedException ($"Unsupported local search term: {query.Term}.");
 			}
@@ -441,7 +453,7 @@ namespace DoodleMail.Storage {
 		}
 
 		bool MatchesPlan (SearchQuery? with, SearchQuery? without, SearchRow row, bool usesHeaders, SearchHeaderReader? headerReader,
-			Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken)
+			Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken, BodyMatch? match)
 		{
 			if (MatchesWithoutBody (with, without, row, cancellationToken) is bool result)
 				return result;
@@ -483,7 +495,7 @@ namespace DoodleMail.Storage {
 				row = row with { Metadata = metadata };
 			}
 
-			return Matches (row.HasAttachments == true ? with : without, row, message, cancellationToken) == true;
+			return Matches (row.HasAttachments == true ? with : without, row, message, cancellationToken, match) == true;
 		}
 
 		void SaveSearchMetadata (Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken)
@@ -532,6 +544,7 @@ namespace DoodleMail.Storage {
 		/// <param name="descending">True to return larger keys first.</param>
 		/// <param name="filter">The required membership state.</param>
 		/// <param name="cancellationToken">A token checked while scanning the folder and reading MIME data.</param>
+		/// <param name="snippets">Optional destination for body excerpts keyed by matching membership UID.</param>
 		/// <returns>Matching folder-local UIDs at query time.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// A remaining predicate requires server-defined fuzzy matching or native Gmail evaluation.
@@ -539,7 +552,8 @@ namespace DoodleMail.Storage {
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested; no partial UID array is returned.
 		/// </exception>
-		internal long[] GetResultUids (long mailbox, MailSearchPlan plan, MailSortField field, bool descending, FolderFilter filter, CancellationToken cancellationToken)
+		internal long[] GetResultUids (long mailbox, MailSearchPlan plan, MailSortField field, bool descending, FolderFilter filter,
+			CancellationToken cancellationToken, Dictionary<long, string>? snippets = null)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -573,6 +587,7 @@ namespace DoodleMail.Storage {
 
 			var uids = new List<long> ();
 			var backfill = new Dictionary<Guid, SearchMetadata> ();
+			var match = snippets == null ? null : new BodyMatch ();
 
 			using (var reader = cmd.ExecuteReader ()) {
 				int answeredColumn = reader.GetOrdinal ("answered");
@@ -582,8 +597,16 @@ namespace DoodleMail.Storage {
 					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5), reader.GetBoolean (answeredColumn),
 						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn);
 
-					if (MatchesPlan (with, without, row, usesHeaders, headerReader, backfill, cancellationToken))
-						uids.Add (reader.GetInt64 (0));
+					if (match != null)
+						match.Snippet = null;
+
+					if (MatchesPlan (with, without, row, usesHeaders, headerReader, backfill, cancellationToken, match)) {
+						var uid = reader.GetInt64 (0);
+
+						uids.Add (uid);
+						if (snippets != null && match?.Snippet != null)
+							snippets.Add (uid, match.Snippet);
+					}
 
 					if (backfill.Count >= 256)
 						SaveSearchMetadata (backfill, cancellationToken);

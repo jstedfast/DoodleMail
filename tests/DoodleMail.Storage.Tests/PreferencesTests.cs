@@ -235,6 +235,24 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void SearchHighlightDefaultsToMagentaAndPersistsOnlyPaletteColors ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.SearchHighlightColor, Is.EqualTo ("#FF00FF"));
+			preferences.Update (edit => edit.SearchHighlightColor = "#80FFFF");
+			Assert.That (new Preferences (path).SearchHighlightColor, Is.EqualTo ("#80FFFF"));
+
+			Assert.Throws<ArgumentOutOfRangeException> (() => preferences.SearchHighlightColor = "#0099FF");
+			Assert.That (preferences.SearchHighlightColor, Is.EqualTo ("#80FFFF"));
+			preferences.SearchHighlightColor = "#FF00FF";
+			Assert.That (new Preferences (path).SearchHighlightColor, Is.EqualTo ("#FF00FF"));
+
+			preferences.Set ("searchHighlightColor", "#0099FF");
+			Assert.That (new Preferences (path).SearchHighlightColor, Is.EqualTo ("#FF00FF"));
+		}
+
+		[Test]
 		public void ImageDomainEditsPreserveReaderPermissionsChangedSinceOpeningSettings ()
 		{
 			var preferences = new Preferences (path);

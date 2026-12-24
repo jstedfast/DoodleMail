@@ -25,6 +25,23 @@ before it clears the search. To build a query visually, open **Search
 options** and try **Advanced options**. The preview shows the equivalent
 text without running the search.
 
+## Reading the results
+
+The message list highlights matching words and phrases in the subject,
+displayed sender or recipients, and preview. Highlights follow the applied
+search, not edits in the search box. For example, `subject:invoice` only
+highlights the subject. Negated and fuzzy terms are not highlighted.
+
+Under **Settings → Mail → Search → Highlight color**, open **Choose color**
+to pick one of the composer's 18 swatches. The default is magenta (`#FF00FF`).
+High contrast mode uses the system selection colors instead.
+
+With previews enabled, a local body match shows a short excerpt from the
+matching text. If the subject or sender already settled the search, DoodleMail
+doesn't open the message just to make a snippet. For IMAP, the list shows
+context around a match in the available preview. A match outside that preview
+can still appear in the results without a highlight.
+
 ## Accounts and folders
 
 In either syntax, `account:` and `folder:` narrow the selected scope. They

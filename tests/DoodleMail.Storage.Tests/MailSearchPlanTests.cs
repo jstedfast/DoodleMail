@@ -53,6 +53,45 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (Describe (plan.WithAttachments), Is.EqualTo ($"Or(Or(SubjectContains:{text},FromContains:{text}),BodyContains:{text})"));
 		}
 
+		[Test]
+		public void HighlightsUsePositiveFieldTermsAndMergeOverlaps ()
+		{
+			var plan = MailSearchPlan.Parse ("(subject:ana OR header:Subject:ban) -subject:pear from:lee to:amy", SearchSyntax.Gmail);
+			var highlights = new MailSearchHighlights (plan);
+			var subject = highlights.Find (SearchTerm.SubjectContains, "BANANA pear ana lee");
+
+			Assert.That (subject.Matches, Is.EqualTo (new[] { (0, 6), (12, 3) }));
+			Assert.That (highlights.Find (SearchTerm.FromContains, "Amy Lee").Matches, Is.EqualTo (new[] { (4, 3) }));
+			Assert.That (highlights.Find (SearchTerm.ToContains, "Amy Lee").Matches, Is.EqualTo (new[] { (0, 3) }));
+			Assert.That (highlights.Find (SearchTerm.BodyContains, "banana lee amy").Matches, Is.Empty);
+		}
+
+		[Test]
+		public void HighlightsKeepPhrasesIntactAndMoveLatePreviewHitsIntoView ()
+		{
+			var plan = MailSearchPlan.Parse ("release notes", SearchSyntax.Outlook);
+			var highlights = new MailSearchHighlights (plan);
+			var preview = new string ('x', 90) + "\U0001F4E8" + new string (' ', 23) + "Release Notes for June";
+			var (text, matches) = highlights.Find (SearchTerm.BodyContains, preview);
+			var (start, length) = matches.Single ();
+
+			Assert.That (text, Does.StartWith ("\u2026\U0001F4E8").And.EndWith ("for June"));
+			Assert.That (text.Substring (start, length), Is.EqualTo ("Release Notes"));
+			Assert.That (highlights.Find (SearchTerm.SubjectContains, "Release the notes").Matches, Is.Empty);
+			Assert.That (highlights.Find (SearchTerm.BodyContains, "no hit here").Text, Is.EqualTo ("no hit here"));
+		}
+
+		[Test]
+		public void HighlightsRespectHeaderNormalizationAndSkipFuzzyOperands ()
+		{
+			var plan = MailSearchPlan.Parse ("subject:caf\u00e9 OR fuzzy:invoice", SearchSyntax.Outlook);
+			var highlights = new MailSearchHighlights (plan);
+			var (text, matches) = highlights.Find (SearchTerm.SubjectContains, "Cafe\u0301 invoice");
+
+			Assert.That (text, Is.EqualTo ("Caf\u00e9 invoice"));
+			Assert.That (matches, Is.EqualTo (new[] { (0, 4) }));
+		}
+
 		/// <summary>
 		/// Editing retains the precedence and original values of nested Gmail expressions.
 		/// </summary>

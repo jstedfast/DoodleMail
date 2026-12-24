@@ -32,9 +32,10 @@ namespace DoodleMail.Desktop {
 		}
 
 		// Exhaust each snapshot before borrowing the reader connection for a different account.
-		static async Task<SearchHit[]> ReadMatchesAsync (Location target, string path, FolderResult result, CancellationToken token)
+		static async Task<SearchHit[]> ReadMatchesAsync (Location target, string path, FolderQuery query, FolderResult result, CancellationToken token)
 		{
 			var hits = new SearchHit[result.Count];
+			var highlights = query.Plan == null ? null : new MailSearchHighlights (query.Plan);
 
 			for (int start = 0; start < hits.Length; start += PageSize) {
 				int length = Math.Min (PageSize, hits.Length - start);
@@ -44,7 +45,7 @@ namespace DoodleMail.Desktop {
 					if (!page.TryGetValue (i, out var item) || item is not IFolderEntry row)
 						throw new MailboxPositionsChangedException ();
 
-					hits[i] = new SearchHit (target, path, row);
+					hits[i] = new SearchHit (target, path, row, highlights);
 				}
 			}
 
@@ -76,6 +77,7 @@ namespace DoodleMail.Desktop {
 		{
 			var batches = new ConcurrentQueue<(CachedSearchProgress Coverage, InboxRow[] Rows)> ();
 			var hits = new List<SearchHit> ();
+			var highlights = query.Plan == null ? null : new MailSearchHighlights (query.Plan);
 			CachedSearchProgress? coverage = null;
 
 			results[target] = hits;
@@ -90,7 +92,7 @@ namespace DoodleMail.Desktop {
 				while (batches.TryDequeue (out var batch)) {
 					coverage = batch.Coverage;
 					foreach (var row in batch.Rows)
-						hits.Add (new SearchHit (target, path, row));
+						hits.Add (new SearchHit (target, path, row, highlights));
 				}
 
 				if (token.IsCancellationRequested || search != state)
@@ -174,7 +176,7 @@ namespace DoodleMail.Desktop {
 
 								var result = await source.QueryCachedAsync (query, token);
 
-								results[target] = await ReadMatchesAsync (target, path, result, token);
+								results[target] = await ReadMatchesAsync (target, path, query, result, token);
 								state.CompletedFolders++;
 
 								if (results[target].Count > 0 && (!interval.IsRunning || interval.ElapsedMilliseconds >= 250)) {
@@ -223,7 +225,7 @@ namespace DoodleMail.Desktop {
 							try {
 								var result = await remote.QueryServerAsync (query with { Field = MailSortField.Index }, token);
 
-								results[target] = await ReadMatchesAsync (target, path, result, token);
+								results[target] = await ReadMatchesAsync (target, path, query, result, token);
 								state.CompletedFolders++;
 								changed = true;
 							} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {

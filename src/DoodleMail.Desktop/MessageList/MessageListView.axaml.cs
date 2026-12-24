@@ -304,6 +304,11 @@ namespace DoodleMail.Desktop {
 
 			row.Tag = message;
 
+			if (message is SearchHit hit)
+				row.SetValue (SearchTextBlock.HighlightsProperty, hit.Highlights);
+			else
+				row.ClearValue (SearchTextBlock.HighlightsProperty);
+
 			if (message is INotifyPropertyChanged notify) {
 				watchedRows[row] = notify;
 				notify.PropertyChanged += OnRowPropertyChanged;

@@ -314,6 +314,39 @@ namespace DoodleMail.Storage {
 		/// </exception>
 		public long[] Query (MailSearchPlan plan, MailSortField field, bool descending, FolderFilter filter, CancellationToken cancellationToken)
 		{
+			return store.GetResultUids (Id, ResolveScope (plan), field, descending, filter, cancellationToken);
+		}
+
+		/// <summary>
+		/// Collects ordered membership UIDs and short excerpts from bodies examined by the search.
+		/// </summary>
+		/// <remarks>
+		/// Excerpts are keyed by folder UID, not archive ID. A match decided from metadata alone
+		/// does not cause an extra body read. No excerpts are persisted or returned on cancellation.
+		/// </remarks>
+		/// <param name="plan">The parsed search, including any account and folder restrictions.</param>
+		/// <param name="field">The primary sort key.</param>
+		/// <param name="descending">True to return larger keys first.</param>
+		/// <param name="filter">The required membership state.</param>
+		/// <param name="cancellationToken">Cancels the scan and MIME reads.</param>
+		/// <returns>The same UIDs as a parsed query and the available plain-text excerpts.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The plan requires native Gmail or fuzzy matching.
+		/// </exception>
+		/// <exception cref="OperationCanceledException">
+		/// The scan was canceled.
+		/// </exception>
+		public (long[] Uids, IReadOnlyDictionary<long, string> Snippets) QueryWithSnippets (MailSearchPlan plan, MailSortField field,
+			bool descending, FolderFilter filter, CancellationToken cancellationToken)
+		{
+			var snippets = new Dictionary<long, string> ();
+			var ids = store.GetResultUids (Id, ResolveScope (plan), field, descending, filter, cancellationToken, snippets);
+
+			return (ids, snippets);
+		}
+
+		MailSearchPlan ResolveScope (MailSearchPlan plan)
+		{
 			ArgumentNullException.ThrowIfNull (plan);
 
 			if (plan.RequiresScope) {
@@ -325,7 +358,7 @@ namespace DoodleMail.Storage {
 				plan = plan.ForAccount (null).ForFolder (Id == LocalMailbox.Inbox ? "Inbox" : Name, string.Join ("/", parts), FullName);
 			}
 
-			return store.GetResultUids (Id, plan, field, descending, filter, cancellationToken);
+			return plan;
 		}
 
 		/// <summary>

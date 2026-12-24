@@ -11,6 +11,7 @@ using MailKit;
 using MailKit.Security;
 using Microsoft.Data.Sqlite;
 using MimeKit;
+using MimeKit.Text;
 using MimeKit.Utils;
 
 namespace DoodleMail.Storage {
@@ -1478,12 +1479,36 @@ namespace DoodleMail.Storage {
 			return BodyContains (message, text, cancellationToken);
 		}
 
-		static bool BodyContains (MimeMessage message, string text, CancellationToken cancellationToken)
+		static bool BodyContains (MimeMessage message, string text, CancellationToken cancellationToken, BodyMatch? match = null)
 		{
-			return SearchableBodyText (message, cancellationToken).Any (part => part.Contains (text, StringComparison.OrdinalIgnoreCase));
+			foreach (var part in SearchableBodyParts (message, cancellationToken)) {
+				var content = part.Text;
+				int index = content.IndexOf (text, StringComparison.OrdinalIgnoreCase);
+
+				if (index < 0)
+					continue;
+
+				if (match is { Snippet: null }) {
+					// The search also matches HTML source. Never show markup for a hit in an attribute.
+					if (part.IsHtml) {
+						content = new HtmlToText { OutputLinkUrls = false }.Convert (content);
+
+						cancellationToken.ThrowIfCancellationRequested ();
+
+						index = content.IndexOf (text, StringComparison.OrdinalIgnoreCase);
+					}
+
+					if (index >= 0)
+						match.Snippet = MailSearchHighlights.Excerpt (content, index);
+				}
+
+				return true;
+			}
+
+			return false;
 		}
 
-		static IEnumerable<string> SearchableBodyText (MimeMessage message, CancellationToken cancellationToken)
+		static IEnumerable<TextPart> SearchableBodyParts (MimeMessage message, CancellationToken cancellationToken)
 		{
 			using var iter = new MimeIterator (message);
 
@@ -1493,7 +1518,7 @@ namespace DoodleMail.Storage {
 				if (iter.Current.IsAttachment || iter.Current is MessagePart)
 					iter.SkipChildren ();
 				else if (iter.Current is TextPart part)
-					yield return part.Text;
+					yield return part;
 			}
 		}
 

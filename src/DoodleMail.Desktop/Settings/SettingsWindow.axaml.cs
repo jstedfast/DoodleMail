@@ -173,6 +173,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Images and privacy → Website icons", "sender domain logos Google favicons", MailTab, SenderFavicons),
 				new SearchEntry ("Mail → Images and privacy → Remote images", "automatic download pictures allowed trusted domains hosts privacy block", MailTab, ImageHostName),
 				new SearchEntry ("Mail → Search → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
+				new SearchEntry ("Mail → Search → Highlight color", "matching text search results magenta background", MailTab, ChooseSearchHighlight),
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
 				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
 				new SearchEntry ("Mail → Compose → Default paste in HTML messages", "cut copy clipboard text only merge keep source formatting", MailTab, HtmlPasteChoice),
@@ -229,6 +230,7 @@ namespace DoodleMail.Desktop {
 			this.applySenderPhotos = applySenderPhotos;
 			ShowSenderPhotos (Preferences.User.SenderPhotos);
 			ShowSearchSyntax (Preferences.User.SearchSyntax);
+			FormattingOptionsMenu.AddHighlightSwatches (SearchHighlightMenu, SetSearchHighlight);
 			this.addAccount = addAccount;
 			this.saveAccount = saveAccount;
 			this.deleteAccount = deleteAccount;
@@ -454,7 +456,7 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
 					page = MessageListNav;
-				else if (entry.Target == GmailSearch)
+				else if (entry.Target == GmailSearch || entry.Target == ChooseSearchHighlight)
 					page = MailSearchNav;
 				else
 					page = ImagesAndPrivacyNav;
@@ -589,6 +591,18 @@ namespace DoodleMail.Desktop {
 
 			Edit (Preferences.User.SearchSyntax, syntax, (p, v) => p.SearchSyntax = v,
 				ShowSearchSyntax, v => SearchSyntaxChanged?.Invoke (v));
+		}
+
+		void OnSearchHighlightMenu (object? sender, RoutedEventArgs e)
+		{
+			SearchHighlightMenu.Open (ChooseSearchHighlight);
+		}
+
+		void SetSearchHighlight (string color)
+		{
+			Edit (Preferences.User.SearchHighlightColor, color, (p, v) => p.SearchHighlightColor = v,
+				v => App.Current.ApplySearchHighlight (Color.Parse (v)));
+			App.Current.ApplySearchHighlight (Color.Parse (color));
 		}
 
 				void OnFolderSort (object? sender, RoutedEventArgs e)

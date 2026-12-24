@@ -30,11 +30,10 @@ namespace DoodleMail.Desktop {
 		{
 			var swatch = Swatch (choice);
 			var color = swatch.Color;
-			double luminance = 0.2126 * Linear (color.R) + 0.7152 * Linear (color.G) + 0.0722 * Linear (color.B);
 
 			Accent = highContrast ? Brush (SystemTheme.HighlightColor) : swatch;
 			AccentForeground = highContrast ? Brush (SystemTheme.WindowTextColor) : swatch;
-			AccentText = highContrast ? Brush (SystemTheme.HighlightTextColor) : Brush (luminance > 0.179 ? Colors.Black : Colors.White);
+			AccentText = highContrast ? Brush (SystemTheme.HighlightTextColor) : ContrastingText (color);
 			PrimaryButtonForeground = Brush (highContrast ? SystemTheme.HighlightTextColor : Colors.White);
 			MouseOverRowBackground = highContrast ? Brush (Colors.Transparent) : Brush (Color.FromArgb (28, color.R, color.G, color.B));
 
@@ -172,6 +171,18 @@ namespace DoodleMail.Desktop {
 		static object? Lookup (Window window, string key)
 		{
 			return window.TryFindResource (key, window.ActualThemeVariant, out var value) ? value : null;
+		}
+
+		/// <summary>
+		/// Selects black or white text according to the relative luminance of an opaque background.
+		/// </summary>
+		/// <param name="color">The background behind the text.</param>
+		/// <returns>The brush with the higher contrast against the background.</returns>
+		internal static SolidColorBrush ContrastingText (Color color)
+		{
+			double luminance = 0.2126 * Linear (color.R) + 0.7152 * Linear (color.G) + 0.0722 * Linear (color.B);
+
+			return Brush (luminance > 0.179 ? Colors.Black : Colors.White);
 		}
 
 		static double Linear (byte channel)

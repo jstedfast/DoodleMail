@@ -97,14 +97,15 @@ namespace DoodleMail.Desktop {
 		/// <param name="palette">The menu to populate with swatches targeting the attached editor.</param>
 		internal void PopulateHighlightPalette (ContextMenu palette)
 		{
-			var reset = new MenuItem { Header = "No color", Theme = (ControlTheme) Resources["PaletteRow"]! };
+			var app = App.Current;
+			var reset = new MenuItem { Header = "No color", Theme = (ControlTheme) app.Resource ("PaletteRow")! };
 
-			palette.ItemsPanel = (ITemplate<Panel?>) Resources["ColorPalettePanel"]!;
-			palette.Items.Add (new MenuItem { Header = "Text highlight color", Theme = (ControlTheme) Resources["PaletteTitle"]! });
-			palette.Items.Add (new Separator { Theme = (ControlTheme) Resources["PaletteDivider"]! });
+			palette.ItemsPanel = (ITemplate<Panel?>) app.Resource ("ColorPalettePanel")!;
+			palette.Items.Add (new MenuItem { Header = "Text highlight color", Theme = (ControlTheme) app.Resource ("PaletteTitle")! });
+			palette.Items.Add (new Separator { Theme = (ControlTheme) app.Resource ("PaletteDivider")! });
 			reset.Click += OnClearHighlight;
 			palette.Items.Add (reset);
-			AddHighlightSwatches (palette);
+			AddHighlightSwatches (palette, color => Execute ("hiliteColor", color));
 		}
 
 		void OnClearHighlight (object? sender, RoutedEventArgs e)
@@ -114,31 +115,33 @@ namespace DoodleMail.Desktop {
 
 		void InitializeColorPalettes ()
 		{
-			AddPaletteSwatches (FontColorMenu, "foreColor", [
+			AddPaletteSwatches (FontColorMenu, color => Execute ("foreColor", color), [
 				"#51A7F9", "#6FC040", "#F5D427", "#F3901D", "#ED5C57", "#B36AE2",
 				"#0C64C0", "#0C882A", "#DCBE22", "#DE6A19", "#C82613", "#763E9B",
 				"#174E86", "#0F5C1A", "#C3971D", "#BE5B17", "#861106", "#5E327C",
 				"#002451", "#06400C", "#A37519", "#934511", "#570606", "#3B204D",
 				"#FFFFFF", "#CCCCCC", "#999999", "#666666", "#333333", "#000000"
 			], ["blue", "green", "yellow", "orange", "red", "purple"], ["Light ", "", "Dark ", "Deep "]);
-			AddHighlightSwatches (HighlightColorMenu);
+			AddHighlightSwatches (HighlightColorMenu, color => Execute ("hiliteColor", color));
 		}
 
-		void AddHighlightSwatches (ItemsControl menu)
+		/// <summary>
+		/// Inserts the highlight swatches after the title of a color palette.
+		/// </summary>
+		/// <param name="menu">The menu or submenu containing the title and any trailing actions.</param>
+		/// <param name="select">Receives the chosen opaque color in <c>#RRGGBB</c> format.</param>
+		internal static void AddHighlightSwatches (ItemsControl menu, Action<string> select)
 		{
-			AddPaletteSwatches (menu, "hiliteColor", [
-				"#00FFFF", "#00FF00", "#FFFF00", "#FF8000", "#FF0000", "#FF00FF",
-				"#80FFFF", "#80FF80", "#FFFF80", "#FFC080", "#FF8080", "#FF80FF",
-				"#FFFFFF", "#CCCCCC", "#999999", "#666666", "#333333", "#000000"
-			], ["cyan", "green", "yellow", "orange", "red", "magenta"], ["", "Light "]);
+			AddPaletteSwatches (menu, select, Preferences.HighlightColors,
+				["cyan", "green", "yellow", "orange", "red", "magenta"], ["", "Light "]);
 		}
 
-		void AddPaletteSwatches (ItemsControl menu, string command, string[] colors, string[] hues, string[] shades)
+		static void AddPaletteSwatches (ItemsControl menu, Action<string> select, IReadOnlyList<string> colors, string[] hues, string[] shades)
 		{
 			string[] grays = ["White", "Light gray", "Gray", "Dark gray", "Charcoal", "Black"];
-			var theme = (ControlTheme) Resources["ColorSwatch"]!;
+			var theme = (ControlTheme) App.Current.Resource ("ColorSwatch")!;
 
-			for (int i = 0; i < colors.Length; i++) {
+			for (int i = 0; i < colors.Count; i++) {
 				int row = i / 6, column = i % 6;
 				string name = row == shades.Length ? grays[column] : shades[row] + hues[column];
 				string color = colors[i];
@@ -146,7 +149,7 @@ namespace DoodleMail.Desktop {
 
 				ToolTip.SetTip (swatch, $"{name} ({color})");
 				swatch.Margin = new Thickness (column == 0 ? 8 : 0, 0, column == 5 ? 8 : 0, 0);
-				swatch.Click += (_, _) => Execute (command, color);
+				swatch.Click += (_, _) => select (color);
 				menu.Items.Insert (i + 1, swatch);
 			}
 		}

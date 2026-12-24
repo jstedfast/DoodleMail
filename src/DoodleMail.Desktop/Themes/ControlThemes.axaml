@@ -21,6 +21,60 @@
 
   <local:FontPreviewConverter x:Key="FontPreview"/>
 
+  <ItemsPanelTemplate x:Key="ColorPalettePanel">
+    <WrapPanel Width="160" Background="{DynamicResource ApplicationBackgroundBrush}"/>
+  </ItemsPanelTemplate>
+  <ControlTheme x:Key="PaletteRow" TargetType="MenuItem">
+    <Setter Property="Width" Value="160"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Padding" Value="12,7"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Row" Background="Transparent" Padding="{TemplateBinding Padding}">
+          <ContentPresenter Content="{TemplateBinding Header}" Foreground="{TemplateBinding Foreground}"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:selected /template/ Border#Row">
+      <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="^:pointerover /template/ Border#Row">
+      <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+    </Style>
+  </ControlTheme>
+  <ControlTheme x:Key="PaletteTitle" TargetType="MenuItem" BasedOn="{StaticResource PaletteRow}">
+    <Setter Property="IsEnabled" Value="False"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Padding" Value="12,10,8,6"/>
+  </ControlTheme>
+  <ControlTheme x:Key="PaletteDivider" TargetType="Separator">
+    <Setter Property="Width" Value="160"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Height="1" Margin="8,5" Background="{DynamicResource ControlStrokeColorDefaultBrush}"/>
+      </ControlTemplate>
+    </Setter>
+  </ControlTheme>
+  <ControlTheme x:Key="ColorSwatch" TargetType="MenuItem">
+    <Setter Property="Width" Value="24"/>
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="Cell" Background="Transparent" CornerRadius="3">
+          <Ellipse Width="16" Height="16" Fill="{TemplateBinding Background}" StrokeThickness="1"
+                   Stroke="{DynamicResource SurfaceStrokeColorDefaultBrush}"/>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+    <Style Selector="^:selected /template/ Border#Cell">
+      <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+    </Style>
+    <Style Selector="^:pointerover /template/ Border#Cell">
+      <Setter Property="Background" Value="{DynamicResource SubtleFillColorTertiaryBrush}"/>
+    </Style>
+  </ControlTheme>
+
   <ControlTheme x:Key="ToolbarMenuChevron" TargetType="Path">
     <Setter Property="Data" Value="M0,0 L4,4 L8,0"/>
     <Setter Property="Width" Value="8"/>

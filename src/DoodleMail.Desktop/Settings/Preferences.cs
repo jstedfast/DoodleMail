@@ -795,6 +795,48 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		const string Magenta = "#FF00FF";
+
+		/// <summary>
+		/// Gets the highlight swatches shared by the composer and search settings, in row order.
+		/// </summary>
+		internal static IReadOnlyList<string> HighlightColors { get; } = [
+			"#00FFFF", "#00FF00", "#FFFF00", "#FF8000", "#FF0000", "#FF00FF",
+			"#80FFFF", "#80FF80", "#FFFF80", "#FFC080", "#FF8080", "#FF80FF",
+			"#FFFFFF", "#CCCCCC", "#999999", "#666666", "#333333", "#000000"
+		];
+
+		/// <summary>
+		/// Gets or saves the background color for matching text in the message list.
+		/// </summary>
+		/// <value>A highlight swatch, defaulting to magenta if the setting is missing or invalid.</value>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The assigned color is not in the highlight palette.
+		/// </exception>
+		/// <exception cref="IOException">
+		/// The settings file is malformed or the new value could not be saved.
+		/// </exception>
+		/// <exception cref="UnauthorizedAccessException">
+		/// Access to the settings file or its directory was denied.
+		/// </exception>
+		internal string SearchHighlightColor {
+			get {
+				var color = Get<string> ("searchHighlightColor") ?? Magenta;
+
+				if (HighlightColors.Contains (color))
+					return color;
+
+				Trace.TraceWarning ("Invalid search highlight color; using magenta.");
+				return Magenta;
+			}
+			set {
+				if (!HighlightColors.Contains (value))
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("searchHighlightColor", value);
+			}
+		}
+
 		/// <summary>
 		/// Gets or saves the policy for incoming read-receipt requests.
 		/// </summary>

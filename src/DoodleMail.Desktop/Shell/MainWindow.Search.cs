@@ -273,6 +273,7 @@ namespace DoodleMail.Desktop {
 			loadingExtras?.Cancel ();
 			Messages.SetSelectableResult (null);
 			Messages.SetSearchFeedback (null);
+			Messages.ClearValue (SearchTextBlock.HighlightsProperty);
 			CoveragePanel.IsVisible = false;
 			searchRequest?.Cancel ();
 			search = null;
@@ -437,6 +438,8 @@ namespace DoodleMail.Desktop {
 				search.Query.Filter == query.Filter && search.Query.Field == query.Field && search.Query.Descending == query.Descending && Messages.ItemsSource != null;
 
 			Messages.BeginFilterQuery (text);
+			Messages.SetValue (SearchTextBlock.HighlightsProperty, area.Scope == SearchScope.CurrentFolder && text.Length != 0 &&
+				query.Plan != null ? new MailSearchHighlights (query.Plan) : null);
 			Messages.SetSearchFeedback (query.IsFiltered ? "Searching this folder..." : null, query.IsFiltered);
 			CoveragePanel.IsVisible = false;
 			timing ??= ActionTiming.Start (query.IsFiltered ? "folder.search" : "folder.open");

@@ -76,8 +76,8 @@
     </DataTemplate>
 
     <DataTemplate x:Key="PartyName">
-      <TextBlock Text="{Binding Converter={StaticResource Badge}}" ToolTip.Tip="{Binding Converter={StaticResource Badge}, ConverterParameter=tooltip}"
-                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+      <local:SearchTextBlock SourceText="{Binding Converter={StaticResource Badge}}" ToolTip.Tip="{Binding Converter={StaticResource Badge}, ConverterParameter=tooltip}"
+                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </DataTemplate>
 
     <!-- Quick actions shown on the hovered row; the code-behind handles their clicks by class. -->
@@ -133,8 +133,8 @@
     <DataTemplate x:Key="SubjectWithPreview" x:DataType="storage:IMessageListItem">
       <Grid RowDefinitions="Auto,Auto" VerticalAlignment="Center">
         <DockPanel Classes="preview" VerticalAlignment="Center">
-          <TextBlock Classes="subject" Text="{Binding Subject, Converter={x:Static local:MessageListView.ListText}}" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Classes="snippet" Text="{Binding Preview, Converter={x:Static local:MessageListView.ListText}}"/>
+          <local:SearchTextBlock Classes="subject" Field="SubjectContains" SourceText="{Binding Subject, Converter={x:Static local:MessageListView.ListText}}" TextTrimming="CharacterEllipsis"/>
+          <local:SearchTextBlock Classes="snippet" Field="BodyContains" SourceText="{Binding Preview, Converter={x:Static local:MessageListView.ListText}}"/>
         </DockPanel>
         <TextBlock Grid.Row="1" FontSize="{DynamicResource ListSecondarySize}" Opacity=".8" TextTrimming="CharacterEllipsis"
                    Text="{Binding Converter={x:Static local:MessageListView.SearchPath}}" ToolTip.Tip="{Binding $self.Text}"

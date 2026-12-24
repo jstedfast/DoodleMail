@@ -212,9 +212,13 @@ namespace DoodleMail.Desktop {
 		{
 			return Task.Run (() => {
 				var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
-				var ids = plan.IsStructured
-					? folder.Query (plan, query.Field, query.Descending, query.Filter, cancellationToken)
-					: folder.Query (query.Text, query.Field, query.Descending, query.Filter, cancellationToken);
+				IReadOnlyDictionary<long, string>? snippets = null;
+				long[] ids;
+
+				if (query.Text.Length == 0)
+					ids = folder.Query (query.Text, query.Field, query.Descending, query.Filter, cancellationToken);
+				else
+					(ids, snippets) = folder.QueryWithSnippets (plan, query.Field, query.Descending, query.Filter, cancellationToken);
 
 				return new FolderResult (ids.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
@@ -229,7 +233,7 @@ namespace DoodleMail.Desktop {
 
 						for (int i = 0; i < length; i++) {
 							if (batch.TryGetValue (ids[pos + i], out var row))
-								rows.Add (pos + i, row);
+								rows.Add (pos + i, snippets != null && snippets.TryGetValue (row.Uid, out var snippet) ? row with { Preview = snippet } : row);
 						}
 
 						pos += length;

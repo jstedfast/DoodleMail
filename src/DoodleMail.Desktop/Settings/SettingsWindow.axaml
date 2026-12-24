@@ -1046,6 +1046,25 @@
               <TextBlock TextWrapping="Wrap" Text="Choose how to write searches in any folder, regardless of the account." Margin="0,0,0,6"/>
               <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
               <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>
+              <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Highlight color"/>
+              </Border>
+              <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">The message list highlights <Run Text="matching text" Background="{DynamicResource SearchHighlight}" Foreground="{DynamicResource SearchHighlightText}"/> in search results.</TextBlock>
+              <Button x:Name="ChooseSearchHighlight" Click="OnSearchHighlightMenu" AutomationProperties.Name="Choose highlight color">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Grid Width="16" Height="16">
+                    <Border Background="{DynamicResource SearchHighlight}" Height="4" CornerRadius="1" VerticalAlignment="Bottom"/>
+                    <Path Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1" Data="M2,11 L3,8 L10,1 Q11,0 12,1 L14,3 L6,11 Z M3,8 L6,11"/>
+                  </Grid>
+                  <TextBlock Text="Choose color"/>
+                  <Path Theme="{StaticResource ToolbarMenuChevron}"/>
+                </StackPanel>
+                <Button.ContextMenu>
+                  <ContextMenu x:Name="SearchHighlightMenu" Placement="BottomEdgeAlignedLeft" ItemsPanel="{StaticResource ColorPalettePanel}">
+                    <MenuItem Header="Highlight color" Theme="{StaticResource PaletteTitle}"/>
+                  </ContextMenu>
+                </Button.ContextMenu>
+              </Button>
             </StackPanel>
           </HeaderedContentControl>
         </Grid>

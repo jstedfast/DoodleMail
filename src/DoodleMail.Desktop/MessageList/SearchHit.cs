@@ -16,12 +16,18 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Creates a result from a single mailbox's summary, without reading its MIME content.
 		/// </summary>
-		internal SearchHit (Location folder, string path, IFolderEntry entry)
+		internal SearchHit (Location folder, string path, IFolderEntry entry, MailSearchHighlights? highlights)
 		{
 			Folder = folder;
 			Path = path;
 			Entry = entry;
+			Highlights = highlights;
 		}
+
+		/// <summary>
+		/// Gets the terms shared by hits from this folder after resolving account and folder restrictions.
+		/// </summary>
+		internal MailSearchHighlights? Highlights { get; }
 
 		/// <summary>
 		/// Gets the unique display key within this result.

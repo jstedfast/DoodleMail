@@ -155,7 +155,7 @@ namespace DoodleMail.Storage {
 			}
 
 			var filenames = JsonSerializer.Deserialize (names, StorageJson.Default.StringArray)!;
-			var body = string.Join ('\n', SearchableBodyText (message, cancellationToken));
+			var body = string.Join ('\n', SearchableBodyParts (message, cancellationToken).Select (part => part.Text));
 
 			return new SearchDocument (id, reader.GetString (1).Normalize ().ToUpperInvariant (), reader.GetString (2).Normalize ().ToUpperInvariant (),
 				headers.ToUpperInvariant (), string.Join ('\n', filenames).ToUpperInvariant (), body.ToUpperInvariant ());

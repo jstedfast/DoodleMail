@@ -277,8 +277,50 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (StructuredQuery (folder, "answered:no subject:\"Memo A\"", SearchSyntax.Outlook), Is.EqualTo (new[] { a.Uid }));
 				Assert.That (StructuredQuery (folder, "body:needle AND subject:missing", SearchSyntax.Outlook), Is.Empty);
 
+				var plain = folder.QueryWithSnippets (MailSearchPlan.Parse ("memo", SearchSyntax.Gmail), MailSortField.Subject, true, FolderFilter.All, default);
+
+				Assert.That (plain.Uids, Is.EqualTo (new[] { z.Uid, second, a.Uid }));
+				Assert.That (plain.Snippets, Is.Empty, "A subject hit must not open the archived body.");
+
 				var plan = MailSearchPlan.Parse ("has:attachment", SearchSyntax.Gmail);
 				Assert.Throws<OperationCanceledException> (() => folder.Query (plan, MailSortField.Size, false, FolderFilter.All, new CancellationToken (true)));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
+		public void BodyExcerptsFollowTheMatchingAlternativeAndStayOutOfOrdinaryPages (bool indexed)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var html = $"Subject: statement\r\nContent-Type: text/html\r\n\r\n<p>first {new string ('x', 200)} " +
+					"<a href=\"https://example.org/hidden\">April &amp; May <b>Invoice</b></a></p>";
+				using var input = new MemoryStream (Encoding.ASCII.GetBytes (html));
+				var row = folder.Import (input);
+				var other = Import (store, "Invoice");
+				var plan = MailSearchPlan.Parse ("(body:first body:missing) OR body:invoice OR subject:invoice", SearchSyntax.Outlook);
+
+				if (indexed)
+					store.UpdateSearchIndex (false, default);
+
+				var (ids, snippets) = folder.QueryWithSnippets (plan, MailSortField.Index, false, FolderFilter.All, default);
+
+				Assert.That (ids, Is.EqualTo (folder.Query (plan, MailSortField.Index, false, FolderFilter.All, default)));
+				Assert.That (ids, Is.EquivalentTo (new[] { row.Uid, other.Uid }));
+				Assert.That (snippets.Keys, Is.EqualTo (new[] { row.Uid }));
+				Assert.That (snippets[row.Uid], Does.StartWith ("\u2026").And.Contain ("April & May Invoice").And.Not.Contain ("<"));
+				Assert.That (folder.ReadRows (ids).All (item => item.Preview == null), Is.True);
+
+				var markup = MailSearchPlan.Parse ("body:hidden", SearchSyntax.Outlook);
+				var hidden = folder.QueryWithSnippets (markup, MailSortField.Index, false, FolderFilter.All, default);
+
+				Assert.That (hidden.Uids, Is.EqualTo (new[] { row.Uid }));
+				Assert.That (hidden.Snippets, Is.Empty);
 			} finally {
 				root.Delete (true);
 			}

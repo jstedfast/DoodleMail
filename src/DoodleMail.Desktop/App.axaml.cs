@@ -26,6 +26,7 @@ namespace DoodleMail.Desktop {
 		ActionTiming? closeTiming;
 		AppearanceMode appearance;
 		AccentColorChoice accent;
+		Color searchHighlightColor;
 
 		/// <summary>
 		/// Gets the running application.
@@ -129,6 +130,19 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Updates visible search matches, using the desktop's selection colors in high contrast.
+		/// </summary>
+		/// <param name="color">The opaque background to retain across system theme changes.</param>
+		internal void ApplySearchHighlight (Color color)
+		{
+			bool contrast = SystemTheme.HighContrast;
+
+			searchHighlightColor = color;
+			Resources["SearchHighlight"] = new SolidColorBrush (contrast ? SystemTheme.HighlightColor : color);
+			Resources["SearchHighlightText"] = contrast ? new SolidColorBrush (SystemTheme.HighlightTextColor) : ThemePalette.ContrastingText (color);
+		}
+
 		static Color Shade (Color color, double factor)
 		{
 			return Color.FromRgb ((byte) (color.R * factor), (byte) (color.G * factor), (byte) (color.B * factor));
@@ -206,6 +220,7 @@ namespace DoodleMail.Desktop {
 		{
 			ApplyAppearance (appearance);
 			ApplyAccent (accent);
+			ApplySearchHighlight (searchHighlightColor);
 		}
 
 		/// <summary>
@@ -295,6 +310,7 @@ namespace DoodleMail.Desktop {
 			SystemTheme.Watch (this);
 			ApplyAppearance (Preferences.User.Appearance);
 			ApplyAccent (Preferences.User.AccentColor);
+			ApplySearchHighlight (Color.Parse (Preferences.User.SearchHighlightColor));
 			SystemTheme.Changed += OnSystemThemeChanged;
 			ApplyListDensity (Preferences.User.Density);
 			ApplyPreviewLayout (Preferences.User.ListPreviewLayout);

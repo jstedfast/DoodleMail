@@ -120,17 +120,13 @@ namespace DoodleMail.Storage {
 		public string[] ThreadReferences { get; init; } = [];
 
 		/// <summary>
-		/// Gets the message-list preview.
+		/// Gets the optional body excerpt for this search result.
 		/// </summary>
 		/// <remarks>
-		/// Listing local messages does not decode body parts solely to generate preview text.
+		/// The excerpt belongs to the displayed query, not the stored message. Ordinary folder pages
+		/// do not decode bodies or persist previews.
 		/// </remarks>
-		/// <value>Always <see langword="null"/>; loading a local row does not read the body.</value>
-		public string? Preview {
-			get {
-				return null;
-			}
-		}
+		public string? Preview { get; init; }
 
 		/// <summary>
 		/// Compares membership identity, displayed metadata, read state, and the sequence of thread references.
@@ -145,7 +141,8 @@ namespace DoodleMail.Storage {
 			return other is not null &&
 				Uid == other.Uid && EmailId == other.EmailId && Subject == other.Subject && Sender == other.Sender &&
 				Received == other.Received && Unread == other.Unread && Flagged == other.Flagged && Answered == other.Answered &&
-				DeliveryError == other.DeliveryError && MessageId == other.MessageId && ThreadReferences.AsSpan ().SequenceEqual (other.ThreadReferences);
+				Preview == other.Preview && DeliveryError == other.DeliveryError && MessageId == other.MessageId &&
+				ThreadReferences.AsSpan ().SequenceEqual (other.ThreadReferences);
 		}
 
 		/// <summary>
