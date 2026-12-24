@@ -634,7 +634,8 @@ namespace DoodleMail.Storage.Tests
 
 			listener.Start ();
 			var wire = new List<string> ();
-			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, excerpts: true);
+			var idling = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, excerpts: true, idle: true, stalled: idling);
 
 			try {
 				using var client = new ImapClient ();
@@ -652,7 +653,7 @@ namespace DoodleMail.Storage.Tests
 
 				using var sync = CancellationTokenSource.CreateLinkedTokenSource (stop.Token);
 				var connected = new TaskCompletionSource<ImapClient> (TaskCreationOptions.RunContinuationsAsynchronously);
-				var worker = cache.RunAsync (new OfflineImapSyncOptions (_ => connected.Task) { UseIdle = false }, sync.Token);
+				var worker = cache.RunAsync (new OfflineImapSyncOptions (_ => connected.Task), sync.Token);
 
 				try {
 					var download = cache.GetBodyPartAsync (partial.Key, partial.Body!, stop.Token);
@@ -661,6 +662,8 @@ namespace DoodleMail.Storage.Tests
 					await await Task.WhenAny (download, worker);
 					using var section = await download;
 
+					// The worker refreshes folders after the download. Let the peer finish replying before cancellation.
+					await await Task.WhenAny (idling.Task, worker, peer).WaitAsync (stop.Token);
 					Assert.That (section, Is.TypeOf<TextPart> ());
 					Assert.That (((TextPart) section).Text, Does.Contain ("Invoice"));
 				} finally {
