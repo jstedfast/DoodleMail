@@ -143,27 +143,10 @@
   </DockPanel>
   <Border x:Name="EmptyState" CornerRadius="{DynamicResource ReaderCornerRadius}" Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12">
-      <Viewbox Width="112" Height="112" HorizontalAlignment="Center">
-        <Canvas Width="112" Height="112">
-          <Path Data="M4,52 L51,9 Q56,4 61,9 L108,52 56,99 Z">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0%,100%" EndPoint="80%,0%">
-                <GradientStop Color="#469FE8" Offset="0"/>
-                <GradientStop Color="#9665D8" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-          <Rectangle Canvas.Left="20" Canvas.Top="22" Width="72" Height="72" RadiusX="5" RadiusY="5"
-                     Fill="#FAFBFD" Stroke="#CDD3DC" StrokeThickness="1"/>
-          <Path Data="M4,52 L56,86 108,52 V101 Q108,108 101,108 H11 Q4,108 4,101 Z"
-                Fill="#DAE0E8" Stroke="#BFC8D4" StrokeThickness="1" StrokeJoin="Round"/>
-          <Path Data="M108,52 V101 Q108,108 101,108 H23 Z" Fill="#E8ECF1"/>
-        </Canvas>
-      </Viewbox>
-      <TextBlock Text="Select an item to read" FontSize="14" FontWeight="SemiBold" Margin="0,18,0,4"
+      <Image Source="/Assets/Icons/doodle-mail-256.png" Width="128" Height="128" HorizontalAlignment="Center"
+             RenderOptions.BitmapInterpolationMode="HighQuality"/>
+      <TextBlock Text="Select a message to read" FontSize="14" FontWeight="SemiBold" Margin="0,18,0,0"
                  TextAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
-      <TextBlock Text="Nothing is selected" TextAlignment="Center" TextWrapping="Wrap"
-                 Foreground="{DynamicResource TextFillColorPrimaryBrush}"/>
     </StackPanel>
   </Border>
   </Grid>

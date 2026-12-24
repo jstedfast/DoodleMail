@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\Icons\DoodleMail.ico" />
+    <AvaloniaResource Include="Assets\Icons\doodle-mail-256.png" />
     <AvaloniaResource Include="Assets\Providers\*.png" />
     <None Update="Assets\Emoji\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="Assets\Editor\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
