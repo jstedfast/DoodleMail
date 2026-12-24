@@ -1047,6 +1047,17 @@
               <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
               <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>
               <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Offline search"/>
+              </Border>
+              <CheckBox x:Name="DownloadForSearch" Margin="0,3" Click="OnDownloadForSearch"
+                        Content="Download small IMAP messages in the background"/>
+              <TextBlock TextWrapping="Wrap">Search the contents of messages up to 16 KiB each, even when offline. Doodle Mail replaces the oldest automatic copies first. Messages on the server are not affected.</TextBlock>
+              <Label x:Name="SearchCacheLabel" Content="Cache size per account (MiB)" Target="{Binding #SearchCacheSize}" Padding="0" Margin="0,12,0,4"/>
+              <NumericUpDown x:Name="SearchCacheSize" HorizontalAlignment="Left" Width="190" Increment="10"
+                             IsEnabled="{Binding #DownloadForSearch.IsChecked}" AutomationProperties.LabeledBy="{Binding #SearchCacheLabel}"
+                             FormatString="0" ParsingNumberStyle="Integer" ClipValueToMinMax="True"/>
+              <TextBlock TextWrapping="Wrap" Margin="0,4,0,0">Minimum 10 MiB. Reducing the size removes older automatic copies on the next background sync.</TextBlock>
+              <Border Classes="SectionDivider">
                 <TextBlock Classes="SectionTitle" Text="Search results"/>
               </Border>
               <CheckBox x:Name="AutoShowRefinements" Margin="0,3" Click="OnAutoShowRefinements">

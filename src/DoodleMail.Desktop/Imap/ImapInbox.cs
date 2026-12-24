@@ -772,6 +772,25 @@ namespace DoodleMail.Desktop {
 			return await RefreshExtrasAsync (lease.Account, client, key, ids, cancellationToken).ConfigureAwait (false);
 		}
 
+		/// <summary>
+		/// Borrows the account cache for one offline search download batch on the background session.
+		/// </summary>
+		/// <remarks>
+		/// The caller keeps the folder selected and the UID inventory stable until the batch returns.
+		/// Releasing the lease between batches lets the cache-only indexer process new originals.
+		/// </remarks>
+		/// <returns>The number of new originals saved.</returns>
+		internal static async Task<int> PrefetchOriginalsAsync (MailAccount account, ImapClient client, IMailFolder remote,
+			SummaryBackfill progress, int offset, int count, long cacheMiB, CancellationToken cancellationToken)
+		{
+			using var lease = Open (account, cancellationToken: cancellationToken);
+			var cache = lease.Account;
+			var folder = Find (cache, remote.FullName) ?? throw new MailboxPositionsChangedException ();
+			var map = new MailboxPositions (DirectoryFor (account), folder.Key, remote.UidValidity, remote.Count, remote.UidNext?.Id ?? 0);
+
+			return await progress.PrefetchOriginalsAsync (cache, client, folder.Key, map, offset, count, cacheMiB, cancellationToken).ConfigureAwait (false);
+		}
+
 		static string[] References (IEnumerable<string>? ids, Envelope? envelope)
 		{
 			return ids?.ToArray () is { Length: > 0 } chain ? chain : envelope?.InReplyTo is { } parent ? [parent] : [];
@@ -1278,7 +1297,7 @@ namespace DoodleMail.Desktop {
 					!message.Keywords.Contains ("$Junk", StringComparer.OrdinalIgnoreCase) && message.FolderKey == Find (cache, "INBOX")?.Key)
 					received = message.InternalDate;
 
-				content = cache.OpenContent (key);
+				content = cache.OpenRetainedContent (key, cancellationToken);
 			}
 
 			using var stream = content;
@@ -1307,7 +1326,7 @@ namespace DoodleMail.Desktop {
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
 
-			return cache.OpenContent (key);
+			return cache.OpenRetainedContent (key);
 		}
 
 		/// <summary>

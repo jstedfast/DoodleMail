@@ -186,6 +186,8 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? activeWatchCommand;
 		Task summaryWork = Task.CompletedTask;
 		CancellationTokenSource? summaryStop;
+		bool downloadForSearch = Preferences.User.DownloadForSearch;
+		long searchCacheMiB = Preferences.User.SearchCacheMiB;
 		const int FirstSummaryWindow = 200;
 
 		void StartSummaryDownload (FolderSearch state, (uint Validity, int Count, UniqueId? Next) window)
@@ -309,6 +311,9 @@ namespace DoodleMail.Desktop {
 
 				if (!state.Query.IsFiltered)
 					await FillFolderPreviewsAsync (state, account, client, folder, progress, validity, covered, cancellationToken);
+
+				if (downloadForSearch)
+					await FillSearchOriginalsAsync (state, account, client, folder, progress, validity, covered, cancellationToken);
 			} while (progress.NeedsPage (folder));
 
 			if (!cancellationToken.IsCancellationRequested && folder.UidValidity == validity)
@@ -382,6 +387,30 @@ namespace DoodleMail.Desktop {
 				}
 
 				progress.PreviewOffset += count;
+			}
+		}
+
+		async Task FillSearchOriginalsAsync (FolderSearch state, MailAccount account, ImapClient client, IMailFolder folder,
+			SummaryBackfill progress, uint validity, int covered, CancellationToken cancellationToken)
+		{
+			const int batch = 32;
+
+			await Messages.ConversationWork.WaitAsync (cancellationToken);
+
+			for (int offset = 0; offset < covered; offset += batch) {
+				await Messages.ViewportWork.WaitAsync (cancellationToken);
+
+				while (foregroundRequests > 0 || reading != null || loadingExtras != null)
+					await Task.Delay (150, cancellationToken);
+
+				if (state != search || !downloadForSearch || folder.UidValidity != validity || progress.NeedsPage (folder))
+					return;
+
+				int count = Math.Min (batch, covered - offset);
+				long size = searchCacheMiB;
+
+				await Task.Run (() => ImapWatchRecovery.WithDeadlineAsync (stop =>
+					ImapInbox.PrefetchOriginalsAsync (account, client, folder, progress, offset, count, size, stop), cancellationToken), cancellationToken);
 			}
 		}
 

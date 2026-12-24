@@ -1263,6 +1263,44 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		[Test]
+		public async Task OfflineSearchDownloadsOnlyMissingSmallOriginalsFromTheCompletedWindow ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var directory = Directory.CreateTempSubdirectory ();
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, offlineSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "offline-search", true);
+				var cursor = new SummaryBackfill ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var map = new MailboxPositions (directory.FullName, key, 17, 3, 4);
+
+				await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+				cursor.NeedsPage (folder);
+				cursor.Capture ([new UniqueId (17, 1), new UniqueId (17, 2), new UniqueId (17, 3)]);
+				cursor.Advance (3);
+
+				Assert.That (await cursor.PrefetchOriginalsAsync (cache, client, key, map, 0, 2, 4096, stop.Token), Is.EqualTo (1));
+				Assert.That (await cursor.PrefetchOriginalsAsync (cache, client, key, map, 0, 3, 10, stop.Token), Is.Zero);
+				Assert.That (wire.Where (cmd => cmd.Contains ("BODY.PEEK[]")), Is.EqualTo (new[] { "UID FETCH 2 (BODY.PEEK[])" }));
+				Assert.That (cache.SearchCachedUids (key, 17, SearchQuery.BodyContains ("invoice")).Matches, Is.EqualTo (new[] { new UniqueId (17, 2) }));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		[Test]
 		public async Task LargeBackfillPageDoesNotSplitAtTheInteractivePageLimit ()
 		{
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
@@ -1953,7 +1991,7 @@ namespace DoodleMail.Storage.Tests
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
 			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false,
-			bool protectedMail = false, bool textSearch = false, bool excerpts = false)
+			bool protectedMail = false, bool textSearch = false, bool excerpts = false, bool offlineSearch = false)
 		{
 			const string previewBody = "<html><body>Invoice &amp; receipt</body></html>";
 			const string signed = "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 12 1)(\"APPLICATION\" \"PGP-SIGNATURE\" NIL NIL NIL \"7BIT\" 12) \"SIGNED\" (\"PROTOCOL\" \"application/pgp-signature\"))";
@@ -2050,6 +2088,10 @@ namespace DoodleMail.Storage.Tests
 					var body = "Subject: test\r\n\r\n" + (uid == "2" ? "unrelated" : "invoice");
 
 					await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[] {{{body.Length}}}\r\n{body})");
+				} else if (offlineSearch && command == "UID FETCH 2 (BODY.PEEK[])") {
+					var body = "Subject: test\r\n\r\ninvoice".PadRight (16384);
+
+					await writer.WriteLineAsync ($"* 2 FETCH (UID 2 BODY[] {{{body.Length}}}\r\n{body})");
 				} else if (command.StartsWith ("UID FETCH 2 ", StringComparison.Ordinal) && command.Contains ("BODY.PEEK[]", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 2 FETCH (UID 2 BODY[] {4}\r\ntest)");
 				} else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)")) {
@@ -2106,9 +2148,10 @@ namespace DoodleMail.Storage.Tests
 						var structure = attachmentSearch && uid == 2 ? " BODYSTRUCTURE " + secondBody : "";
 						if (excerpts)
 							structure = " BODYSTRUCTURE (\"TEXT\" \"HTML\" NIL NIL NIL \"7BIT\" 42 1)";
-						var date = ageSearch && uid == 2 ? " INTERNALDATE \"31-Jan-2025 14:00:01 -1000\"" : "";
+						var date = (ageSearch && uid == 2) || (offlineSearch && uid > 1) ? " INTERNALDATE \"31-Jan-2025 14:00:01 -1000\"" : "";
+						int size = offlineSearch && uid > 1 ? 16384 + uid - 2 : 42;
 						var subject = attachmentSearch && uid == 2 ? "known" : "test";
-						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL NIL NIL){structure}{date})");
+						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE {size} ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL NIL NIL){structure}{date})");
 					}
 				} else if (inboxArrivals && command.StartsWith ("UID FETCH ", StringComparison.Ordinal)) {
 					Assert.That (UniqueIdSet.TryParse (command.Split (' ')[2], out var requested), Is.True);

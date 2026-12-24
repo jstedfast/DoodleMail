@@ -235,6 +235,33 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void OfflineSearchCacheSizePersistsInWholeMiB ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.SearchCacheMiB, Is.EqualTo (100));
+			Assert.Throws<ArgumentOutOfRangeException> (() => preferences.SearchCacheMiB = 9);
+			Assert.Throws<ArgumentOutOfRangeException> (() => preferences.SearchCacheMiB = long.MaxValue);
+
+			preferences.Update (edit => edit.SearchCacheMiB = 4096);
+			Assert.That (new Preferences (path).SearchCacheMiB, Is.EqualTo (4096));
+			preferences.SearchCacheMiB = 10;
+			Assert.That (new Preferences (path).SearchCacheMiB, Is.EqualTo (10));
+		}
+
+		[Test]
+		public void BackgroundSearchDownloadsRequireOptIn ()
+		{
+			var preferences = new Preferences (path);
+
+			Assert.That (preferences.DownloadForSearch, Is.False);
+			preferences.Update (edit => edit.DownloadForSearch = true);
+			Assert.That (new Preferences (path).DownloadForSearch, Is.True);
+			preferences.Update (edit => edit.DownloadForSearch = false);
+			Assert.That (new Preferences (path).DownloadForSearch, Is.False);
+		}
+
+		[Test]
 		public void SearchRefinementsOpenByDefaultAndCanBeDisabledAcrossRestarts ()
 		{
 			var preferences = new Preferences (path) { SearchSyntax = SearchSyntax.Outlook };

@@ -491,7 +491,25 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Reads a newest-first preview batch without disturbing the core summary cursor.
+		/// Downloads missing small originals for offline search from a completed UID inventory.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the cache and dedicated connection and checks the mailbox window between
+		/// batches. The account budget covers automatic copies across all folders, not reader downloads.
+		/// </remarks>
+		/// <returns>The number of new originals cached in this batch.</returns>
+		internal Task<int> PrefetchOriginalsAsync (OfflineImapAccount cache, ImapClient client, Guid folderKey, MailboxPositions map,
+			int offset, int count, long cacheMiB, CancellationToken cancellationToken)
+		{
+			const int maxMessageSize = 16 * 1024;
+			long accountBudget = checked (cacheMiB * 1024 * 1024);
+			var ids = ReadNewest (map, offset, count);
+
+			return cache.PrefetchMessagesAsync (client, folderKey, ids, maxMessageSize, accountBudget, cancellationToken);
+		}
+
+		/// <summary>
+		/// Reads a newest-first batch without disturbing the core summary cursor.
 		/// </summary>
 		/// <param name="map">The matching persisted window to consult if no inventory is held in memory.</param>
 		/// <param name="offset">The number of positions to skip from the highest UID.</param>

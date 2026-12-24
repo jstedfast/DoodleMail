@@ -544,6 +544,8 @@ namespace DoodleMail.Desktop {
 	[JsonSerializable (typeof (bool?))]
 	[JsonSerializable (typeof (int))]
 	[JsonSerializable (typeof (int?))]
+	[JsonSerializable (typeof (long))]
+	[JsonSerializable (typeof (long?))]
 	[JsonSerializable (typeof (string))]
 	[JsonSerializable (typeof (string[]))]
 	[JsonSerializable (typeof (List<string>))]
@@ -808,6 +810,54 @@ namespace DoodleMail.Desktop {
 		internal bool AutoShowRefinements {
 			get => Get<bool?> ("autoShowRefinements") ?? true;
 			set => Set ("autoShowRefinements", value);
+		}
+
+		/// <summary>
+		/// Gets or sets whether background sync downloads small IMAP messages for offline search.
+		/// </summary>
+		/// <remarks>
+		/// Disabled by default. Turning this off stops future batches without clearing cached messages.
+		/// </remarks>
+		internal bool DownloadForSearch {
+			get => Get<bool?> ("downloadForSearch") ?? false;
+			set => Set ("downloadForSearch", value);
+		}
+
+		/// <summary>
+		/// Smallest automatic download budget per IMAP account, in MiB.
+		/// </summary>
+		internal const long MinimumSearchCacheMiB = 10;
+
+		/// <summary>
+		/// Largest whole MiB value representable by the cache's signed byte count.
+		/// </summary>
+		internal const long MaximumSearchCacheMiB = long.MaxValue >> 20;
+
+		/// <summary>
+		/// Gets or sets the space reserved for automatic offline search downloads per IMAP account.
+		/// </summary>
+		/// <remarks>
+		/// Defaults to 100 MiB. The next download pass applies a smaller limit to existing automatic copies.
+		/// </remarks>
+		/// <exception cref="ArgumentOutOfRangeException">
+		/// The requested size is below 10 MiB or cannot be expressed as a signed byte count.
+		/// </exception>
+		internal long SearchCacheMiB {
+			get {
+				long size = Get<long?> ("searchCacheMiB") ?? 100;
+
+				if (size is >= MinimumSearchCacheMiB and <= MaximumSearchCacheMiB)
+					return size;
+
+				Trace.TraceWarning ("Invalid offline search cache size; using 100 MiB.");
+				return 100;
+			}
+			set {
+				if (value is < MinimumSearchCacheMiB or > MaximumSearchCacheMiB)
+					throw new ArgumentOutOfRangeException (nameof (value));
+
+				Set ("searchCacheMiB", value);
+			}
 		}
 
 		const string Magenta = "#FF00FF";

@@ -765,6 +765,13 @@ namespace DoodleMail.Desktop {
 				settings.AccountOrderChanged += OnAccountOrderChanged;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
+				settings.DownloadForSearchChanged += () => {
+					downloadForSearch = Preferences.User.DownloadForSearch;
+					searchCacheMiB = Preferences.User.SearchCacheMiB;
+
+					if (downloadForSearch && search is { FillingNewFolder: false, ObservedWindow: { Count: > 0 } window } state)
+						StartSummaryDownload (state, window);
+				};
 				settings.SearchSyntaxChanged += syntax => {
 					if (!areaBeforeSavedSearch.HasValue)
 						UpdateSearchHint (syntax);

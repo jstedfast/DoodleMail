@@ -309,6 +309,16 @@ copy of the original MIME headers. Truncated responses and server-generated
 previews do not count as complete body text. Indexing never downloads mail,
 and missing content can still leave a result undecided.
 
+To search more messages offline, enable **Settings → Mail → Search → Offline
+search**. After syncing a folder, Doodle Mail can download missing IMAP
+originals up to 16 KiB each without marking them read. **Cache size per
+account** defaults to 100 MiB and can be set to any whole number of MiB
+from 10 up. When the cache fills or you lower the limit, background sync
+expires the oldest automatic copies across folders by received date.
+Opening a message moves it into the regular cache. Turning
+the option off stops new batches without clearing the cache. Expiration
+never deletes mail from the server.
+
 On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use
 `X-GM-RAW`, including Gmail-only operators such as `label:`. Outlook-style
 input is never sent as Gmail syntax. Unsupported operators are reported rather

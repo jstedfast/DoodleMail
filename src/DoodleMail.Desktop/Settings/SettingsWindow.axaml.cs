@@ -173,6 +173,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Images and privacy → Website icons", "sender domain logos Google favicons", MailTab, SenderFavicons),
 				new SearchEntry ("Mail → Images and privacy → Remote images", "automatic download pictures allowed trusted domains hosts privacy block", MailTab, ImageHostName),
 				new SearchEntry ("Mail → Search → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
+				new SearchEntry ("Mail → Search → Offline search", "download small IMAP messages background cache size limit MiB account bodies", MailTab, DownloadForSearch),
 				new SearchEntry ("Mail → Search → Switch to Refine results when a search starts", "automatically show filters folder pane tab", MailTab, AutoShowRefinements),
 				new SearchEntry ("Mail → Search → Highlight color", "matching text search results magenta background", MailTab, ChooseSearchHighlight),
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
@@ -232,6 +233,12 @@ namespace DoodleMail.Desktop {
 			ShowSenderPhotos (Preferences.User.SenderPhotos);
 			ShowSearchSyntax (Preferences.User.SearchSyntax);
 			AutoShowRefinements.IsChecked = Preferences.User.AutoShowRefinements;
+			DownloadForSearch.IsChecked = Preferences.User.DownloadForSearch;
+			SearchCacheSize.Minimum = Preferences.MinimumSearchCacheMiB;
+			SearchCacheSize.Maximum = Preferences.MaximumSearchCacheMiB;
+			SearchCacheSize.Value = Preferences.User.SearchCacheMiB;
+			SearchCacheSize.ValueChanged += OnSearchCacheSize;
+			SearchCacheSize.LostFocus += (_, _) => SearchCacheSize.Value ??= Preferences.User.SearchCacheMiB;
 			FormattingOptionsMenu.AddHighlightSwatches (SearchHighlightMenu, SetSearchHighlight);
 			this.addAccount = addAccount;
 			this.saveAccount = saveAccount;
@@ -458,7 +465,7 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
 					page = MessageListNav;
-				else if (entry.Target == GmailSearch || entry.Target == AutoShowRefinements || entry.Target == ChooseSearchHighlight)
+				else if (entry.Target == GmailSearch || entry.Target == AutoShowRefinements || entry.Target == ChooseSearchHighlight || entry.Target == DownloadForSearch)
 					page = MailSearchNav;
 				else
 					page = ImagesAndPrivacyNav;
@@ -593,6 +600,24 @@ namespace DoodleMail.Desktop {
 
 			Edit (Preferences.User.SearchSyntax, syntax, (p, v) => p.SearchSyntax = v,
 				ShowSearchSyntax, v => SearchSyntaxChanged?.Invoke (v));
+		}
+
+		/// <summary>
+		/// Signals that the user saved a change to background downloads for offline search.
+		/// </summary>
+		internal event Action? DownloadForSearchChanged;
+
+		void OnDownloadForSearch (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.DownloadForSearch, DownloadForSearch.IsChecked == true,
+				(p, v) => p.DownloadForSearch = v, v => DownloadForSearch.IsChecked = v, _ => DownloadForSearchChanged?.Invoke ());
+		}
+
+		void OnSearchCacheSize (object? sender, NumericUpDownValueChangedEventArgs e)
+		{
+			if (SearchCacheSize.Value is decimal size)
+				Edit (Preferences.User.SearchCacheMiB, (long) size, (p, v) => p.SearchCacheMiB = v,
+					v => SearchCacheSize.Value = v, _ => DownloadForSearchChanged?.Invoke ());
 		}
 
 		void OnAutoShowRefinements (object? sender, RoutedEventArgs e)
