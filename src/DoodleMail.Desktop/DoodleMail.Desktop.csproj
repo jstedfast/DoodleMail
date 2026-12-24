@@ -14,6 +14,9 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
     <PublishAot Condition="'$(DoodleAot)' == 'true'">true</PublishAot>
+    <!-- Report trim and AOT problems on every build, not only during an AOT publish. -->
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
   </PropertyGroup>
 
 
