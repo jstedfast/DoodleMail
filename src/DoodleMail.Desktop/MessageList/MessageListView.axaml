@@ -279,7 +279,6 @@
       <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}"/>
       <Setter Property="Opacity" Value=".68"/>
       <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-      <Setter Property="IsVisible" Value="{Binding Preview, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
     </Style>
     <Style Selector="ListBoxItem:selected TextBlock.snippet, ListBox.allSelected TextBlock.snippet">
       <Setter Property="Foreground" Value="{Binding $parent[ListBoxItem].Foreground}"/>
@@ -296,7 +295,7 @@
       <Setter Property="LineHeight" Value="{DynamicResource PreviewLineHeight}"/>
       <Setter Property="MaxHeight" Value="{DynamicResource TwoPreviewLinesHeight}"/>
     </Style>
-    <Style Selector="local|MessageListView.previewOff TextBlock.snippet">
+    <Style Selector="local|MessageListView.previewOff TextBlock.snippet, TextBlock.snippet.emptyPreview">
       <Setter Property="IsVisible" Value="False"/>
     </Style>
 

@@ -38,9 +38,11 @@ High contrast mode uses the system selection colors instead.
 
 With previews enabled, a local body match shows a short excerpt from the
 matching text. If the subject or sender already settled the search, DoodleMail
-doesn't open the message just to make a snippet. For IMAP, the list shows
-context around a match in the available preview. A match outside that preview
-can still appear in the results without a highlight.
+doesn't open the message just to make a snippet. For IMAP, the list first
+looks for a match in the preview. If none is visible, DoodleMail looks in
+the cached original or cached text parts for the displayed rows. It never
+downloads a message or part just for a snippet, so a server-only match
+may appear without a highlight.
 
 ## Accounts and folders
 

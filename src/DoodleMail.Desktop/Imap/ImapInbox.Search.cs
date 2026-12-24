@@ -1,12 +1,88 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.IO;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap.Offline;
+using MimeKit;
+using MimeKit.Text;
 
 namespace DoodleMail.Desktop {
 	internal static partial class ImapInbox
 	{
+		static string? TextExcerpt (TextPart part, MailSearchHighlights highlights, CancellationToken token)
+		{
+			var text = part.Text;
+
+			if (part.IsHtml)
+				text = new HtmlToText { OutputLinkUrls = false }.Convert (text);
+
+			token.ThrowIfCancellationRequested ();
+
+			return highlights.BodyExcerpt (text);
+		}
+
+		/// <summary>
+		/// Finds a visible body match in a cached original or individually cached text sections.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the cache. No cache miss queues a download, and neither attachments nor
+		/// embedded messages supply preview text. The excerpt is never written to the summary.
+		/// </remarks>
+		/// <param name="cache">The open offline account for this result.</param>
+		/// <param name="key">The membership key, not the mailbox UID or shared part cache key.</param>
+		/// <param name="highlights">Positive terms for the resolved folder query.</param>
+		/// <param name="token">Cancels parsing and section lookups.</param>
+		/// <returns>A short excerpt, or null when no cached text explains the match.</returns>
+		internal static async Task<string?> CachedExcerptAsync (OfflineImapAccount cache, Guid key, MailSearchHighlights highlights, CancellationToken token)
+		{
+			token.ThrowIfCancellationRequested ();
+
+			try {
+				using var stream = cache.OpenContent (key);
+				using var message = MimeMessage.Load (stream, MimeContentStorage.Source, token);
+				using var parts = new MimeIterator (message);
+
+				while (parts.MoveNext ()) {
+					token.ThrowIfCancellationRequested ();
+
+					if (parts.Current.IsAttachment || parts.Current is MessagePart)
+						parts.SkipChildren ();
+					else if (parts.Current is TextPart text && TextExcerpt (text, highlights, token) is { } excerpt)
+						return excerpt;
+				}
+
+				return null;
+			} catch (FileNotFoundException) {
+				// The original may be absent even when individual sections are cached.
+			}
+
+			if (cache.GetCachedMembership (key)?.BodyStructure is not { } structure ||
+				!BodyPart.TryParse (structure, out var root) || root == null)
+				return null;
+
+			using var sections = new BodyPartIterator (root);
+
+			while (sections.MoveNext ()) {
+				token.ThrowIfCancellationRequested ();
+
+				if (sections.Current is BodyPartMessage or BodyPartMultipart { ContentDisposition.IsAttachment: true }) {
+					sections.SkipChildren ();
+					continue;
+				}
+
+				if (sections.Current is not BodyPartText { IsAttachment: false } part)
+					continue;
+
+				using var entity = await cache.GetCachedBodyPartAsync (key, part, token).ConfigureAwait (false);
+
+				if (entity is TextPart { IsAttachment: false } text && TextExcerpt (text, highlights, token) is { } excerpt)
+					return excerpt;
+			}
+
+			return null;
+		}
+
 		/// <summary>
 		/// Holds just the values needed to sort a matching message without retaining its full summary.
 		/// </summary>

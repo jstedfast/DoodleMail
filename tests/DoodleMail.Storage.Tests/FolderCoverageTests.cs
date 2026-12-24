@@ -383,6 +383,67 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
+		[Test]
+		public async Task SearchExcerptsUseOnlyCachedOriginalsAndTextSections ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, movingToTrash: true, excerpts: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var folder = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, folder, [OrderBy.Index], 3, stop.Token);
+				var original = page.Single (row => row.UniqueId.Id == 1).Key;
+				var partial = page.Single (row => row.UniqueId.Id == 2);
+				var missing = page.Single (row => row.UniqueId.Id == 3).Key;
+
+				await cache.DownloadMessageAsync (client, original, stop.Token);
+
+				using var sync = CancellationTokenSource.CreateLinkedTokenSource (stop.Token);
+				var connected = new TaskCompletionSource<ImapClient> (TaskCreationOptions.RunContinuationsAsynchronously);
+				var worker = cache.RunAsync (new OfflineImapSyncOptions (_ => connected.Task) { UseIdle = false }, sync.Token);
+
+				try {
+					var download = cache.GetBodyPartAsync (partial.Key, partial.Body!, stop.Token);
+
+					connected.SetResult (client);
+					await await Task.WhenAny (download, worker);
+					using var section = await download;
+
+					Assert.That (section, Is.TypeOf<TextPart> ());
+					Assert.That (((TextPart) section).Text, Does.Contain ("Invoice"));
+				} finally {
+					sync.Cancel ();
+					Assert.CatchAsync<OperationCanceledException> (async () => await worker);
+				}
+
+				// With the worker stopped, no missing content can be downloaded.
+				Assert.That (cache.GetCachedMembership (partial.Key)?.BodyStructure, Is.Not.Null);
+				var highlights = new MailSearchHighlights (MailSearchPlan.Parse ("body:invoice", SearchSyntax.Outlook));
+				var hidden = new MailSearchHighlights (MailSearchPlan.Parse ("body:hidden", SearchSyntax.Outlook));
+				var excerpt = await ImapInbox.CachedExcerptAsync (cache, original, highlights, stop.Token);
+
+				Assert.That (excerpt, Does.StartWith ("\u2026").And.Contain ("Invoice total").And.EndWith ("\u2026"));
+				Assert.That (await ImapInbox.CachedExcerptAsync (cache, original, hidden, stop.Token), Is.Null);
+				Assert.That (await ImapInbox.CachedExcerptAsync (cache, partial.Key, highlights, stop.Token), Is.EqualTo ("Invoice & receipt"));
+				Assert.That (await ImapInbox.CachedExcerptAsync (cache, partial.Key, hidden, stop.Token), Is.Null);
+				Assert.That (await ImapInbox.CachedExcerptAsync (cache, missing, highlights, stop.Token), Is.Null);
+				Assert.Throws<FileNotFoundException> (() => cache.OpenContent (partial.Key));
+				Assert.That (cache.GetCachedMembership (original)!.PreviewText, Is.Null);
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
 		[TestCase ("body:invoice", "BODY invoice", new uint[] { 4, 1 })]
 		[TestCase ("-body:invoice", "NOT BODY invoice", new uint[] { 2 })]
 		[TestCase ("invoice", "BODY invoice", new uint[] { 4, 1 })]
@@ -1563,7 +1624,7 @@ namespace DoodleMail.Storage.Tests
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
 			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false,
-			bool protectedMail = false, bool textSearch = false)
+			bool protectedMail = false, bool textSearch = false, bool excerpts = false)
 		{
 			const string signed = "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 12 1)(\"APPLICATION\" \"PGP-SIGNATURE\" NIL NIL NIL \"7BIT\" 12) \"SIGNED\" (\"PROTOCOL\" \"application/pgp-signature\"))";
 			const string encrypted = "(\"APPLICATION\" \"PKCS7-MIME\" (\"SMIME-TYPE\" \"enveloped-data\") NIL NIL \"BASE64\" 12)";
@@ -1637,6 +1698,17 @@ namespace DoodleMail.Storage.Tests
 
 						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (LIST-ID)] {{{header.Length}}}\r\n{header})");
 					}
+				} else if (excerpts && command.StartsWith ("UID FETCH 1 ") && command.Contains ("BODY.PEEK[]")) {
+					var body = "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n" +
+						"Content-Disposition: attachment\r\n\r\nhidden\r\n--m\r\nContent-Type: text/plain\r\n\r\n" +
+						new string ('x', 200) + " Invoice total " + new string ('y', 200) + "\r\n--m--\r\n";
+
+					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 BODY[] {{{body.Length}}}\r\n{body})");
+				} else if (excerpts && command.StartsWith ("UID FETCH 2 ") && command.Contains ("BODY.PEEK[1")) {
+					var mime = command.Contains ("1.MIME");
+					var body = mime ? "Content-Type: text/html\r\n\r\n" : "<p title=\"hidden\">Invoice &amp; receipt</p>";
+
+					await writer.WriteLineAsync ($"* 2 FETCH (UID 2 BODY[{(mime ? "1.MIME" : "1")}] {{{body.Length}}}\r\n{body})");
 				} else if (textSearch && command.StartsWith ("UID FETCH ") && command.Contains ("BODY.PEEK[]")) {
 					var uid = command.Split (' ')[2];
 					var body = "Subject: test\r\n\r\n" + (uid == "2" ? "unrelated" : "invoice");
@@ -1694,6 +1766,8 @@ namespace DoodleMail.Storage.Tests
 					for (int i = 1; i <= count; i++) {
 						int uid = moved && !inTrash ? 2 : i;
 						var structure = attachmentSearch && uid == 2 ? " BODYSTRUCTURE " + secondBody : "";
+						if (excerpts)
+							structure = " BODYSTRUCTURE (\"TEXT\" \"HTML\" NIL NIL NIL \"7BIT\" 42 1)";
 						var date = ageSearch && uid == 2 ? " INTERNALDATE \"31-Jan-2025 14:00:01 -1000\"" : "";
 						var subject = attachmentSearch && uid == 2 ? "known" : "test";
 						await writer.WriteLineAsync ($"* {i} FETCH (UID {uid} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL NIL NIL){structure}{date})");
@@ -1705,6 +1779,8 @@ namespace DoodleMail.Storage.Tests
 						if (requested.Contains (uid))
 							await writer.WriteLineAsync ($"* {index} FETCH (UID {uid.Id} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
 					}
+				} else if (excerpts && command == "UID SEARCH ALL") {
+					await writer.WriteLineAsync ("* SEARCH 1 2 3");
 				} else if (textSearch && command is "UID SEARCH ALL" or "UID SEARCH UNDELETED") {
 					await writer.WriteLineAsync ("* SEARCH 1 2 4");
 				} else if (textSearch && command.StartsWith ("UID SEARCH ")) {

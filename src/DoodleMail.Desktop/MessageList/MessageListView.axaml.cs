@@ -39,8 +39,15 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Replaces hard line breaks with spaces so only the preview layout controls wrapping.
 		/// </summary>
-		public static readonly IValueConverter ListText = new FuncValueConverter<string, string?> (
-			static text => text?.ReplaceLineEndings (" ").Replace ('\v', ' '));
+		public static readonly IValueConverter ListText = new FuncValueConverter<string, string?> (FormatListText);
+
+		/// <summary>
+		/// Flattens line breaks consistently for list bindings and cached search excerpts.
+		/// </summary>
+		internal static string? FormatListText (string? text)
+		{
+			return text?.ReplaceLineEndings (" ").Replace ('\v', ' ');
+		}
 
 		/// <summary>
 		/// Supplies a folder label only for results from a multi-folder search.
@@ -145,6 +152,13 @@ namespace DoodleMail.Desktop {
 			Classes.Set ("previewInline", layout is PreviewLayout.Inline);
 			Classes.Set ("previewTwoLines", layout is PreviewLayout.TwoLines);
 			Classes.Set ("previewOff", layout is PreviewLayout.Off);
+
+			if (layout is PreviewLayout.Off) {
+				CancelExcerpts ();
+			} else {
+				foreach (var row in preparedRows)
+					QueueExcerpt (row);
+			}
 		}
 
 		readonly List<(uint Validity, uint Low, uint High)> filterIntervals = new List<(uint, uint, uint)> ();
@@ -211,6 +225,7 @@ namespace DoodleMail.Desktop {
 			};
 
 			Unloaded += (_, _) => dateRollover.Stop ();
+			Unloaded += (_, _) => CancelExcerpts ();
 			Messages.Items.CollectionChanged += (_, _) => QueueDateHeaders ();
 			Messages.ContainerPrepared += OnContainerPrepared;
 			Messages.ContainerClearing += OnContainerClearing;
@@ -282,6 +297,7 @@ namespace DoodleMail.Desktop {
 			WatchRow (row, item is ConversationRow thread ? thread.Message : item);
 			previewingMove |= row.Tag is InboxRow { PendingMove: true };
 			preparedRows.Add (row);
+			QueueExcerpt (row);
 			QueueDateHeaders ();
 		}
 
@@ -291,6 +307,8 @@ namespace DoodleMail.Desktop {
 				return;
 
 			WatchRow (row, null);
+			pendingExcerpts.Remove (row);
+			row.ClearValue (SearchTextBlock.ExcerptProperty);
 			row.Classes.Remove ("compacted");
 			row.ClearValue (RenderTransformProperty);
 			preparedRows.Remove (row);

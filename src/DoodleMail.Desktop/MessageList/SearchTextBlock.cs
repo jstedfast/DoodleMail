@@ -19,6 +19,12 @@ namespace DoodleMail.Desktop {
 			AvaloniaProperty.RegisterAttached<SearchTextBlock, Control, MailSearchHighlights?> ("Highlights", inherits: true);
 
 		/// <summary>
+		/// Supplies a cached body excerpt only while the container displays this search result.
+		/// </summary>
+		internal static readonly AttachedProperty<string?> ExcerptProperty =
+			AvaloniaProperty.RegisterAttached<SearchTextBlock, Control, string?> ("Excerpt", inherits: true);
+
+		/// <summary>
 		/// Identifies the unformatted field supplied by the row binding.
 		/// </summary>
 		public static readonly StyledProperty<string?> SourceTextProperty =
@@ -59,6 +65,7 @@ namespace DoodleMail.Desktop {
 			base.OnPropertyChanged (change);
 
 			if (change.Property == SourceTextProperty || change.Property == FieldProperty || change.Property == HighlightsProperty ||
+				(change.Property == ExcerptProperty && Field == SearchTerm.BodyContains) ||
 				(change.Property == DataContextProperty && Field == SearchTerm.FromContains))
 				UpdateText ();
 		}
@@ -67,6 +74,13 @@ namespace DoodleMail.Desktop {
 		{
 			var text = SourceText;
 			var highlights = GetValue (HighlightsProperty);
+
+			if (Field == SearchTerm.BodyContains) {
+				if (GetValue (ExcerptProperty) is { } excerpt && highlights?.NeedsBodyExcerpt (text) == true)
+					text = MessageListView.FormatListText (excerpt);
+
+				Classes.Set ("emptyPreview", string.IsNullOrEmpty (text));
+			}
 
 			if (highlights == null || string.IsNullOrEmpty (text)) {
 				Inlines = null;

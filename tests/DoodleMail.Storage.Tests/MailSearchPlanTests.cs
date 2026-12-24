@@ -82,6 +82,20 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void BodyExcerptsAreNeededOnlyForPositiveTermsOutsideThePreview ()
+		{
+			var query = MailSearchPlan.Parse ("(body:later OR body:first) -body:excluded", SearchSyntax.Outlook);
+			var highlights = new MailSearchHighlights (query);
+			var headers = new MailSearchHighlights (MailSearchPlan.Parse ("subject:later -body:first", SearchSyntax.Outlook));
+
+			Assert.That (headers.NeedsBodyExcerpt (null), Is.False);
+			Assert.That (highlights.NeedsBodyExcerpt (null), Is.True);
+			Assert.That (highlights.NeedsBodyExcerpt ("excluded"), Is.True);
+			Assert.That (highlights.NeedsBodyExcerpt ("The FIRST item"), Is.False);
+			Assert.That (highlights.BodyExcerpt ("first" + new string ('x', 300) + "later"), Does.StartWith ("first").And.EndWith ("\u2026"));
+		}
+
+		[Test]
 		public void HighlightsRespectHeaderNormalizationAndSkipFuzzyOperands ()
 		{
 			var plan = MailSearchPlan.Parse ("subject:caf\u00e9 OR fuzzy:invoice", SearchSyntax.Outlook);

@@ -425,6 +425,32 @@ namespace DoodleMail.Desktop {
 			return cache.GetFolders ().OrderBy (offlineFolder => offlineFolder.FullName, StringComparer.Ordinal).ToArray ();
 		}
 
+		/// <summary>
+		/// Reads search excerpts for a batch of displayed memberships sharing one account lease.
+		/// </summary>
+		/// <remarks>
+		/// Run on a worker thread. Each membership uses the terms resolved for its own mailbox.
+		/// Missing or unreadable content leaves the ordinary preview in place.
+		/// </remarks>
+		/// <returns>Available excerpts keyed by offline membership, never by mailbox position.</returns>
+		internal static async Task<Dictionary<Guid, string>> ReadCachedExcerptsAsync (MailAccount account,
+			IEnumerable<(Guid Key, MailSearchHighlights Highlights)> requests, CancellationToken token)
+		{
+			using var lease = Open (account, cancellationToken: token);
+			var excerpts = new Dictionary<Guid, string> ();
+
+			foreach (var (key, highlights) in requests) {
+				try {
+					if (await CachedExcerptAsync (lease.Account, key, highlights, token).ConfigureAwait (false) is { } excerpt)
+						excerpts[key] = excerpt;
+				} catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or MessageNotFoundException) {
+					Trace.TraceWarning ("Cannot read cached search excerpt: {0}", ex.GetType ().Name);
+				}
+			}
+
+			return excerpts;
+		}
+
 		static string? CachedListIdHeader (OfflineImapMessageSummary summary)
 		{
 			return summary.FetchedHeaders.Contains ("List-Id") ? summary.Headers?["List-Id"] ?? "" : null;

@@ -74,6 +74,46 @@ namespace DoodleMail.Storage {
 			return (start > 0 ? "\u2026" : "") + text[start..end].Trim () + (end < text.Length ? "\u2026" : "");
 		}
 
+		static int FirstMatch (HashSet<string> values, string text)
+		{
+			int first = text.Length;
+
+			foreach (var value in values) {
+				int index = text.IndexOf (value, StringComparison.OrdinalIgnoreCase);
+
+				if (index >= 0)
+					first = Math.Min (first, index);
+			}
+
+			return first;
+		}
+
+		/// <summary>
+		/// Checks whether a cached body excerpt could explain a result better than its preview.
+		/// </summary>
+		/// <param name="preview">The displayed preview, or null if it is not available.</param>
+		/// <returns>True only when there are body terms and none appear in the preview.</returns>
+		public bool NeedsBodyExcerpt (string? preview)
+		{
+			return terms.TryGetValue (SearchTerm.BodyContains, out var values) &&
+				(string.IsNullOrEmpty (preview) || FirstMatch (values, preview) == preview.Length);
+		}
+
+		/// <summary>
+		/// Extracts context around the first positive body term without collecting every occurrence.
+		/// </summary>
+		/// <param name="text">Decoded, visible text from one body part.</param>
+		/// <returns>A bounded excerpt or null if the text contains no displayable match.</returns>
+		public string? BodyExcerpt (string text)
+		{
+			if (!terms.TryGetValue (SearchTerm.BodyContains, out var values))
+				return null;
+
+			int first = FirstMatch (values, text);
+
+			return first == text.Length ? null : Excerpt (text, first);
+		}
+
 		/// <summary>
 		/// Finds nonoverlapping display ranges, combining intersecting occurrences of any positive term.
 		/// </summary>
@@ -86,14 +126,7 @@ namespace DoodleMail.Storage {
 				return (text, []);
 
 			if (field == SearchTerm.BodyContains) {
-				int first = text.Length;
-
-				foreach (var value in values) {
-					int index = text.IndexOf (value, StringComparison.OrdinalIgnoreCase);
-
-					if (index >= 0)
-						first = Math.Min (first, index);
-				}
+				int first = FirstMatch (values, text);
 
 				if (first == text.Length)
 					return (text, []);
