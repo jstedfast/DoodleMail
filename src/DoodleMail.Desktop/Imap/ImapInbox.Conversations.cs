@@ -80,6 +80,7 @@ namespace DoodleMail.Desktop {
 			FolderQuery[] conditions, bool hideDeleted, ImapAttachmentMatches? attachments, Func<Task> serviceRead, CancellationToken token)
 		{
 			var hits = new List<HashSet<uint>> ();
+			var unknown = new List<HashSet<uint>> ();
 			IMailFolder folder;
 			Guid key;
 
@@ -105,10 +106,12 @@ namespace DoodleMail.Desktop {
 
 			foreach (var query in conditions) {
 				var filter = query.Criteria (hideDeleted, client.Capabilities);
+				var pending = new HashSet<uint> ();
 				var members = await SearchConditionAsync (account, client, folder, key, validity, inventory, current,
-					query, filter, hideDeleted, serviceRead, token, attachments).ConfigureAwait (false);
+					query, filter, hideDeleted, serviceRead, token, attachments, uid => pending.Add (uid.Id)).ConfigureAwait (false);
 
 				hits.Add (members.Select (uid => uid.Id).ToHashSet ());
+				unknown.Add (pending);
 			}
 
 			foreach (var batch in inventory.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
@@ -132,7 +135,7 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			return ConversationFolder.Create (account.Id, rows, row => row.Uid.Id, hits, token);
+			return ConversationFolder.Create (account.Id, rows, row => row.Uid.Id, hits, token, unknown);
 		}
 	}
 }

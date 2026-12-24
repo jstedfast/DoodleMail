@@ -159,7 +159,7 @@ namespace DoodleMail.Desktop {
 				var remove = RemoveButton ("Remove condition");
 
 				this.dialog = dialog;
-				ColumnDefinitions = new ColumnDefinitions ("170,150,*,Auto");
+				ColumnDefinitions = new ColumnDefinitions ("170,210,*,Auto");
 				ColumnSpacing = 6;
 				MinWidth = 560;
 				SetColumn (comparison, 1);
@@ -182,7 +182,7 @@ namespace DoodleMail.Desktop {
 						comparison.SelectedIndex = value[0] == '<' ? 1 : 0;
 						value = value[1..];
 					} else {
-						comparison.SelectedIndex = initial.Negated ? 1 : 0;
+						comparison.SelectedIndex = (initial.IsRegex ? 2 : 0) + (initial.Negated ? 1 : 0);
 					}
 
 					if (input.IsVisible)
@@ -203,7 +203,8 @@ namespace DoodleMail.Desktop {
 				};
 				comparison.SelectionChanged += (_, _) => dialog.UpdatePreview ();
 				input.PropertyChanged += dialog.OnTextChanged;
-				dialog.WatchSearchValue (input, () => fields[field.SelectedIndex]?.ValueKind ?? SearchValueKind.Text);
+				dialog.WatchSearchValue (input, () => comparison.SelectedIndex >= 2 ? SearchValueKind.Regex :
+					fields[field.SelectedIndex]?.ValueKind ?? SearchValueKind.Text);
 				choices.PropertyChanged += (_, e) => {
 					if (!updatingScope && e.Property == (choices.IsEditable ? ComboBox.TextProperty : ComboBox.SelectedItemProperty))
 						dialog.UpdatePreview ();
@@ -214,7 +215,7 @@ namespace DoodleMail.Desktop {
 			{
 				var available = MailSearchOperator.ForSyntax (dialog.syntax);
 
-				fields = [null, .. available.Where (item => item.ValueKind != SearchValueKind.Thread &&
+				fields = [null, .. available.Where (item => item.ValueKind is not (SearchValueKind.Thread or SearchValueKind.Regex) &&
 					(dialog.AllowsRemote || item.Requirement == SearchRequirement.None || item == selected))];
 				field.ItemsSource = fields.Select (FieldLabel).ToArray ();
 				field.SelectedIndex = Array.IndexOf (fields, selected);
@@ -319,13 +320,15 @@ namespace DoodleMail.Desktop {
 				var example = selected == null ? "release notes" : selected.Example[(selected.Name.Length + 1)..].Trim ('"');
 
 				ToolTip.SetTip (field, description + " (" + (selected?.Example ?? FolderQuery.Quote (example)) + ")");
-				comparison.ItemsSource = kind switch {
+				var comparisons = kind switch {
 					SearchValueKind.Address or SearchValueKind.Text or SearchValueKind.Account => new[] { "contains", "doesn't contain" },
 					SearchValueKind.FileName or SearchValueKind.FuzzyText or SearchValueKind.SavedSearch => new[] { "matches", "doesn't match" },
 					SearchValueKind.Date or SearchValueKind.Age or SearchValueKind.Size => new[] { "include", "exclude" },
 					SearchValueKind.SizeComparison => new[] { "greater than", "less than" },
 					_ => new[] { "is", "is not" }
 				};
+				comparison.ItemsSource = selected == null || selected.SupportsRegex ?
+					[.. comparisons, "matches regex", "doesn't match regex"] : comparisons;
 				comparison.SelectedIndex = 0;
 
 				input.Text = string.Empty;
@@ -346,21 +349,21 @@ namespace DoodleMail.Desktop {
 			}
 
 			/// <summary>
-			/// Reads a single literal value and applies the comparison chosen for its field.
+			/// Reads one value and applies the comparison chosen for its field.
 			/// </summary>
 			/// <param name="missingField">Records this field if it is the first blank condition in the form.</param>
 			internal string Expression (ref string? missingField)
 			{
 				var selected = fields[field.SelectedIndex];
 				var value = input.IsVisible ? input.Text : choices.IsEditable ? choices.Text : choices.SelectedItem as string;
-				bool negative = comparison.SelectedIndex == 1;
+				bool negative = comparison.SelectedIndex is 1 or 3;
 
 				if (selected?.ValueKind == SearchValueKind.SizeComparison && !string.IsNullOrWhiteSpace (value)) {
 					value = (negative ? "<" : ">") + value.Trim ();
 					negative = false;
 				}
 
-				var text = FolderQuery.Condition (selected, value ?? string.Empty, negative, dialog.syntax);
+				var text = FolderQuery.Condition (selected, value ?? string.Empty, negative, dialog.syntax, comparison.SelectedIndex >= 2);
 
 				if (text.Length == 0)
 					missingField ??= FieldLabel (selected);

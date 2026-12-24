@@ -33,14 +33,18 @@ namespace DoodleMail.Desktop {
 	internal sealed record ConversationFolder (Guid? Account, IReadOnlyList<IFolderEntry> Rows, int[][] Matches)
 	{
 		/// <summary>
+		/// Gets the row positions whose conditions depend on uncached message content.
+		/// </summary>
+		internal int[][]? Unknown { get; init; }
+
+		/// <summary>
 		/// Binds the complete condition results to their rows before releasing the mailbox snapshot.
 		/// </summary>
 		internal static ConversationFolder Create<TRow, TKey> (Guid? account, IReadOnlyList<TRow> rows,
-			Func<TRow, TKey> key, IReadOnlyList<HashSet<TKey>> hits, CancellationToken token)
+			Func<TRow, TKey> key, IReadOnlyList<HashSet<TKey>> hits, CancellationToken token, IReadOnlyList<HashSet<TKey>>? unknown = null)
 			where TRow : class, IFolderEntry where TKey : notnull
 		{
 			var positions = new Dictionary<TKey, int> (rows.Count);
-			var matches = new int[hits.Count][];
 
 			for (int i = 0; i < rows.Count; i++) {
 				token.ThrowIfCancellationRequested ();
@@ -48,6 +52,15 @@ namespace DoodleMail.Desktop {
 				if (!positions.TryAdd (key (rows[i]), i))
 					throw new InvalidOperationException ("Duplicate membership in conversation search.");
 			}
+
+			return new ConversationFolder (account, rows, Bind (positions, hits, token)) {
+				Unknown = unknown == null ? null : Bind (positions, unknown, token)
+			};
+		}
+
+		static int[][] Bind<TKey> (Dictionary<TKey, int> positions, IReadOnlyList<HashSet<TKey>> hits, CancellationToken token) where TKey : notnull
+		{
+			var matches = new int[hits.Count][];
 
 			for (int i = 0; i < hits.Count; i++) {
 				int offset = 0;
@@ -64,7 +77,7 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
-			return new ConversationFolder (account, rows, matches);
+			return matches;
 		}
 
 		static MailThreadIndex<(int Folder, int Row)> BuildIndex (IReadOnlyList<ConversationFolder> folders,
@@ -121,14 +134,15 @@ namespace DoodleMail.Desktop {
 		/// Expands conditions within one account's selected folders and returns the original folder and row offsets.
 		/// </summary>
 		internal static List<(int Folder, int Row)> Select (MailSearchPlan.ConversationFilter filter,
-			IReadOnlyList<ConversationFolder> folders, CancellationToken token)
+			IReadOnlyList<ConversationFolder> folders, CancellationToken token, Action<int>? reportUnknown = null)
 		{
 			var hits = filter.Conditions.Select (_ => new HashSet<(int, int)> ()).ToArray ();
+			var unknown = filter.Conditions.Select (_ => new HashSet<(int, int)> ()).ToArray ();
 
 			for (int i = 0; i < folders.Count; i++) {
 				var folder = folders[i];
 
-				if (folder.Matches.Length != hits.Length)
+				if (folder.Matches.Length != hits.Length || (folder.Unknown != null && folder.Unknown.Length != hits.Length))
 					throw new InvalidOperationException ("Inconsistent conversation search scope.");
 
 				for (int j = 0; j < hits.Length; j++) {
@@ -136,12 +150,25 @@ namespace DoodleMail.Desktop {
 						token.ThrowIfCancellationRequested ();
 						hits[j].Add ((i, position));
 					}
+
+					if (folder.Unknown != null) {
+						foreach (int position in folder.Unknown[j]) {
+							token.ThrowIfCancellationRequested ();
+							unknown[j].Add ((i, position));
+						}
+					}
 				}
 			}
 
 			var index = BuildIndex (folders, out var keys, token);
 
-			return filter.Select (index, keys, hits, token);
+			var result = filter.SelectConfirmed (index, keys, hits, unknown, token);
+
+			if (result.Unknown > 0 && reportUnknown == null)
+				throw new InvalidOperationException ("Conversation matches depend on uncached message content.");
+
+			reportUnknown?.Invoke (result.Unknown);
+			return result.Matches;
 		}
 	}
 

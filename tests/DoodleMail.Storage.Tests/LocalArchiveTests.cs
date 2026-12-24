@@ -27,6 +27,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase ("-thread:(from:me)", FolderFilter.Unread, true, false)]
 		[TestCase ("thread:(from:me) has:attachment", FolderFilter.All, false, true)]
 		[TestCase ("thread:(from:me) ext:pdf", FolderFilter.All, false, true)]
+		[TestCase ("thread:(regex:(from:^sales@)) regex:(ext:^pdf$)", FolderFilter.All, false, true)]
 		[TestCase ("thread:(from:me has:attachment)", FolderFilter.All, false, false)]
 		[TestCase ("(thread:(from:me) OR subject:missing) -folder:Sent", FolderFilter.All, false, true)]
 		public void ConversationSearchKeepsEvidenceSeparateFromResultFilters (string text, FolderFilter view, bool alone, bool together)
@@ -54,6 +55,35 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (ConversationFolder.Select (filter, [received], default), Is.EqualTo (alone ? new[] { (0, 0) } : []));
 				Assert.That (ConversationFolder.Select (filter, [received, sentItems], default), Is.EqualTo (together ? new[] { (0, 0) } : []));
 				Assert.Throws<InvalidOperationException> (() => ConversationFolder.Select (filter, [received, sentItems with { Account = Guid.NewGuid () }], default));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void UnknownReplyCannotProveANegatedConversationCondition ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var inbox = store.GetFolder (LocalMailbox.Inbox);
+				var sent = store.GetFolder (LocalMailbox.Sent);
+				using var reply = new MemoryStream ("References: <root@example.org>\r\nSubject: Fix\r\n\r\nDone"u8.ToArray ());
+				var plan = MailSearchPlan.Parse ("NOT thread:(regex:(body:^done))", SearchSyntax.Gmail);
+				var filter = new MailSearchPlan.ConversationFilter (plan, FolderFilter.All);
+
+				Import (store, "Issue\r\nMessage-ID: <root@example.org>");
+				sent.Import (reply);
+				var received = ConversationEvidence (inbox, filter);
+				var sentItems = ConversationEvidence (sent, filter);
+				var missing = sentItems with { Matches = [[]], Unknown = [[0]] };
+				int unknown = 0;
+
+				Assert.That (ConversationFolder.Select (filter, [received, missing], default, count => unknown = count), Is.Empty);
+				Assert.That (unknown, Is.EqualTo (2));
+				Assert.That (ConversationFolder.Select (filter, [received with { Unknown = [[0]] }, sentItems], default, count => unknown = count), Is.Empty);
+				Assert.That (unknown, Is.Zero);
 			} finally {
 				root.Delete (true);
 			}
@@ -253,6 +283,40 @@ namespace DoodleMail.Storage.Tests {
 			var plan = MailSearchPlan.Parse (expression, syntax);
 
 			return folder.Query (plan, MailSortField.Subject, true, filter, default);
+		}
+
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void RegexSearchMatchesIndividualDecodedValuesAndVisibleBodyText (SearchSyntax syntax)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var mail = "Subject: Invoice 123\r\nFrom: =?utf-8?Q?Lee=2C_Amy?= <amy@example.org>\r\nTo: Team <team@example.org>\r\n" +
+					"X-Client: Test 42\r\nList-Id: Updates <news.example.org>\r\nMessage-ID: <id123@example.org>\r\n" +
+					"In-Reply-To: <parent@example.org>\r\nContent-Type: text/html\r\n\r\n<p title=\"hidden\">Payment <b>due</b> 31</p>";
+				using var input = new MemoryStream (Encoding.ASCII.GetBytes (mail));
+				var row = folder.Import (input);
+				var literal = Import (store, @"^invoice \d+$");
+
+				store.UpdateSearchIndex (false, default);
+
+				Assert.That (StructuredQuery (folder, """subject:"^invoice \d+$" """, syntax), Is.EqualTo (new[] { literal.Uid }));
+				Assert.That (StructuredQuery (folder, """regex:(subject:"^invoice \d+$" from:"^lee, amy$" participant:"^team@" from:"@example\.org$")""", syntax), Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (folder, """regex:(from:"Amy.*amy@" OR subject:"(?-i)^invoice" OR body:hidden)""", syntax), Is.Empty);
+				Assert.That (StructuredQuery (folder, """regex:(header:X-Client:"^test \d+$" listid:"^news\." messageid:"^id\d+@" references:^parent)""", syntax), Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (folder, """NOT regex:(subject:(^invoice OR ^other))""", syntax), Is.EqualTo (new[] { literal.Uid }));
+
+				var plan = MailSearchPlan.Parse ("""regex:("payment\s+due \d+")""", syntax);
+				var (uids, snippets) = folder.QueryWithSnippets (plan, MailSortField.Index, false, FolderFilter.All, default);
+
+				Assert.That (uids, Is.EqualTo (new[] { row.Uid }));
+				Assert.That (snippets[row.Uid], Is.EqualTo ("Payment due 31"));
+			} finally {
+				root.Delete (true);
+			}
 		}
 
 		static void RestoreLegacySchema (DirectoryInfo root, int version)

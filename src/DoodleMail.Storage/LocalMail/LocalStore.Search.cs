@@ -313,6 +313,11 @@ namespace DoodleMail.Storage {
 				return operand == unary.Operand ? query : new UnarySearchQuery (unary.Term, operand);
 			}
 
+			if (query is RegexSearchQuery { HeaderName: { } name, Name: not "subject" }) {
+				reader ??= new SearchHeaderReader ();
+				reader.Include (name);
+			}
+
 			if (query is HeaderSearchQuery header) {
 				var normalized = header.Value.Normalize ();
 
@@ -397,6 +402,30 @@ namespace DoodleMail.Storage {
 				return hits.Members.Contains (uid);
 			case SearchTerm.Filter when query is MimeSearchQuery mime:
 				return row.MatchesMime (mime);
+			case SearchTerm.Filter when query is RegexSearchQuery regex:
+				if (regex.Name == "subject")
+					return regex.Pattern.IsMatch (row.Header (HeaderId.Subject)!);
+
+				if (regex.HeaderName != null)
+					return row.Headers == null ? null : regex.MatchesHeaders (row.Headers);
+
+				if (message == null)
+					return null;
+
+				foreach (var part in SearchableBodyParts (message, cancellationToken)) {
+					var content = RegexSearchQuery.BodyText (part);
+					var hit = regex.Pattern.Match (content);
+
+					if (!hit.Success)
+						continue;
+
+					if (!negated && match is { Snippet: null } && hit.Length > 0)
+						match.Snippet = MailSearchHighlights.Excerpt (content, hit.Index);
+
+					return true;
+				}
+
+				return false;
 			case SearchTerm.LargerThan when query is NumericSearchQuery larger:
 				return (ulong) row.Size > larger.Value;
 			case SearchTerm.SmallerThan when query is NumericSearchQuery smaller:

@@ -175,9 +175,9 @@ namespace DoodleMail.Desktop {
 
 		// The parser requires a complete expression. Only track scopes that restrict
 		// operators and values in the unfinished expression to the left of the caret.
-		static bool CanSuggest (ReadOnlySpan<char> before, out bool fuzzy, out bool thread, out MailSearchOperator? group)
+		static bool CanSuggest (ReadOnlySpan<char> before, out bool fuzzy, out bool thread, out bool regex, out MailSearchOperator? group)
 		{
-			int depth = 0, valueDepth = 0, fuzzyDepth = 0, threadDepth = 0;
+			int depth = 0, valueDepth = 0, fuzzyDepth = 0, threadDepth = 0, regexDepth = 0;
 			bool quoted = false;
 
 			group = null;
@@ -197,6 +197,9 @@ namespace DoodleMail.Desktop {
 					if (field?.ValueKind == SearchValueKind.FuzzyText) {
 						if (fuzzyDepth == 0)
 							fuzzyDepth = depth;
+					} else if (field?.ValueKind == SearchValueKind.Regex) {
+						if (regexDepth == 0)
+							regexDepth = depth;
 					} else if (field?.ValueKind == SearchValueKind.Thread) {
 						if (threadDepth == 0)
 							threadDepth = depth;
@@ -214,12 +217,16 @@ namespace DoodleMail.Desktop {
 					if (depth == threadDepth)
 						threadDepth = 0;
 
+					if (depth == regexDepth)
+						regexDepth = 0;
+
 					depth--;
 				}
 			}
 
 			fuzzy = fuzzyDepth > 0;
 			thread = threadDepth > 0;
+			regex = regexDepth > 0;
 
 			return !quoted;
 		}
@@ -327,7 +334,7 @@ namespace DoodleMail.Desktop {
 
 			var before = text.AsSpan (0, start);
 
-			if (!CanSuggest (before, out bool fuzzy, out bool thread, out var group))
+			if (!CanSuggest (before, out bool fuzzy, out bool thread, out bool regex, out var group))
 				return matches;
 
 			var direct = FieldBefore (before, out var spelling);
@@ -339,7 +346,7 @@ namespace DoodleMail.Desktop {
 			bool colon = caret < text.Length && text[caret] == ':';
 
 			if (owner != null) {
-				if (colon || (fuzzy && !owner.SupportsFuzzy) || (owner.Syntax != null && owner.Syntax != syntax) ||
+				if (colon || regex || (fuzzy && !owner.SupportsFuzzy) || (owner.Syntax != null && owner.Syntax != syntax) ||
 					(!remote && owner.Requirement != SearchRequirement.None) ||
 					(group != null && (!group.SupportsValueGroup || direct != null)))
 					return matches;
@@ -384,7 +391,7 @@ namespace DoodleMail.Desktop {
 			int end = colon ? caret + 1 : caret;
 
 			foreach (var field in MailSearchOperator.ForSyntax (syntax)) {
-				if ((!remote && field.Requirement != SearchRequirement.None) || (fuzzy && !field.SupportsFuzzy) ||
+				if ((!remote && field.Requirement != SearchRequirement.None) || (fuzzy && !field.SupportsFuzzy) || (regex && !field.SupportsRegex) ||
 					(thread && (field.ValueKind == SearchValueKind.Thread || field.Requirement == SearchRequirement.Gmail)))
 					continue;
 

@@ -9,6 +9,50 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class MailSearchPlanTests
 	{
+		[TestCase ("regex:invoice")]
+		[TestCase ("regex:()")]
+		[TestCase ("regex:(body:\"[\")")]
+		[TestCase ("regex:(subject:\"(?=invoice)\")")]
+		[TestCase ("regex:(from:\"(ab)\\1\")")]
+		[TestCase ("regex:(header:Subject)")]
+		[TestCase ("regex:(is:unread)")]
+		[TestCase ("regex:(regex:(a))")]
+		[TestCase ("regex:(fuzzy:a)")]
+		[TestCase ("fuzzy:(regex:(a))")]
+		public void InvalidRegexSearchIsNotAPlainOrNativeGmailSearch (string text)
+		{
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+		}
+
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void RegexScopeMatchesNamesAndPathsWithoutExpandingMe (SearchSyntax syntax)
+		{
+			var plan = MailSearchPlan.Parse ("""regex:(account:"^local " folder:"^Projects/\d+$" from:^me$)""", syntax);
+			var local = plan.ForAccount (null);
+
+			Assert.That (plan.RequiresIdentities, Is.False);
+			Assert.That (local.ForFolder ("123", "Projects/123", "Projects.123").WithAttachments, Is.TypeOf<RegexSearchQuery> ());
+			Assert.That (local.ForFolder ("123", "Other/123", "Other.123").WithAttachments, Is.Null);
+		}
+
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void RegexHighlightsUseActualPositiveMatches (SearchSyntax syntax)
+		{
+			var plan = MailSearchPlan.Parse ("""regex:(subject:"\d+" OR body:"item\s+\d+" OR filename:"v\d+\.pdf$" OR -subject:old)""", syntax);
+			var highlights = new MailSearchHighlights (plan);
+			var body = new string ('x', 200) + " Item 123";
+			var excerpt = highlights.BodyExcerpt (body);
+
+			Assert.That (plan.CanUseGmailRaw, Is.False);
+			Assert.That (highlights.Find (SearchTerm.SubjectContains, "old 23, 567").Matches, Is.EqualTo (new[] { (4, 2), (8, 3) }));
+			Assert.That (highlights.FindAttachment ("test-v2.PDF"), Is.EqualTo (new[] { (5, 6) }));
+			Assert.That (excerpt, Does.StartWith ("\u2026").And.EndWith ("Item 123"));
+			Assert.That (highlights.Find (SearchTerm.BodyContains, excerpt!).Matches.Single ().Length, Is.EqualTo (8));
+			Assert.That (highlights.NeedsBodyExcerpt ("item 8"), Is.False);
+		}
+
 		static string Describe (SearchQuery? query)
 		{
 			return query switch {

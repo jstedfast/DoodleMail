@@ -3,6 +3,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using MailKit.Search;
 using MimeKit;
 using MimeKit.Utils;
@@ -96,7 +97,13 @@ namespace DoodleMail.Storage {
 	/// <param name="MatchAny">Whether a group combines its children with OR rather than AND.</param>
 	/// <param name="Operands">The group's children in source order, or an empty list for a leaf.</param>
 	public sealed record MailSearchExpression (string Text, MailSearchOperator? Field, string? Value, bool Negated,
-		bool MatchAny, IReadOnlyList<MailSearchExpression> Operands);
+		bool MatchAny, IReadOnlyList<MailSearchExpression> Operands)
+	{
+		/// <summary>
+		/// Gets whether the editor must preserve the leaf's value as a regular expression.
+		/// </summary>
+		public bool IsRegex { get; init; }
+	}
 
 	/// <summary>
 	/// Describes a message search as portable MailKit predicates for messages with and without attachments.
@@ -185,6 +192,7 @@ namespace DoodleMail.Storage {
 				var groups = new List<ThreadQuery> ();
 
 				CollectThreads (WithAttachments, groups);
+
 				if (WithoutAttachments != WithAttachments)
 					CollectThreads (WithoutAttachments, groups);
 
@@ -217,7 +225,7 @@ namespace DoodleMail.Storage {
 			readonly List<MailSearchPlan> conditions = [];
 			readonly HashSet<int> expand = [];
 			readonly Dictionary<SearchQuery, int> positions = [];
-			readonly Func<bool[], bool> matches;
+			readonly Func<bool?[], bool?> matches;
 			readonly DateTimeOffset reference;
 
 			/// <summary>
@@ -248,7 +256,11 @@ namespace DoodleMail.Storage {
 					int attached = conditions.Count;
 
 					conditions.Add (new MailSearchPlan (SearchQuery.All, null, true) { ReferenceTime = reference });
-					matches = values => values[attached] ? with (values) : without (values);
+					matches = values => values[attached] switch {
+						true => with (values),
+						false => without (values),
+						null => with (values) == without (values) ? with (values) : null
+					};
 				}
 
 				Conditions = conditions.AsReadOnly ();
@@ -260,7 +272,7 @@ namespace DoodleMail.Storage {
 			/// </summary>
 			public IReadOnlyList<MailSearchPlan> Conditions { get; }
 
-			Func<bool[], bool> Compile (SearchQuery? query)
+			Func<bool?[], bool?> Compile (SearchQuery? query)
 			{
 				if (query == null || query == SearchQuery.All)
 					return _ => query != null;
@@ -280,7 +292,7 @@ namespace DoodleMail.Storage {
 						var left = Compile (binary.Left);
 						var right = Compile (binary.Right);
 
-						return binary.Term == SearchTerm.And ? values => left (values) && right (values) : values => left (values) || right (values);
+						return binary.Term == SearchTerm.And ? values => left (values) & right (values) : values => left (values) | right (values);
 					} else if (query is UnarySearchQuery { Term: SearchTerm.Not } not) {
 						var operand = Compile (not.Operand);
 
@@ -306,31 +318,55 @@ namespace DoodleMail.Storage {
 			public List<T> Select<T> (MailThreadIndex<T> index, IEnumerable<T> candidates,
 				IReadOnlyList<HashSet<T>> hits, CancellationToken token) where T : notnull
 			{
-				if (hits.Count != conditions.Count)
+				return SelectConfirmed (index, candidates, hits, null, token).Matches;
+			}
+
+			/// <summary>
+			/// Selects confirmed memberships and counts results that depend on unavailable evidence.
+			/// </summary>
+			/// <remarks>
+			/// A conversation with a confirmed hit satisfies its thread condition even if another
+			/// member is unknown. Without a hit, missing evidence cannot prove the negated condition.
+			/// </remarks>
+			public (List<T> Matches, int Unknown) SelectConfirmed<T> (MailThreadIndex<T> index, IEnumerable<T> candidates,
+				IReadOnlyList<HashSet<T>> hits, IReadOnlyList<HashSet<T>>? unknown, CancellationToken token) where T : notnull
+			{
+				if (hits.Count != conditions.Count || (unknown != null && unknown.Count != hits.Count))
 					throw new ArgumentException ("Expected a complete result for every condition.", nameof (hits));
 
 				var sets = hits.ToArray ();
-				var values = new bool[sets.Length];
+				var pending = unknown?.ToArray ();
+				var values = new bool?[sets.Length];
 				var result = new List<T> ();
+				int unresolved = 0;
 
-				foreach (int i in expand)
+				foreach (int i in expand) {
 					sets[i] = index.Expand (sets[i], token);
+
+					if (pending != null && pending[i].Count > 0)
+						pending[i] = index.Expand (pending[i], token);
+				}
 
 				foreach (var key in candidates) {
 					token.ThrowIfCancellationRequested ();
-					for (int i = 0; i < sets.Length; i++)
-						values[i] = sets[i].Contains (key);
 
-					if (matches (values))
-						result.Add (key);
+					for (int i = 0; i < sets.Length; i++)
+						values[i] = sets[i].Contains (key) ? true : pending?[i].Contains (key) == true ? null : false;
+
+					switch (matches (values)) {
+					case true: result.Add (key); break;
+					case null: unresolved++; break;
+					}
 				}
 
-				return result;
+				return (result, unresolved);
 			}
 		}
 
 		sealed class ScopeQuery : FilterSearchQuery
 		{
+			readonly Regex? pattern;
+
 			/// <summary>
 			/// Gets the scope field whose literal value is stored in the filter name.
 			/// </summary>
@@ -339,9 +375,22 @@ namespace DoodleMail.Storage {
 			/// <summary>
 			/// Captures a scope condition for evaluation before opening any mailbox.
 			/// </summary>
-			public ScopeQuery (SearchValueKind kind, string value) : base (value)
+			public ScopeQuery (SearchValueKind kind, string value, Regex? pattern = null) : base (value)
 			{
 				Kind = kind;
+				this.pattern = pattern;
+			}
+
+			/// <summary>
+			/// Tests a single name, path or account address without expanding the search scope.
+			/// </summary>
+			public bool Matches (string? candidate)
+			{
+				if (candidate == null)
+					return false;
+
+				return pattern?.IsMatch (candidate) ?? (Kind == SearchValueKind.Account ?
+					candidate.Contains (Name, StringComparison.OrdinalIgnoreCase) : candidate.Equals (Name, StringComparison.OrdinalIgnoreCase));
 			}
 		}
 
@@ -359,10 +408,10 @@ namespace DoodleMail.Storage {
 			get { return ContainsTerm (query => query is ScopeQuery { Kind: SearchValueKind.Address }); }
 		}
 
-		static SearchQuery? ResolveScope (SearchQuery? query, SearchValueKind kind, Func<string, SearchQuery?> resolve)
+		static SearchQuery? ResolveScope (SearchQuery? query, SearchValueKind kind, Func<ScopeQuery, SearchQuery?> resolve)
 		{
 			if (query is ScopeQuery scope && scope.Kind == kind)
-				return resolve (scope.Name);
+				return resolve (scope);
 
 			if (query is ThreadQuery group) {
 				var inner = group.Operand.ResolveScope (kind, resolve);
@@ -389,7 +438,7 @@ namespace DoodleMail.Storage {
 			return query;
 		}
 
-		MailSearchPlan ResolveScope (SearchValueKind kind, Func<string, SearchQuery?> resolve)
+		MailSearchPlan ResolveScope (SearchValueKind kind, Func<ScopeQuery, SearchQuery?> resolve)
 		{
 			var with = ResolveScope (WithAttachments, kind, resolve);
 			var without = WithAttachments == WithoutAttachments ? with : ResolveScope (WithoutAttachments, kind, resolve);
@@ -419,8 +468,7 @@ namespace DoodleMail.Storage {
 			var address = account?.EmailAddress ?? account?.Login;
 			var label = account == null ? "Local Folders" : account.Description.Trim ();
 
-			return plan.ResolveScope (SearchValueKind.Account, value => label.Contains (value, StringComparison.OrdinalIgnoreCase) ||
-				address?.Contains (value, StringComparison.OrdinalIgnoreCase) == true ? SearchQuery.All : null);
+			return plan.ResolveScope (SearchValueKind.Account, scope => scope.Matches (label) || scope.Matches (address) ? SearchQuery.All : null);
 		}
 
 		static SearchQuery AddressCondition (string field, string value)
@@ -460,14 +508,14 @@ namespace DoodleMail.Storage {
 				SearchQuery? result = null;
 
 				foreach (var mailbox in mailboxes)
-					result = Combine (result, AddressCondition (field, mailbox), false);
+					result = Combine (result, AddressCondition (field.Name, mailbox), false);
 
 				return result;
 			});
 		}
 
 		/// <summary>
-		/// Resolves folder conditions by case-insensitive equality with a leaf name or full path.
+		/// Resolves folder conditions against a leaf name or full path, using equality unless a pattern was specified.
 		/// </summary>
 		/// <remarks>
 		/// Apply to every eligible folder after resolving the account. Identical names in different
@@ -479,8 +527,7 @@ namespace DoodleMail.Storage {
 		/// <returns>The remaining plan, with both attachment branches null if this folder cannot match.</returns>
 		public MailSearchPlan ForFolder (string name, string path, string fullName)
 		{
-			return ResolveScope (SearchValueKind.Folder, value => value.Equals (name, StringComparison.OrdinalIgnoreCase) ||
-				value.Equals (path, StringComparison.OrdinalIgnoreCase) || value.Equals (fullName, StringComparison.OrdinalIgnoreCase) ? SearchQuery.All : null);
+			return ResolveScope (SearchValueKind.Folder, scope => scope.Matches (name) || scope.Matches (path) || scope.Matches (fullName) ? SearchQuery.All : null);
 		}
 
 		/// <summary>
@@ -709,6 +756,8 @@ namespace DoodleMail.Storage {
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
 		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
+		/// In <c>regex:(...)</c>, each pattern uses culture-invariant, case-insensitive,
+		/// non-backtracking matching. A regex group cannot contain fuzzy or nested regex groups.
 		/// A <c>thread:(...)</c> group tests for at least one matching member in the selected folders of one account.
 		/// Different groups may match different messages in the same conversation.
 		/// </remarks>
@@ -1043,6 +1092,7 @@ namespace DoodleMail.Storage {
 			string? unsupported;
 			bool gmailExtension;
 			bool inFuzzyGroup;
+			bool inRegexGroup;
 			bool capture;
 			int index;
 
@@ -1139,7 +1189,7 @@ namespace DoodleMail.Storage {
 
 			// Read one nonempty "phrase" after its opening quote. \" and \\ are local
 			// escapes; accepting either prevents forwarding the original text verbatim.
-			string ReadQuoted (ref int offset)
+			string ReadQuoted (ref int offset, bool pattern)
 			{
 				var builder = new StringBuilder ();
 
@@ -1155,6 +1205,10 @@ namespace DoodleMail.Storage {
 
 					if (c == '\\' && offset < text.Length && text[offset] is ('\\' or '"')) {
 						gmailExtension = true;
+
+						if (pattern && text[offset] == '\\')
+							builder.Append ('\\');
+
 						c = text[offset++];
 					}
 
@@ -1168,7 +1222,7 @@ namespace DoodleMail.Storage {
 			// Gmail also has +word, {alternatives}, and AROUND followed by a distance.
 			void Tokenize ()
 			{
-				int offset = 0;
+				int offset = 0, depth = 0, regexDepth = 0;
 
 				while (offset < text.Length) {
 					int start = offset;
@@ -1184,7 +1238,19 @@ namespace DoodleMail.Storage {
 					};
 
 					if (kind != Kind.Word) {
-						tokens.Add (new Token (kind, kind == Kind.Quoted ? ReadQuoted (ref offset) : c.ToString (), start));
+						if (kind == Kind.Open) {
+							depth++;
+
+							if (tokens.Count > 0 && tokens[^1] is { Kind: Kind.Field, Value: "regex" })
+								regexDepth = depth;
+						} else if (kind == Kind.Close && depth > 0) {
+							if (depth == regexDepth)
+								regexDepth = 0;
+
+							depth--;
+						}
+
+						tokens.Add (new Token (kind, kind == Kind.Quoted ? ReadQuoted (ref offset, regexDepth > 0) : c.ToString (), start));
 						continue;
 					}
 
@@ -1218,7 +1284,7 @@ namespace DoodleMail.Storage {
 						// Keep header:Name:"two words" as one editable Name:value operand.
 						if (key == "header" && offset < text.Length && text[offset] == '"' && word.IndexOf (':') == word.Length - 1) {
 							offset++;
-							tokens.Add (new Token (Kind.Word, word.ToString () + ReadQuoted (ref offset), start));
+							tokens.Add (new Token (Kind.Word, word.ToString () + ReadQuoted (ref offset, regexDepth > 0), start));
 							continue;
 						}
 					} else {
@@ -1419,6 +1485,13 @@ namespace DoodleMail.Storage {
 					return any;
 				case Kind.Word:
 				case Kind.Quoted:
+					if (inRegexGroup && scope == null) {
+						var pattern = RegexSearchQuery.Compile (token.Value);
+						var anywhere = new RegexSearchQuery ("subject", pattern).Or (new RegexSearchQuery ("from", pattern)).Or (new RegexSearchQuery ("body", pattern));
+
+						return TextOperand (token.Start, Both (anywhere), token.Value);
+					}
+
 					// Gmail proximity is term AROUND positive-integer term. Quoting the
 					// sequence requests ordered proximity. Neither is a substring search.
 					if (syntax == SearchSyntax.Gmail && scope == null) {
@@ -1448,6 +1521,24 @@ namespace DoodleMail.Storage {
 
 					if (inFuzzyGroup && field?.SupportsFuzzy != true)
 						throw new FormatException ($"Only text criteria are supported within fuzzy: groups, not {token.Value}:.");
+
+					if (inRegexGroup && field?.SupportsRegex != true)
+						throw new FormatException ($"The {token.Value}: field cannot appear within a regex: group.");
+
+					if (field?.ValueKind == SearchValueKind.Regex) {
+						if (Current.Kind != Kind.Open)
+							throw new FormatException ("Expected a parenthesized search for regex:.");
+
+						gmailExtension = true;
+						inRegexGroup = true;
+						var inner = ParseOperand (depth + 1, null);
+						inRegexGroup = false;
+
+						if (expression != null)
+							expression = expression with { Text = Source (token.Start) };
+
+						return inner;
+					}
 
 					if (field?.ValueKind == SearchValueKind.Thread) {
 						if (Current.Kind != Kind.Open)
@@ -1520,7 +1611,7 @@ namespace DoodleMail.Storage {
 			MailSearchPlan TextOperand (int start, MailSearchPlan plan, string? value = null)
 			{
 				if (capture)
-					expression = new MailSearchExpression (Source (start), null, value, false, false, []);
+					expression = new MailSearchExpression (Source (start), null, value, false, false, []) { IsRegex = inRegexGroup };
 
 				return plan;
 			}
@@ -1546,7 +1637,7 @@ namespace DoodleMail.Storage {
 					if (index > next)
 						value += tokens[next].Value;
 
-					expression = new MailSearchExpression (Source (start), MailSearchOperator.Find (key), value, false, false, []);
+					expression = new MailSearchExpression (Source (start), MailSearchOperator.Find (key), value, false, false, []) { IsRegex = inRegexGroup };
 				}
 
 				return result;
@@ -1802,6 +1893,25 @@ namespace DoodleMail.Storage {
 
 				if (field == null)
 					throw new FormatException ($"Unknown {syntax} search operator: {key}:.");
+
+				if (inRegexGroup) {
+					if (field.Name == "header") {
+						int colon = value.IndexOf (':');
+
+						if (colon <= 0 || colon == value.Length - 1)
+							throw new FormatException ("Expected header:Name:pattern inside regex:.");
+
+						return Both (new RegexSearchQuery ("header", RegexSearchQuery.Compile (value[(colon + 1)..]), value[..colon]));
+					}
+
+					var pattern = RegexSearchQuery.Compile (value);
+
+					return field.ValueKind switch {
+						SearchValueKind.Account or SearchValueKind.Folder => Both (new ScopeQuery (field.ValueKind, value, pattern)),
+						SearchValueKind.FileName or SearchValueKind.Extension or SearchValueKind.MimeType => Both (new MimeSearchQuery (field.Name, pattern)),
+						_ => Both (RegexSearchQuery.Create (field.Name, pattern))
+					};
+				}
 
 				if (field.ValueKind == SearchValueKind.Address && field.Requirement != SearchRequirement.Gmail) {
 					gmailExtension |= field.Name is not ("from" or "to" or "cc" or "bcc");

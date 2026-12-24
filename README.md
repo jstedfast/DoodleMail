@@ -302,6 +302,11 @@ Otherwise DoodleMail searches a broad date range and checks message
 24-hour periods even under `OR` and negation. The server clock is used for
 native `WITHIN`; local refinement uses the client clock. Relative calendar
 months and years remain Gmail-native rather than approximated as fixed days.
+In either syntax, `regex:(subject:"^\[PATCH v\d+\]")` explicitly requests
+case-insensitive, non-backtracking regular expression matching. Body patterns
+such as `regex:(body:"invoice\s+\d+")` use only local or cached content.
+Missing IMAP text can leave results incomplete, even under `NOT`.
+
 `fuzzy:invoice` requests server-defined approximate matching in either syntax
 and requires [`SEARCH=FUZZY`](https://www.rfc-editor.org/rfc/rfc6203);
 offline or on an unsupported server, DoodleMail

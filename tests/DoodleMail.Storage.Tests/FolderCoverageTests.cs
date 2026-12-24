@@ -163,6 +163,8 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("-has:attachment", new uint[] { 2 })]
 		[TestCase ("subject:known OR has:attachment", new uint[] { 2, 1 })]
 		[TestCase ("filename:\"annual report\"", new uint[] { 1 }, false, "Annual Report.PDF")]
+		[TestCase ("""regex:(filename:"^annual.*\.pdf$" ext:^pdf$)""", new uint[] { 1 }, false, "Annual Report.PDF")]
+		[TestCase ("regex:(mimetype:^image/)", new uint[] { 2 })]
 		[TestCase ("ext:(pdf OR docx)", new uint[] { 1 }, false, "Annual Report.PDF")]
 		[TestCase ("-filename:*.pdf", new uint[] { 2 })]
 		[TestCase ("mimetype:image/*", new uint[] { 2 })]
@@ -263,6 +265,9 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("-references:root@example.org", 1, false)]
 		[TestCase ("references:first@example.org", 3, false)]
 		[TestCase ("messageid:root@example.org", 1, false)]
+		[TestCase ("regex:(messageid:^root@)", 1, false)]
+		[TestCase ("regex:(sender:^relay@)", 1, true)]
+		[TestCase ("regex:(replyto:^support@ header:X-Mailer:^Thunder)", 2, true)]
 		public async Task CachedHeaderSearchDistinguishesMissingHeadersFromUnfetchedHeaders (string text, int expected, bool needsHeaders)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
@@ -491,6 +496,56 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
+		/// <summary>
+		/// A new arrival may need an envelope but missing bodies never trigger a fetch or prove a negative.
+		/// </summary>
+		[TestCase ("""regex:(body:"^invo\w+$")""", false, new int[] { 1 }, new int[] { 4 })]
+		[TestCase ("""NOT regex:(body:"^invo\w+$")""", false, new int[] { 2 }, new int[] { 4 })]
+		[TestCase ("""regex:(subject:^arrival$ OR body:"^invo\w+$")""", true, new int[] { 4, 1 }, new int[] { 2 })]
+		public async Task LiveRegexSearchOnlyFetchesMissingMetadata (string text, bool missingSecond, int[] expected, int[] pending)
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, textSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+
+				foreach (var row in page.Where (row => row.UniqueId.Id == 1 || (!missingSecond && row.UniqueId.Id == 2)))
+					await cache.DownloadMessageAsync (client, row.Key, stop.Token);
+
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var query = FolderQuery.Parse (text, MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+				var criteria = query.Criteria (false).WithCachedText (cache, key, 17, stop.Token);
+				var ids = (await folder.SortAsync (criteria.Candidates, [OrderBy.ReverseIndex], stop.Token)).ToArray ();
+				var snapshot = cache.CreateQuerySnapshot (key, 17, ids);
+				var unknown = new List<UniqueId> ();
+				int before = wire.Count;
+				var hits = await criteria.RefineAsync (folder, 17, ids, (start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token),
+					() => Task.CompletedTask, stop.Token, unknown: unknown.Add);
+
+				Assert.That (hits.Select (uid => uid.Id), Is.EqualTo (expected));
+				Assert.That (unknown.Select (uid => uid.Id), Is.EqualTo (pending));
+				if (expected.Contains (4))
+					Assert.That (wire.Skip (before).Single (), Does.StartWith ("UID FETCH 4 ").And.Contain ("ENVELOPE").And.Not.Contain ("BODY"));
+				else
+					Assert.That (wire.Count, Is.EqualTo (before));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
 		[Test]
 		public async Task SearchExcerptsUseOnlyCachedOriginalsAndTextSections ()
 		{
@@ -499,7 +554,8 @@ namespace DoodleMail.Storage.Tests
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
 
 			listener.Start ();
-			var peer = ServeAsync (listener, stop.Token, movingToTrash: true, excerpts: true);
+			var wire = new List<string> ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, excerpts: true);
 
 			try {
 				using var client = new ImapClient ();
@@ -535,6 +591,20 @@ namespace DoodleMail.Storage.Tests
 
 				// With the worker stopped, no missing content can be downloaded.
 				Assert.That (cache.GetCachedMembership (partial.Key)?.BodyStructure, Is.Not.Null);
+				var before = wire.Count;
+				var criteria = FolderQuery.Parse ("""NOT regex:(body:"invoice\s+total")""", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true).Criteria (false);
+				var hits = new List<Guid> ();
+				CachedSearchProgress coverage = default;
+				var complete = criteria.SearchCached (cache, folder, 3, (progress, keys) => {
+					coverage = progress;
+					hits.AddRange (keys);
+				}, stop.Token);
+
+				Assert.That (complete, Is.False);
+				Assert.That (coverage.Unknown, Is.EqualTo (1));
+				Assert.That (hits, Is.EqualTo (new[] { partial.Key }));
+				Assert.That (wire.Count, Is.EqualTo (before));
+
 				var highlights = new MailSearchHighlights (MailSearchPlan.Parse ("body:invoice", SearchSyntax.Outlook));
 				var hidden = new MailSearchHighlights (MailSearchPlan.Parse ("body:hidden", SearchSyntax.Outlook));
 				var excerpt = await ImapInbox.CachedExcerptAsync (cache, original, highlights, stop.Token);
@@ -1817,6 +1887,8 @@ namespace DoodleMail.Storage.Tests
 					var body = mime ? "Content-Type: text/html\r\n\r\n" : "<p title=\"hidden\">Invoice &amp; receipt</p>";
 
 					await writer.WriteLineAsync ($"* 2 FETCH (UID 2 BODY[{(mime ? "1.MIME" : "1")}] {{{body.Length}}}\r\n{body})");
+				} else if (textSearch && command.StartsWith ("UID FETCH 4 ") && command.Contains ("ENVELOPE")) {
+					await writer.WriteLineAsync ("* 3 FETCH (UID 4 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
 				} else if (textSearch && command.StartsWith ("UID FETCH ") && command.Contains ("BODY.PEEK[]")) {
 					var uid = command.Split (' ')[2];
 					var body = "Subject: test\r\n\r\n" + (uid == "2" ? "unrelated" : "invoice");

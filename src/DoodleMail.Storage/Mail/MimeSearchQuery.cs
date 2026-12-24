@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Text.RegularExpressions;
 using MailKit;
 using MailKit.Search;
 using MimeKit;
@@ -16,6 +17,16 @@ namespace DoodleMail.Storage {
 	{
 		readonly string value;
 		readonly string[]? segments;
+		readonly Regex? regex;
+
+		/// <summary>
+		/// Matches a regular expression against one filename, final extension or media type.
+		/// </summary>
+		internal MimeSearchQuery (string field, Regex pattern) : base (field)
+		{
+			regex = pattern;
+			value = string.Empty;
+		}
 
 		/// <summary>
 		/// Validates and normalizes a MIME filter operand once per search.
@@ -63,7 +74,7 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		internal string? FilenameLiteral {
 			get {
-				if (IsMimeType || IsProtection)
+				if (IsMimeType || IsProtection || regex != null)
 					return null;
 
 				if (Name == "ext")
@@ -123,6 +134,28 @@ namespace DoodleMail.Storage {
 
 			if (IsProtection)
 				return candidate.Equals (value, comparison);
+
+			if (regex != null) {
+				var input = candidate.Trim ().Normalize ();
+				int offset = Name == "ext" ? input.LastIndexOf ('.') + 1 : 0;
+
+				if (Name == "ext" && (offset == 0 || offset == input.Length))
+					return false;
+
+				bool matched = false;
+
+				foreach (var hit in regex.EnumerateMatches (input.AsSpan (offset))) {
+					if (ranges == null)
+						return true;
+
+					matched = true;
+
+					if (hit.Length > 0)
+						ranges.Add ((offset + hit.Index, hit.Length));
+				}
+
+				return matched;
+			}
 
 			if (IsMimeType) {
 				return value.EndsWith ('*') ? candidate.AsSpan ().StartsWith (value.AsSpan (0, value.Length - 1), comparison) :

@@ -624,7 +624,7 @@ namespace DoodleMail.Desktop {
 			ImapSearchCriteria criteria, bool hideDeleted, ImapClient client, CancellationToken token)
 		{
 			if (!query.CanSearchCache)
-				return criteria;
+				return criteria.WithCachedPatterns (cache, key, validity, token);
 
 			// Gmail's raw translation can hide ordinary substring terms inside a server-only query.
 			var local = client.Capabilities.Contains (ImapCapability.GMailExt1) ? query.Criteria (hideDeleted) : criteria;
@@ -635,7 +635,7 @@ namespace DoodleMail.Desktop {
 
 		static async Task<UniqueId[]> SearchConditionAsync (MailAccount account, ImapClient client, IMailFolder folder,
 			Guid folderKey, uint validity, UniqueId[] inventory, Func<bool> current, FolderQuery query, ImapSearchCriteria filter,
-			bool hideDeleted, Func<Task> serviceRead, CancellationToken token, ImapAttachmentMatches? attachments)
+			bool hideDeleted, Func<Task> serviceRead, CancellationToken token, ImapAttachmentMatches? attachments, Action<UniqueId>? unknown = null)
 		{
 			ImapSearchCriteria inner;
 
@@ -652,7 +652,7 @@ namespace DoodleMail.Desktop {
 				var page = lease.Account.CreateQuerySnapshot (folderKey, validity, batch);
 
 				return page.GetCachedPage (lease.Account, 0, batch.Length, token);
-			}, serviceRead, token, attachments).ConfigureAwait (false);
+			}, serviceRead, token, attachments, unknown).ConfigureAwait (false);
 
 			if (!current ())
 				throw new MailboxPositionsChangedException ();
@@ -676,6 +676,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="serviceRead">Services pending reader work between search and metadata batches.</param>
 		/// <param name="cancellationToken">Cancellation token for selection, search, and fetch.</param>
 		/// <param name="attachments">Lookup for matching attachment names scoped to the returned snapshot.</param>
+		/// <param name="unknown">Reports each live candidate that could not be classified without downloading content.</param>
 		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is unknown or its UID generation cannot be verified.
@@ -690,7 +691,8 @@ namespace DoodleMail.Desktop {
 		/// The operation was canceled.
 		/// </exception>
 		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client,
-			string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken, ImapAttachmentMatches? attachments)
+			string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken, ImapAttachmentMatches? attachments,
+			Action<UniqueId> unknown)
 		{
 			var field = query.Field;
 			var descending = query.Descending;
@@ -754,14 +756,20 @@ namespace DoodleMail.Desktop {
 					}
 
 					var index = new MailThreadIndex<UniqueId> (inventory, ConversationLayout.Threads (summaries, cancellationToken), cancellationToken);
+					var uncertain = new Dictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>> ();
 
 					threads = [];
 					foreach (var (group, filter) in criteria.ThreadFilters) {
+						var pending = new List<UniqueId> ();
 						var members = await SearchConditionAsync (account, client, folder, folderKey, validity, inventory, current,
-							query.ForThread (group.Operand), filter, hideDeleted, serviceRead, cancellationToken, attachments).ConfigureAwait (false);
+							query.ForThread (group.Operand), filter, hideDeleted, serviceRead, cancellationToken, attachments, pending.Add).ConfigureAwait (false);
 
 						threads.Add (group, index.Expand (members, cancellationToken));
+						if (pending.Count > 0)
+							uncertain.Add (group, index.Expand (pending, cancellationToken));
 					}
+
+					criteria = criteria with { UnknownThreads = uncertain };
 				}
 
 				matches = await criteria.RefineAsync (folder, validity, matches, (offset, count) => {
@@ -769,7 +777,7 @@ namespace DoodleMail.Desktop {
 
 					snapshot ??= lease.Account.CreateQuerySnapshot (folderKey, validity, matches);
 					return snapshot.GetCachedPage (lease.Account, offset, count, cancellationToken);
-				}, serviceRead, cancellationToken, attachments, threads).ConfigureAwait (false);
+				}, serviceRead, cancellationToken, attachments, threads, unknown).ConfigureAwait (false);
 			}
 
 			bool requireCurrent = criteria.HasCachedText || criteria.ThreadFilters != null;

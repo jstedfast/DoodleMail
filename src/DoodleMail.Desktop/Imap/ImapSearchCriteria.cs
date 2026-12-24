@@ -110,9 +110,37 @@ namespace DoodleMail.Desktop {
 		Dictionary<SearchQuery, TextDecisions>? CachedText { get; init; }
 
 		/// <summary>
+		/// Enumerates locally evaluated patterns, leaving conversation operands to their own search.
+		/// </summary>
+		internal static IEnumerable<RegexSearchQuery> RegexTerms (SearchQuery? query)
+		{
+			if (query is RegexSearchQuery regex) {
+				yield return regex;
+			} else if (query is BinarySearchQuery binary) {
+				foreach (var term in RegexTerms (binary.Left))
+					yield return term;
+
+				foreach (var term in RegexTerms (binary.Right))
+					yield return term;
+			} else if (query is UnarySearchQuery unary) {
+				foreach (var term in RegexTerms (unary.Operand))
+					yield return term;
+			}
+		}
+
+		IEnumerable<RegexSearchQuery> Patterns {
+			get { return With == Without ? RegexTerms (With) : RegexTerms (With).Concat (RegexTerms (Without)); }
+		}
+
+		/// <summary>
 		/// Gets the conversation operands to evaluate over the entire mailbox before applying result filters.
 		/// </summary>
 		internal IReadOnlyDictionary<MailSearchPlan.ThreadQuery, ImapSearchCriteria>? ThreadFilters { get; init; }
+
+		/// <summary>
+		/// Gets expanded conversations with missing evidence. A confirmed member takes precedence.
+		/// </summary>
+		internal IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>>? UnknownThreads { get; init; }
 
 		static bool IsText (SearchQuery query)
 		{
@@ -160,6 +188,7 @@ namespace DoodleMail.Desktop {
 			} else if (query is BinarySearchQuery binary) {
 				foreach (var term in TextExpressions (binary.Left))
 					yield return term;
+
 				foreach (var term in TextExpressions (binary.Right))
 					yield return term;
 			} else if (query is UnarySearchQuery { Term: SearchTerm.Not } not) {
@@ -190,6 +219,50 @@ namespace DoodleMail.Desktop {
 					decisions.Add (term, new TextDecisions (matches, nonMatches));
 			}
 
+			return WithCachedPatterns (cache, folder, validity, token, decisions);
+		}
+
+		/// <summary>
+		/// Records only definite matches and misses from the current UID generation. Unlike literal
+		/// text, missing body decisions can never be delegated to IMAP SEARCH.
+		/// </summary>
+		internal ImapSearchCriteria WithCachedPatterns (OfflineImapAccount cache, Guid folder, uint validity, CancellationToken token)
+		{
+			return WithCachedPatterns (cache, folder, validity, token, []);
+		}
+
+		ImapSearchCriteria WithCachedPatterns (OfflineImapAccount cache, Guid folder, uint validity, CancellationToken token,
+			Dictionary<SearchQuery, TextDecisions> decisions)
+		{
+			var patterns = Patterns.Distinct ().ToArray ();
+
+			if (patterns.Length != 0) {
+				foreach (var pattern in patterns)
+					decisions.Add (pattern, new TextDecisions (new UniqueIdSet (validity, SortOrder.Ascending), new UniqueIdSet (validity, SortOrder.Ascending)));
+
+				for (int offset = 0; ; offset += BatchSize) {
+					token.ThrowIfCancellationRequested ();
+
+					var page = cache.GetSummaries (folder, offset, BatchSize, SortOrder.Ascending);
+
+					foreach (var row in page) {
+						if (!row.UniqueId.IsValid || row.UniqueId.Validity != validity)
+							continue;
+
+						foreach (var pattern in patterns) {
+							if (CacheAgeSearch.MatchesRegex (cache, row, pattern, token) is { } match) {
+								var sets = decisions[pattern];
+
+								(match ? sets.Matches : sets.NonMatches).Add (row.UniqueId);
+							}
+						}
+					}
+
+					if (page.Count < BatchSize)
+						break;
+				}
+			}
+
 			return decisions.Count == 0 ? this : this with { CachedText = decisions };
 		}
 
@@ -212,7 +285,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <value>True if the candidate list alone is not guaranteed to be exact.</value>
 		internal bool NeedsRefinement {
-			get { return CachedText != null || ThreadFilters != null || NeedsAttachmentCheck || AgeReference.HasValue; }
+			get { return CachedText != null || ThreadFilters != null || NeedsAttachmentCheck || AgeReference.HasValue || Patterns.Any (); }
 		}
 
 		/// <summary>
@@ -252,7 +325,7 @@ namespace DoodleMail.Desktop {
 		// With a date, resolve ages exactly and leave MIME tests for local refinement.
 		SearchQuery? Rewrite (SearchQuery? query, DateTimeOffset? reference, DateTimeOffset? received, bool upper = true)
 		{
-			if (!received.HasValue && query != null && (query is MimeSearchQuery or MailSearchPlan.ThreadQuery || CachedText?.ContainsKey (query) == true))
+			if (!received.HasValue && query != null && (query is MimeSearchQuery or RegexSearchQuery or MailSearchPlan.ThreadQuery || CachedText?.ContainsKey (query) == true))
 				return upper ? SearchQuery.All : null;
 
 			if (reference is { } clock && query is NumericSearchQuery age && age.Term is SearchTerm.Older or SearchTerm.Younger) {
@@ -329,7 +402,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			if (threads != null || AgeReference.HasValue || MimeSearchQuery.ContainsFilter (With) || MimeSearchQuery.ContainsFilter (Without)) {
+			if (threads != null || AgeReference.HasValue || MimeSearchQuery.ContainsFilter (With) || MimeSearchQuery.ContainsFilter (Without) || Patterns.Any ()) {
 				CacheAgeSearch.Scan (cache, folder, With, Without, AgeReference,
 					(count, keys) => progress (new CachedSearchProgress (count, null), keys), cancellationToken, threads);
 				return;
@@ -550,6 +623,9 @@ namespace DoodleMail.Desktop {
 				if (local.Matches.Validity != validity)
 					throw new InvalidOperationException ("Mailbox identity changed during search.");
 
+				if (term is RegexSearchQuery)
+					continue;
+
 				var hits = new HashSet<UniqueId> ();
 				var unknown = new List<UniqueId> ();
 
@@ -585,7 +661,7 @@ namespace DoodleMail.Desktop {
 
 		// Resolve each maximal server-only subtree once. Keep local filters in the
 		// Boolean tree instead of enumerating every combination of matching parts.
-		static async Task<Func<UniqueId, IMessageSummary?, bool?>> ServerBranchAsync (IMailFolder folder, uint validity,
+		async Task<Func<UniqueId, IMessageSummary?, bool?>> ServerBranchAsync (IMailFolder folder, uint validity,
 			SearchQuery? branch, SearchQuery? proven, UniqueId[]? scope, Dictionary<SearchQuery, HashSet<UniqueId>>? text, CancellationToken cancellationToken)
 		{
 			if (branch == null)
@@ -597,10 +673,21 @@ namespace DoodleMail.Desktop {
 			if (branch is MimeSearchQuery mime)
 				return (_, summary) => mime.MatchesStructure (summary);
 
-			if (text != null && text.TryGetValue (branch, out var matches))
-				return (uid, _) => matches.Contains (uid);
+			if (branch is RegexSearchQuery regex) {
+				if (CachedText != null && CachedText.TryGetValue (regex, out var sets))
+					return (uid, summary) => sets.Matches.Contains (uid) ? true : sets.NonMatches.Contains (uid) ? false : CacheAgeSearch.MatchesMetadata (summary, regex);
 
-			if (MimeSearchQuery.ContainsFilter (branch) || (text != null && ContainsResolvedText (branch, text))) {
+				return (_, summary) => CacheAgeSearch.MatchesMetadata (summary, regex);
+			}
+
+			if (text != null && text.TryGetValue (branch, out var matches)) {
+				if (branch is MailSearchPlan.ThreadQuery thread && UnknownThreads?.TryGetValue (thread, out var undecided) == true)
+					return (uid, _) => matches.Contains (uid) ? true : undecided.Contains (uid) ? null : false;
+
+				return (uid, _) => matches.Contains (uid);
+			}
+
+			if (MimeSearchQuery.ContainsFilter (branch) || RegexTerms (branch).Any () || (text != null && ContainsResolvedText (branch, text))) {
 				if (branch is UnarySearchQuery { Term: SearchTerm.Not } not) {
 					var operand = await ServerBranchAsync (folder, validity, not.Operand, proven, scope, text, cancellationToken).ConfigureAwait (false);
 
@@ -626,7 +713,7 @@ namespace DoodleMail.Desktop {
 			return (uid, _) => hits.Contains (uid);
 		}
 
-		static async Task<Func<UniqueId, IMessageSummary?, bool?>> ServerPredicateAsync (IMailFolder folder, uint validity,
+		async Task<Func<UniqueId, IMessageSummary?, bool?>> ServerPredicateAsync (IMailFolder folder, uint validity,
 			SearchQuery? with, SearchQuery? without, SearchQuery? proven, UniqueId[]? scope, Dictionary<SearchQuery, HashSet<UniqueId>>? text, CancellationToken cancellationToken)
 		{
 			var yes = await ServerBranchAsync (folder, validity, with, proven, scope, text, cancellationToken).ConfigureAwait (false);
@@ -640,9 +727,9 @@ namespace DoodleMail.Desktop {
 				if (summary?.Body != null)
 					return summary.Attachments.Any () ? yes (uid, summary) : no (uid, summary);
 
-				var present = yes (uid, null);
+				var present = yes (uid, summary);
 
-				return present == no (uid, null) ? present : null;
+				return present == no (uid, summary) ? present : null;
 			};
 		}
 
@@ -663,7 +750,8 @@ namespace DoodleMail.Desktop {
 		/// Reuse that inventory for unrestricted candidates instead of issuing another SEARCH ALL.
 		/// </remarks>
 		internal async Task<UniqueId[]> SearchMembersAsync (IMailFolder folder, uint validity, UniqueId[] inventory,
-			Func<UniqueId[], OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken token, ImapAttachmentMatches? attachments)
+			Func<UniqueId[], OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken token, ImapAttachmentMatches? attachments,
+			Action<UniqueId>? unknown = null)
 		{
 			EnsureGeneration (folder, validity);
 
@@ -672,11 +760,12 @@ namespace DoodleMail.Desktop {
 				(await folder.SearchAsync (predicate, token).ConfigureAwait (false)).ToArray ();
 
 			EnsureGeneration (folder, validity);
+
 			if (!NeedsRefinement || candidates.Length == 0)
 				return candidates;
 
 			return await RefineAsync (folder, validity, candidates, (start, count) => readCache (candidates[start..(start + count)]),
-				serviceRead, token, attachments).ConfigureAwait (false);
+				serviceRead, token, attachments, unknown: unknown).ConfigureAwait (false);
 		}
 
 		/// <summary>
@@ -696,6 +785,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="cancellationToken">Cancels refinement and pending IMAP operations.</param>
 		/// <param name="attachments">Optional destination for names from newly fetched structures in this snapshot.</param>
 		/// <param name="threads">Expanded conversation memberships for the selected mailbox generation.</param>
+		/// <param name="unknown">Receives undecided UIDs. Without a receiver, incomplete results cannot be published.</param>
 		/// <returns>The matching UIDs, in their original order.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is no longer open or its UIDVALIDITY is zero or differs from the snapshot's.
@@ -708,17 +798,20 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal async Task<UniqueId[]> RefineAsync (IMailFolder folder, uint validity, UniqueId[] candidates,
 			Func<int, int, OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken cancellationToken,
-			ImapAttachmentMatches? attachments = null, IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>>? threads = null)
+			ImapAttachmentMatches? attachments = null, IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>>? threads = null,
+			Action<UniqueId>? unknown = null)
 		{
 			EnsureGeneration (folder, validity);
 
 			Func<UniqueId, IMessageSummary?, bool?>? predicate = null;
 			var text = CachedText == null ? null : await ResolveTextAsync (folder, validity, candidates, CachedText, serviceRead, cancellationToken).ConfigureAwait (false);
 			var result = new List<UniqueId> ();
+			var metadata = Patterns.Where (term => term.HeaderName != null).Distinct ().ToArray ();
 			long[] cutoffs = [];
 
 			if (ThreadFilters != null) {
 				text ??= [];
+
 				foreach (var group in ThreadFilters.Keys) {
 					if (threads == null || !threads.TryGetValue (group, out var matches))
 						throw new InvalidOperationException ("Missing conversation matches for this mailbox.");
@@ -773,20 +866,50 @@ namespace DoodleMail.Desktop {
 						Classify (candidates[i], predicate, accepted, wanted);
 				}
 
+				bool structure = NeedsAttachmentCheck;
+				var fields = structure ? MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure : MessageSummaryItems.UniqueId;
+				var headers = new HeaderSet ();
+
+				// A batch may mix arrivals needing ENVELOPE with cached rows missing only
+				// body text. A metadata fetch cannot settle the latter.
+				foreach (var uid in wanted.Keys) {
+					bool missing = false;
+
+					foreach (var term in metadata) {
+						if (CachedText != null && CachedText.TryGetValue (term, out var sets) && (sets.Matches.Contains (uid) || sets.NonMatches.Contains (uid)))
+							continue;
+
+						missing = true;
+						if (term.UsesEnvelope)
+							fields |= MessageSummaryItems.Envelope;
+						else
+							headers.Add (term.HeaderName!);
+					}
+
+					if (!missing && !structure) {
+						ReportUnknown (uid, unknown);
+						wanted.Remove (uid);
+					}
+				}
+
 				if (wanted.Count != 0) {
 					page ??= readCache (offset, count);
 
 					foreach (var row in page.Rows) {
 						var summary = row.Summary;
 
-						if (summary.Body != null && wanted.Remove (summary.UniqueId, out var match) && match (summary.UniqueId, summary) == true)
-							accepted.Add (summary.UniqueId);
+						if (wanted.TryGetValue (summary.UniqueId, out var match) && match (summary.UniqueId, summary) is { } decision) {
+							wanted.Remove (summary.UniqueId);
+
+							if (decision)
+								accepted.Add (summary.UniqueId);
+						}
 					}
 				}
 
 				if (wanted.Count != 0) {
-					var fields = MessageSummaryItems.UniqueId | MessageSummaryItems.BodyStructure;
-					var rows = await folder.FetchAsync (wanted.Keys.ToArray (), fields, cancellationToken).ConfigureAwait (false);
+					var request = headers.Count > 0 ? new FetchRequest (fields, headers) : new FetchRequest (fields);
+					var rows = await folder.FetchAsync (wanted.Keys.ToArray (), request, cancellationToken).ConfigureAwait (false);
 					var incomplete = new HashSet<UniqueId> ();
 
 					EnsureGeneration (folder, validity);
@@ -795,7 +918,8 @@ namespace DoodleMail.Desktop {
 						if (!wanted.TryGetValue (row.UniqueId, out var match))
 							continue;
 
-						if ((row.Fields & MessageSummaryItems.BodyStructure) == 0 || row.Body == null) {
+						if ((fields.HasFlag (MessageSummaryItems.BodyStructure) && ((row.Fields & MessageSummaryItems.BodyStructure) == 0 || row.Body == null)) ||
+							(fields.HasFlag (MessageSummaryItems.Envelope) && row.Envelope == null) || (headers.Count > 0 && row.Headers == null)) {
 							incomplete.Add (row.UniqueId);
 							continue;
 						}
@@ -803,14 +927,18 @@ namespace DoodleMail.Desktop {
 						wanted.Remove (row.UniqueId);
 						incomplete.Remove (row.UniqueId);
 
-						if (match (row.UniqueId, row) == true) {
+						var decision = match (row.UniqueId, row);
+
+						if (decision == null) {
+							ReportUnknown (row.UniqueId, unknown);
+						} else if (decision.Value) {
 							accepted.Add (row.UniqueId);
 							attachments?.Remember (row);
 						}
 					}
 
 					if (incomplete.Count != 0)
-						throw new ImapProtocolException ("The server did not return a usable BODYSTRUCTURE for an attachment search.");
+						throw new ImapProtocolException ("The server did not return the required search metadata (ENVELOPE, headers or BODYSTRUCTURE).");
 				}
 
 				for (int i = offset; i < offset + count; i++) {
@@ -824,6 +952,14 @@ namespace DoodleMail.Desktop {
 			EnsureGeneration (folder, validity);
 
 			return result.ToArray ();
+		}
+
+		static void ReportUnknown (UniqueId uid, Action<UniqueId>? unknown)
+		{
+			if (unknown == null)
+				throw new InvalidOperationException ("Some message bodies are not cached. Conversation matches cannot be determined.");
+
+			unknown (uid);
 		}
 
 		static void CollectCutoffs (SearchQuery? query, long reference, SortedSet<long> cutoffs)

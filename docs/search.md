@@ -103,6 +103,47 @@ then `OR`. `-from:amy` is shorthand for `NOT from:amy`. In Gmail syntax,
 `{from:amy from:lee}` means `from:amy OR from:lee`. Inside a quoted value,
 write `\"` for a literal quote and `\\` for a backslash.
 
+## Regular expressions
+
+Use `regex:(...)` in either syntax, or choose **matches regex**
+in **Advanced options**. Only values inside the group are patterns.
+`subject:"[PATCH]"` still looks for the literal brackets, and slashes
+never turn a value into a pattern.
+
+| Find | Search |
+| --- | --- |
+| Versioned patch subjects | `regex:(subject:"^\[PATCH v\d+\]")` |
+| Replies or forwarded mail, excluding automatic replies | `regex:(subject:"^Re:" OR subject:"^Fwd:") -subject:"automatic reply"` |
+| Mail from a GNU subdomain | `regex:(from:"@.+\.gnu\.org$")` |
+| Thunderbird version in a header | `regex:(header:X-Mailer:"Thunderbird/\d+")` |
+| Versioned source archives | `regex:(filename:"^gcc-[0-9.]+\.tar\.xz$")` |
+| Invoice number in visible body text | `regex:(body:"invoice\s+#?\d+")` |
+| A conversation with a patch | `thread:(regex:(subject:"^\[(RFC )?PATCH"))` |
+
+Quote patterns containing spaces, parentheses, braces or search operators.
+Write regex escapes directly: `\d` matches a digit, `\\` matches a backslash,
+and `\"` inserts a quote. Matching ignores case by default. For case-sensitive
+matching use `regex:(subject:"(?-i)Invoice")`. DoodleMail uses the .NET
+non-backtracking engine and reports invalid or unsupported patterns, including
+lookarounds and backreferences. Use ordinary Boolean grouping and negation,
+but don't nest `regex:` or `fuzzy:` inside either type of group.
+
+An unqualified pattern searches Subject, From and body. You can also use
+`to:`, `cc:`, `bcc:`, `recipient:`, `participant:`, `sender:`, `replyto:`,
+`header:`, `listid:`, `messageid:`, `references:`, `filename:`, `ext:`,
+`mimetype:`, `account:` and `folder:`. Address fields test decoded names
+and addresses separately; `me` is pattern text, not an alias. Identifiers
+exclude angle brackets. `ext:` tests the final extension without its dot.
+Put other filters outside the group, as in `is:unread regex:(subject:^Re:)`.
+
+Body patterns test each visible text part separately, skipping attachments,
+embedded messages and HTML markup. IMAP searches can fetch missing headers,
+envelopes and MIME structure, but never download bodies to evaluate a pattern.
+If cached originals or text sections can't settle the result, DoodleMail
+reports partial coverage. `NOT regex:(body:invoice)` won't include a message
+just because its body is missing. A matching subject in an `OR` can still
+confirm a result without the body.
+
 ## People, subjects and mailing lists
 
 | Field | Example | Matches |

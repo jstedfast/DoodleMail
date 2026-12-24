@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Text.RegularExpressions;
 using MailKit.Search;
 
 namespace DoodleMail.Storage {
 	/// <summary>
-	/// Locates positive literal search terms in the fields shown in a message list.
+	/// Locates positive literal and regular expression matches in message list fields.
 	/// </summary>
 	/// <remarks>
 	/// Use the parsed plan for the result folder, not the text currently being edited.
@@ -13,6 +14,7 @@ namespace DoodleMail.Storage {
 	public sealed class MailSearchHighlights
 	{
 		readonly Dictionary<SearchTerm, HashSet<string>> terms = new Dictionary<SearchTerm, HashSet<string>> ();
+		readonly Dictionary<SearchTerm, HashSet<Regex>> patterns = [];
 		readonly List<MimeSearchQuery> filenames = [];
 
 		/// <summary>
@@ -41,6 +43,21 @@ namespace DoodleMail.Storage {
 					Collect (thread.Operand.WithoutAttachments, false, false);
 			} else if (attached && !negated && query is MimeSearchQuery { Name: "filename" or "ext" } mime) {
 				filenames.Add (mime);
+			} else if (!negated && query is RegexSearchQuery regex) {
+				var field = regex.HeaderName?.ToUpperInvariant () switch {
+					null => SearchTerm.BodyContains,
+					"SUBJECT" => SearchTerm.SubjectContains,
+					"FROM" => SearchTerm.FromContains,
+					"TO" => SearchTerm.ToContains,
+					_ => SearchTerm.All
+				};
+
+				if (field != SearchTerm.All) {
+					if (!patterns.TryGetValue (field, out var values))
+						patterns.Add (field, values = []);
+
+					values.Add (regex.Pattern);
+				}
 			} else if (!negated && query is HeaderSearchQuery header) {
 				switch (header.Field.ToUpperInvariant ()) {
 				case "SUBJECT": Add (SearchTerm.SubjectContains, header.Value); break;
@@ -120,15 +137,30 @@ namespace DoodleMail.Storage {
 			return (start > 0 ? "\u2026" : "") + text[start..end].Trim () + (end < text.Length ? "\u2026" : "");
 		}
 
-		static int FirstMatch (HashSet<string> values, string text)
+		int FirstBodyMatch (string text)
 		{
 			int first = text.Length;
 
-			foreach (var value in values) {
-				int index = text.IndexOf (value, StringComparison.OrdinalIgnoreCase);
+			if (terms.TryGetValue (SearchTerm.BodyContains, out var values)) {
+				foreach (var value in values) {
+					int index = text.IndexOf (value, StringComparison.OrdinalIgnoreCase);
 
-				if (index >= 0)
-					first = Math.Min (first, index);
+					if (index >= 0)
+						first = Math.Min (first, index);
+				}
+			}
+
+			if (first == 0 || !patterns.TryGetValue (SearchTerm.BodyContains, out var expressions))
+				return first;
+
+			foreach (var pattern in expressions) {
+				foreach (var hit in pattern.EnumerateMatches (text)) {
+					if (hit.Length == 0)
+						continue;
+
+					first = Math.Min (first, hit.Index);
+					break;
+				}
 			}
 
 			return first;
@@ -141,8 +173,8 @@ namespace DoodleMail.Storage {
 		/// <returns>True only when there are body terms and none appear in the preview.</returns>
 		public bool NeedsBodyExcerpt (string? preview)
 		{
-			return terms.TryGetValue (SearchTerm.BodyContains, out var values) &&
-				(string.IsNullOrEmpty (preview) || FirstMatch (values, preview) == preview.Length);
+			return (terms.ContainsKey (SearchTerm.BodyContains) || patterns.ContainsKey (SearchTerm.BodyContains)) &&
+				(string.IsNullOrEmpty (preview) || FirstBodyMatch (preview) == preview.Length);
 		}
 
 		/// <summary>
@@ -152,10 +184,7 @@ namespace DoodleMail.Storage {
 		/// <returns>A bounded excerpt or null if the text contains no displayable match.</returns>
 		public string? BodyExcerpt (string text)
 		{
-			if (!terms.TryGetValue (SearchTerm.BodyContains, out var values))
-				return null;
-
-			int first = FirstMatch (values, text);
+			int first = FirstBodyMatch (text);
 
 			return first == text.Length ? null : Excerpt (text, first);
 		}
@@ -168,11 +197,14 @@ namespace DoodleMail.Storage {
 		/// <returns>Display text and UTF-16 ranges within it. Body previews start near the first hit.</returns>
 		public (string Text, IReadOnlyList<(int Start, int Length)> Matches) Find (SearchTerm field, string text)
 		{
-			if (!terms.TryGetValue (field, out var values))
+			terms.TryGetValue (field, out var values);
+			patterns.TryGetValue (field, out var expressions);
+
+			if (values == null && expressions == null)
 				return (text, []);
 
 			if (field == SearchTerm.BodyContains) {
-				int first = FirstMatch (values, text);
+				int first = FirstBodyMatch (text);
 
 				if (first == text.Length)
 					return (text, []);
@@ -185,12 +217,23 @@ namespace DoodleMail.Storage {
 
 			var ranges = new List<(int Start, int Length)> ();
 
-			foreach (var value in values) {
-				int next = 0;
+			if (expressions != null) {
+				foreach (var pattern in expressions) {
+					foreach (var hit in pattern.EnumerateMatches (text)) {
+						if (hit.Length > 0)
+							ranges.Add ((hit.Index, hit.Length));
+					}
+				}
+			}
 
-				while ((next = text.IndexOf (value, next, StringComparison.OrdinalIgnoreCase)) >= 0) {
-					ranges.Add ((next, value.Length));
-					next++;
+			if (values != null) {
+				foreach (var value in values) {
+					int next = 0;
+
+					while ((next = text.IndexOf (value, next, StringComparison.OrdinalIgnoreCase)) >= 0) {
+						ranges.Add ((next, value.Length));
+						next++;
+					}
 				}
 			}
 

@@ -653,7 +653,7 @@ namespace DoodleMail.Desktop {
 						scan?.Cancel ();
 
 						if (first && search == state && !stop.IsCancellationRequested && state.Query.IsFiltered)
-							Messages.SetSearchFeedback (state.Count == 0 ? "No matches in this folder." : null);
+							Messages.SetSearchFeedback (state.Server.CoverageWarning ?? (state.Count == 0 ? "No matches in this folder." : null));
 					}
 
 					state.Busy = false;
@@ -1453,6 +1453,9 @@ namespace DoodleMail.Desktop {
 
 			if (state.Server == null && state.Folder is ImapFolderSource)
 				return $"{state.Count:N0} cached {(state.Query.IsFiltered ? "matches" : "messages")} (partial) in {state.Folder.Name}.";
+
+			if (state.Server?.CoverageWarning is { } warning)
+				return warning;
 
 			if (state.Query.IsFiltered)
 				return $"{state.Count:N0} matches in {state.Folder.Name}.";

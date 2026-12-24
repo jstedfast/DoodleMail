@@ -119,7 +119,12 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// A parenthesized expression that must match a member of the conversation.
 		/// </summary>
-		Thread
+		Thread,
+
+		/// <summary>
+		/// A parenthesized expression whose text operands are regular expressions.
+		/// </summary>
+		Regex
 	}
 
 	/// <summary>
@@ -174,6 +179,7 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("filename", null, SearchValueKind.FileName, "Attachment name or wildcard pattern", "*.pdf"),
 			new MailSearchOperator ("ext", null, SearchValueKind.Extension, "Attachment file extension", "pdf"),
 			new MailSearchOperator ("mimetype", null, SearchValueKind.MimeType, "MIME type of any part, including inline content", "image/*"),
+			new MailSearchOperator ("regex", null, SearchValueKind.Regex, "Match regular expressions", "(subject:\"^Re:\")"),
 			new MailSearchOperator ("fuzzy", null, SearchValueKind.FuzzyText, "Approximate text match", "invoice", SearchRequirement.Fuzzy),
 
 			new MailSearchOperator ("is", SearchSyntax.Gmail, SearchValueKind.State, "Message state", "unread"),
@@ -373,6 +379,13 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		public bool SupportsFuzzy {
 			get { return Requirement == SearchRequirement.None && ValueKind is SearchValueKind.Address or SearchValueKind.Text; }
+		}
+
+		/// <summary>
+		/// Gets whether this field can match a regular expression instead of a literal value.
+		/// </summary>
+		public bool SupportsRegex {
+			get { return SupportsValueGroup || ValueKind is SearchValueKind.ListId or SearchValueKind.MessageId; }
 		}
 
 		/// <summary>

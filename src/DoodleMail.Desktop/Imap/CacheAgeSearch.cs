@@ -20,7 +20,7 @@ namespace DoodleMail.Desktop {
 		static bool NeedsLocalCheck (SearchQuery query)
 		{
 			return query switch {
-				MimeSearchQuery or MailSearchPlan.ThreadQuery => true,
+				MimeSearchQuery or RegexSearchQuery or MailSearchPlan.ThreadQuery => true,
 				BinarySearchQuery binary => NeedsLocalCheck (binary.Left) || NeedsLocalCheck (binary.Right),
 				UnarySearchQuery unary => NeedsLocalCheck (unary.Operand),
 				_ => query.Term is SearchTerm.Younger or SearchTerm.Older
@@ -43,6 +43,9 @@ namespace DoodleMail.Desktop {
 			if (query is MimeSearchQuery mime)
 				return row => (row.Names != null ? row.Names.Any (mime.Matches) : mime.MatchesStructure (row.Summary)) == !negate;
 
+			if (query is RegexSearchQuery regex)
+				return row => MatchesRegex (cache, row.Summary!, regex, cancellationToken) == !negate;
+
 			if (query is MailSearchPlan.ThreadQuery thread) {
 				var matches = threads![thread];
 
@@ -63,6 +66,44 @@ namespace DoodleMail.Desktop {
 			}
 
 			throw new InvalidOperationException ("Cannot evaluate this combination of search operators in the offline cache.");
+		}
+
+		/// <summary>
+		/// Tests one cached field on the search worker. Missing content is not evidence for either polarity.
+		/// </summary>
+		internal static bool? MatchesRegex (OfflineImapAccount cache, OfflineImapMessageSummary row, RegexSearchQuery regex, CancellationToken token)
+		{
+			token.ThrowIfCancellationRequested ();
+
+			if (regex.HeaderName == null)
+				return ImapInbox.MatchCachedBodyAsync (cache, row.Key, row.Body, regex.Pattern.IsMatch, token).GetAwaiter ().GetResult ();
+
+			if (MatchesMetadata (row, regex) is { } match)
+				return match;
+
+			try {
+				using var stream = cache.OpenContent (row.Key);
+				var headers = MimeKit.HeaderList.Load (stream, token);
+
+				return regex.MatchesHeaders (headers);
+			} catch (System.IO.FileNotFoundException) {
+				return null;
+			}
+		}
+
+		/// <summary>
+		/// Checks only the requested summary data. A cached header list can omit unrequested fields.
+		/// </summary>
+		internal static bool? MatchesMetadata (IMessageSummary? row, RegexSearchQuery regex)
+		{
+			if (regex.UsesEnvelope && row?.Envelope != null)
+				return regex.MatchesEnvelope (row.Envelope);
+
+			if (regex.HeaderName is { } name && row?.Headers != null &&
+				(row is not OfflineImapMessageSummary cached || cached.FetchedHeaders.Contains (name)))
+				return regex.MatchesHeaders (row.Headers);
+
+			return null;
 		}
 
 		/// <summary>
@@ -95,7 +136,8 @@ namespace DoodleMail.Desktop {
 			var yes = Confirmed (cache, folder, with, false, reference, cancellationToken, threads);
 			var no = with == without ? yes : Confirmed (cache, folder, without, false, reference, cancellationToken, threads);
 
-			if (with == without && !reference.HasValue && !MimeSearchQuery.ContainsFilter (with, typesOnly: true)) {
+			if (with == without && !reference.HasValue && threads == null && !MimeSearchQuery.ContainsFilter (with, typesOnly: true) &&
+				!ImapSearchCriteria.RegexTerms (with).Any ()) {
 				var batch = new List<Guid> ();
 				int examined = 0;
 

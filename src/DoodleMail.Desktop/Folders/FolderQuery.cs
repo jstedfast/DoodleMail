@@ -384,21 +384,30 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Formats one advanced condition. The value is literal input, not a query fragment.
+		/// Formats one advanced condition. Only an explicit regex comparison treats the value as a pattern.
 		/// </summary>
 		/// <remarks>
 		/// A null field represents Anywhere. Quote its entire value so that a word such as
 		/// OR or a phrase containing field syntax cannot introduce another condition.
 		/// </remarks>
 		/// <returns>The formatted condition, or an empty string for a blank row in the preview.</returns>
-		internal static string Condition (MailSearchOperator? field, string value, bool negate, SearchSyntax syntax)
+		internal static string Condition (MailSearchOperator? field, string value, bool negate, SearchSyntax syntax, bool regex = false)
 		{
-			value = value.Trim ();
+			if (!regex)
+				value = value.Trim ();
 
 			if (value.Length == 0)
 				return string.Empty;
 
-			var term = field == null ? Quote (value) : field.Name + ":" + FieldValue (value);
+			string term;
+
+			if (regex) {
+				var prefix = field == null ? string.Empty : field.Name + ":";
+
+				term = "regex:(" + prefix + "\"" + value.Replace ("\"", "\\\"") + "\")";
+			} else {
+				term = field == null ? Quote (value) : field.Name + ":" + FieldValue (value);
+			}
 
 			return (negate ? Negation (syntax) : string.Empty) + term;
 		}

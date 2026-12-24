@@ -6,7 +6,6 @@ using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
 using MimeKit;
-using MimeKit.Text;
 
 namespace DoodleMail.Desktop {
 	internal static partial class ImapInbox
@@ -66,18 +65,6 @@ namespace DoodleMail.Desktop {
 			return true;
 		}
 
-		static string? TextExcerpt (TextPart part, MailSearchHighlights highlights, CancellationToken token)
-		{
-			var text = part.Text;
-
-			if (part.IsHtml)
-				text = new HtmlToText { OutputLinkUrls = false }.Convert (text);
-
-			token.ThrowIfCancellationRequested ();
-
-			return highlights.BodyExcerpt (text);
-		}
-
 		/// <summary>
 		/// Finds a visible body match in a cached original or individually cached text sections.
 		/// </summary>
@@ -92,6 +79,22 @@ namespace DoodleMail.Desktop {
 		/// <returns>A short excerpt, or null when no cached text explains the match.</returns>
 		internal static async Task<string?> CachedExcerptAsync (OfflineImapAccount cache, Guid key, MailSearchHighlights highlights, CancellationToken token)
 		{
+			string? excerpt = null;
+
+			await MatchCachedBodyAsync (cache, key, null, text => (excerpt = highlights.BodyExcerpt (text)) != null, token).ConfigureAwait (false);
+
+			return excerpt;
+		}
+
+		/// <summary>
+		/// Tests visible text in a cached original or its cached sections without scheduling any downloads.
+		/// </summary>
+		/// <remarks>
+		/// A hit in any part is conclusive. A miss is conclusive only if every eligible part was available.
+		/// The caller owns the cache and supplies a membership key, not a UID.
+		/// </remarks>
+		internal static async Task<bool?> MatchCachedBodyAsync (OfflineImapAccount cache, Guid key, BodyPart? root, Func<string, bool> matches, CancellationToken token)
+		{
 			token.ThrowIfCancellationRequested ();
 
 			try {
@@ -104,20 +107,21 @@ namespace DoodleMail.Desktop {
 
 					if (parts.Current.IsAttachment || parts.Current is MessagePart)
 						parts.SkipChildren ();
-					else if (parts.Current is TextPart text && TextExcerpt (text, highlights, token) is { } excerpt)
-						return excerpt;
+					else if (parts.Current is TextPart text && matches (RegexSearchQuery.BodyText (text)))
+						return true;
 				}
 
-				return null;
+				return false;
 			} catch (FileNotFoundException) {
 				// The original may be absent even when individual sections are cached.
 			}
 
-			if (cache.GetCachedMembership (key)?.BodyStructure is not { } structure ||
-				!BodyPart.TryParse (structure, out var root) || root == null)
+			if (root == null && (cache.GetCachedMembership (key)?.BodyStructure is not { } structure ||
+				!BodyPart.TryParse (structure, out root) || root == null))
 				return null;
 
 			using var sections = new BodyPartIterator (root);
+			bool complete = true;
 
 			while (sections.MoveNext ()) {
 				token.ThrowIfCancellationRequested ();
@@ -132,11 +136,13 @@ namespace DoodleMail.Desktop {
 
 				using var entity = await cache.GetCachedBodyPartAsync (key, part, token).ConfigureAwait (false);
 
-				if (entity is TextPart { IsAttachment: false } text && TextExcerpt (text, highlights, token) is { } excerpt)
-					return excerpt;
+				if (entity is not TextPart { IsAttachment: false } text)
+					complete = false;
+				else if (matches (RegexSearchQuery.BodyText (text)))
+					return true;
 			}
 
-			return null;
+			return complete ? false : null;
 		}
 
 		/// <summary>

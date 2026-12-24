@@ -12,6 +12,28 @@ namespace DoodleMail.Storage.Tests {
 	{
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void RegexRulesKeepPatternEscapesAndDoNotReachTheServer (SearchSyntax syntax)
+		{
+			const string pattern = """^C:\\src\\file\d+ "draft"$""";
+			var condition = FolderQuery.Condition (MailSearchOperator.Find ("subject"), pattern, true, syntax, regex: true);
+			var (text, rules) = FolderQuery.SplitRules (condition, syntax, false);
+			var query = FolderQuery.Parse (condition, MailSortField.Index, false, FolderFilter.All, syntax, true);
+			var criteria = query.Criteria (true, Gmail);
+
+			Assert.That (text, Is.Empty);
+			Assert.That (rules!.Negated, Is.True);
+			Assert.That (rules.Operands.Single ().IsRegex, Is.True);
+			Assert.That (rules.Operands.Single ().Value, Is.EqualTo (pattern));
+			Assert.That (criteria.Candidates, Is.SameAs (SearchQuery.NotDeleted));
+			Assert.That (criteria.NeedsRefinement, Is.True);
+			Assert.That (SearchSuggestion.Find ("regex:(sub", 10, syntax, false).Single ().Text, Is.EqualTo ("subject:"));
+			Assert.That (SearchSuggestion.Find ("regex:(fuz", 10, syntax, true), Is.Empty);
+			Assert.That (SearchSuggestion.Find ("regex:(reg", 10, syntax, true), Is.Empty);
+			Assert.That (SearchSuggestion.Find ("regex:(a) reg", 13, syntax, false).Single ().Text, Is.EqualTo ("regex:"));
+		}
+
 		/// <summary>
 		/// Explicit addresses and cached aliases apply only to their owning account, including inside thread groups.
 		/// </summary>

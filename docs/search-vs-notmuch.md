@@ -124,7 +124,7 @@ For example, these all ask for unread invoices from Amy:
 | Nearby words, either order | `budget AROUND 5 forecast` (Gmail only) | `budget NEAR/5 forecast` |
 | Nearby words, in order | `"budget AROUND 5 forecast"` (Gmail only) | `budget ADJ/5 forecast` |
 | Approximate text | `fuzzy:invoice` or `fuzzy:(from:amy OR subject:invoice)` requires IMAP `SEARCH=FUZZY` | None; stemming and prefix matching are different tests |
-| Regular expression | None | `subject:"/^Re:/"` or `from:"/@example[.]org/"` |
+| Regular expression | `regex:(subject:"^Re:")` or `regex:(from:"@example[.]org$")` | `subject:"/^Re:/"` or `from:"/@example[.]org/"` |
 
 **Implicit operators differ.** DoodleMail treats plain `release notes` as
 one phrase. In a structured query, adjacent terms imply `AND`. Use uppercase
@@ -139,8 +139,17 @@ or quoting a phrase disables stemming. `NEAR` and `ADJ` default to a
 ten-word window; don't
 assume Gmail counts distances the same way. Notmuch's infix regex forms
 are `from:`, `subject:`, `tag:`/`is:`, `mid:`, `folder:` and `path:`.
-Use `mid:` rather than `id:` for a Message-ID regex. Neither tool offers
-a body regex.
+Use `mid:` rather than `id:` for a Message-ID regex in Notmuch.
+
+DoodleMail uses `regex:(...)` in both dialects, not slash delimiters. Its
+case-insensitive .NET non-backtracking patterns support `(?-i)` for case
+sensitivity, but not backreferences or lookarounds. They work on the address
+fields (names and addresses separately), `subject:`, `body:`, `header:`,
+`listid:`, `messageid:`, `references:`, `filename:`, `ext:`, `mimetype:`,
+`account:` and `folder:`. Without a field they test Subject, From and body.
+For example, `regex:(body:"invoice\s+\d+")` searches visible text in local
+or cached IMAP bodies. Unavailable text can leave results incomplete even
+under negation. Notmuch doesn't offer body regex matching.
 
 DoodleMail accepts grouped values for address and text fields, `account:`,
 `folder:`, `filename:`, `ext:` and `mimetype:`. A `fuzzy:` group accepts
@@ -328,7 +337,7 @@ This syntax reuses the fields above but adds ways to combine them.
 | Logical operations | `(and (from amy) (or (tag unread) (tag flagged)) (not (tag replied)))` | `from:amy (is:unread OR is:flagged) NOT is:answered` |
 | Range with an open end | `(date 2026-06-01 *)` or `(lastmod 100 *)` | Outlook-style `sent:2026-06-01..`; no revision field |
 | Prefix | `(subject (starts-with optim))` | No word-prefix operator |
-| Regex | `(subject (rx "^Re:"))`; `regex` is an alias for `rx` | None |
+| Regex | `(subject (rx "^Re:"))`; `regex` is an alias for `rx` | `regex:(subject:"^Re:")` |
 | Expand a match to a thread | `(thread (matching (from amy)))` | `thread:(from:amy)` |
 | Expand by another field | `(folder (of (id abc@example.org)))` | No query for all folders containing a given message |
 | Reuse an infix query | `(query Patches)` or `(infix "tag:unread and from:amy")` | `query:Patches` can use a different saved dialect; no inline dialect switch |

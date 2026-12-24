@@ -48,7 +48,7 @@ namespace DoodleMail.Desktop {
 
 					if (Messages.SelectableResult is not { } result || !ReferenceEquals (result, state.Result) ||
 						(state.Combined ? !SearchHitsReady || state.IncompleteAccounts.Contains (MessageFolder.Account?.Id) :
-						result.LocalUids == null && result.OrderedUids == null))
+						result.UnknownCount != 0 || (result.LocalUids == null && result.OrderedUids == null)))
 						throw new InvalidOperationException ("Search results are incomplete. Finish or refresh the search first.");
 
 					var folder = MessageFolder;

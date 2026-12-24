@@ -52,6 +52,17 @@ namespace DoodleMail.Desktop {
 		internal IReadOnlyList<UniqueId>? OrderedUids { get; init; }
 
 		/// <summary>
+		/// Gets the number of live memberships excluded because a body pattern could not be decided.
+		/// </summary>
+		internal int UnknownCount { get; init; }
+
+		/// <summary>
+		/// Describes incomplete coverage without presenting an undecided message as a miss.
+		/// </summary>
+		internal string? CoverageWarning => UnknownCount == 0 ? null :
+			$"Partial results. {Count:N0} confirmed matches. {UnknownCount:N0} unconfirmed because message bodies aren't cached.";
+
+		/// <summary>
 		/// Locates a known server membership without fetching rows or matching a reused UID from a different generation.
 		/// </summary>
 		/// <param name="uid">The membership UID and UIDVALIDITY captured for this mailbox.</param>
@@ -527,13 +538,14 @@ namespace DoodleMail.Desktop {
 					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, cancellationToken, refreshFirstPage, removed);
 
 				var attachments = ImapAttachmentMatches.Create (query.Plan);
-				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead, cancellationToken, attachments);
+				int unknown = 0;
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead, cancellationToken, attachments, _ => unknown++);
 
-				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged, attachments);
+				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged, attachments, unknown);
 			}, cancellationToken);
 		}
 
-		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool>? current, bool flagged, ImapAttachmentMatches? attachments)
+		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool>? current, bool flagged, ImapAttachmentMatches? attachments, int unknown = 0)
 		{
 			Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> readCached = (start, count, cancellationToken) =>
 				Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancellationToken, attachments), cancellationToken);
@@ -546,6 +558,7 @@ namespace DoodleMail.Desktop {
 					(start, count, cancellationToken) => Task.Run (() => ImapInbox.ResolveSnapshotUids (account, name, snapshot.FolderKey, snapshot.UidValidity,
 						new ArraySegment<UniqueId> (uids, start, count), current?.Invoke () == true, cancellationToken), cancellationToken)) {
 				OrderedUids = uids,
+				UnknownCount = unknown,
 				WithoutFlagsAsync = !flagged ? null : (removed, cancellationToken) => Task.Run (() => {
 					if (removed.Any (id => id.Validity != snapshot.UidValidity))
 						throw new MailboxPositionsChangedException ();
@@ -554,7 +567,7 @@ namespace DoodleMail.Desktop {
 					using var lease = ImapInbox.OpenFlagJournal (account, cancellationToken);
 					var subset = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, kept);
 
-					return SnapshotResult (subset, kept, current, true, attachments);
+					return SnapshotResult (subset, kept, current, true, attachments, unknown);
 				}, cancellationToken)
 			};
 		}

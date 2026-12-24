@@ -176,14 +176,15 @@ namespace DoodleMail.Desktop {
 				evidence.Add (await remote.SearchConversationAsync (conditions[i], plan, token));
 			}
 
+			int unknown = 0;
 			var results = await Task.Run (() => {
-				var matches = ConversationFolder.Select (filter, evidence, token);
+				var matches = ConversationFolder.Select (filter, evidence, token, count => unknown = count);
 
 				return matches.Select (match => new SearchHit (folders[match.Folder].Target, folders[match.Folder].Path,
 					evidence[match.Folder].Rows[match.Row], highlights)).ToArray ();
 			}, token);
 
-			return (results, true);
+			return (results, unknown == 0);
 		}
 
 		void QueueCombinedSearch (FolderSearch state, IReadOnlySet<Location>? changedFolders)
@@ -216,10 +217,17 @@ namespace DoodleMail.Desktop {
 						var first = account[0].Target;
 
 						try {
-							var (matches, _) = await SearchAccountConversationsAsync (account, state, changedFolders, token);
+							var (matches, complete) = await SearchAccountConversationsAsync (account, state, changedFolders, token);
 
 							results[first] = matches;
-							state.CompletedFolders += account.Length;
+
+							if (complete) {
+								state.CompletedFolders += account.Length;
+							} else {
+								state.IncompleteAccounts.Add (group.Key);
+								failures.Add ($"{first.Account?.Label}: Some conversations depend on uncached message bodies.");
+							}
+
 							if (matches.Length > 0)
 								await ShowCombinedAsync (state, results.Values, token);
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
@@ -312,7 +320,14 @@ namespace DoodleMail.Desktop {
 								var result = await remote.QueryServerAsync (query with { Field = MailSortField.Index }, token);
 
 								results[target] = await ReadMatchesAsync (target, path, query, result, token);
-								state.CompletedFolders++;
+
+								if (result.CoverageWarning is { } warning) {
+									state.IncompleteAccounts.Add (account.Key);
+									failures.Add ($"{path}: {warning}");
+								} else {
+									state.CompletedFolders++;
+								}
+
 								changed = true;
 							} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 								state.IncompleteAccounts.Add (account.Key);
