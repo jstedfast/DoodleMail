@@ -152,6 +152,57 @@ namespace DoodleMail.Storage {
 		/// <value>False for plain text, Outlook syntax, and expressions using portable-only syntax.</value>
 		public bool CanUseGmailRaw { get; }
 
+		/// <summary>
+		/// Identifies a conversation condition that must be evaluated before filtering individual results.
+		/// </summary>
+		/// <remarks>
+		/// This is not an IMAP FILTER. Evaluate the operand against all visible memberships in one
+		/// folder, then extend its matches to the other members of those conversations.
+		/// </remarks>
+		public sealed class ThreadQuery : FilterSearchQuery
+		{
+			/// <summary>
+			/// Gets the independent message predicate, including its own attachment branches.
+			/// </summary>
+			public MailSearchPlan Operand { get; }
+
+			/// <summary>
+			/// Captures the complete expression inside one thread group.
+			/// </summary>
+			internal ThreadQuery (MailSearchPlan operand) : base ("thread")
+			{
+				Operand = operand;
+			}
+		}
+
+		/// <summary>
+		/// Gets the independent conversation conditions, counting a condition shared by both attachment branches once.
+		/// </summary>
+		public IReadOnlyList<ThreadQuery> ThreadQueries {
+			get {
+				var groups = new List<ThreadQuery> ();
+
+				CollectThreads (WithAttachments, groups);
+				if (WithoutAttachments != WithAttachments)
+					CollectThreads (WithoutAttachments, groups);
+
+				return groups;
+			}
+		}
+
+		static void CollectThreads (SearchQuery? query, List<ThreadQuery> groups)
+		{
+			if (query is ThreadQuery group) {
+				if (!groups.Contains (group))
+					groups.Add (group);
+			} else if (query is BinarySearchQuery binary) {
+				CollectThreads (binary.Left, groups);
+				CollectThreads (binary.Right, groups);
+			} else if (query is UnarySearchQuery unary) {
+				CollectThreads (unary.Operand, groups);
+			}
+		}
+
 		sealed class ScopeQuery : FilterSearchQuery
 		{
 			/// <summary>
@@ -179,6 +230,15 @@ namespace DoodleMail.Storage {
 		{
 			if (query is ScopeQuery scope && scope.Kind == kind)
 				return matches (scope.Name) ? SearchQuery.All : null;
+
+			if (query is ThreadQuery group) {
+				var inner = group.Operand.ResolveScope (kind, matches);
+
+				if (inner.WithAttachments == inner.WithoutAttachments && (inner.WithAttachments == null || inner.WithAttachments == SearchQuery.All))
+					return inner.WithAttachments;
+
+				return inner == group.Operand ? group : new ThreadQuery (inner);
+			}
 
 			if (query is BinarySearchQuery binary) {
 				var left = ResolveScope (binary.Left, kind, matches);
@@ -374,24 +434,25 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
-		/// Gets whether either possible attachment state requires a relative internal-date comparison.
+		/// Gets whether the result message requires a relative internal-date comparison.
 		/// </summary>
 		/// <remarks>
 		/// Without <c>WITHIN</c>, a calendar-date search can select candidates but cannot settle
 		/// a rolling interval. Compare their internal dates using <see cref="MatchesAge"/>.
+		/// Check each conversation operand separately: its dates belong to other messages.
 		/// </remarks>
 		/// <value>True if a remaining predicate contains an RFC 5032 OLDER or YOUNGER term.</value>
 		public bool RequiresWithin {
-			get { return ContainsTerm (query => query.Term is SearchTerm.Older or SearchTerm.Younger); }
+			get { return ContainsTerm (query => query.Term is SearchTerm.Older or SearchTerm.Younger, false); }
 		}
 
-		bool ContainsTerm (Func<SearchQuery, bool> matches)
+		bool ContainsTerm (Func<SearchQuery, bool> matches, bool includeThreads = true)
 		{
-			return ContainsTerm (WithAttachments, matches) ||
-				(WithoutAttachments != WithAttachments && ContainsTerm (WithoutAttachments, matches));
+			return ContainsTerm (WithAttachments, matches, includeThreads) ||
+				(WithoutAttachments != WithAttachments && ContainsTerm (WithoutAttachments, matches, includeThreads));
 		}
 
-		static bool ContainsTerm (SearchQuery? query, Func<SearchQuery, bool> matches)
+		static bool ContainsTerm (SearchQuery? query, Func<SearchQuery, bool> matches, bool includeThreads)
 		{
 			if (query == null)
 				return false;
@@ -400,8 +461,9 @@ namespace DoodleMail.Storage {
 				return true;
 
 			return query switch {
-				BinarySearchQuery binary => ContainsTerm (binary.Left, matches) || ContainsTerm (binary.Right, matches),
-				UnarySearchQuery unary => ContainsTerm (unary.Operand, matches),
+				ThreadQuery group => includeThreads && group.Operand.ContainsTerm (matches),
+				BinarySearchQuery binary => ContainsTerm (binary.Left, matches, includeThreads) || ContainsTerm (binary.Right, matches, includeThreads),
+				UnarySearchQuery unary => ContainsTerm (unary.Operand, matches, includeThreads),
 				_ => false
 			};
 		}
@@ -467,6 +529,8 @@ namespace DoodleMail.Storage {
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
 		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
+		/// A <c>thread:(...)</c> group tests for at least one matching member in the folder.
+		/// Different groups may match different messages in the same conversation.
 		/// </remarks>
 		/// <param name="text">The search box text. Empty input matches every message.</param>
 		/// <param name="syntax">The selected field vocabulary.</param>
@@ -518,6 +582,9 @@ namespace DoodleMail.Storage {
 			var plan = CreateParser (text, syntax, now.LocalDateTime.Date, searches.Count == 0 ? null : new References (searches)).Parse ();
 
 			plan.ReferenceTime = now;
+			foreach (var group in plan.ThreadQueries)
+				group.Operand.ReferenceTime = now;
+
 			return plan;
 		}
 
@@ -1201,6 +1268,19 @@ namespace DoodleMail.Storage {
 
 					if (inFuzzyGroup && field?.SupportsFuzzy != true)
 						throw new FormatException ($"Only text criteria are supported within fuzzy: groups, not {token.Value}:.");
+
+					if (field?.ValueKind == SearchValueKind.Thread) {
+						if (Current.Kind != Kind.Open)
+							throw new FormatException ("Expected a parenthesized search for thread:.");
+
+						gmailExtension = true;
+						var inner = ParseOperand (depth + 1, null);
+
+						if (inner.ThreadQueries.Count != 0)
+							throw new FormatException ("A thread: group cannot contain another thread: group.");
+
+						return TextOperand (token.Start, Both (new ThreadQuery (inner)));
+					}
 
 					if (field?.ValueKind == SearchValueKind.FuzzyText) {
 						// fuzzy:word, fuzzy:"phrase", or fuzzy:(text expression). Unlike a

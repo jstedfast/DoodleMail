@@ -20,7 +20,7 @@ namespace DoodleMail.Desktop {
 		static bool NeedsLocalCheck (SearchQuery query)
 		{
 			return query switch {
-				MimeSearchQuery => true,
+				MimeSearchQuery or MailSearchPlan.ThreadQuery => true,
 				BinarySearchQuery binary => NeedsLocalCheck (binary.Left) || NeedsLocalCheck (binary.Right),
 				UnarySearchQuery unary => NeedsLocalCheck (unary.Operand),
 				_ => query.Term is SearchTerm.Younger or SearchTerm.Older
@@ -28,7 +28,8 @@ namespace DoodleMail.Desktop {
 		}
 
 		static Func<Evidence, bool> Confirmed (OfflineImapAccount cache, Guid folder, SearchQuery? query,
-			bool negate, DateTimeOffset? reference, CancellationToken cancellationToken)
+			bool negate, DateTimeOffset? reference, CancellationToken cancellationToken,
+			IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>>? threads)
 		{
 			if (query == null || query == SearchQuery.All)
 				return _ => (query != null) != negate;
@@ -42,15 +43,21 @@ namespace DoodleMail.Desktop {
 			if (query is MimeSearchQuery mime)
 				return row => (row.Names != null ? row.Names.Any (mime.Matches) : mime.MatchesStructure (row.Summary)) == !negate;
 
+			if (query is MailSearchPlan.ThreadQuery thread) {
+				var matches = threads![thread];
+
+				return row => matches.Contains (row.Key) != negate;
+			}
+
 			if (query is NumericSearchQuery age && reference is { } clock)
 				return row => row.Summary?.InternalDate is { } date && MailSearchPlan.MatchesAge (age, clock, date) != negate;
 
 			if (query is UnarySearchQuery { Term: SearchTerm.Not } not)
-				return Confirmed (cache, folder, not.Operand, !negate, reference, cancellationToken);
+				return Confirmed (cache, folder, not.Operand, !negate, reference, cancellationToken, threads);
 
 			if (query is BinarySearchQuery binary && binary.Term is SearchTerm.And or SearchTerm.Or) {
-				var left = Confirmed (cache, folder, binary.Left, negate, reference, cancellationToken);
-				var right = Confirmed (cache, folder, binary.Right, negate, reference, cancellationToken);
+				var left = Confirmed (cache, folder, binary.Left, negate, reference, cancellationToken, threads);
+				var right = Confirmed (cache, folder, binary.Right, negate, reference, cancellationToken, threads);
 
 				return (binary.Term == SearchTerm.And) != negate ? row => left (row) && right (row) : row => left (row) || right (row);
 			}
@@ -73,6 +80,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="reference">Single clock reading shared by all age comparisons, or null for searches without age tests.</param>
 		/// <param name="progress">Receives the cumulative number examined and this page's matching cache keys, possibly empty.</param>
 		/// <param name="cancellationToken">Cancels further scanning without retracting previously reported keys.</param>
+		/// <param name="threads">Complete conversation matches keyed by inner condition, or null for an ordinary query.</param>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
@@ -80,11 +88,12 @@ namespace DoodleMail.Desktop {
 		/// The search combines a relative age with an operator the offline evaluator cannot apply.
 		/// </exception>
 		internal static void Scan (OfflineImapAccount cache, Guid folder, SearchQuery? with, SearchQuery? without, DateTimeOffset? reference,
-			Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
+			Action<int, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken,
+			IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>>? threads)
 		{
 			const int batchSize = 256;
-			var yes = Confirmed (cache, folder, with, false, reference, cancellationToken);
-			var no = with == without ? yes : Confirmed (cache, folder, without, false, reference, cancellationToken);
+			var yes = Confirmed (cache, folder, with, false, reference, cancellationToken, threads);
+			var no = with == without ? yes : Confirmed (cache, folder, without, false, reference, cancellationToken, threads);
 
 			if (with == without && !reference.HasValue && !MimeSearchQuery.ContainsFilter (with, typesOnly: true)) {
 				var batch = new List<Guid> ();

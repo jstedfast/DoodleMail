@@ -81,7 +81,14 @@ namespace DoodleMail.Desktop {
 
 			if (!simple) {
 				matches = [];
-				query.ScanCache (cache, folder.Key, (_, keys) => matches.UnionWith (keys), cancellationToken);
+				if (query.ThreadFilters != null) {
+					var inventory = cache.GetCachedServerUids (folder.Key, folder.UidValidity, cancellationToken);
+
+					if (MailboxPositions.HasCompleteInventory (DirectoryFor (account), folder.Key, folder.UidValidity, inventory))
+						query.SearchCached (cache, folder.Key, inventory.Count, (_, keys) => matches.UnionWith (keys), cancellationToken);
+				} else {
+					query.ScanCache (cache, folder.Key, (_, keys) => matches.UnionWith (keys), cancellationToken);
+				}
 
 				if (matches.Count == 0)
 					return (folder.Key, folder.UidValidity, []);
@@ -613,6 +620,19 @@ namespace DoodleMail.Desktop {
 			return known;
 		}
 
+		static ImapSearchCriteria PrepareSearch (OfflineImapAccount cache, Guid key, uint validity, FolderQuery query,
+			ImapSearchCriteria criteria, bool hideDeleted, ImapClient client, CancellationToken token)
+		{
+			if (!query.CanSearchCache)
+				return criteria;
+
+			// Gmail's raw translation can hide ordinary substring terms inside a server-only query.
+			var local = client.Capabilities.Contains (ImapCapability.GMailExt1) ? query.Criteria (hideDeleted) : criteria;
+			var prepared = local.WithCachedText (cache, key, validity, token);
+
+			return prepared.HasCachedText ? prepared : criteria;
+		}
+
 		/// <summary>
 		/// Captures a filtered, ordered set of server UIDs for later paging.
 		/// </summary>
@@ -666,14 +686,8 @@ namespace DoodleMail.Desktop {
 				validity = folder.UidValidity;
 				CheckValidity (folder, validity);
 
-				if (cached.UidValidity == validity && query.CanSearchCache) {
-					// Gmail's raw translation can hide ordinary substring terms inside a server-only query.
-					var local = client.Capabilities.Contains (ImapCapability.GMailExt1) ? query.Criteria (hideDeleted) : criteria;
-					var prepared = local.WithCachedText (cache, folderKey, validity, cancellationToken);
-
-					if (prepared.HasCachedText)
-						criteria = prepared;
-				}
+				if (cached.UidValidity == validity)
+					criteria = PrepareSearch (cache, folderKey, validity, query, criteria, hideDeleted, client, cancellationToken);
 
 				var candidates = criteria.Candidates;
 				var result = native ?
@@ -691,17 +705,67 @@ namespace DoodleMail.Desktop {
 			// and no cache lease is held while servicing a queued reader between batches.
 			if (criteria.NeedsRefinement && matches.Length != 0) {
 				OfflineImapQuerySnapshot? snapshot = null;
+				Dictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>>? threads = null;
+
+				if (criteria.ThreadFilters != null) {
+					var ids = matches.Length == folder.Count ? matches : await folder.SearchAsync (SearchQuery.All, cancellationToken).ConfigureAwait (false);
+					var inventory = ids.Select (uid => new UniqueId (validity, uid.Id)).OrderBy (uid => uid.Id).ToArray ();
+					var summaries = new List<MessageSummary> (inventory.Length);
+
+					if (!current () || inventory.Length != folder.Count)
+						throw new MailboxPositionsChangedException ();
+
+					foreach (var batch in inventory.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
+						await serviceRead ().ConfigureAwait (false);
+
+						CheckValidity (folder, validity);
+
+						using var lease = Open (account, baseOnly: true, cancellationToken: cancellationToken);
+
+						if (!await TryAppendThreadPageAsync (lease.Account, client, folderKey, validity, batch, summaries, cancellationToken).ConfigureAwait (false))
+							throw new MailboxPositionsChangedException ();
+					}
+
+					var index = new MailThreadIndex<UniqueId> (inventory, ConversationLayout.Threads (summaries, cancellationToken), cancellationToken);
+
+					threads = [];
+					foreach (var (group, filter) in criteria.ThreadFilters) {
+						ImapSearchCriteria inner;
+
+						await serviceRead ().ConfigureAwait (false);
+
+						if (!current ())
+							throw new MailboxPositionsChangedException ();
+
+						using (var lease = Open (account, baseOnly: true, cancellationToken: cancellationToken))
+							inner = PrepareSearch (lease.Account, folderKey, validity, query.ForThread (group.Operand), filter, hideDeleted, client, cancellationToken);
+
+						var members = await inner.SearchMembersAsync (folder, validity, inventory, batch => {
+							using var lease = Open (account, cancellationToken: cancellationToken);
+							var page = lease.Account.CreateQuerySnapshot (folderKey, validity, batch);
+
+							return page.GetCachedPage (lease.Account, 0, batch.Length, cancellationToken);
+						}, serviceRead, cancellationToken, attachments).ConfigureAwait (false);
+
+						if (!current ())
+							throw new MailboxPositionsChangedException ();
+
+						threads.Add (group, index.Expand (members, cancellationToken));
+					}
+				}
 
 				matches = await criteria.RefineAsync (folder, validity, matches, (offset, count) => {
 					using var lease = Open (account, cancellationToken: cancellationToken);
 
 					snapshot ??= lease.Account.CreateQuerySnapshot (folderKey, validity, matches);
 					return snapshot.GetCachedPage (lease.Account, offset, count, cancellationToken);
-				}, serviceRead, cancellationToken, attachments).ConfigureAwait (false);
+				}, serviceRead, cancellationToken, attachments, threads).ConfigureAwait (false);
 			}
 
+			bool requireCurrent = criteria.HasCachedText || criteria.ThreadFilters != null;
+
 			if (native)
-				return await FinishSnapshotAsync (account, client, name, folderKey, validity, matches, current, criteria.HasCachedText, cancellationToken).ConfigureAwait (false);
+				return await FinishSnapshotAsync (account, client, name, folderKey, validity, matches, current, requireCurrent, cancellationToken).ConfigureAwait (false);
 
 			var hits = new List<SortHit<UniqueId>> (matches.Length);
 			IEnumerable<UniqueId> missing = matches;
@@ -766,7 +830,7 @@ namespace DoodleMail.Desktop {
 				sorted = SortedKeys (hits, descending, cancellationToken);
 			}
 
-			return await FinishSnapshotAsync (account, client, name, folderKey, validity, sorted, current, criteria.HasCachedText, cancellationToken).ConfigureAwait (false);
+			return await FinishSnapshotAsync (account, client, name, folderKey, validity, sorted, current, requireCurrent, cancellationToken).ConfigureAwait (false);
 		}
 
 		static async Task<(OfflineImapQuerySnapshot, UniqueId[], Func<bool>)> FinishSnapshotAsync (MailAccount account, ImapClient client,

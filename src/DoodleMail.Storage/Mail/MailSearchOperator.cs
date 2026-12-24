@@ -114,7 +114,12 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// A complete folder name or account-relative path.
 		/// </summary>
-		Folder
+		Folder,
+
+		/// <summary>
+		/// A parenthesized expression that must match a member of the conversation.
+		/// </summary>
+		Thread
 	}
 
 	/// <summary>
@@ -159,6 +164,7 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
 			new MailSearchOperator ("header", null, SearchValueKind.Text, "Header name and text to find, separated by a colon", "X-Mailer:Thunderbird"),
 			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
+			new MailSearchOperator ("thread", null, SearchValueKind.Thread, "Any message in the conversation matches", "(from:alice)"),
 			new MailSearchOperator ("account", null, SearchValueKind.Account, "Part of the account name or email address", "work"),
 			new MailSearchOperator ("folder", null, SearchValueKind.Folder, "Exact folder name or full path", "\"Sent Items\""),
 			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),

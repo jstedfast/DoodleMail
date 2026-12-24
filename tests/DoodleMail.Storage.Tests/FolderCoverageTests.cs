@@ -308,6 +308,84 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		/// <summary>
+		/// Live and cached searches expand the same header links, without treating missing evidence as a negative match.
+		/// </summary>
+		[TestCase ("thread:(messageid:root@example.org) thread:(subject:reply)", new uint[] { 2, 1 })]
+		[TestCase ("thread:(messageid:root@example.org) subject:reply", new uint[] { 2 })]
+		[TestCase ("-thread:(subject:reply)", new uint[] { 3 })]
+		[TestCase ("thread:(is:read) OR subject:test3", new uint[] { 3, 2, 1 }, "UID SEARCH SEEN")]
+		public async Task ThreadSearchNeedsCompleteConversationEvidence (string text, uint[] expected, string? search = null)
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, messageIds: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+				var query = FolderQuery.Parse (text, MailSortField.Index, true, FolderFilter.All, SearchSyntax.Gmail, true);
+				var criteria = query.Criteria (false);
+				var summaries = new List<MessageSummary> ();
+				var ids = new[] { new UniqueId (17, 1), new UniqueId (17, 2), new UniqueId (17, 3) };
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var selected = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+
+				Assert.That (await ImapInbox.TryAppendThreadPageAsync (cache, client, key, 17, ids, summaries, stop.Token), Is.True);
+
+				var before = wire.Count;
+				var index = new MailThreadIndex<UniqueId> (ids, ConversationLayout.Threads (summaries, stop.Token), stop.Token);
+				var threads = new Dictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>> ();
+
+				Assert.That (await ImapInbox.TryAppendThreadPageAsync (cache, client, key, 17, ids, [], stop.Token), Is.True);
+
+				foreach (var (group, inner) in criteria.ThreadFilters!) {
+					var filter = inner.WithCachedText (cache, key, 17, stop.Token);
+					var hits = await filter.SearchMembersAsync (selected, 17, ids, _ => throw new AssertionException ("Unexpected metadata lookup."),
+						() => Task.CompletedTask, stop.Token, null);
+
+					threads.Add (group, index.Expand (hits, stop.Token));
+				}
+
+				var live = criteria.WithCachedText (cache, key, 17, stop.Token);
+				var confirmed = await live.RefineAsync (selected, 17, ids.Reverse ().ToArray (), (_, _) => throw new AssertionException ("Unexpected metadata lookup."),
+					() => Task.CompletedTask, stop.Token, threads: threads);
+
+				Assert.That (confirmed.Select (uid => uid.Id), Is.EqualTo (expected));
+				Assert.That (wire.Skip (before), Is.EqualTo (search == null ? Array.Empty<string> () : new[] { search }));
+
+				var folder = cache.GetFolders ().Single (f => f.Key == key);
+				var map = new MailboxPositions (directory.FullName, key, 17, 3, 4);
+				var preview = new List<Guid> ();
+
+				Assert.That (ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Index, true,
+					(_, keys) => preview.AddRange (keys), () => { }, stop.Token), Is.Null);
+				Assert.That (preview, Is.Empty);
+
+				map.SaveSnapshot ([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
+				map.SaveSeedProgress (3);
+
+				var cached = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, criteria, MailSortField.Index, true,
+					(_, _) => { }, () => Assert.Fail ("Expected complete thread metadata."), stop.Token);
+				var unknown = FolderQuery.Parse ("NOT thread:(body:missing)", MailSortField.Index, true, FolderFilter.All, SearchSyntax.Outlook, true);
+
+				Assert.That (cached?.Uids.Select (uid => uid.Id), Is.EqualTo (expected));
+				Assert.That (unknown.Criteria (false).SearchCached (cache, key, 3, (_, keys) => preview.AddRange (keys), stop.Token), Is.False);
+				Assert.That (preview, Is.Empty);
+			} finally {
+				await peer;
+				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Checks when a single-folder search can replace IMAP SEARCH and SORT with a cached UID snapshot.
 		/// </summary>
 		[Test]
@@ -1777,14 +1855,16 @@ namespace DoodleMail.Storage.Tests
 					if (replaceOnReselect && count > 512)
 						removed = 1;
 					await writer.WriteLineAsync ($"* {count} EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 17] valid\r\n* OK [UIDNEXT {(movingToTrash ? 4 : inboxArrivals ? (count + removed) * 2 + 1 : 2)}] next");
-				} else if (messageIds && command.StartsWith ("FETCH ")) {
+				} else if (messageIds && (command.StartsWith ("FETCH ") || command.StartsWith ("UID FETCH 1:3 "))) {
 					Assert.That (command, Does.Contain ("BODY.PEEK[HEADER.FIELDS (REFERENCES)]"));
 					for (int uid = 1; uid <= count; uid++) {
 						var parent = uid == 3 ? "\"<first@example.org> <root@example.org>\"" : "NIL";
-						var id = uid == 1 ? "root" : "notroot";
+						var id = uid == 1 ? "root" : "notroot" + uid;
+						var subject = uid == 2 ? "reply" : "test" + uid;
+						var flags = uid == 1 ? "\\Seen" : "";
 						var header = uid == 1 ? "\r\n" : $"References: <{(uid == 2 ? "root" : "other")}@example.org>\r\n\r\n";
 
-						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} FLAGS () ENVELOPE (NIL \"test\" NIL NIL NIL NIL NIL NIL {parent} \"<{id}@example.org>\") BODY[HEADER.FIELDS (REFERENCES)] {{{header.Length}}}\r\n{header})");
+						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} FLAGS ({flags}) ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL {parent} \"<{id}@example.org>\") BODY[HEADER.FIELDS (REFERENCES)] {{{header.Length}}}\r\n{header})");
 					}
 				} else if (movingToTrash && command.StartsWith ("FETCH ")) {
 					for (int i = 1; i <= count; i++) {

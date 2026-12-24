@@ -29,7 +29,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal static ImapAttachmentMatches? Create (MailSearchPlan? plan)
 		{
-			if (plan == null || !MimeSearchQuery.ContainsFilter (plan.WithAttachments))
+			if (plan == null || (!MimeSearchQuery.ContainsFilter (plan.WithAttachments) && plan.ThreadQueries.Count == 0))
 				return null;
 
 			var highlights = new MailSearchHighlights (plan);
@@ -108,6 +108,11 @@ namespace DoodleMail.Desktop {
 		readonly record struct TextDecisions (UniqueIdSet Matches, UniqueIdSet NonMatches);
 
 		Dictionary<SearchQuery, TextDecisions>? CachedText { get; init; }
+
+		/// <summary>
+		/// Gets the conversation operands to evaluate over the entire mailbox before applying result filters.
+		/// </summary>
+		internal IReadOnlyDictionary<MailSearchPlan.ThreadQuery, ImapSearchCriteria>? ThreadFilters { get; init; }
 
 		static bool IsText (SearchQuery query)
 		{
@@ -203,11 +208,11 @@ namespace DoodleMail.Desktop {
 		internal DateTimeOffset? AgeReference { get; init; }
 
 		/// <summary>
-		/// Gets whether the candidate UIDs need local text, age or attachment checks.
+		/// Gets whether the candidate UIDs need local text, conversation, age or attachment checks.
 		/// </summary>
 		/// <value>True if the candidate list alone is not guaranteed to be exact.</value>
 		internal bool NeedsRefinement {
-			get { return CachedText != null || NeedsAttachmentCheck || AgeReference.HasValue; }
+			get { return CachedText != null || ThreadFilters != null || NeedsAttachmentCheck || AgeReference.HasValue; }
 		}
 
 		/// <summary>
@@ -247,7 +252,7 @@ namespace DoodleMail.Desktop {
 		// With a date, resolve ages exactly and leave MIME tests for local refinement.
 		SearchQuery? Rewrite (SearchQuery? query, DateTimeOffset? reference, DateTimeOffset? received, bool upper = true)
 		{
-			if (!received.HasValue && query != null && (query is MimeSearchQuery || CachedText?.ContainsKey (query) == true))
+			if (!received.HasValue && query != null && (query is MimeSearchQuery or MailSearchPlan.ThreadQuery || CachedText?.ContainsKey (query) == true))
 				return upper ? SearchQuery.All : null;
 
 			if (reference is { } clock && query is NumericSearchQuery age && age.Term is SearchTerm.Older or SearchTerm.Younger) {
@@ -310,15 +315,23 @@ namespace DoodleMail.Desktop {
 		/// <param name="folder">Persistent cache folder key, not an IMAP UID.</param>
 		/// <param name="progress">Receives cumulative coverage and newly confirmed cache message keys, not live UIDs.</param>
 		/// <param name="cancellationToken">Cancels index lookup or iteration; prior callbacks are not withdrawn.</param>
+		/// <param name="threads">Conversation matches from a complete inventory. Without them a thread search cannot publish provisional hits.</param>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
 		/// </exception>
 		internal void ScanCache (OfflineImapAccount cache, Guid folder,
-			Action<CachedSearchProgress, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken)
+			Action<CachedSearchProgress, IReadOnlyList<Guid>> progress, CancellationToken cancellationToken,
+			IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>>? threads = null)
 		{
-			if (AgeReference.HasValue || MimeSearchQuery.ContainsFilter (With) || MimeSearchQuery.ContainsFilter (Without)) {
+			if (ThreadFilters != null && threads == null) {
+				cancellationToken.ThrowIfCancellationRequested ();
+				progress (new CachedSearchProgress (0, null), []);
+				return;
+			}
+
+			if (threads != null || AgeReference.HasValue || MimeSearchQuery.ContainsFilter (With) || MimeSearchQuery.ContainsFilter (Without)) {
 				CacheAgeSearch.Scan (cache, folder, With, Without, AgeReference,
-					(count, keys) => progress (new CachedSearchProgress (count, null), keys), cancellationToken);
+					(count, keys) => progress (new CachedSearchProgress (count, null), keys), cancellationToken, threads);
 				return;
 			}
 
@@ -385,6 +398,16 @@ namespace DoodleMail.Desktop {
 				return index.Examined == expected && index.UnknownCount == 0;
 			}
 
+			Dictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>>? threads = null;
+
+			if (ThreadFilters != null) {
+				if (expected == null || (threads = CachedThreads (cache, folder, expected.Value, cancellationToken)) == null) {
+					incomplete?.Invoke ();
+					progress (new CachedSearchProgress (0, null), []);
+					return false;
+				}
+			}
+
 			var decided = new HashSet<Guid> ();
 			int examined = 0;
 
@@ -392,7 +415,7 @@ namespace DoodleMail.Desktop {
 				examined = coverage.Examined;
 				decided.UnionWith (keys);
 				progress (coverage, keys);
-			}, cancellationToken);
+			}, cancellationToken, threads);
 
 			if (examined != expected)
 				return false;
@@ -404,7 +427,7 @@ namespace DoodleMail.Desktop {
 			inverse.ScanCache (cache, folder, (coverage, keys) => {
 				checkedAgain = coverage.Examined;
 				decided.UnionWith (keys);
-			}, cancellationToken);
+			}, cancellationToken, threads);
 
 			if (checkedAgain != examined || decided.Count > examined)
 				return false;
@@ -412,6 +435,42 @@ namespace DoodleMail.Desktop {
 			progress (new CachedSearchProgress (examined, examined - decided.Count), []);
 
 			return decided.Count == examined;
+		}
+
+		Dictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>>? CachedThreads (OfflineImapAccount cache, Guid folder, int expected, CancellationToken token)
+		{
+			long revision = cache.Revision;
+			var keys = new List<Guid> (expected);
+			var summaries = new List<MessageSummary> (expected);
+
+			for (int start = 0; start < expected; start += BatchSize) {
+				token.ThrowIfCancellationRequested ();
+
+				foreach (var row in cache.GetSummaries (folder, start, BatchSize, SortOrder.Ascending)) {
+					if (row.Envelope == null || row.References == null || !row.UniqueId.IsValid)
+						return null;
+
+					summaries.Add (ImapInbox.ThreadSummary (row, keys.Count));
+					keys.Add (row.Key);
+				}
+			}
+
+			if (keys.Count != expected || cache.Revision != revision)
+				return null;
+
+			var index = new MailThreadIndex<Guid> (keys, ConversationLayout.Threads (summaries, token), token);
+			var matches = new Dictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>> ();
+
+			foreach (var (group, filter) in ThreadFilters!) {
+				var hits = new List<Guid> ();
+
+				if (!filter.SearchCached (cache, folder, expected, (_, batch) => hits.AddRange (batch), token) || cache.Revision != revision)
+					return null;
+
+				matches.Add (group, index.Expand (hits, token));
+			}
+
+			return matches;
 		}
 
 		static SearchQuery? Negate (SearchQuery? query)
@@ -575,7 +634,31 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Refines an ordered UID snapshot using cached text decisions, internal dates and MIME structures.
+		/// Finds the members satisfying one conversation condition before expanding it to other UIDs.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the selected client and checks that the full inventory stays current.
+		/// Reuse that inventory for unrestricted candidates instead of issuing another SEARCH ALL.
+		/// </remarks>
+		internal async Task<UniqueId[]> SearchMembersAsync (IMailFolder folder, uint validity, UniqueId[] inventory,
+			Func<UniqueId[], OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken token, ImapAttachmentMatches? attachments)
+		{
+			EnsureGeneration (folder, validity);
+
+			var predicate = Candidates;
+			var candidates = predicate == SearchQuery.All ? inventory :
+				(await folder.SearchAsync (predicate, token).ConfigureAwait (false)).ToArray ();
+
+			EnsureGeneration (folder, validity);
+			if (!NeedsRefinement || candidates.Length == 0)
+				return candidates;
+
+			return await RefineAsync (folder, validity, candidates, (start, count) => readCache (candidates[start..(start + count)]),
+				serviceRead, token, attachments).ConfigureAwait (false);
+		}
+
+		/// <summary>
+		/// Refines an ordered UID snapshot using cached text decisions, conversation matches, internal dates and MIME structures.
 		/// </summary>
 		/// <remarks>
 		/// The caller owns the serialized IMAP connection. Only undecided live UIDs are sent for text
@@ -590,6 +673,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="serviceRead">Services queued reader work between batches.</param>
 		/// <param name="cancellationToken">Cancels refinement and pending IMAP operations.</param>
 		/// <param name="attachments">Optional destination for names from newly fetched structures in this snapshot.</param>
+		/// <param name="threads">Expanded conversation memberships for the selected mailbox generation.</param>
 		/// <returns>The matching UIDs, in their original order.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is no longer open or its UIDVALIDITY is zero or differs from the snapshot's.
@@ -602,7 +686,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal async Task<UniqueId[]> RefineAsync (IMailFolder folder, uint validity, UniqueId[] candidates,
 			Func<int, int, OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken cancellationToken,
-			ImapAttachmentMatches? attachments = null)
+			ImapAttachmentMatches? attachments = null, IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>>? threads = null)
 		{
 			EnsureGeneration (folder, validity);
 
@@ -610,6 +694,16 @@ namespace DoodleMail.Desktop {
 			var text = CachedText == null ? null : await ResolveTextAsync (folder, validity, candidates, CachedText, serviceRead, cancellationToken).ConfigureAwait (false);
 			var result = new List<UniqueId> ();
 			long[] cutoffs = [];
+
+			if (ThreadFilters != null) {
+				text ??= [];
+				foreach (var group in ThreadFilters.Keys) {
+					if (threads == null || !threads.TryGetValue (group, out var matches))
+						throw new InvalidOperationException ("Missing conversation matches for this mailbox.");
+
+					text.Add (group, matches);
+				}
+			}
 
 			if (AgeReference is { } clock) {
 				var boundaries = new SortedSet<long> ();

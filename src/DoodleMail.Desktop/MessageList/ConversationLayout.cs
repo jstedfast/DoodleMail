@@ -507,7 +507,11 @@ namespace DoodleMail.Desktop {
 			return match;
 		}
 
-		static IEnumerable<MessageThread> Threads (IEnumerable<MessageSummary> summaries, CancellationToken cancellationToken)
+		/// <summary>
+		/// Groups a complete set of folder summaries by server thread ID and reference headers.
+		/// </summary>
+		/// <returns>Conversation roots, including placeholders for absent parents.</returns>
+		internal static IEnumerable<MessageThread> Threads (IEnumerable<MessageSummary> summaries, CancellationToken cancellationToken)
 		{
 			var rows = summaries as IReadOnlyList<MessageSummary> ?? summaries.ToArray ();
 			OrderBy[] order = [OrderBy.ReverseIndex];

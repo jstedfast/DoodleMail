@@ -225,6 +225,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Evaluates a conversation condition without the outer view's membership filter.
+		/// </summary>
+		internal FolderQuery ForThread (MailSearchPlan operand)
+		{
+			return WithPlan (operand) with { Filter = FolderFilter.All };
+		}
+
+		/// <summary>
 		/// Resolves account terms against the tree label and email address. POP mail belongs to Local Folders.
 		/// </summary>
 		internal FolderQuery ForAccount (MailAccount? account)
@@ -588,8 +596,11 @@ namespace DoodleMail.Desktop {
 			var plan = gmail ? Plan.ForGmail () : Plan;
 			var yes = AddFlags (plan.WithAttachments, flags);
 			var no = plan.WithAttachments == plan.WithoutAttachments ? yes : AddFlags (plan.WithoutAttachments, flags);
+			var threads = plan.ThreadQueries;
 
 			return new ImapSearchCriteria (yes, no) {
+				ThreadFilters = threads.Count == 0 ? null : threads.ToDictionary (group => group,
+					group => ForThread (group.Operand).Criteria (hideDeleted, capabilities)),
 				AgeReference = plan.RequiresWithin && capabilities?.Contains (ImapCapability.Within) != true ? plan.ReferenceTime : null
 			};
 		}

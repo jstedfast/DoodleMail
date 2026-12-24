@@ -326,6 +326,53 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
+		/// <summary>
+		/// Independent thread groups can select different messages, but outer conditions and excerpts stay on their own UID.
+		/// </summary>
+		[TestCase (false)]
+		[TestCase (true)]
+		public void ThreadSearchUsesTheFolderBeforeApplyingResultFilters (bool indexed)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var plan = MailSearchPlan.Parse ("thread:(body:regression) thread:(from:bob ext:patch)", SearchSyntax.Outlook);
+				using var original = new MemoryStream (Encoding.ASCII.GetBytes ("Message-ID: <root@example.org>\r\nFrom: alice@example.org\r\nSubject: Issue\r\n\r\nA regression"));
+				using var response = new MemoryStream (Encoding.ASCII.GetBytes ("References: <root@example.org>\r\nFrom: bob@example.org\r\nSubject: Fix\r\n" +
+					"Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=fix.patch\r\n\r\npatch"));
+
+				Assert.That (folder.Query (plan, MailSortField.Index, false, FolderFilter.All, default), Is.Empty);
+
+				var first = folder.Import (original);
+				var reply = folder.Import (response);
+				var unrelated = Import (store, "Other");
+
+				folder.SetUnread (first.Uid, false);
+				folder.SetUnread (reply.Uid, true);
+				if (indexed)
+					store.UpdateSearchIndex (false, default);
+
+				var (ids, snippets) = folder.QueryWithSnippets (plan, MailSortField.Index, true, FolderFilter.All, default);
+
+				Assert.That (ids, Is.EqualTo (new[] { reply.Uid, first.Uid }));
+				Assert.That (snippets.Keys, Is.EqualTo (new[] { first.Uid }));
+				Assert.That (snippets[first.Uid], Does.Contain ("regression"));
+				Assert.That (folder.Query (plan, MailSortField.Subject, true, FolderFilter.Unread, default), Is.EqualTo (new[] { reply.Uid }));
+
+				var attached = MailSearchPlan.Parse ("thread:(from:alice) has:attachment", SearchSyntax.Gmail);
+				var combined = MailSearchPlan.Parse ("thread:(from:alice ext:patch)", SearchSyntax.Outlook);
+				var excluded = MailSearchPlan.Parse ("NOT thread:(from:alice)", SearchSyntax.Outlook);
+
+				Assert.That (folder.Query (attached, MailSortField.Index, false, FolderFilter.All, default), Is.EqualTo (new[] { reply.Uid }));
+				Assert.That (folder.Query (combined, MailSortField.Index, false, FolderFilter.All, default), Is.Empty);
+				Assert.That (folder.Query (excluded, MailSortField.Index, false, FolderFilter.All, default), Is.EqualTo (new[] { unrelated.Uid }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		static long ImportMime (LocalFolder folder, string disposition)
 		{
 			var raw = $"""

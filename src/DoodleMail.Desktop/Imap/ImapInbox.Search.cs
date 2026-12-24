@@ -3,6 +3,7 @@
 using System.IO;
 using DoodleMail.Storage;
 using MailKit;
+using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
 using MimeKit;
 using MimeKit.Text;
@@ -10,6 +11,61 @@ using MimeKit.Text;
 namespace DoodleMail.Desktop {
 	internal static partial class ImapInbox
 	{
+		/// <summary>
+		/// Copies just the threading metadata, using the snapshot position rather than the IMAP sequence number.
+		/// </summary>
+		internal static MessageSummary ThreadSummary (IMessageSummary row, int position)
+		{
+			var references = row.References;
+
+			if (references is not { Count: > 0 } && row.Envelope?.InReplyTo is { } parent)
+				references = new MessageIdList { parent };
+
+			return new MessageSummary (position) {
+				ThreadId = row.ThreadId, Envelope = row.Envelope, References = references, InternalDate = row.InternalDate
+			};
+		}
+
+		/// <summary>
+		/// Appends one batch of threading headers in UID order, fetching only missing summaries.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the base-summary cache and serialized client. A missing membership
+		/// invalidates the conversation map rather than supplying evidence for a negative search.
+		/// </remarks>
+		/// <returns>False if a UID disappeared before the entire batch could be read.</returns>
+		internal static async Task<bool> TryAppendThreadPageAsync (OfflineImapAccount cache, ImapClient client, Guid folder, uint validity,
+			UniqueId[] batch, List<MessageSummary> summaries, CancellationToken token)
+		{
+			var snapshot = cache.CreateQuerySnapshot (folder, validity, batch);
+			var page = snapshot.GetCachedPage (cache, 0, batch.Length, token);
+			var known = page.Rows.Where (row => row.Summary.Envelope != null && row.Summary.References != null)
+				.ToDictionary (row => row.Summary.UniqueId, row => row.Summary);
+			var missing = batch.Where (uid => !known.ContainsKey (uid)).ToArray ();
+
+			if (missing.Length != 0) {
+				var pending = cache.CreateQuerySnapshot (folder, validity, missing);
+				var fetched = await pending.GetPageAsync (cache, client, 0, missing.Length, token).ConfigureAwait (false);
+
+				foreach (var row in fetched.Rows) {
+					if (row.Summary.Envelope == null || row.Summary.References == null)
+						throw new ImapProtocolException ("The server omitted threading headers needed for conversation search.");
+
+					known.Add (row.Summary.UniqueId, row.Summary);
+				}
+			}
+
+			if (known.Count != batch.Length)
+				return false;
+
+			foreach (var uid in batch) {
+				token.ThrowIfCancellationRequested ();
+				summaries.Add (ThreadSummary (known[uid], summaries.Count));
+			}
+
+			return true;
+		}
+
 		static string? TextExcerpt (TextPart part, MailSearchHighlights highlights, CancellationToken token)
 		{
 			var text = part.Text;

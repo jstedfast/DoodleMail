@@ -175,9 +175,9 @@ namespace DoodleMail.Desktop {
 
 		// The parser requires a complete expression. Only track scopes that restrict
 		// operators and values in the unfinished expression to the left of the caret.
-		static bool CanSuggest (ReadOnlySpan<char> before, out bool fuzzy, out MailSearchOperator? group)
+		static bool CanSuggest (ReadOnlySpan<char> before, out bool fuzzy, out bool thread, out MailSearchOperator? group)
 		{
-			int depth = 0, valueDepth = 0, fuzzyDepth = 0;
+			int depth = 0, valueDepth = 0, fuzzyDepth = 0, threadDepth = 0;
 			bool quoted = false;
 
 			group = null;
@@ -197,6 +197,9 @@ namespace DoodleMail.Desktop {
 					if (field?.ValueKind == SearchValueKind.FuzzyText) {
 						if (fuzzyDepth == 0)
 							fuzzyDepth = depth;
+					} else if (field?.ValueKind == SearchValueKind.Thread) {
+						if (threadDepth == 0)
+							threadDepth = depth;
 					} else if (group == null && field != null) {
 						valueDepth = depth;
 						group = field;
@@ -208,11 +211,15 @@ namespace DoodleMail.Desktop {
 					if (depth == fuzzyDepth)
 						fuzzyDepth = 0;
 
+					if (depth == threadDepth)
+						threadDepth = 0;
+
 					depth--;
 				}
 			}
 
 			fuzzy = fuzzyDepth > 0;
+			thread = threadDepth > 0;
 
 			return !quoted;
 		}
@@ -320,7 +327,7 @@ namespace DoodleMail.Desktop {
 
 			var before = text.AsSpan (0, start);
 
-			if (!CanSuggest (before, out bool fuzzy, out var group))
+			if (!CanSuggest (before, out bool fuzzy, out bool thread, out var group))
 				return matches;
 
 			var direct = FieldBefore (before, out var spelling);
@@ -361,7 +368,7 @@ namespace DoodleMail.Desktop {
 
 				AddValues (matches, owner.PortableSuggestions, key, false, start, valuePrefix);
 
-				if (remote && owner.GmailOnlyValues.Count > 0)
+				if (remote && !thread && owner.GmailOnlyValues.Count > 0)
 					AddValues (matches, owner.GmailOnlyValues, key, true, start, valuePrefix);
 
 				return matches;
@@ -377,7 +384,8 @@ namespace DoodleMail.Desktop {
 			int end = colon ? caret + 1 : caret;
 
 			foreach (var field in MailSearchOperator.ForSyntax (syntax)) {
-				if ((!remote && field.Requirement != SearchRequirement.None) || (fuzzy && !field.SupportsFuzzy))
+				if ((!remote && field.Requirement != SearchRequirement.None) || (fuzzy && !field.SupportsFuzzy) ||
+					(thread && (field.ValueKind == SearchValueKind.Thread || field.Requirement == SearchRequirement.Gmail)))
 					continue;
 
 				var name = field.Name.StartsWith (prefix, StringComparison.OrdinalIgnoreCase) ? field.Name :

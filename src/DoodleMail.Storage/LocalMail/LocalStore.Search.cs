@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
+using MailKit;
 using MailKit.Search;
 using Microsoft.Data.Sqlite;
 using MimeKit;
@@ -159,10 +160,12 @@ namespace DoodleMail.Storage {
 		/// <param name="InternalTicks">The archive's receipt instant in UTC ticks.</param>
 		/// <param name="ReferenceTime">The reference time shared by all rows in the query.</param>
 		/// <param name="MimeColumn">First column of the filename, MIME type and protection fields, or -1 if not requested.</param>
+		/// <param name="Threads">Expanded folder-local UIDs for each conversation predicate.</param>
 		/// <param name="Metadata">Values obtained after the scan's SQLite snapshot was opened.</param>
 		/// <param name="Headers">Outer headers read for this row only, never persisted as a complete set.</param>
 		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, bool Answered, long Size, long InternalTicks,
-			DateTimeOffset ReferenceTime, int MimeColumn, SearchMetadata? Metadata = null, IList<Header>? Headers = null)
+			DateTimeOffset ReferenceTime, int MimeColumn, Dictionary<MailSearchPlan.ThreadQuery, ThreadMatches>? Threads,
+			SearchMetadata? Metadata = null, IList<Header>? Headers = null)
 		{
 			/// <summary>
 			/// Gets whether the Date header was examined with the recipients, even if no date was valid.
@@ -359,6 +362,8 @@ namespace DoodleMail.Storage {
 			};
 		}
 
+		readonly record struct ThreadMatches (HashSet<long> Members, Dictionary<long, string>? Snippets);
+
 		sealed class BodyMatch
 		{
 			/// <summary>
@@ -382,6 +387,14 @@ namespace DoodleMail.Storage {
 			case SearchTerm.NotFlagged: return !row.Flagged;
 			case SearchTerm.Answered: return row.Answered;
 			case SearchTerm.NotAnswered: return !row.Answered;
+			case SearchTerm.Filter when query is MailSearchPlan.ThreadQuery thread:
+				var hits = row.Threads![thread];
+				var uid = row.Reader.GetInt64 (0);
+
+				if (!negated && match != null)
+					match.Snippet ??= hits.Snippets?.GetValueOrDefault (uid);
+
+				return hits.Members.Contains (uid);
 			case SearchTerm.Filter when query is MimeSearchQuery mime:
 				return row.MatchesMime (mime);
 			case SearchTerm.LargerThan when query is NumericSearchQuery larger:
@@ -436,13 +449,16 @@ namespace DoodleMail.Storage {
 			}
 		}
 
-		static bool? MatchesWithoutBody (SearchQuery? with, SearchQuery? without, in SearchRow row, CancellationToken cancellationToken)
+		static bool? MatchesWithoutBody (SearchQuery? with, SearchQuery? without, in SearchRow row, CancellationToken cancellationToken, BodyMatch? match)
 		{
+			if (match != null)
+				match.Snippet = null;
+
 			if (ReferenceEquals (with, without))
-				return Matches (with, row, null, cancellationToken);
+				return Matches (with, row, null, cancellationToken, match);
 
 			if (row.HasAttachments is bool attached)
-				return Matches (attached ? with : without, row, null, cancellationToken);
+				return Matches (attached ? with : without, row, null, cancellationToken, match);
 
 			var result = Matches (with, row, null, cancellationToken);
 
@@ -455,7 +471,7 @@ namespace DoodleMail.Storage {
 		bool MatchesPlan (SearchQuery? with, SearchQuery? without, SearchRow row, bool usesHeaders, SearchHeaderReader? headerReader,
 			Dictionary<Guid, SearchMetadata> backfill, CancellationToken cancellationToken, BodyMatch? match)
 		{
-			if (MatchesWithoutBody (with, without, row, cancellationToken) is bool result)
+			if (MatchesWithoutBody (with, without, row, cancellationToken, match) is bool result)
 				return result;
 
 			var email = Guid.ParseExact (row.Reader.GetString (1), "N");
@@ -463,7 +479,7 @@ namespace DoodleMail.Storage {
 			if (backfill.TryGetValue (email, out var cached)) {
 				row = row with { Metadata = cached };
 
-				if (MatchesWithoutBody (with, without, row, cancellationToken) is bool cachedResult)
+				if (MatchesWithoutBody (with, without, row, cancellationToken, match) is bool cachedResult)
 					return cachedResult;
 			}
 
@@ -480,7 +496,7 @@ namespace DoodleMail.Storage {
 			}
 
 			if (row.Headers != null) {
-				if (MatchesWithoutBody (with, without, row, cancellationToken) is bool headerResult)
+				if (MatchesWithoutBody (with, without, row, cancellationToken, match) is bool headerResult)
 					return headerResult;
 
 				file.Position = 0;
@@ -494,6 +510,9 @@ namespace DoodleMail.Storage {
 				backfill[email] = metadata;
 				row = row with { Metadata = metadata };
 			}
+
+			if (match != null)
+				match.Snippet = null;
 
 			return Matches (row.HasAttachments == true ? with : without, row, message, cancellationToken, match) == true;
 		}
@@ -525,6 +544,42 @@ namespace DoodleMail.Storage {
 
 			transaction.Commit ();
 			backfill.Clear ();
+		}
+
+		static MailThreadIndex<long> ReadThreads (SqliteTransaction transaction, long mailbox, CancellationToken token)
+		{
+			using var cmd = transaction.Connection!.CreateCommand ();
+			var keys = new List<long> ();
+			var summaries = new List<MessageSummary> ();
+
+			cmd.Transaction = transaction;
+			cmd.CommandText = """
+				SELECT uid,subject,message_id,thread_refs FROM memberships JOIN emails ON email=id
+				WHERE mailbox=$mailbox ORDER BY uid
+				""";
+			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				token.ThrowIfCancellationRequested ();
+
+				var subject = reader.GetString (1);
+				var references = new MessageIdList ();
+
+				if (!reader.IsDBNull (3))
+					references.AddRange (JsonSerializer.Deserialize (reader.GetString (3), StorageJson.Default.StringArray)!);
+
+				summaries.Add (new MessageSummary (keys.Count) {
+					Envelope = new Envelope { MessageId = reader.IsDBNull (2) ? null : reader.GetString (2), Subject = subject == "(no subject)" ? null : subject },
+					References = references
+				});
+				keys.Add (reader.GetInt64 (0));
+			}
+
+			var roots = summaries.Thread (ThreadingAlgorithm.References, [MailKit.Search.OrderBy.ReverseIndex]);
+
+			return new MailThreadIndex<long> (keys, roots, token);
 		}
 
 		/// <summary>
@@ -567,6 +622,31 @@ namespace DoodleMail.Storage {
 				throw new InvalidOperationException ("This search requires an online Gmail folder.");
 
 			using var db = OpenDatabase ();
+			var order = OrderBy (db, mailbox, field, descending);
+			var groups = plan.ThreadQueries;
+
+			if (groups.Count == 0)
+				return ScanResultUids (db, mailbox, plan, order, filter, cancellationToken, snippets, null, null);
+
+			// Pin the membership snapshot across the threading scan, every operand and the result scan.
+			using var transaction = db.BeginTransaction (deferred: true);
+			var index = ReadThreads (transaction, mailbox, cancellationToken);
+			var threads = new Dictionary<MailSearchPlan.ThreadQuery, ThreadMatches> ();
+
+			foreach (var group in groups) {
+				var excerpts = snippets == null ? null : new Dictionary<long, string> ();
+				var hits = ScanResultUids (db, mailbox, group.Operand, string.Empty, FolderFilter.All, cancellationToken, excerpts, transaction, null);
+
+				threads.Add (group, new ThreadMatches (index.Expand (hits, cancellationToken), excerpts));
+			}
+
+			return ScanResultUids (db, mailbox, plan, order, filter, cancellationToken, snippets, transaction, threads);
+		}
+
+		long[] ScanResultUids (SqliteConnection db, long mailbox, MailSearchPlan plan, string order, FolderFilter filter,
+			CancellationToken cancellationToken, Dictionary<long, string>? snippets, SqliteTransaction? transaction,
+			Dictionary<MailSearchPlan.ThreadQuery, ThreadMatches>? threads)
+		{
 			using var cmd = db.CreateCommand ();
 			SearchHeaderReader? headerReader = null;
 			var with = NormalizeHeaderTerms (plan.WithAttachments, ref headerReader);
@@ -575,14 +655,14 @@ namespace DoodleMail.Storage {
 			var usesReferences = usesHeaders && (UsesMessageHeaders (with, UsesReferences) || UsesMessageHeaders (without, UsesReferences));
 			var usesMime = MimeSearchQuery.ContainsFilter (with) || MimeSearchQuery.ContainsFilter (without);
 
+			cmd.Transaction = transaction;
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
 				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date,sender_headers,reply_to_headers,in_reply_to_headers,message_id" : string.Empty) +
 				(usesReferences ? ",thread_refs" : string.Empty) +
 				",answered" +
 				(usesMime ? ",attachment_names,mime_types,mime_protection" : string.Empty) +
 				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
-				MembershipPredicate (filter) + SearchIndexPredicate (cmd, IndexExpression (with, without)) +
-				OrderBy (db, mailbox, field, descending);
+				MembershipPredicate (filter) + SearchIndexPredicate (cmd, IndexExpression (with, without)) + order;
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			var uids = new List<long> ();
@@ -595,10 +675,7 @@ namespace DoodleMail.Storage {
 
 				while (reader.Read ()) {
 					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5), reader.GetBoolean (answeredColumn),
-						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn);
-
-					if (match != null)
-						match.Snippet = null;
+						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn, threads);
 
 					if (MatchesPlan (with, without, row, usesHeaders, headerReader, backfill, cancellationToken, match)) {
 						var uid = reader.GetInt64 (0);

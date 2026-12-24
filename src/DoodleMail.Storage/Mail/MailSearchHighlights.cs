@@ -35,6 +35,10 @@ namespace DoodleMail.Storage {
 				Collect (binary.Right, negated, attached);
 			} else if (query is UnarySearchQuery { Term: SearchTerm.Not } not) {
 				Collect (not.Operand, !negated, attached);
+			} else if (!negated && query is MailSearchPlan.ThreadQuery thread) {
+				Collect (thread.Operand.WithAttachments, false, true);
+				if (thread.Operand.WithoutAttachments != thread.Operand.WithAttachments)
+					Collect (thread.Operand.WithoutAttachments, false, false);
 			} else if (attached && !negated && query is MimeSearchQuery { Name: "filename" or "ext" } mime) {
 				filenames.Add (mime);
 			} else if (!negated && query is HeaderSearchQuery header) {

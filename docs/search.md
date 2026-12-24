@@ -168,6 +168,26 @@ Use `messageid:` across accounts. On Gmail, DoodleMail translates it to
 `label:work messageid:abc@example.org`. Gmail-style syntax also accepts
 `rfc822msgid:` as an alias, even for local mail and other providers.
 
+## Search conversations
+
+In either syntax, `thread:(...)` matches every message in a conversation
+if at least one message satisfies the entire expression in parentheses.
+Separate groups can match different messages. Conditions outside the
+groups still apply to each result.
+
+| Find | Example |
+| --- | --- |
+| Conversations where Alice and Bob both wrote | `thread:(from:alice) thread:(from:bob)` |
+| Conversations where Alice sent a PDF | `thread:(from:alice ext:pdf)` |
+| Messages with PDFs from anyone in a conversation Alice joined | `thread:(from:alice) ext:pdf` |
+| Conversations with no messages from Bob | `NOT thread:(from:bob)` |
+
+Use parentheses and don't nest `thread:` groups. DoodleMail groups messages
+within each folder, even when you search several folders at once. A reply
+in Sent won't qualify a conversation in Inbox. For IMAP, DoodleMail needs
+the folder's complete message list and threading headers. If the cache
+can't settle a group, DoodleMail checks with the server before showing hits.
+
 ## Message state and attachments
 
 | Find | Gmail | Outlook |

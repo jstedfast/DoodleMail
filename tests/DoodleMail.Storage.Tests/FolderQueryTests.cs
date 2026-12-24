@@ -13,6 +13,49 @@ namespace DoodleMail.Storage.Tests {
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
 		/// <summary>
+		/// Conversation conditions are local even on Gmail. Only the outer flags restrict the result candidates.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void ThreadConditionsKeepIndependentMessagePredicates (SearchSyntax syntax)
+		{
+			var query = FolderQuery.Parse ("-thread:(folder:Inbox from:amy) thread:(ext:pdf)", MailSortField.Date, true, FolderFilter.Unread, syntax, true);
+			var inbox = query.WithPlan (query.Plan!.ForFolder ("Inbox", "Inbox", "INBOX"));
+			var criteria = inbox.Criteria (false, Gmail);
+
+			Assert.That (query.CanSearchCache, Is.False);
+			Assert.That (inbox.CanSearchCache, Is.True);
+			Assert.That (criteria.Candidates, Is.SameAs (SearchQuery.NotSeen));
+			Assert.That (criteria.ThreadFilters!.Values.Select (filter => filter.NeedsAttachmentCheck), Is.EqualTo (new[] { false, true }));
+			Assert.That (criteria.ThreadFilters.Values.First ().Candidates.Term, Is.EqualTo (SearchTerm.FromContains));
+			Assert.That (ImapAttachmentMatches.Create (inbox.Plan), Is.Not.Null);
+			Assert.That (query.Plan.ForFolder ("Sent", "Sent", "Sent").ThreadQueries, Has.Count.EqualTo (1));
+		}
+
+		/// <summary>
+		/// Only a single level of parenthesized conversation conditions is supported.
+		/// </summary>
+		[TestCase ("thread:alice")]
+		[TestCase ("thread:()")]
+		[TestCase ("thread:(thread:(from:amy))")]
+		[TestCase ("fuzzy:(thread:(subject:bill))")]
+		public void InvalidThreadConditionsAreRejected (string text)
+		{
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+		}
+
+		/// <summary>
+		/// A group can contain ordinary fields but cannot open another conversation condition.
+		/// </summary>
+		[Test]
+		public void ThreadSuggestionsFollowTheGroupBoundary ()
+		{
+			Assert.That (SearchSuggestion.Find ("thread:(fro", 11, SearchSyntax.Gmail, false).Single ().Text, Is.EqualTo ("from:"));
+			Assert.That (SearchSuggestion.Find ("thread:(thr", 11, SearchSyntax.Gmail, true), Is.Empty);
+			Assert.That (SearchSuggestion.Find ("thread:(a) thr", 14, SearchSyntax.Gmail, false).Single ().Text, Is.EqualTo ("thread:"));
+		}
+
+		/// <summary>
 		/// A folder name matches every identical leaf, not partial names, ancestors or path suffixes.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail)]

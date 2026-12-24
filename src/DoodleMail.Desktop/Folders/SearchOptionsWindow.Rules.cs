@@ -214,7 +214,8 @@ namespace DoodleMail.Desktop {
 			{
 				var available = MailSearchOperator.ForSyntax (dialog.syntax);
 
-				fields = [null, .. available.Where (item => dialog.AllowsRemote || item.Requirement == SearchRequirement.None || item == selected)];
+				fields = [null, .. available.Where (item => item.ValueKind != SearchValueKind.Thread &&
+					(dialog.AllowsRemote || item.Requirement == SearchRequirement.None || item == selected))];
 				field.ItemsSource = fields.Select (FieldLabel).ToArray ();
 				field.SelectedIndex = Array.IndexOf (fields, selected);
 			}

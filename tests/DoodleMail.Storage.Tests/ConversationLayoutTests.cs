@@ -27,7 +27,9 @@ namespace DoodleMail.Storage.Tests {
 			}
 
 			var layout = ConversationLayout.Build (summaries, rows.Length, default, true);
+			var index = new MailThreadIndex<long> (rows.Select (row => row.Uid).ToArray (), ConversationLayout.Threads (summaries, default), default);
 
+			Assert.That (index.Expand ([reply.Uid], default), Is.EquivalentTo (new[] { root.Uid, branch.Uid, reply.Uid }));
 			Assert.That (layout.Nodes.Select (node => (node.Position, node.Depth, node.HasReplies)), Is.EqualTo (new[] {
 				(3, 0, true), (2, 1, true), (0, 2, false), (1, 0, false)
 			}));
