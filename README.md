@@ -282,6 +282,10 @@ terms and positions, not a second copy of the text. It is not encrypted.
 Searches still check the original values and scan messages awaiting indexing.
 Indexing resumes on restart and never decrypts mail.
 
+The IMAP cache uses its own FTS5 index for decoded subjects and addresses.
+An envelope can rule out a match before the search reads the cached body.
+An unfetched envelope is still unknown. Indexing does not download mail.
+
 On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use
 `X-GM-RAW`, including Gmail-only operators such as `label:`. Outlook-style
 input is never sent as Gmail syntax. Unsupported operators are reported rather
