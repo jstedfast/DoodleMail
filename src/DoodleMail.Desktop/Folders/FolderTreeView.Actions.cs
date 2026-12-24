@@ -43,7 +43,8 @@ namespace DoodleMail.Desktop {
 		/// <param name="Icon">Resource key for the canonical and favorite rows.</param>
 		/// <param name="Attributes">Mailbox attributes from the local hierarchy or IMAP snapshot.</param>
 		/// <param name="Separator">Hierarchy delimiter, or NUL for a flat namespace.</param>
-		sealed record MailboxDetails (string Icon, FolderAttributes Attributes, char Separator);
+		/// <param name="FullName">The native mailbox path, including escaped local path segments.</param>
+		sealed record MailboxDetails (string Icon, FolderAttributes Attributes, char Separator, string FullName);
 
 		/// <summary>
 		/// Requests a mailbox operation on the row that opened the menu.
@@ -201,10 +202,46 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets whether any account lacks a folder listing and therefore cannot contribute to an all-account search.
+		/// Checks whether an account that could contribute matches still lacks a folder listing.
 		/// </summary>
-		internal bool HasUnlistedAccounts {
-			get { return roots.Values.Any (root => root.ItemCount == 0); }
+		internal bool HasUnlistedAccounts (IReadOnlyList<MailAccount> accounts, FolderQuery query)
+		{
+			return accounts.Any (account => roots.TryGetValue (account.Id, out var root) && root.ItemCount == 0 && query.ForAccount (account).CanMatch);
+		}
+
+		/// <summary>
+		/// Gets the leaf and account-relative path from the canonical tree, including nonselectable parents.
+		/// </summary>
+		internal (string Name, string Path) SearchFolderName (Location target)
+		{
+			if (target.Account?.Provider == MailHost.Pop3 || target.Kind == Destination.Inbox)
+				return ("Inbox", "Inbox");
+
+			if (!nodes.TryGetValue (target, out var row))
+				return (target.Folder, target.Folder);
+
+			var parts = new Stack<string> ();
+
+			for (var node = row; node?.Parent is TreeViewItem; node = node.Parent as TreeViewItem)
+				parts.Push (TextSearch.GetText (node) ?? string.Empty);
+
+			return (FolderLabel (target), string.Join ("/", parts));
+		}
+
+		/// <summary>
+		/// Resolves account and folder conditions before starting any cache or IMAP work.
+		/// </summary>
+		internal FolderQuery QueryForFolder (Location target, FolderQuery query)
+		{
+			query = query.ForAccount (target.Account);
+
+			if (query.Plan is not { RequiresScope: true })
+				return query;
+
+			var (name, path) = SearchFolderName (target);
+			var fullName = target.Account?.Provider != MailHost.Pop3 && nodes.TryGetValue (target, out var row) ? Details (row).FullName : target.Folder;
+
+			return query.WithPlan (query.Plan.ForFolder (name, path, fullName));
 		}
 
 		/// <summary>
@@ -214,9 +251,14 @@ namespace DoodleMail.Desktop {
 		/// Walk the actual parents, not display-name prefixes. A local folder can contain a hierarchy
 		/// delimiter used by a different account. The submission queue is not an ordinary mailbox.
 		/// </remarks>
-		/// <returns>Captured mailbox locations with account-qualified display paths.</returns>
+		/// <returns>Captured mailbox locations and display paths.</returns>
 		internal IEnumerable<(Location Target, string Path)> SearchFolders (Location selected, SearchArea area)
 		{
+			if (area.Scope == SearchScope.CurrentFolder) {
+				yield return (selected, SearchFolderName (selected).Path);
+				yield break;
+			}
+
 			if (selected.Account?.Provider == MailHost.Pop3)
 				selected = new Location (Destination.Inbox);
 
@@ -236,6 +278,19 @@ namespace DoodleMail.Desktop {
 
 				if (area.Includes (target == selected, descendant, target.Account?.Id == selected.Account?.Id, attributes))
 					yield return (target, path);
+			}
+		}
+
+		/// <summary>
+		/// Lists only folders in the selected scope that can match, with each folder's remaining message predicates.
+		/// </summary>
+		internal IEnumerable<(Location Target, string Path, FolderQuery Query)> SearchFolders (Location selected, SearchArea area, FolderQuery query)
+		{
+			foreach (var (target, path) in SearchFolders (selected, area)) {
+				var remaining = QueryForFolder (target, query);
+
+				if (remaining.CanMatch)
+					yield return (target, path, remaining);
 			}
 		}
 

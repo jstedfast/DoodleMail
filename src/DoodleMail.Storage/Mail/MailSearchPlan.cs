@@ -105,6 +105,8 @@ namespace DoodleMail.Storage {
 	/// same predicate, the caller does not need to determine whether a message has an attachment.
 	/// Either branch can contain <see cref="MimeSearchQuery"/> filters that must be resolved
 	/// locally rather than sent to IMAP.
+	/// Resolve <c>account:</c> and <c>folder:</c> with <see cref="ForAccount"/> and <see cref="ForFolder"/> before
+	/// evaluating either branch against messages.
 	/// Apply the selected branch to the same folder membership, not to all copies of the MIME
 	/// message: flags and internal dates can differ. The plan does not open a folder or negotiate
 	/// server capabilities.
@@ -149,6 +151,99 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <value>False for plain text, Outlook syntax, and expressions using portable-only syntax.</value>
 		public bool CanUseGmailRaw { get; }
+
+		sealed class ScopeQuery : FilterSearchQuery
+		{
+			/// <summary>
+			/// Gets the scope field whose literal value is stored in the filter name.
+			/// </summary>
+			public SearchValueKind Kind { get; }
+
+			/// <summary>
+			/// Captures a scope condition for evaluation before opening any mailbox.
+			/// </summary>
+			public ScopeQuery (SearchValueKind kind, string value) : base (value)
+			{
+				Kind = kind;
+			}
+		}
+
+		/// <summary>
+		/// Gets whether account or folder conditions still need to be resolved before searching mail.
+		/// </summary>
+		public bool RequiresScope {
+			get { return ContainsTerm (query => query is ScopeQuery); }
+		}
+
+		static SearchQuery? ResolveScope (SearchQuery? query, SearchValueKind kind, Func<string, bool> matches)
+		{
+			if (query is ScopeQuery scope && scope.Kind == kind)
+				return matches (scope.Name) ? SearchQuery.All : null;
+
+			if (query is BinarySearchQuery binary) {
+				var left = ResolveScope (binary.Left, kind, matches);
+				var right = ResolveScope (binary.Right, kind, matches);
+
+				if (left != binary.Left || right != binary.Right)
+					return Combine (left, right, binary.Term == SearchTerm.And);
+			} else if (query is UnarySearchQuery { Term: SearchTerm.Not } unary) {
+				var operand = ResolveScope (unary.Operand, kind, matches);
+
+				if (operand != unary.Operand)
+					return Negate (operand);
+			}
+
+			return query;
+		}
+
+		MailSearchPlan ResolveScope (SearchValueKind kind, Func<string, bool> matches)
+		{
+			var with = ResolveScope (WithAttachments, kind, matches);
+			var without = WithAttachments == WithoutAttachments ? with : ResolveScope (WithoutAttachments, kind, matches);
+
+			if (with == WithAttachments && without == WithoutAttachments)
+				return this;
+
+			return new MailSearchPlan (with, SamePredicate (with, without) ? with : without, IsStructured) { ReferenceTime = ReferenceTime };
+		}
+
+		/// <summary>
+		/// Resolves account conditions by case-insensitive substring of the account label or email address.
+		/// </summary>
+		/// <remarks>
+		/// Resolve accounts first so excluded accounts need no folder lookup. The original plan
+		/// remains reusable for other accounts with the same reference time.
+		/// </remarks>
+		/// <param name="account">The owning IMAP account, or null for Local Folders, including POP downloads.</param>
+		/// <returns>The remaining plan, with both attachment branches null if this account cannot match.</returns>
+		public MailSearchPlan ForAccount (MailAccount? account)
+		{
+			if (account?.Provider == MailHost.Pop3)
+				account = null;
+
+			var address = account?.EmailAddress ?? account?.Login;
+			var label = account == null ? "Local Folders" : account.Description.Trim ();
+
+			return ResolveScope (SearchValueKind.Account, value => label.Contains (value, StringComparison.OrdinalIgnoreCase) ||
+				address?.Contains (value, StringComparison.OrdinalIgnoreCase) == true);
+		}
+
+		/// <summary>
+		/// Resolves folder conditions by case-insensitive equality with a leaf name or full path.
+		/// </summary>
+		/// <remarks>
+		/// Apply to every eligible folder after resolving the account. Identical names in different
+		/// branches match independently, without changing the source membership of any result.
+		/// </remarks>
+		/// <param name="name">The displayed folder name without any parents.</param>
+		/// <param name="path">The slash-separated display path relative to the account root.</param>
+		/// <param name="fullName">The native mailbox path, which may use another delimiter or escaping.</param>
+		/// <returns>The remaining plan, with both attachment branches null if this folder cannot match.</returns>
+		public MailSearchPlan ForFolder (string name, string path, string fullName)
+		{
+			return ResolveScope (SearchValueKind.Folder, value => value.Equals (name, StringComparison.OrdinalIgnoreCase) ||
+				value.Equals (path, StringComparison.OrdinalIgnoreCase) || value.Equals (fullName, StringComparison.OrdinalIgnoreCase));
+		}
 
 		/// <summary>
 		/// Marks complete identifiers so a header: substring search never becomes an exact ID lookup.
@@ -265,7 +360,7 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <value>True if a remaining predicate contains FUZZY, including within Boolean expressions.</value>
 		public bool RequiresFuzzy {
-			get { return ContainsTerm (SearchTerm.Fuzzy); }
+			get { return ContainsTerm (query => query.Term == SearchTerm.Fuzzy); }
 		}
 
 		/// <summary>
@@ -275,7 +370,7 @@ namespace DoodleMail.Storage {
 		/// A query: operand sends only the referenced expression, never the saved name.
 		/// </remarks>
 		public bool RequiresGmail {
-			get { return ContainsTerm (SearchTerm.GMailRaw); }
+			get { return ContainsTerm (query => query.Term == SearchTerm.GMailRaw); }
 		}
 
 		/// <summary>
@@ -287,26 +382,26 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <value>True if a remaining predicate contains an RFC 5032 OLDER or YOUNGER term.</value>
 		public bool RequiresWithin {
-			get { return ContainsTerm (SearchTerm.Older, SearchTerm.Younger); }
+			get { return ContainsTerm (query => query.Term is SearchTerm.Older or SearchTerm.Younger); }
 		}
 
-		bool ContainsTerm (SearchTerm first, SearchTerm? second = null)
+		bool ContainsTerm (Func<SearchQuery, bool> matches)
 		{
-			return ContainsTerm (WithAttachments, first, second) ||
-				(WithoutAttachments != WithAttachments && ContainsTerm (WithoutAttachments, first, second));
+			return ContainsTerm (WithAttachments, matches) ||
+				(WithoutAttachments != WithAttachments && ContainsTerm (WithoutAttachments, matches));
 		}
 
-		static bool ContainsTerm (SearchQuery? query, SearchTerm first, SearchTerm? second)
+		static bool ContainsTerm (SearchQuery? query, Func<SearchQuery, bool> matches)
 		{
 			if (query == null)
 				return false;
 
-			if (query.Term == first || query.Term == second)
+			if (matches (query))
 				return true;
 
 			return query switch {
-				BinarySearchQuery binary => ContainsTerm (binary.Left, first, second) || ContainsTerm (binary.Right, first, second),
-				UnarySearchQuery unary => ContainsTerm (unary.Operand, first, second),
+				BinarySearchQuery binary => ContainsTerm (binary.Left, matches) || ContainsTerm (binary.Right, matches),
+				UnarySearchQuery unary => ContainsTerm (unary.Operand, matches),
 				_ => false
 			};
 		}
@@ -1463,6 +1558,13 @@ namespace DoodleMail.Storage {
 				}
 
 				switch (field.Name) {
+				case "account" or "folder":
+					gmailExtension = true;
+
+					if (string.IsNullOrWhiteSpace (value))
+						throw InvalidValue (key);
+
+					return Both (new ScopeQuery (field.ValueKind, value));
 				case "filename" or "ext" or "mimetype":
 					gmailExtension |= field.Name != "filename" || value.Contains ('*');
 					return Both (new MimeSearchQuery (field.Name, value));

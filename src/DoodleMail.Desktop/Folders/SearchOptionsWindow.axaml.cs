@@ -151,7 +151,8 @@ namespace DoodleMail.Desktop {
 				var kind = getKind ();
 				var prefix = editor.Text?.Trim ();
 
-				if (kind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.MessageId && !string.IsNullOrEmpty (prefix))
+				if (!string.IsNullOrEmpty (prefix) && kind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.MessageId
+					or SearchValueKind.Account or SearchValueKind.Folder)
 					await ValuePopup.SuggestValuesAsync (editor, Area, new SearchValueRequest (0, null, prefix, kind), lookup);
 				else
 					ValuePopup.Dismiss ();

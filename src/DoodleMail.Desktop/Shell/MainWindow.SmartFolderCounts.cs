@@ -61,18 +61,18 @@ namespace DoodleMail.Desktop {
 				return (0, false);
 
 			var filter = saved.Filter == FolderFilter.Flagged ? FolderFilter.Flagged : FolderFilter.Unread;
-			var query = FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true, searches: savedSearches);
-
-			if (!query.CanSearchCache)
-				return (0, false);
-
-			Location[] folders = saved.Area.Scope == SearchScope.CurrentFolder ? [target] :
-				FolderTree.SearchFolders (target, saved.Area).Select (item => item.Target).ToArray ();
-			bool complete = saved.Area.Scope != SearchScope.AllAccounts || !FolderTree.HasUnlistedAccounts;
+			var search = FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true, searches: savedSearches);
+			var folders = FolderTree.SearchFolders (target, saved.Area, search).ToArray ();
+			bool complete = saved.Area.Scope != SearchScope.AllAccounts || !FolderTree.HasUnlistedAccounts (notificationAccounts, search);
 			int unread = 0;
 
-			foreach (var folder in folders) {
+			foreach (var (folder, _, query) in folders) {
 				token.ThrowIfCancellationRequested ();
+
+				if (!query.CanSearchCache) {
+					complete = false;
+					continue;
+				}
 
 				var source = await Task.Run (() => GetFolderSource (folder), token);
 

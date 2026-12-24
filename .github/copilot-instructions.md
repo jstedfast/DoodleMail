@@ -25,7 +25,7 @@ MailKit's offline IMAP library and MimeKit build from pinned submodules. To try 
 
 ## C# and documentation conventions
 
-Follow `.editorconfig`: tabs, block-scoped namespaces and a space before method call/declaration parentheses. Use ordinary constructors on classes, spell out the type in `new` expressions, and put named helpers on the containing type rather than declaring local functions.
+Follow `.editorconfig`: tabs, block-scoped namespaces and a space before method call/declaration parentheses. Use ordinary constructors on classes, spell out the type in `new` expressions, and put named helpers on the containing type rather than declaring local functions. Prefer `string.Empty` over `""` unless a compile-time constant is required.
 
 Use blank lines to group a method into logical steps. Keep related local declarations together (including `using var`), then leave one blank line before the statements that use them. Keep statements that perform one step adjacent; add a blank line when the purpose changes. For example, `AccountBook.ReadCredential` groups the database and command declarations, separates them from the SQL and parameter setup, then leaves a blank line before executing the query and returning its result.
 

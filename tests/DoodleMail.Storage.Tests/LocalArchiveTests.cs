@@ -111,6 +111,37 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
+		/// <summary>
+		/// The same parsed query can select two same-named folders without combining their membership flags.
+		/// </summary>
+		[Test]
+		public void FolderSearchMatchesEveryLeafOrOneFullPath ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-scope-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var projects = store.CreateFolder ("Projects");
+				var first = store.CreateFolder ("Archives", projects.Id);
+				var second = store.CreateFolder ("Archives", LocalMailbox.Inbox);
+				using var input = new MemoryStream ("Subject: invoice\r\n\r\nbody"u8.ToArray ());
+				var original = first.Import (input);
+				var copy = first.CopyTo (original.Uid, second);
+				var plan = MailSearchPlan.Parse ("account:LOCAL folder:archives subject:invoice", SearchSyntax.Gmail);
+
+				second.SetUnread (copy, false);
+
+				Assert.That (first.Query (plan, MailSortField.Date, false, FolderFilter.All, default), Is.EqualTo (new[] { original.Uid }));
+				Assert.That (second.Query (plan, MailSortField.Date, false, FolderFilter.All, default), Is.EqualTo (new[] { copy }));
+				Assert.That (second.Query (plan, MailSortField.Date, false, FolderFilter.Unread, default), Is.Empty);
+				Assert.That (StructuredQuery (first, "folder:inbox/archives", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (StructuredQuery (second, "folder:inbox/archives", SearchSyntax.Outlook), Is.EqualTo (new[] { copy }));
+				Assert.That (StructuredQuery (second, "account:work OR NOT folder:archives", SearchSyntax.Outlook), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		[Test]
 		[Platform ("Win")]
 		public void RestartRetriesCommittedBlockedDeletionButDoesNotSweepUnknownFiles ()

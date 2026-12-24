@@ -367,6 +367,9 @@ namespace DoodleMail.Desktop {
 
 			try {
 				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches);
+
+				if (area.Scope == SearchScope.CurrentFolder)
+					query = FolderTree.QueryForFolder (location, query);
 			} catch (FormatException ex) {
 				Status.Text = $"Search not applied. {ex.Message}";
 				Messages.SetSearchFeedback (Status.Text);
@@ -418,6 +421,20 @@ namespace DoodleMail.Desktop {
 				ShowingSortPreview = sortPreview is { Length: > 0 } || preserveViewport,
 				PreserveViewport = preserveViewport
 			};
+
+			if (!query.CanMatch) {
+				reading?.Cancel ();
+				Messages.ItemsSource = null;
+				Messages.SetSelectableResult (null);
+				Body.ShowEmpty ();
+				state.Busy = false;
+				Status.Text = state.Combined ? "No matches in this scope." : "No matches in this folder.";
+				Messages.SetSearchFeedback (Status.Text);
+				UpdateFilingButtons ();
+				timing.Mark ("query-complete", returned: 0);
+				timing.Dispose ();
+				return;
+			}
 
 			if (state.Combined) {
 				reading?.Cancel ();

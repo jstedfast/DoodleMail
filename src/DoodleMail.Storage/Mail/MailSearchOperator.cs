@@ -104,7 +104,17 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// The name of a saved search whose criteria apply in the current scope.
 		/// </summary>
-		SavedSearch
+		SavedSearch,
+
+		/// <summary>
+		/// Part of an account name or email address.
+		/// </summary>
+		Account,
+
+		/// <summary>
+		/// A complete folder name or account-relative path.
+		/// </summary>
+		Folder
 	}
 
 	/// <summary>
@@ -149,6 +159,8 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
 			new MailSearchOperator ("header", null, SearchValueKind.Text, "Header name and text to find, separated by a colon", "X-Mailer:Thunderbird"),
 			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
+			new MailSearchOperator ("account", null, SearchValueKind.Account, "Part of the account name or email address", "work"),
+			new MailSearchOperator ("folder", null, SearchValueKind.Folder, "Exact folder name or full path", "\"Sent Items\""),
 			new MailSearchOperator ("listid", null, SearchValueKind.ListId, "Mailing list identifier", "linux-kernel.vger.kernel.org"),
 			new MailSearchOperator ("messageid", null, SearchValueKind.MessageId, "Complete Message-ID of a message", "abc@example.org"),
 			new MailSearchOperator ("references", null, SearchValueKind.MessageId, "Message-ID in References or In-Reply-To", "abc@example.org"),
@@ -360,7 +372,8 @@ namespace DoodleMail.Storage {
 		/// Gets whether a parenthesized group can supply several values for this field.
 		/// </summary>
 		public bool SupportsValueGroup {
-			get { return SupportsFuzzy || ValueKind is SearchValueKind.FileName or SearchValueKind.Extension or SearchValueKind.MimeType; }
+			get { return SupportsFuzzy || ValueKind is SearchValueKind.FileName or SearchValueKind.Extension or SearchValueKind.MimeType
+				or SearchValueKind.Account or SearchValueKind.Folder; }
 		}
 
 		/// <summary>

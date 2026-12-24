@@ -13,6 +13,96 @@ namespace DoodleMail.Storage.Tests {
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
 		/// <summary>
+		/// A folder name matches every identical leaf, not partial names, ancestors or path suffixes.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void ScopeTermsSelectMailboxesBeforeBuildingImapCriteria (SearchSyntax syntax)
+		{
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "login", "imap.example", 993) {
+				Description = "Work Mail", EmailAddress = "amy@example.org"
+			};
+			var query = FolderQuery.Parse ("account:WORK account:AMY@ folder:archives subject:invoice", MailSortField.Date, false, FolderFilter.All, syntax, true);
+			var work = query.ForAccount (account);
+			var plan = work.Plan!;
+
+			Assert.That (query.ForAccount (null).CanMatch, Is.False);
+			Assert.That (query.ForAccount (account with { Description = "Home" }).CanMatch, Is.False);
+			Assert.That (query.ForAccount (account with { EmailAddress = "lee@example.org" }).CanMatch, Is.False);
+			Assert.That (work.CanSearchCache, Is.False);
+			Assert.Throws<InvalidOperationException> (() => work.Criteria (false, Gmail));
+
+			foreach (var path in new[] { "[Gmail]/Archives", "Projects/Archives" }) {
+				var folder = work.WithPlan (plan.ForFolder ("Archives", path, path));
+				var predicate = (TextSearchQuery) folder.Criteria (false, Gmail).Candidates;
+
+				Assert.That (folder.CanSearchCache, Is.True);
+				Assert.That (predicate.Term, Is.EqualTo (SearchTerm.SubjectContains));
+				Assert.That (predicate.Text, Is.EqualTo ("invoice"));
+			}
+
+			Assert.That (work.WithPlan (plan.ForFolder ("Old Archives", "Old Archives", "Old Archives")).CanMatch, Is.False);
+			Assert.That (work.WithPlan (plan.ForFolder ("2026", "Archives/2026", "Archives/2026")).CanMatch, Is.False);
+		}
+
+		/// <summary>
+		/// Folder paths are account-relative and can also use the server's hierarchy delimiter.
+		/// </summary>
+		[TestCase ("projects/archives", true)]
+		[TestCase ("PROJECTS.Archives", true)]
+		[TestCase ("Other/Archives", false)]
+		[TestCase ("jects/Archives", false)]
+		public void FolderPathsMatchInFull (string value, bool matches)
+		{
+			var plan = MailSearchPlan.Parse ("folder:" + value, SearchSyntax.Outlook).ForFolder ("Archives", "Projects/Archives", "Projects.Archives");
+
+			Assert.That (plan.WithAttachments, Is.SameAs (matches ? SearchQuery.All : null));
+			Assert.That (plan.WithoutAttachments, Is.SameAs (plan.WithAttachments));
+		}
+
+		/// <summary>
+		/// Each mailbox keeps its own Boolean branches, including saved filters, negation and the search clock.
+		/// </summary>
+		[Test]
+		public void ScopeTermsInSavedSearchesPreserveMessageConditions ()
+		{
+			var saved = new SavedSearch ("Bills", "account:local folder:(Inbox OR Receipts) hasattachment:yes", SearchSyntax.Outlook,
+				default, "local", FolderFilter.Unread, MailSortField.Date, false);
+			var query = FolderQuery.Parse ("query:Bills OR (-folder:Inbox newer_than:7d)", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true, [saved]);
+			var pop = new MailAccount (Guid.NewGuid (), MailHost.Pop3, "owner", "pop.example", 995);
+			var local = query.ForAccount (pop);
+			var inbox = local.Plan!.ForFolder ("Inbox", "Inbox", "Local Inbox");
+			var other = local.Plan.ForFolder ("Other", "Other", "Other");
+			var remote = query.ForAccount (pop with { Provider = MailHost.Gmail });
+
+			Assert.That (inbox.WithAttachments, Is.SameAs (SearchQuery.NotSeen));
+			Assert.That (inbox.WithoutAttachments, Is.Null);
+			Assert.That (other.WithAttachments!.Term, Is.EqualTo (SearchTerm.Younger));
+			Assert.That (other.WithoutAttachments, Is.SameAs (other.WithAttachments));
+			Assert.That (local.WithPlan (other).Criteria (false).AgeReference, Is.EqualTo (query.Plan!.ReferenceTime));
+			Assert.That (remote.WithPlan (remote.Plan!.ForFolder ("Inbox", "Inbox", "INBOX")).CanMatch, Is.False);
+		}
+
+		/// <summary>
+		/// Scope completions quote paths or labels containing spaces, and editable rules retain the exact value.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "folder:sent", "[Gmail]/Sent Mail", SearchValueKind.Folder)]
+		[TestCase (SearchSyntax.Outlook, "account:work", "Work Mail", SearchValueKind.Account)]
+		public void ScopeSuggestionsRoundTripThroughRules (SearchSyntax syntax, string prefix, string value, SearchValueKind kind)
+		{
+			SearchSuggestion.Find (prefix, prefix.Length, syntax, false, out var request);
+			var match = request!.ScopeValues ([(value, "First"), (value.ToUpperInvariant (), "Second"), ("Unrelated", string.Empty)]).Single ();
+			var completed = prefix[..match.Start] + match.Text;
+			var (remaining, rules) = FolderQuery.SplitRules (completed, syntax, false);
+			var term = rules!.Operands.Single ();
+
+			Assert.That (request.Kind, Is.EqualTo (kind));
+			Assert.That (remaining, Is.Empty);
+			Assert.That (term.Value, Is.EqualTo (value));
+			Assert.That (FolderQuery.Condition (term.Field, term.Value!, term.Negated, syntax), Is.EqualTo (completed));
+		}
+
+		/// <summary>
 		/// Completion inserts a quoted name, and the editor keeps the reference rather than its current contents.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail)]

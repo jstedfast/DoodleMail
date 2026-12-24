@@ -108,6 +108,39 @@ namespace DoodleMail.Desktop {
 			return request.Addresses (contacts, rows.SelectMany (RecentCorrespondents));
 		}
 
+		IEnumerable<(string Value, string Description)> AccountSuggestions (Location target, SearchArea area)
+		{
+			bool all = area.Scope == SearchScope.AllAccounts;
+
+			if (all || target.Account == null || target.Account.Provider == MailHost.Pop3)
+				yield return ("Local Folders", "Local archive and POP mail");
+
+			foreach (var account in notificationAccounts) {
+				if (account.Provider == MailHost.Pop3 || (!all && account.Id != target.Account?.Id))
+					continue;
+
+				var address = account.EmailAddress ?? account.Login;
+				var label = account.Description.Trim ();
+
+				if (label.Length > 0)
+					yield return (label, address);
+
+				yield return (address, label.Length > 0 ? label : "Account");
+			}
+		}
+
+		IEnumerable<(string Value, string Description)> FolderSuggestions (Location target, SearchArea area)
+		{
+			foreach (var (folder, _) in FolderTree.SearchFolders (target, area)) {
+				var (name, path) = FolderTree.SearchFolderName (folder);
+
+				yield return (name, "All folders with this name");
+
+				if (path != name)
+					yield return (path, "Full folder path");
+			}
+		}
+
 		SearchValueLookup CreateSearchLookup ()
 		{
 			var target = location;
@@ -120,6 +153,12 @@ namespace DoodleMail.Desktop {
 
 				if (request.Kind == SearchValueKind.SavedSearch)
 					return request.SavedSearches (savedSearches);
+
+				if (request.Kind == SearchValueKind.Account)
+					return request.ScopeValues (AccountSuggestions (target, area));
+
+				if (request.Kind == SearchValueKind.Folder)
+					return request.ScopeValues (FolderSuggestions (target, area));
 
 				var rows = CaptureSearchSummaries (area);
 				var others = area.Scope == SearchScope.AllAccounts && request.Kind == SearchValueKind.Address

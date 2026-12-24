@@ -5,7 +5,7 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Captures a value prefix for a lookup in saved searches, cached contacts or loaded summaries.
+	/// Captures a value prefix for a lookup in the folder tree, saved searches, cached contacts or loaded summaries.
 	/// </summary>
 	/// <param name="Start">The first character of the value to replace.</param>
 	/// <param name="Field">The operator spelling without the colon, or null for a plain value input in Search options.</param>
@@ -38,6 +38,21 @@ namespace DoodleMail.Desktop {
 				.ThenBy (item => item.Name, StringComparer.CurrentCultureIgnoreCase)
 				.Take (10)
 				.Select (item => Suggest (item.Name, item.Text))
+				.ToList ();
+		}
+
+		/// <summary>
+		/// Suggests distinct account names, addresses, folder names or paths from the selected scope.
+		/// </summary>
+		internal List<SearchSuggestion> ScopeValues (IEnumerable<(string Value, string Description)> values)
+		{
+			return values.Where (item => item.Value.Contains (Prefix, Comparison) && !item.Value.Equals (Prefix, Comparison) &&
+					!string.IsNullOrWhiteSpace (item.Value) && !item.Value.Any (char.IsControl))
+				.DistinctBy (item => item.Value, StringComparer.OrdinalIgnoreCase)
+				.OrderByDescending (item => item.Value.StartsWith (Prefix, Comparison))
+				.ThenBy (item => item.Value, StringComparer.CurrentCultureIgnoreCase)
+				.Take (10)
+				.Select (item => Suggest (item.Value, item.Description))
 				.ToList ();
 		}
 
@@ -336,7 +351,8 @@ namespace DoodleMail.Desktop {
 					return matches;
 				}
 
-				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.MessageId or SearchValueKind.SavedSearch) {
+				if (owner.ValueKind is SearchValueKind.Address or SearchValueKind.ListId or SearchValueKind.MessageId or SearchValueKind.SavedSearch
+					or SearchValueKind.Account or SearchValueKind.Folder) {
 					if (!valuePrefix.Contains ('"') && (group == null || valuePrefix is not ("AND" or "OR" or "NOT")))
 						request = new SearchValueRequest (start, key, valuePrefix.ToString (), owner.ValueKind);
 

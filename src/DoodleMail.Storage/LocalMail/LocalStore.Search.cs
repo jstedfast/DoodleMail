@@ -543,6 +543,9 @@ namespace DoodleMail.Storage {
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
+			if (plan.WithAttachments == null && plan.WithoutAttachments == null)
+				return [];
+
 			if (plan.RequiresFuzzy)
 				throw new InvalidOperationException ("The local archive does not support fuzzy search. Choose an IMAP account that supports SEARCH=FUZZY.");
 

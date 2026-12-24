@@ -123,6 +123,11 @@ Local Folders, where POP mail is stored. These broader scopes skip the Outbox
 and exclude Junk, Trash and their descendants unless you select **Include Junk
 and Trash**. Clear the search with Esc to return to the selected folder.
 
+In either syntax, `account:work folder:archives` narrows that scope to
+accounts whose name or email address contains `work` and every folder
+named `Archives` in those accounts. Both fields ignore case. To select a
+specific path, use `folder:"[Gmail]/Archives"`.
+
 Broader searches show one flat list with the account and folder path on each
 match. Copies in different folders remain separate. Select messages across
 folders to mark, copy, move, archive or delete them. Archive and Delete use

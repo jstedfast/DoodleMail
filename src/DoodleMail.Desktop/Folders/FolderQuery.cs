@@ -210,6 +210,29 @@ namespace DoodleMail.Desktop {
 		internal MailSearchPlan? Plan { get; private init; }
 
 		/// <summary>
+		/// Gets whether at least one attachment state can match, including a deferred native Gmail search.
+		/// </summary>
+		internal bool CanMatch {
+			get { return Plan is not { WithAttachments: null, WithoutAttachments: null }; }
+		}
+
+		/// <summary>
+		/// Keeps the original text, sort order and filter while applying a source-specific plan.
+		/// </summary>
+		internal FolderQuery WithPlan (MailSearchPlan plan)
+		{
+			return plan == Plan ? this : this with { Plan = plan, Unsupported = plan.RequiresGmail ? Unsupported : null };
+		}
+
+		/// <summary>
+		/// Resolves account terms against the tree label and email address. POP mail belongs to Local Folders.
+		/// </summary>
+		internal FolderQuery ForAccount (MailAccount? account)
+		{
+			return Plan is { RequiresScope: true } ? WithPlan (Plan.ForAccount (account)) : this;
+		}
+
+		/// <summary>
 		/// Gets the operator diagnostic for a Gmail-only query.
 		/// </summary>
 		/// <value>The reason native evaluation is required, or <see langword="null"/> for a portable plan.</value>
@@ -219,7 +242,7 @@ namespace DoodleMail.Desktop {
 		/// Gets whether cached mail can be searched without server-only criteria.
 		/// </summary>
 		internal bool CanSearchCache {
-			get { return Plan is { RequiresFuzzy: false, RequiresGmail: false }; }
+			get { return Plan is { RequiresScope: false, RequiresFuzzy: false, RequiresGmail: false }; }
 		}
 
 		/// <summary>
@@ -552,6 +575,9 @@ namespace DoodleMail.Desktop {
 				var raw = AddFlags (SearchQuery.GMailRawSearch (Text), flags);
 				return new ImapSearchCriteria (raw, raw);
 			}
+
+			if (Plan.RequiresScope)
+				throw new InvalidOperationException ("Resolve the account and folder conditions before searching IMAP.");
 
 			if (Plan.RequiresGmail && !gmail)
 				throw new InvalidOperationException (Unsupported);

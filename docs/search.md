@@ -25,6 +25,26 @@ before it clears the search. To build a query visually, open **Search
 options** and try **Advanced options**. The preview shows the equivalent
 text without running the search.
 
+## Accounts and folders
+
+In either syntax, `account:` and `folder:` narrow the selected scope. They
+never add folders to it. To search across mailboxes, choose **All accounts**
+first. Both fields ignore case.
+
+| Example | Matches within the selected scope |
+| --- | --- |
+| `account:work` | Accounts whose name or email address contains `work` |
+| `account:"Local Folders"` | Local mail, including POP downloads |
+| `folder:archives` | Every folder named `Archives`, including `Projects/Archives` and `[Gmail]/Archives` |
+| `folder:"[Gmail]/Archives"` | The full path `[Gmail]/Archives` |
+| `account:work folder:(Inbox OR "Sent Items")` | Either folder in matching work accounts |
+
+Use the complete folder name or the full path starting below the account
+heading. Separate levels with `/` or use the server's own path delimiter.
+`folder:archives` does not match `Old Archives` or `Archives/2026`. If several
+folders have the same name, DoodleMail searches all of them, even within
+one account. Type `folder:` to see names and paths from the folder tree.
+
 ## Words, phrases and groups
 
 Plain text such as `release notes` searches for the **whole phrase** in the

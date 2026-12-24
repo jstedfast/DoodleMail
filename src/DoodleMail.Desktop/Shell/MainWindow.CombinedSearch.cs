@@ -71,7 +71,7 @@ namespace DoodleMail.Desktop {
 			Status.Text = FolderListStatus (state);
 		}
 
-		async Task<bool> SearchCombinedCacheAsync (FolderSearch state, Location target, string path, ImapFolderSource remote,
+		async Task<bool> SearchCombinedCacheAsync (FolderSearch state, Location target, string path, FolderQuery query, ImapFolderSource remote,
 			Dictionary<Location, IReadOnlyList<SearchHit>> results, Stopwatch interval, CancellationToken token)
 		{
 			var batches = new ConcurrentQueue<InboxRow[]> ();
@@ -80,7 +80,7 @@ namespace DoodleMail.Desktop {
 
 			results[target] = hits;
 
-			var scan = remote.SearchCachedAsync (state.Query, (count, rows) => {
+			var scan = remote.SearchCachedAsync (query, (count, rows) => {
 				if (rows.Length != 0)
 					batches.Enqueue (rows);
 
@@ -116,8 +116,8 @@ namespace DoodleMail.Desktop {
 
 		void QueueCombinedSearch (FolderSearch state, IReadOnlySet<Location>? changedFolders)
 		{
-			var folders = FolderTree.SearchFolders (state.Target, state.Area).ToArray ();
-			bool missingAccounts = state.Area.Scope == SearchScope.AllAccounts && FolderTree.HasUnlistedAccounts;
+			var folders = FolderTree.SearchFolders (state.Target, state.Area, state.Query).ToArray ();
+			bool missingAccounts = state.Area.Scope == SearchScope.AllAccounts && FolderTree.HasUnlistedAccounts (notificationAccounts, state.Query);
 			var request = searchRequest = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
 
@@ -129,13 +129,13 @@ namespace DoodleMail.Desktop {
 				using var context = state.Timing.Activate ();
 				var results = new Dictionary<Location, IReadOnlyList<SearchHit>> ();
 				var interval = new Stopwatch ();
-				var pending = new List<(Location Target, string Path, ImapFolderSource Source)> ();
+				var pending = new List<(Location Target, string Path, FolderQuery Query, ImapFolderSource Source)> ();
 				var failures = new List<string> ();
 
 				try {
 					await previous;
 
-					foreach (var (target, path) in folders) {
+					foreach (var (target, path, query) in folders) {
 						token.ThrowIfCancellationRequested ();
 
 						IFolderSource? source = null;
@@ -144,19 +144,19 @@ namespace DoodleMail.Desktop {
 							source = GetFolderSource (target);
 
 							if (source is ImapFolderSource remote) {
-								if (state.Query.CanSearchCache) {
-									bool complete = await SearchCombinedCacheAsync (state, target, path, remote, results, interval, token);
+								if (query.CanSearchCache) {
+									bool complete = await SearchCombinedCacheAsync (state, target, path, query, remote, results, interval, token);
 
 									if (complete && changedFolders?.Contains (target) != true)
 										continue;
 								}
 
-								pending.Add ((target, path, remote));
+								pending.Add ((target, path, query, remote));
 							} else {
-								if (!state.Query.CanSearchCache)
-									throw new NotSupportedException (state.Query.Unsupported ?? "Fuzzy search requires an IMAP server.");
+								if (!query.CanSearchCache)
+									throw new NotSupportedException (query.Unsupported ?? "Fuzzy search requires an IMAP server.");
 
-								var result = await source.QueryCachedAsync (state.Query, token);
+								var result = await source.QueryCachedAsync (query, token);
 
 								results[target] = await ReadMatchesAsync (target, path, result, token);
 
@@ -168,7 +168,7 @@ namespace DoodleMail.Desktop {
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 							if (source is ImapFolderSource remote) {
 								state.Timing.Mark ("cache-search-failed");
-								pending.Add ((target, path, remote));
+								pending.Add ((target, path, query, remote));
 							} else {
 								failures.Add ($"{path}: {ex.Message}");
 							}
@@ -197,12 +197,12 @@ namespace DoodleMail.Desktop {
 							continue;
 						}
 
-						foreach (var (target, path, remote) in account) {
+						foreach (var (target, path, query, remote) in account) {
 							token.ThrowIfCancellationRequested ();
 							Messages.SetSearchFeedback ($"Checking IMAP: {remaining--:N0} folders remaining...", true);
 
 							try {
-								var result = await remote.QueryServerAsync (state.Query with { Field = MailSortField.Index }, token);
+								var result = await remote.QueryServerAsync (query with { Field = MailSortField.Index }, token);
 
 								results[target] = await ReadMatchesAsync (target, path, result, token);
 								changed = true;

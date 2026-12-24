@@ -476,11 +476,11 @@ namespace DoodleMail.Desktop {
 		}
 
 		TreeViewItem AddNode (TreeViewItem parent, string name, Location value, string key, string iconKey,
-			FolderAttributes attributes, int unread = 0, char separator = '/')
+			FolderAttributes attributes, int unread = 0, char separator = '/', string? fullName = null)
 		{
 			var node = FolderNode (name, iconKey);
 
-			ConfigureMailbox (node, value, key, new MailboxDetails (iconKey, attributes, separator), unread);
+			ConfigureMailbox (node, value, key, new MailboxDetails (iconKey, attributes, separator, fullName ?? value.Folder), unread);
 			InsertOrdered (parent, node);
 			nodes.Add (value, node);
 
@@ -581,7 +581,7 @@ namespace DoodleMail.Desktop {
 
 			var key = FormattableString.Invariant ($"local/{folder.Id}");
 			var node = AddNode (parent, folder.Id == LocalMailbox.Inbox ? "Inbox" : folder.Name, target, key,
-				folder.Id == LocalMailbox.Outbox ? "Outbox" : FolderIcon (folder.Attributes), folder.Attributes, unread);
+				folder.Id == LocalMailbox.Outbox ? "Outbox" : FolderIcon (folder.Attributes), folder.Attributes, unread, fullName: folder.FullName);
 
 			localNodes.Add (folder.Id, node);
 			RememberExpansion (node, key);

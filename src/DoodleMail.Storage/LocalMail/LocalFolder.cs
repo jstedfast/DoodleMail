@@ -285,6 +285,8 @@ namespace DoodleMail.Storage {
 		/// Collects folder UIDs matching a parsed search and the selected membership flags.
 		/// </summary>
 		/// <remarks>
+		/// Account and folder terms match Local Folders and this folder's name or full path.
+		/// A matching name in another folder does not include its memberships here.
 		/// Uses indexed metadata when possible. Received dates use the local calendar day of the archive's
 		/// internal date (import time if no internal date was supplied). Sent dates use the calendar day
 		/// written in the Date header; missing or invalid dates do not match sent-date tests.
@@ -313,6 +315,15 @@ namespace DoodleMail.Storage {
 		public long[] Query (MailSearchPlan plan, MailSortField field, bool descending, FolderFilter filter, CancellationToken cancellationToken)
 		{
 			ArgumentNullException.ThrowIfNull (plan);
+
+			if (plan.RequiresScope) {
+				var parts = new Stack<string> ();
+
+				for (LocalFolder? folder = this; folder != null && !folder.IsNamespace; folder = folder.ParentFolder as LocalFolder)
+					parts.Push (folder.Id == LocalMailbox.Inbox ? "Inbox" : folder.Name);
+
+				plan = plan.ForAccount (null).ForFolder (Id == LocalMailbox.Inbox ? "Inbox" : Name, string.Join ("/", parts), FullName);
+			}
 
 			return store.GetResultUids (Id, plan, field, descending, filter, cancellationToken);
 		}

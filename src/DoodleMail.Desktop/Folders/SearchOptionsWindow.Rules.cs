@@ -319,7 +319,7 @@ namespace DoodleMail.Desktop {
 
 				ToolTip.SetTip (field, description + " (" + (selected?.Example ?? FolderQuery.Quote (example)) + ")");
 				comparison.ItemsSource = kind switch {
-					SearchValueKind.Address or SearchValueKind.Text => new[] { "contains", "doesn't contain" },
+					SearchValueKind.Address or SearchValueKind.Text or SearchValueKind.Account => new[] { "contains", "doesn't contain" },
 					SearchValueKind.FileName or SearchValueKind.FuzzyText or SearchValueKind.SavedSearch => new[] { "matches", "doesn't match" },
 					SearchValueKind.Date or SearchValueKind.Age or SearchValueKind.Size => new[] { "include", "exclude" },
 					SearchValueKind.SizeComparison => new[] { "greater than", "less than" },
