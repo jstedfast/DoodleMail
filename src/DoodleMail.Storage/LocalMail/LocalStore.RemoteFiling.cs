@@ -78,8 +78,8 @@ namespace DoodleMail.Storage {
 			var staged = WriteMessages ((tx, paths) => {
 				var row = Append (tx, paths, source.CopyTo, LocalMailbox.Drafts, null, null, false, false, null, default)!;
 
-				if (account != Guid.Empty || target != null)
-					SaveReplyLink (tx, row, "draft", account == Guid.Empty ? null : account, target);
+				// The link also identifies an accountless draft independently of copies of its MIME bytes.
+				SaveReplyLink (tx, row, "draft", account == Guid.Empty ? null : account, target);
 
 				RetireDraft (tx, previous, remote ? row.EmailId : null);
 

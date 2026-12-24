@@ -391,6 +391,8 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("thread:(messageid:root@example.org) subject:reply", new uint[] { 2 })]
 		[TestCase ("-thread:(subject:reply)", new uint[] { 3 })]
 		[TestCase ("thread:(is:read) OR subject:test3", new uint[] { 3, 2, 1 }, "UID SEARCH SEEN")]
+		[TestCase ("thread:(is:draft)", new uint[] { 3 }, "UID SEARCH DRAFT")]
+		[TestCase ("thread:(is:forwarded)", new uint[] { 2, 1 }, "UID SEARCH KEYWORD $Forwarded")]
 		public async Task ThreadSearchNeedsCompleteConversationEvidence (string text, uint[] expected, string? search = null)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
@@ -2015,7 +2017,7 @@ namespace DoodleMail.Storage.Tests
 						var parent = uid == 3 ? "\"<first@example.org> <root@example.org>\"" : "NIL";
 						var id = uid == 1 ? "root" : "notroot" + uid;
 						var subject = uid == 2 ? "reply" : "test" + uid;
-						var flags = uid == 1 ? "\\Seen" : "";
+						var flags = uid == 1 ? "\\Seen $forwarded" : uid == 3 ? "\\Draft" : "";
 						var header = uid == 1 ? "\r\n" : $"References: <{(uid == 2 ? "root" : "other")}@example.org>\r\n\r\n";
 
 						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} FLAGS ({flags}) ENVELOPE (NIL \"{subject}\" NIL NIL NIL NIL NIL NIL {parent} \"<{id}@example.org>\") BODY[HEADER.FIELDS (REFERENCES)] {{{header.Length}}}\r\n{header})");
@@ -2037,6 +2039,8 @@ namespace DoodleMail.Storage.Tests
 						if (requested.Contains (uid))
 							await writer.WriteLineAsync ($"* {index} FETCH (UID {uid.Id} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
 					}
+				} else if (messageIds && command == "UID SEARCH DRAFT") {
+					await writer.WriteLineAsync ("* SEARCH 3");
 				} else if (excerpts && command == "UID SEARCH ALL") {
 					await writer.WriteLineAsync ("* SEARCH 1 2 3");
 				} else if (textSearch && command is "UID SEARCH ALL" or "UID SEARCH UNDELETED") {

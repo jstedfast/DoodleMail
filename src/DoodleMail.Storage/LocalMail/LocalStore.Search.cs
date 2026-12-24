@@ -203,6 +203,7 @@ namespace DoodleMail.Storage {
 		/// <param name="Unread">Whether this membership is unread.</param>
 		/// <param name="Flagged">Whether this membership is flagged.</param>
 		/// <param name="Answered">Whether this membership is marked as answered.</param>
+		/// <param name="Draft">Whether this is the saved draft membership when the query tests draft status.</param>
 		/// <param name="Size">The archived MIME file length in bytes.</param>
 		/// <param name="InternalTicks">The archive's receipt instant in UTC ticks.</param>
 		/// <param name="ReferenceTime">The reference time shared by all rows in the query.</param>
@@ -210,7 +211,7 @@ namespace DoodleMail.Storage {
 		/// <param name="Threads">Expanded folder-local UIDs for each conversation predicate.</param>
 		/// <param name="Metadata">Values obtained after the scan's SQLite snapshot was opened.</param>
 		/// <param name="Headers">Outer headers read for this row only, never persisted as a complete set.</param>
-		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, bool Answered, long Size, long InternalTicks,
+		readonly record struct SearchRow (SqliteDataReader Reader, bool Unread, bool Flagged, bool Answered, bool Draft, long Size, long InternalTicks,
 			DateTimeOffset ReferenceTime, int MimeColumn, Dictionary<MailSearchPlan.ThreadQuery, ThreadMatches>? Threads,
 			SearchMetadata? Metadata = null, IList<Header>? Headers = null)
 		{
@@ -439,6 +440,11 @@ namespace DoodleMail.Storage {
 			case SearchTerm.NotFlagged: return !row.Flagged;
 			case SearchTerm.Answered: return row.Answered;
 			case SearchTerm.NotAnswered: return !row.Answered;
+			case SearchTerm.Draft: return row.Draft;
+			case SearchTerm.NotDraft: return !row.Draft;
+			// Local memberships have no IMAP keywords, including $Forwarded.
+			case SearchTerm.Keyword: return false;
+			case SearchTerm.NotKeyword: return true;
 			case SearchTerm.Filter when query is MailSearchPlan.ThreadQuery thread:
 				var hits = row.Threads![thread];
 				var uid = row.Reader.GetInt64 (0);
@@ -789,12 +795,14 @@ namespace DoodleMail.Storage {
 			var usesHeaders = UsesMessageHeaders (with) || UsesMessageHeaders (without);
 			var usesReferences = usesHeaders && (UsesMessageHeaders (with, UsesReferences) || UsesMessageHeaders (without, UsesReferences));
 			var usesMime = MimeSearchQuery.ContainsFilter (with) || MimeSearchQuery.ContainsFilter (without);
+			bool checkDraft = mailbox == LocalMailbox.Drafts && plan.TestsDraft;
 
 			cmd.Transaction = transaction;
 			cmd.CommandText = "SELECT uid,id,subject,sender,unread,flagged,size,internal_ticks,has_attachments" +
 				(usesHeaders ? ",list_id_headers,to_headers,cc_headers,bcc_headers,sent_date,sender_headers,reply_to_headers,in_reply_to_headers,message_id" : string.Empty) +
 				(usesReferences ? ",thread_refs" : string.Empty) +
 				",answered" +
+				(checkDraft ? ",EXISTS (SELECT 1 FROM reply_links r WHERE r.email=memberships.email AND r.kind='draft' AND r.draft_uid=memberships.uid AND memberships.deleted=0) AS draft" : string.Empty) +
 				(usesMime ? ",attachment_names,mime_types,mime_protection" : string.Empty) +
 				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
 				MembershipPredicate (filter) + SearchIndexPredicate (cmd, IndexExpression (with, without)) + order;
@@ -810,7 +818,7 @@ namespace DoodleMail.Storage {
 
 				while (reader.Read ()) {
 					var row = new SearchRow (reader, reader.GetBoolean (4), reader.GetBoolean (5), reader.GetBoolean (answeredColumn),
-						reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn, threads);
+						checkDraft && reader.GetBoolean (answeredColumn + 1), reader.GetInt64 (6), reader.GetInt64 (7), plan.ReferenceTime, mimeColumn, threads);
 
 					if (MatchesPlan (with, without, row, usesHeaders, headerReader, backfill, cancellationToken, match)) {
 						var uid = reader.GetInt64 (0);

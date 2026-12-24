@@ -201,6 +201,8 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("unread", SearchSyntax.Outlook, SearchValueKind.Boolean, "Unread status", "yes", aliases: ["isunread"]),
 			new MailSearchOperator ("flagged", SearchSyntax.Outlook, SearchValueKind.Boolean, "Flagged status", "yes", aliases: ["isflagged", "flag", "hasflag"]),
 			new MailSearchOperator ("answered", SearchSyntax.Outlook, SearchValueKind.Boolean, "Answered status", "yes", aliases: ["isanswered"]),
+			new MailSearchOperator ("draft", SearchSyntax.Outlook, SearchValueKind.Boolean, "Draft status", "yes", aliases: ["isdraft"]),
+			new MailSearchOperator ("forwarded", SearchSyntax.Outlook, SearchValueKind.Boolean, "Forwarded status", "yes", aliases: ["isforwarded"]),
 			new MailSearchOperator ("signed", SearchSyntax.Outlook, SearchValueKind.Boolean, "Signed MIME message", "yes", aliases: ["issigned"]),
 			new MailSearchOperator ("encrypted", SearchSyntax.Outlook, SearchValueKind.Boolean, "Encrypted MIME message", "yes", aliases: ["isencrypted"]),
 			new MailSearchOperator ("hasattachment", SearchSyntax.Outlook, SearchValueKind.Boolean, "Attachment presence", "yes", aliases: ["hasattachments"]),
@@ -237,6 +239,8 @@ namespace DoodleMail.Storage {
 			const string unflagged = "Messages not flagged for follow-up";
 			const string answered = "Messages marked as answered";
 			const string unanswered = "Messages not marked as answered";
+			const string draft = "Messages marked as drafts";
+			const string forwarded = "Messages marked as forwarded";
 			const string signed = "Messages with a signed MIME wrapper";
 			const string encrypted = "Messages with an encrypted MIME wrapper";
 			const string attachments = "Messages with attachments";
@@ -255,6 +259,7 @@ namespace DoodleMail.Storage {
 					("starred", "Messages marked with a star"), ("unstarred", "Messages without a star"),
 					("flagged", flagged), ("unflagged", unflagged),
 					("answered", answered), ("unanswered", unanswered),
+					("draft", draft), ("forwarded", forwarded),
 					("signed", signed), ("encrypted", encrypted)
 				],
 				"has" => [("attachment", attachments)],
@@ -262,6 +267,8 @@ namespace DoodleMail.Storage {
 				"unread" => BooleanSuggestions (unread, read),
 				"flagged" => BooleanSuggestions (flagged, unflagged),
 				"answered" => BooleanSuggestions (answered, unanswered),
+				"draft" => BooleanSuggestions (draft, "Messages not marked as drafts"),
+				"forwarded" => BooleanSuggestions (forwarded, "Messages not marked as forwarded"),
 				"signed" => BooleanSuggestions (signed, "Messages without a signed MIME wrapper"),
 				"encrypted" => BooleanSuggestions (encrypted, "Messages without an encrypted MIME wrapper"),
 				"hasattachment" => BooleanSuggestions (attachments, "Messages without attachments"),

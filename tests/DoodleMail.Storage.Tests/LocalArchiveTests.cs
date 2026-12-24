@@ -501,6 +501,28 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void DraftAndForwardedSearchUseRecordedStateRatherThanFoldersOrSubjects ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				using var message = new MemoryStream ("Subject: Fwd: report\r\n\r\ntext"u8.ToArray ());
+				var drafts = store.GetFolder (LocalMailbox.Drafts);
+				var saved = store.SaveReplyDraft (Guid.Empty, message, false, null);
+				var copy = drafts.CopyTo (saved.Uid, drafts);
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+
+				Assert.That (StructuredQuery (drafts, "is:draft -is:forwarded", SearchSyntax.Gmail), Is.EqualTo (new[] { saved.Uid }));
+				Assert.That (StructuredQuery (drafts, "draft:no forwarded:no", SearchSyntax.Outlook), Is.EqualTo (new[] { copy }));
+				Assert.That (StructuredQuery (drafts, "is:forwarded", SearchSyntax.Gmail), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void StructuredSearchUsesSortedMembershipMetadataBeforeOpeningMimeFiles ()
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-structured-");

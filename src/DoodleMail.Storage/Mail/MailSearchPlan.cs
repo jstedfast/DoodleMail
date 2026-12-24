@@ -678,6 +678,13 @@ namespace DoodleMail.Storage {
 			get { return ContainsTerm (query => query.Term is SearchTerm.Older or SearchTerm.Younger, false); }
 		}
 
+		/// <summary>
+		/// Gets whether this scan needs draft metadata. Conversation operands run their own scans.
+		/// </summary>
+		internal bool TestsDraft {
+			get { return ContainsTerm (query => query.Term is SearchTerm.Draft or SearchTerm.NotDraft, false); }
+		}
+
 		bool ContainsTerm (Func<SearchQuery, bool> matches, bool includeThreads = true)
 		{
 			return ContainsTerm (WithAttachments, matches, includeThreads) ||
@@ -762,7 +769,8 @@ namespace DoodleMail.Storage {
 		/// Both also support <c>filename:</c> for attachment name substrings or whole-name
 		/// patterns containing asterisks, <c>ext:</c> for final extensions and <c>mimetype:</c>
 		/// for body parts including inline parts, such as <c>image/*</c>.
-		/// Answered searches check the folder's Answered flag. Signed and encrypted searches
+		/// Answered and draft searches check membership state. Forwarded searches check
+		/// the IMAP <c>$Forwarded</c> keyword. Signed and encrypted searches
 		/// check the outer MIME wrapper without verifying signatures or decrypting content.
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
@@ -1902,6 +1910,10 @@ namespace DoodleMail.Storage {
 						gmailExtension = true;
 
 						return Both (lower == "answered" ? SearchQuery.Answered : SearchQuery.NotAnswered);
+					case "draft" or "forwarded":
+						gmailExtension = true;
+
+						return Both (lower == "draft" ? SearchQuery.Draft : SearchQuery.HasKeyword ("$Forwarded"));
 					case "signed" or "encrypted":
 						gmailExtension = true;
 
@@ -2004,6 +2016,8 @@ namespace DoodleMail.Storage {
 				case "unread": return Both (Boolean (value) ? SearchQuery.NotSeen : SearchQuery.Seen);
 				case "flagged": return Both (Boolean (value) ? SearchQuery.Flagged : SearchQuery.NotFlagged);
 				case "answered": return Both (Boolean (value) ? SearchQuery.Answered : SearchQuery.NotAnswered);
+				case "draft": return Both (Boolean (value) ? SearchQuery.Draft : SearchQuery.NotDraft);
+				case "forwarded": return Both (Boolean (value) ? SearchQuery.HasKeyword ("$Forwarded") : SearchQuery.NotKeyword ("$Forwarded"));
 				case "signed" or "encrypted":
 					var protection = Both (new MimeSearchQuery ("protection", field.Name));
 

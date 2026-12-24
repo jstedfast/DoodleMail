@@ -336,7 +336,7 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (SearchSuggestion.Find ("cont", 4, SearchSyntax.Outlook, false).Single ().Text, Is.EqualTo ("content:"));
 			Assert.That (gmail.Single ().Text, Is.EqualTo ("is:"));
 			Assert.That (outlook.Select (match => match.Text), Is.EquivalentTo (new[] {
-				"isread:", "isunread:", "isflagged:", "isanswered:", "issigned:", "isencrypted:"
+				"isread:", "isunread:", "isflagged:", "isanswered:", "isdraft:", "isforwarded:", "issigned:", "isencrypted:"
 			}));
 			foreach (var match in outlook) {
 				Assert.That (match.Label, Is.EqualTo (match.Text));
@@ -376,9 +376,13 @@ namespace DoodleMail.Storage.Tests {
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "is:ans", "is:answered")]
 		[TestCase (SearchSyntax.Gmail, "is:una", "is:unanswered")]
+		[TestCase (SearchSyntax.Gmail, "is:dr", "is:draft")]
+		[TestCase (SearchSyntax.Gmail, "is:for", "is:forwarded")]
 		[TestCase (SearchSyntax.Gmail, "is:sig", "is:signed")]
 		[TestCase (SearchSyntax.Gmail, "is:enc", "is:encrypted")]
 		[TestCase (SearchSyntax.Outlook, "isanswered:n", "answered:no")]
+		[TestCase (SearchSyntax.Outlook, "isdraft:y", "draft:yes")]
+		[TestCase (SearchSyntax.Outlook, "isforwarded:n", "forwarded:no")]
 		[TestCase (SearchSyntax.Outlook, "issigned:t", "signed:true")]
 		[TestCase (SearchSyntax.Outlook, "isencrypted:f", "encrypted:false")]
 		public void MessageStateCompletionsRoundTripThroughAdvancedRules (SearchSyntax syntax, string prefix, string expected)

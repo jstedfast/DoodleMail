@@ -243,10 +243,14 @@ active filter. For example, these find unread messages from Amy with attachments
 | `from:amy is:unread has:attachment` | `from:amy read:no hasattachment:yes` |
 | `is:unanswered` | `answered:no` |
 | `is:answered` | `answered:yes` |
+| `is:draft` | `draft:yes` |
+| `is:forwarded` | `forwarded:yes` |
 | `is:signed` | `signed:yes` |
 | `is:encrypted` | `encrypted:yes` |
 
 Answered searches check the flag on each folder's copy of a message.
+Draft searches find saved local drafts or IMAP messages marked `\Draft`.
+Forwarded searches find originals marked with the IMAP `$Forwarded` keyword.
 Signed and encrypted searches check the outer MIME wrapper without
 verifying signatures, decrypting messages or downloading message bodies.
 
