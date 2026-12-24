@@ -6,9 +6,9 @@
 
 [Setup]
 AppId=DoodleMail
-AppName=DoodleMail
+AppName=Doodle Mail
 AppVersion={#AppVersionString}
-AppPublisher=DoodleMail
+AppPublisher=Doodle Mail
 DefaultDirName={localappdata}\Programs\DoodleMail
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -25,12 +25,15 @@ SolidCompression=yes
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
+[InstallDelete]
+Type: files; Name: "{userprograms}\DoodleMail.lnk"
+
 [Icons]
-Name: "{userprograms}\DoodleMail"; Filename: "{app}\DoodleMail.Desktop.exe"
+Name: "{userprograms}\Doodle Mail"; Filename: "{app}\DoodleMail.Desktop.exe"
 
 [Run]
 Filename: "https://developer.microsoft.com/microsoft-edge/webview2/"; Description: "Download the required Microsoft Edge WebView2 Runtime"; Flags: shellexec postinstall skipifsilent; Check: not HasWebView2
-Filename: "{app}\DoodleMail.Desktop.exe"; Description: "Launch DoodleMail"; Flags: nowait postinstall skipifsilent; Check: HasWebView2
+Filename: "{app}\DoodleMail.Desktop.exe"; Description: "Launch Doodle Mail"; Flags: nowait postinstall skipifsilent; Check: HasWebView2
 
 [Code]
 function HasWebView2: Boolean;

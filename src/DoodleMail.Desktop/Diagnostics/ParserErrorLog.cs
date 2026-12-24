@@ -112,7 +112,7 @@ namespace DoodleMail.Desktop {
 							try {
 								File.Delete (old);
 							} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-								Trace.TraceWarning ("DoodleMail parser log retention: {0}", ex.GetType ().Name);
+								Trace.TraceWarning ("Doodle Mail parser log retention: {0}", ex.GetType ().Name);
 							}
 						}
 					}
@@ -120,13 +120,13 @@ namespace DoodleMail.Desktop {
 					file.Flush ();
 				}
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				Trace.TraceWarning ("DoodleMail parser log unavailable: {0}", ex.GetType ().Name);
+				Trace.TraceWarning ("Doodle Mail parser log unavailable: {0}", ex.GetType ().Name);
 			} finally {
 				entries.Writer.TryComplete ();
 				try {
 					file?.Dispose ();
 				} catch (IOException ex) {
-					Trace.TraceWarning ("DoodleMail parser log flush failed: {0}", ex.GetType ().Name);
+					Trace.TraceWarning ("Doodle Mail parser log flush failed: {0}", ex.GetType ().Name);
 				}
 			}
 		}

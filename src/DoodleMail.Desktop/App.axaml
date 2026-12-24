@@ -6,7 +6,7 @@
              xmlns:local="clr-namespace:DoodleMail.Desktop"
              xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              RequestedThemeVariant="Default"
-             Name="DoodleMail">
+             Name="Doodle Mail">
   <Application.Styles>
     <FluentTheme/>
     <StyleInclude Source="avares://DoodleMail.Desktop/Themes/SharedStyles.axaml"/>

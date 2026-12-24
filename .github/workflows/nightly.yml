@@ -44,7 +44,7 @@ jobs:
           * **Windows:** Run the unsigned .exe installer. Microsoft Edge WebView2 is required.
           * **Debian/Ubuntu:** Run \`sudo apt install ./doodlemail-linux-amd64.deb\`.
 
-          Include the version from Settings > General > About DoodleMail with feedback.
+          Include the version from Settings > General > About Doodle Mail with feedback.
           EOF
           options=(--title "Nightly Build" --prerelease --latest=false --notes-file notes.md)
           if gh release view nightly >/dev/null; then

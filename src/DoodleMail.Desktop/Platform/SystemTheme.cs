@@ -37,7 +37,7 @@ namespace DoodleMail.Desktop {
 		/// Gets whether the desktop allows decorative animations.
 		/// </summary>
 		/// <remarks>
-		/// Avalonia exposes no reduced-motion setting, so DoodleMail checks <c>DOODLEMAIL_REDUCE_MOTION</c> instead.
+		/// Avalonia exposes no reduced-motion setting, so Doodle Mail checks <c>DOODLEMAIL_REDUCE_MOTION</c> instead.
 		/// </remarks>
 		/// <value><see langword="true"/> if the variable is absent, empty or <c>0</c>; otherwise <see langword="false"/>.</value>
 		internal static bool ClientAreaAnimation => Environment.GetEnvironmentVariable ("DOODLEMAIL_REDUCE_MOTION") is null or "" or "0";
@@ -145,7 +145,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// Uses the shell on Windows, <c>open</c> on macOS and <c>xdg-open</c> on Linux. Never pass a URL from a message without checking its scheme first.
-		/// On Linux the launched program does not inherit <c>LD_LIBRARY_PATH</c>: it is only needed to load DoodleMail's own
+		/// On Linux the launched program does not inherit <c>LD_LIBRARY_PATH</c>: it is only needed to load Doodle Mail's own
 		/// native libraries (for example under <c>nix-shell</c>) and makes browsers built against other library versions fail
 		/// to start. It also gets back the session's <c>WAYLAND_DISPLAY</c>, which Avalonia's GTK helper replaces with a
 		/// placeholder when the web view starts GTK; Qt-based launchers such as KDE's then failed to reach the compositor.

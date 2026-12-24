@@ -72,7 +72,7 @@ namespace DoodleMail.Desktop {
 				_ => "Use personal key for account"
 			};
 			Explanation.Text = action switch {
-				PersonalKeyAction.Generate => "Generate a signing key and an encryption subkey for this account. Use a strong passphrase you can recover; DoodleMail does not save it.",
+				PersonalKeyAction.Generate => "Generate a signing key and an encryption subkey for this account. Use a strong passphrase you can recover; Doodle Mail does not save it.",
 				PersonalKeyAction.Import => $"Restore {Path.GetFileName (importPath)} using its existing passphrase. Choose the account whose mailbox appears on the key.",
 				_ => $"Set this personal key as the account's preferred key:\n{fingerprint}"
 			};

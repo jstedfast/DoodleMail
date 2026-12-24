@@ -7,7 +7,7 @@
     <Label Target="{Binding #SentList}" Content="_Sent messages"/>
     <ComboBox x:Name="SentList" HorizontalAlignment="Stretch"/>
     <CheckBox x:Name="ServerCopies" Margin="0,8,0,3" Content="My server automatically saves a copy in Sent"/>
-    <TextBlock TextWrapping="Wrap" Text="If checked, DoodleMail won't upload a second copy after sending."/>
+    <TextBlock TextWrapping="Wrap" Text="If checked, Doodle Mail won't upload a second copy after sending."/>
     <Label Target="{Binding #DraftList}" Content="_Drafts"/>
     <ComboBox x:Name="DraftList" HorizontalAlignment="Stretch"/>
     <Label Target="{Binding #ArchiveList}" Content="_Archive"/>

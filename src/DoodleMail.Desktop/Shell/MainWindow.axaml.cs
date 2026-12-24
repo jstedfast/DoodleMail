@@ -181,7 +181,7 @@ namespace DoodleMail.Desktop {
 				var timing = App.Current.BeginClose ();
 				IsEnabled = false;
 
-				Status.Text = "Closing DoodleMail...";
+				Status.Text = "Closing Doodle Mail...";
 				deliveryStop.Cancel ();
 				previewIdle.Stop ();
 				autoReadTimer.Stop ();
@@ -527,7 +527,7 @@ namespace DoodleMail.Desktop {
 
 				UpdateNotificationStyle ();
 			} catch (Exception ex) when (IsMailError (ex)) {
-				await MessageBox.ShowAsync (this, ex.Message, "Cannot open DoodleMail archive");
+				await MessageBox.ShowAsync (this, ex.Message, "Cannot open Doodle Mail archive");
 				Close ();
 			}
 		}
@@ -1054,7 +1054,7 @@ namespace DoodleMail.Desktop {
 					count++;
 				}
 			} catch (Exception ex) when (IsMailError (ex)) {
-				await MessageBox.ShowAsync (this, $"Imported {count} before stopping: {ex.Message}", "DoodleMail");
+				await MessageBox.ShowAsync (this, $"Imported {count} before stopping: {ex.Message}", "Doodle Mail");
 			} finally {
 				try {
 					OnRefreshFolder (this, e);

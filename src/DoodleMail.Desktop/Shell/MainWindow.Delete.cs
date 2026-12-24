@@ -258,7 +258,7 @@ namespace DoodleMail.Desktop {
 					SetMovePreview (preview, null);
 
 					var message = ex is ImapProtocolException && attempted
-						? $"The server returned an invalid reply. The move outcome is unconfirmed; DoodleMail will refresh the folder without retrying {verb}.\n\n{ex.Message}"
+						? $"The server returned an invalid reply. The move outcome is unconfirmed; Doodle Mail will refresh the folder without retrying {verb}.\n\n{ex.Message}"
 						: $"Could not finish {(archiving ? "archiving" : "deleting")} messages: {ex.Message}";
 
 					if (location == target)

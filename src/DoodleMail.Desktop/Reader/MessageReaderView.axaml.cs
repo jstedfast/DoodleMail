@@ -516,7 +516,7 @@ namespace DoodleMail.Desktop {
 			try {
 				browser = CreateBrowser (BrowserHost);
 			} catch (Exception ex) when (ex is DllNotFoundException or TypeInitializationException or InvalidOperationException or IOException) {
-				Trace.TraceWarning ("DoodleMail reader browser failed to start: {0}", ex.Message);
+				Trace.TraceWarning ("Doodle Mail reader browser failed to start: {0}", ex.Message);
 				browserError = ex.Message;
 			}
 		}
@@ -1372,7 +1372,7 @@ namespace DoodleMail.Desktop {
 
 				text = await browser.EvaluateAsync<string> ($"return {frame}?.contentWindow.getSelection().toString() ?? '';");
 			} catch (Exception ex) when (ex is not OutOfMemoryException) {
-				Trace.TraceWarning ("DoodleMail reader could not read the selection ({0}).", ex.GetType ().Name);
+				Trace.TraceWarning ("Doodle Mail reader could not read the selection ({0}).", ex.GetType ().Name);
 				return null;
 			}
 
@@ -1428,7 +1428,7 @@ namespace DoodleMail.Desktop {
 			try {
 				ready = await browser!.EvaluateAsync<bool> (ReaderDocument.PreparePrint);
 			} catch (Exception ex) when (ex is not OutOfMemoryException) {
-				Trace.TraceWarning ("DoodleMail reader could not prepare the print layout ({0}).", ex.GetType ().Name);
+				Trace.TraceWarning ("Doodle Mail reader could not prepare the print layout ({0}).", ex.GetType ().Name);
 				return false;
 			}
 
@@ -1497,7 +1497,7 @@ namespace DoodleMail.Desktop {
 				if (closed)
 					return true;
 
-				Trace.TraceWarning ("DoodleMail could not open the print preview ({0}).", ex.GetType ().Name);
+				Trace.TraceWarning ("Doodle Mail could not open the print preview ({0}).", ex.GetType ().Name);
 				return false;
 			} finally {
 				if (!closed)

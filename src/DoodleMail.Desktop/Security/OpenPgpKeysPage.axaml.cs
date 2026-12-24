@@ -29,7 +29,7 @@ namespace DoodleMail.Desktop {
 		readonly Window owner;
 
 		/// <summary>
-		/// Creates the key manager for the current DoodleMail profile.
+		/// Creates the key manager for the current Doodle Mail profile.
 		/// </summary>
 		/// <remarks>
 		/// The page borrows the profile stores and reads the key list when loaded. It queries the account

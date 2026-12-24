@@ -141,7 +141,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Stores and retrieves DoodleMail's master key through libsecret's non-variadic API.
+		/// Stores and retrieves Doodle Mail's master key through libsecret's non-variadic API.
 		/// </summary>
 		/// <remarks>
 		/// Only a successful lookup with no matching entry permits creating a new key in the keyring.
@@ -238,7 +238,7 @@ namespace DoodleMail.Desktop {
 			internal static bool Store (string secret)
 			{
 				using var call = new Call ();
-				using var label = new Utf8 ("DoodleMail credential key");
+				using var label = new Utf8 ("Doodle Mail credential key");
 				using var password = new Utf8 (secret);
 
 				bool stored = secret_password_storev_sync (call.Schema, call.Attributes, IntPtr.Zero, label.Pointer, password.Pointer, IntPtr.Zero, out var error);
@@ -300,7 +300,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				/// <summary>
-				/// Gets the schema describing DoodleMail's keyring entry.
+				/// Gets the schema describing Doodle Mail's keyring entry.
 				/// </summary>
 				/// <value>A borrowed pointer to the native <c>SecretSchema</c>, valid until disposal.</value>
 				internal IntPtr Schema { get; }

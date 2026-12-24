@@ -46,7 +46,7 @@ namespace DoodleMail.Desktop {
 			bool mail = command.Manual.StartsWith ("mailto:", StringComparison.OrdinalIgnoreCase);
 			string action = mail ? "Open a message to review and send the unsubscribe request?" :
 				$"Open {new Uri (command.Manual).IdnHost} in your browser to finish unsubscribing?";
-			string reason = command.OneClick == null ? "This list requires another step." : "DoodleMail could not verify one-click unsubscribe.";
+			string reason = command.OneClick == null ? "This list requires another step." : "Doodle Mail could not verify one-click unsubscribe.";
 
 			if (await MessageBox.ShowAsync (this, $"{reason}\n\n{action}\n\nExisting messages will not be deleted.",
 				"Unsubscribe", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)

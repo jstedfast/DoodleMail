@@ -159,7 +159,7 @@ namespace DoodleMail.Desktop {
 		static string Setting (string suffix)
 		{
 			return RegistrationSetting (suffix) is { Length: > 0 } value
-				? value : throw new InvalidOperationException ($"Set DOODLEMAIL_{suffix} for DoodleMail's desktop app registration, then restart DoodleMail.");
+				? value : throw new InvalidOperationException ($"Set DOODLEMAIL_{suffix} for Doodle Mail's desktop app registration, then restart Doodle Mail.");
 		}
 
 		static Task OpenSystemBrowserAsync (Uri url)
@@ -255,7 +255,7 @@ namespace DoodleMail.Desktop {
 					// Google may omit scope when it granted the requested scopes. IMAP/SMTP
 					// still verifies mail access; optional People permissions are checked below.
 					if (!contacts && tokens.Scope is { Length: > 0 } mailScopes && !mailScopes.Split (' ').Contains (GoogleMailScope))
-						throw new InvalidOperationException ("Sign in again and allow DoodleMail to access Gmail.");
+						throw new InvalidOperationException ("Sign in again and allow Doodle Mail to access Gmail.");
 
 					if (contacts && tokens.Scope is { Length: > 0 } authorized && !authorized.Split (' ').Contains (GoogleContactsScope))
 						throw new InvalidOperationException ("Reconnect this Gmail account to grant contacts access.");
@@ -264,7 +264,7 @@ namespace DoodleMail.Desktop {
 						throw new InvalidOperationException ("Reconnect this Gmail account to grant directory photo access.");
 
 					return (login, tokens.AccessToken, Encoding.UTF8.GetBytes (tokens.RefreshToken ??
-						throw new InvalidOperationException ("Google did not grant offline access. Revoke the old DoodleMail grant and sign in again.")),
+						throw new InvalidOperationException ("Google did not grant offline access. Revoke the old Doodle Mail grant and sign in again.")),
 						DateTimeOffset.UtcNow.AddSeconds (tokens.ExpiresInSeconds ?? 0));
 				case MailHost.Microsoft365:
 					var app = PublicClientApplicationBuilder.Create (Setting ("MICROSOFT_CLIENT_ID"))

@@ -4,6 +4,8 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <Product>Doodle Mail</Product>
+    <AssemblyTitle>Doodle Mail</AssemblyTitle>
     <RollForward>Major</RollForward>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>

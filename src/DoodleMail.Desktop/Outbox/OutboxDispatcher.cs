@@ -79,7 +79,7 @@ namespace DoodleMail.Desktop {
 			try {
 				return new FileStream (lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 			} catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) {
-				return null; // Another DoodleMail instance is responsible for this archive.
+				return null; // Another Doodle Mail instance is responsible for this archive.
 			}
 		}
 

@@ -19,7 +19,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the profile's key database. Direct observations in it remain isolated by receiving account.
 		/// </summary>
-		/// <value>The shared OpenPGP key store in DoodleMail's local application data directory.</value>
+		/// <value>The shared OpenPGP key store in Doodle Mail's local application data directory.</value>
 		internal static OpenPgpKeyStore Keys { get; } = new OpenPgpKeyStore (
 			Path.Combine (Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail"));
 

@@ -15,7 +15,7 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class MailAlert
 	{
-		const string Title = "DoodleMail", Text = "New mail has arrived in your Inbox.";
+		const string Title = "Doodle Mail", Text = "New mail has arrived in your Inbox.";
 
 		/// <summary>
 		/// Shows (or refreshes) the new-mail notification.

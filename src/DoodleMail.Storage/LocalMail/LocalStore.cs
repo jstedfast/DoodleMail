@@ -18,11 +18,11 @@ namespace DoodleMail.Storage {
 	/// Stores immutable MIME files and indexes their folder memberships in SQLite.
 	/// </summary>
 	/// <remarks>
-	/// Connecting establishes a local, already-authenticated session. Credentials are not encryption keys: the database and message files are not encrypted by DoodleMail.
+	/// Connecting establishes a local, already-authenticated session. Credentials are not encryption keys: the database and message files are not encrypted by Doodle Mail.
 	/// </remarks>
 	public sealed partial class LocalStore : MailStore
 	{
-		const int ArchiveApplicationId = 0x444D4C41; // "DMLA": DoodleMail Local Archive.
+		const int ArchiveApplicationId = 0x444D4C41; // "DMLA": Doodle Mail Local Archive.
 		readonly Dictionary<long, LocalFolder> folderCache = new Dictionary<long, LocalFolder> ();
 		readonly LocalFolder namespaceRoot;
 		readonly string connectionString;
@@ -65,7 +65,7 @@ namespace DoodleMail.Storage {
 			if (version == 0) {
 				CreateArchive (cmd);
 			} else if (version is < 1 or > 10) {
-				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
+				throw new NotSupportedException ($"Unsupported Doodle Mail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
 

@@ -6,7 +6,7 @@ namespace DoodleMail.Storage {
 	/// </summary>
 	/// <remarks>
 	/// Gmail and Microsoft 365 use IMAP with provider-specific OAuth sign-in. POP3 has
-	/// no server folder hierarchy, so DoodleMail files its drafts and sent messages locally.
+	/// no server folder hierarchy, so Doodle Mail files its drafts and sent messages locally.
 	/// </remarks>
 	public enum MailHost
 	{

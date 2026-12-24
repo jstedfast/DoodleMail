@@ -134,7 +134,7 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// <paramref name="button"/> does not identify a supported set of choices.
 		/// </exception>
-		internal static async Task<MessageBoxResult> ShowAsync (Window? owner, string text, string caption = "DoodleMail",
+		internal static async Task<MessageBoxResult> ShowAsync (Window? owner, string text, string caption = "Doodle Mail",
 			MessageBoxButton button = MessageBoxButton.OK, MessageBoxImage image = MessageBoxImage.None,
 			MessageBoxResult defaultResult = MessageBoxResult.None)
 		{

@@ -3,7 +3,7 @@
 Choose **Settings → Mail → Search → Search syntax** to switch between
 **Gmail-style** (the default) and **Outlook-style**. You can use either
 syntax with any account, including Local Folders. The setting changes how
-DoodleMail reads your query, not which mailboxes it searches.
+Doodle Mail reads your query, not which mailboxes it searches.
 
 For example, to find unread PDF invoices from Amy, try:
 
@@ -63,7 +63,7 @@ Choose **Hide conversation** to return to the selected result.
 
 The conversation stays within the selected search scope and the result's
 account. For example, if the scope includes Inbox and Sent, `folder:Inbox`
-can show a Sent reply as context. DoodleMail checks IMAP if threading
+can show a Sent reply as context. Doodle Mail checks IMAP if threading
 headers are missing and won't show a count for an incomplete search of
 that account. Opening a card doesn't change the list selection. **Select
 All** and bulk actions still apply only to search results.
@@ -78,9 +78,9 @@ to pick one of the composer's 18 swatches. The default is magenta (`#FF00FF`).
 High contrast mode uses the system selection colors instead.
 
 With previews enabled, a local body match shows a short excerpt from the
-matching text. If the subject or sender already settled the search, DoodleMail
+matching text. If the subject or sender already settled the search, Doodle Mail
 doesn't open the message just to make a snippet. For IMAP, the list first
-looks for a match in the preview. If none is visible, DoodleMail looks in
+looks for a match in the preview. If none is visible, Doodle Mail looks in
 the cached original or cached text parts for the displayed rows. It never
 downloads a message or part just for a snippet, so a server-only match
 may appear without a highlight.
@@ -88,7 +88,7 @@ may appear without a highlight.
 For `filename:` and `ext:` searches, the preview shows the first matching
 attachment name instead of body text. For example, `filename:regression`
 shows **Attachment:** gcc-**regression**-fix.patch. Wildcard searches
-highlight the literal parts of the pattern. DoodleMail uses indexed names
+highlight the literal parts of the pattern. Doodle Mail uses indexed names
 or IMAP message structure, without downloading the attachment.
 
 ## Accounts and folders
@@ -108,7 +108,7 @@ first. Both fields ignore case.
 Use the complete folder name or the full path starting below the account
 heading. Separate levels with `/` or use the server's own path delimiter.
 `folder:archives` does not match `Old Archives` or `Archives/2026`. If several
-folders have the same name, DoodleMail searches all of them, even within
+folders have the same name, Doodle Mail searches all of them, even within
 one account. Type `folder:` to see names and paths from the folder tree.
 
 ## Words, phrases and groups
@@ -145,7 +145,7 @@ within that word, never across punctuation or spaces.
 | Senders at example.org, excluding subdomains | `from:*@example.org` |
 | The literal text “compil*” in a subject | `subject:"compil*"` |
 
-Without a field, DoodleMail checks Subject, From and body. Address fields
+Without a field, Doodle Mail checks Subject, From and body. Address fields
 check words in names and addresses separately. The special `*@example.org`
 form checks only the actual mailbox domain, never a display name.
 
@@ -175,14 +175,14 @@ but don't count toward the gap.
 
 Local matching ignores case and matches whole words, not substrings.
 Both operands must occur in the same subject, mailbox name, address or
-visible body part. Without a field, DoodleMail checks Subject, From and
+visible body part. Without a field, Doodle Mail checks Subject, From and
 body. Quote each phrase separately. A pair is one condition for `NOT`,
 `AND` and `OR`. In **Advanced options**, it stays in **Current query**.
 
 In Gmail syntax, `budget AROUND 5 forecast` allows either order. Quoting
 the entire expression (`"budget AROUND 5 forecast"`) requires that order.
 When the whole query can run natively on Gmail, Gmail decides the match.
-Otherwise DoodleMail uses the local word-gap rules. Use `NEAR/n` or `ADJ/n`
+Otherwise Doodle Mail uses the local word-gap rules. Use `NEAR/n` or `ADJ/n`
 to request those rules even on Gmail.
 
 Local Folders index both HTML source and the visible text produced by
@@ -211,7 +211,7 @@ never turn a value into a pattern.
 Quote patterns containing spaces, parentheses, braces or search operators.
 Write regex escapes directly: `\d` matches a digit, `\\` matches a backslash,
 and `\"` inserts a quote. Matching ignores case by default. For case-sensitive
-matching use `regex:(subject:"(?-i)Invoice")`. DoodleMail uses the .NET
+matching use `regex:(subject:"(?-i)Invoice")`. Doodle Mail uses the .NET
 non-backtracking engine and reports invalid or unsupported patterns, including
 lookarounds and backreferences. Use ordinary Boolean grouping and negation,
 but don't nest `regex:` or `fuzzy:` inside either type of group.
@@ -227,7 +227,7 @@ Put other filters outside the group, as in `is:unread regex:(subject:^Re:)`.
 Body patterns test each visible text part separately, skipping attachments,
 embedded messages and HTML markup. IMAP searches can fetch missing headers,
 envelopes and MIME structure, but never download bodies to evaluate a pattern.
-If cached originals or text sections can't settle the result, DoodleMail
+If cached originals or text sections can't settle the result, Doodle Mail
 reports partial coverage. `NOT regex:(body:invoice)` won't include a message
 just because its body is missing. A matching subject in an `OR` can still
 confirm a result without the body.
@@ -250,7 +250,7 @@ confirm a result without the body.
 
 In either syntax, `from:amy body:(invoice OR receipt)` requires one of
 those words in the body, not just in the subject or sender. `body:` is a
-DoodleMail extension to Gmail-style syntax, not a native Gmail operator.
+Doodle Mail extension to Gmail-style syntax, not a native Gmail operator.
 
 Use `participant:amy participant:lee` to find messages involving both
 people, regardless of who wrote them. To find messages where Amy was
@@ -263,12 +263,12 @@ Neither extra address counts toward `participant:`.
 
 In either syntax, use `me` in any of the address fields above. For example,
 `recipient:me -to:me` finds messages where you were copied but weren't in To.
-DoodleMail uses each account's configured address and cached sending aliases.
+Doodle Mail uses each account's configured address and cached sending aliases.
 Local Folders can contain mail from several accounts, so they use all those
 addresses. Use an explicit address inside `fuzzy:(...)`.
 
 To find a list identifier without reading headers, right-click a message
-and choose **Find messages like this...**. DoodleMail suggests its List-Id
+and choose **Find messages like this...**. Doodle Mail suggests its List-Id
 or, if unavailable, its From address.
 
 ## Search any message header
@@ -314,7 +314,7 @@ if the message still lists that ID. Neither field searches subjects, body
 text, folder UIDs or archive IDs. Type part of an ID to see suggestions
 from loaded messages and their thread references.
 
-Use `messageid:` across accounts. On Gmail, DoodleMail translates it to
+Use `messageid:` across accounts. On Gmail, Doodle Mail translates it to
 `rfc822msgid:` automatically, including in searches such as
 `label:work messageid:abc@example.org`. Gmail-style syntax also accepts
 `rfc822msgid:` as an alias, even for local mail and other providers.
@@ -340,10 +340,10 @@ scope contribute. To include Sent replies when searching Inbox, choose a
 scope that includes both folders. A `folder:` inside a group limits which
 messages can satisfy that group; outside it, `folder:` limits the results.
 
-Conversations never cross accounts. DoodleMail links folders using server
+Conversations never cross accounts. Doodle Mail links folders using server
 thread IDs, message IDs and reply headers, not a shared subject alone.
 If the IMAP cache lacks a complete inventory, threading headers or enough
-information to decide a condition, DoodleMail checks the server. If a
+information to decide a condition, Doodle Mail checks the server. If a
 folder still can't be searched, results for that account are withheld
 rather than treating missing messages as nonmatches.
 
@@ -378,7 +378,7 @@ have no draft record.
 
 Forwarded searches find the **original** message marked with the IMAP
 `$Forwarded` keyword, not a message with `Fwd:` in its subject. Not all
-clients set this keyword. DoodleMail doesn't set it when forwarding, and
+clients set this keyword. Doodle Mail doesn't set it when forwarding, and
 Local Folders don't store forwarding history.
 
 Signed and encrypted searches check only the outer MIME type. They recognize
@@ -423,7 +423,7 @@ Date header.
 
 For dates that move each time you search, use `today`, `yesterday`,
 `"this week"`, `"last week"`, `"this month"`, `"last month"`, `"this year"`
-or `"last year"`. DoodleMail uses your local date and your region's first
+or `"last year"`. Doodle Mail uses your local date and your region's first
 day of the week. Choosing **Yesterday** in the calendar instead inserts a
 **fixed date**.
 
@@ -469,13 +469,13 @@ one. Missing names and circular references produce errors.
 
 ## Server requirements and offline results
 
-DoodleMail checks local mail and cached IMAP data first when possible.
+Doodle Mail checks local mail and cached IMAP data first when possible.
 Missing data is not a negative match: for example, a message whose MIME
 structure is unknown cannot yet be counted as having no attachments.
 
 For ordinary text searches, a definite local match or nonmatch takes
 precedence over the server's text matching. If the cache is incomplete,
-DoodleMail can still ask IMAP which messages are present, check flags
+Doodle Mail can still ask IMAP which messages are present, check flags
 and obtain the sort order. It asks the server to match text only for
 messages it cannot decide locally, including new arrivals. Native Gmail
 and fuzzy searches use the server's matching rules.
@@ -499,13 +499,13 @@ count and `?` means a count is unavailable.
 `deliveredto:amy@example.org`, `is:important`,
 `has:drive` and `+invoice`. They require Gmail
 syntax and a server supporting `X-GM-EXT-1`. They do not expand the selected
-folder scope. DoodleMail cannot send a mixed expression such as
+folder scope. Doodle Mail cannot send a mixed expression such as
 `label:travel ext:pdf` directly to Gmail. Save `label:travel` as **Travel**
 and use `query:Travel ext:pdf` to evaluate the label on Gmail and the
-extension in DoodleMail.
+extension in Doodle Mail.
 
 **Fuzzy matching.** In either syntax, `fuzzy:invoice` or
 `fuzzy:(subject:invoice OR from:amy)` requests approximate text matching
 from an IMAP server supporting `SEARCH=FUZZY`. Keep non-text filters
-outside the group, as in `fuzzy:invoice ext:pdf`. DoodleMail reports when
+outside the group, as in `fuzzy:invoice ext:pdf`. Doodle Mail reports when
 fuzzy matching is unavailable rather than substituting an exact search.

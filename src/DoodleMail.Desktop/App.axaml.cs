@@ -13,7 +13,7 @@ using MimeKit.Cryptography;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Starts the DoodleMail desktop client and registers legacy character encodings for reading mail.
+	/// Starts the Doodle Mail desktop client and registers legacy character encodings for reading mail.
 	/// </summary>
 	/// <remarks>
 	/// The code-page provider is registered before the first message is opened so that
@@ -31,7 +31,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Gets the running application.
 		/// </summary>
-		/// <value>The DoodleMail instance registered with Avalonia during startup.</value>
+		/// <value>The Doodle Mail instance registered with Avalonia during startup.</value>
 		internal static new App Current => (App) Application.Current!;
 
 		/// <summary>

@@ -83,7 +83,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Explains how to configure browser sign-in when no Google desktop registration is available.
 		/// </summary>
-		internal const string MissingRegistration = $"Save Google's Desktop app JSON as {RegistrationFile} beside settings.json, or set DOODLEMAIL_GOOGLE_CLIENT_SECRET and restart DoodleMail.";
+		internal const string MissingRegistration = $"Save Google's Desktop app JSON as {RegistrationFile} beside settings.json, or set DOODLEMAIL_GOOGLE_CLIENT_SECRET and restart Doodle Mail.";
 
 		/// <summary>
 		/// The browser endpoint where the user grants access to Google services.
@@ -279,8 +279,8 @@ namespace DoodleMail.Desktop {
 				var code = query["code"];
 
 				await RespondAsync (context.Response, error == null && !string.IsNullOrEmpty (code)
-					? "Sign-in complete. You can close this window and return to DoodleMail."
-					: "Sign-in was not completed. You can close this window and return to DoodleMail.").ConfigureAwait (false);
+					? "Sign-in complete. You can close this window and return to Doodle Mail."
+					: "Sign-in was not completed. You can close this window and return to Doodle Mail.").ConfigureAwait (false);
 
 				if (error != null)
 					throw new GoogleTokenException (error, error == "access_denied" ? "Google sign-in was cancelled." : $"Google sign-in failed ({error}).");
@@ -291,7 +291,7 @@ namespace DoodleMail.Desktop {
 
 		static async Task RespondAsync (HttpListenerResponse response, string message)
 		{
-			var body = Encoding.UTF8.GetBytes ("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>DoodleMail</title></head>" +
+			var body = Encoding.UTF8.GetBytes ("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Doodle Mail</title></head>" +
 				"<body style=\"font-family:sans-serif;margin:3em\"><p>" + WebUtility.HtmlEncode (message) + "</p></body></html>");
 
 			response.ContentType = "text/html; charset=utf-8";

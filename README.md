@@ -1,6 +1,6 @@
-# DoodleMail
+# Doodle Mail
 
-DoodleMail is a desktop email client. DoodleMail is licensed under the GNU
+Doodle Mail is a desktop email client. Doodle Mail is licensed under the GNU
 General Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE)
 for the full terms. Third-party dependencies retain their own licenses.
 
@@ -8,8 +8,8 @@ for the full terms. Third-party dependencies retain their own licenses.
 
 The [Nightly Build](https://github.com/jstedfast/DoodleMail/releases/tag/nightly)
 prerelease has two x64 downloads. Both use Native AOT and need no separate
-.NET installation. These builds use your existing DoodleMail profile, so
-back it up before testing or use a separate OS account. Close DoodleMail
+.NET installation. These builds use your existing Doodle Mail profile, so
+back it up before testing or use a separate OS account. Close Doodle Mail
 before installing an update.
 
 - **Windows:** Run `DoodleMail-win-x64.exe`. It installs for the current user
@@ -24,7 +24,7 @@ before installing an update.
 Install a newer download the same way. To uninstall, use Windows **Installed
 apps** or `sudo apt remove doodlemail`. Neither removes your mail or accounts.
 When reporting a problem, include the version from **Settings → General →
-About DoodleMail**. Don't include private messages or credentials.
+About Doodle Mail**. Don't include private messages or credentials.
 
 ## Building installers
 
@@ -71,7 +71,7 @@ its run number and attempt as the second argument to `publish.ps1`.
 - [x] Synced contacts, lists, categories and local Favorites live in `contacts.db`, versioned separately
   from accounts. Upgrading from before version 4 preserves contacts and Favorites and requests a full
   sync to populate group memberships. Version 5 adds device-only list descriptions.
-  To reset only contacts, close DoodleMail and move `contacts.db`
+  To reset only contacts, close Doodle Mail and move `contacts.db`
   aside. The next sync downloads a full contact list using the existing account
   grant. Providers cannot restore local Favorites, list descriptions or device-only Google categories. Keep `accounts.db`.
 - [x] **Local Contacts** and their lists, categories and favorites live in `local-contacts.db`. This is an
@@ -91,7 +91,7 @@ for every registered vCard property or extension.
 ## Mailing list unsubscribe
 
 Choose **Unsubscribe** next to **Junk** on the Home toolbar to leave existing mail alone. Opening a
-message does not contact the list. On click, DoodleMail checks that a valid DKIM
+message does not contact the list. On click, Doodle Mail checks that a valid DKIM
 signature covers both unsubscribe headers before sending the [one-click
 request](https://www.rfc-editor.org/rfc/rfc8058) over HTTPS. If the list requires
 a manual step or verification fails, you can open its web page or review an
@@ -99,20 +99,20 @@ email in the composer instead. Neither option deletes mail.
 
 The arrow opens a menu with the same **Unsubscribe** action, **Unsubscribe and delete**
 for just the open message, and **Unsubscribe and delete all** for mail from the
-same list in **the current folder**. DoodleMail matches `List-Id` first. If both
+same list in **the current folder**. Doodle Mail matches `List-Id` first. If both
 messages lack that header, the complete HTTPS unsubscribe links must match
 exactly, including query parameters. Lists that change the link with every
-message may match only the open message. For IMAP, DoodleMail syncs missing
+message may match only the open message. For IMAP, Doodle Mail syncs missing
 list headers in the background when you open a folder. **Unsubscribe and delete all**
 stays disabled until every message in the folder has been checked. Counting
 matches then uses only the local cache. Review the list, folder and count
 before confirming. The count includes messages hidden by a search or filter.
-DoodleMail uses the normal Delete action only after the list accepts the request,
+Doodle Mail uses the normal Delete action only after the list accepts the request,
 and only for the messages counted, not later arrivals.
 
 ## Folder search
 
-See the [DoodleMail search syntax guide](docs/search.md) for supported
+See the [Doodle Mail search syntax guide](docs/search.md) for supported
 operators, examples in both syntaxes, and server requirements.
 
 Type a word or phrase and press Enter to search the **Current folder**. Use the
@@ -133,7 +133,7 @@ match. Copies in different folders remain separate. Select messages across
 folders to mark, copy, move, archive or delete them. Archive and Delete use
 each message's own account.
 
-DoodleMail checks the local archive and IMAP caches first. In **Current folder**,
+Doodle Mail checks the local archive and IMAP caches first. In **Current folder**,
 it can skip IMAP search and sorting when the cache matches the last synchronized
 mailbox inventory and can determine every match and its sort order. Use **Refresh**
 to check the server for changes. Broader searches query only the mailboxes that
@@ -185,7 +185,7 @@ Give it a name, then select that name from the bookmark menu to run it again.
 The search remembers its original folder or account, scope, syntax, message
 filter and sort order. It saves the query, not the results, so `newer_than:7d`
 always searches the last seven days. If the original folder or account is
-unavailable, DoodleMail tells you instead of searching a different mailbox.
+unavailable, Doodle Mail tells you instead of searching a different mailbox.
 **Delete saved search** removes only the saved definition, not any messages.
 
 Use `query:Receipts` or `query:"Work mail"` to reuse a saved search's criteria
@@ -263,7 +263,7 @@ in either syntax to find text in a specific message header.
 
 Use `messageid:abc@example.org` to find a message by its complete Message-ID
 or `references:abc@example.org` to find replies that list the identifier in
-References or In-Reply-To. DoodleMail translates `messageid:` to Gmail's
+References or In-Reply-To. Doodle Mail translates `messageid:` to Gmail's
 native `rfc822msgid:` when available. Gmail-style syntax accepts either spelling.
 
 In either syntax, `filename:"quarterly report"` finds that phrase anywhere
@@ -278,7 +278,7 @@ or `received:06/01/2026..06/30/2026 messagesize:>5MB`. In a local archive,
 received dates use the stored internal date (usually the import date unless
 one was supplied); Outlook-style `sent:` searches the message's Date header.
 
-On ordinary IMAP servers DoodleMail translates the supported fields to MailKit
+On ordinary IMAP servers Doodle Mail translates the supported fields to MailKit
 search criteria. For attachment checks it uses cached MIME structure or fetches
 `BODYSTRUCTURE` for undecided candidates, without downloading attachments or
 marking messages read. In offline previews a missing structure is **unknown**,
@@ -297,13 +297,13 @@ rebuild the index in the background to include visible HTML text and
 individual mailbox names and addresses.
 
 The IMAP cache indexes decoded subjects and addresses with FTS5. Between
-foreground operations, DoodleMail indexes cached originals and text parts in
+foreground operations, Doodle Mail indexes cached originals and text parts in
 small batches. Searches can still read and index files awaiting a batch.
 Copies share the same index entry until the cache evicts the file. Protected
 cache content is not copied into the index.
 
 When MailKit generates a preview locally, the server sometimes returns an
-entire text part within the preview request. DoodleMail can keep that text
+entire text part within the preview request. Doodle Mail can keep that text
 for offline search and excerpts without downloading it again. It is not a
 copy of the original MIME headers. Truncated responses and server-generated
 previews do not count as complete body text. Indexing never downloads mail,
@@ -317,7 +317,7 @@ than silently dropping part of the query.
 Relative day searches such as `newer_than:2d` and `older_than:7d` use the
 IMAP `YOUNGER` and `OLDER` keys only when the connection advertises
 [`WITHIN`](https://www.rfc-editor.org/rfc/rfc5032).
-Otherwise DoodleMail searches a broad date range and checks message
+Otherwise Doodle Mail searches a broad date range and checks message
 `INTERNALDATE` timestamps against one fixed cutoff, preserving rolling
 24-hour periods even under `OR` and negation. The server clock is used for
 native `WITHIN`; local refinement uses the client clock. Relative calendar
@@ -338,13 +338,13 @@ Missing IMAP text can leave results incomplete, even under `NOT`.
 
 `fuzzy:invoice` requests server-defined approximate matching in either syntax
 and requires [`SEARCH=FUZZY`](https://www.rfc-editor.org/rfc/rfc6203);
-offline or on an unsupported server, DoodleMail
+offline or on an unsupported server, Doodle Mail
 reports the limitation instead of substituting an exact search.
 
 ### Gmail and Outlook search syntax
 
 These are mail search-box examples, not IMAP commands or a list of features
-already implemented in DoodleMail.
+already implemented in Doodle Mail.
 
 | Find messages by... | Gmail | Outlook |
 |---|---|---|
@@ -392,7 +392,7 @@ passphrase and signs the complete MIME body, including attachments, before
 the message enters the Outbox. Canceling or entering the wrong passphrase
 leaves the message unqueued. Drafts remember the choice but are not signed
 or encrypted. This version supports personal keys with a signing-capable
-primary, including keys generated in DoodleMail; it does not yet sign with
+primary, including keys generated in Doodle Mail; it does not yet sign with
 a signing subkey.
 
 A gray open lock on a recipient chip means a usable OpenPGP key is available.
@@ -457,7 +457,7 @@ another account's preference.
 **Export…** writes only the public certificate for sharing. **Back up secret key…** is for recovery:
 it writes a portable private-key file encrypted with the key's existing
 passphrase. Keep the backup private and keep its passphrase safe separately;
-DoodleMail does not save it or provide a reset. To recover on a new desktop
+Doodle Mail does not save it or provide a reset. To recover on a new desktop
 profile, add the mail account and use **Import…** with the backup.
 Copying `openpgp.db` alone is not a portable secret-key backup.
 
@@ -471,10 +471,10 @@ message readable. A signed attachment does not authenticate the enclosing mail.
 
 ### Inline OpenPGP in the reader
 
-For `multipart/alternative`, DoodleMail normally prefers HTML. If the plain-text
+For `multipart/alternative`, Doodle Mail normally prefers HTML. If the plain-text
 body contains a complete ASCII-armored `PGP SIGNED MESSAGE` or `PGP MESSAGE`
 block, **the reader shows the plain-text version instead**. An HTML alternative
-can say something different. DoodleMail never verifies one version and displays
+can say something different. Doodle Mail never verifies one version and displays
 the other, or falls back to HTML if verification fails or you cancel unlock.
 This also applies when a mailing list wraps the alternatives in `multipart/mixed`.
 Inline detection is limited to `text/plain` body parts up to 16 MiB before
@@ -502,7 +502,7 @@ includes the MIME structure and attachments.
 
 ### OpenPGP storage
 
-DoodleMail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
+Doodle Mail uses BouncyCastle for OpenPGP packets and a shared `openpgp.db`
 alongside `accounts.db` for persistence:
 
 | Record | Storage and behavior |
@@ -513,7 +513,7 @@ alongside `accounts.db` for persistence:
 | Account preference | Map an account ID to its preferred personal-key fingerprint. Changing the preferred key does not delete shared keys. |
 
 Importing a certificate does not verify its identity, and key exports do not
-carry DoodleMail's local decisions. Future web-of-trust support can add
+carry Doodle Mail's local decisions. Future web-of-trust support can add
 introducer ownertrust separately: verifying Alice's fingerprint does not
 authorize her to vouch for Bob. Likewise, account-specific Autocrypt peer state records
 what key a sender advertised, not what key the user verified.
@@ -521,16 +521,16 @@ what key a sender advertised, not what key the user verified.
 ## Design note: ownership of offline IMAP indexes
 
 For now, the message-list sort indexes live in MailKit's OfflineImap library.
-DoodleMail decides how priority headers rank a message, but OfflineImap builds
+Doodle Mail decides how priority headers rank a message, but OfflineImap builds
 the Importance index alongside From, Subject and Size. As a result, even a
 client that only wants to sort by size must supply an importance policy.
 
-Revisit this boundary if more DoodleMail-specific columns or policies appear.
-First consider keeping the list indexes in DoodleMail and updating them from
+Revisit this boundary if more Doodle Mail-specific columns or policies appear.
+First consider keeping the list indexes in Doodle Mail and updating them from
 a reliable feed of membership and summary changes, without reading MailKit's
 private SQLite tables. That would leave UID validity, synchronization and
 offline edit replay in MailKit. If maintaining that boundary proves more
-complex than owning the code, consider moving OfflineImap into DoodleMail
+complex than owning the code, consider moving OfflineImap into Doodle Mail
 rather than designing an extension framework for a single client.
 
 ## Future idea: optional AI assistance
@@ -590,7 +590,7 @@ formatted HTML mail; for plain-text mail it changes only the editor.
 
 Desktop preferences are stored in `%LOCALAPPDATA%\DoodleMail\settings.json`,
 including window sizes, reading pane layout, threading, sorting, column widths,
-and trusted image hosts. DoodleMail no longer reads the pre-release `.txt`
+and trusted image hosts. Doodle Mail no longer reads the pre-release `.txt`
 preference files. Accounts, credentials, and mail are not stored in
 `settings.json`.
 
@@ -598,16 +598,16 @@ preference files. Accounts, credentials, and mail are not stored in
 options, all off by default. After checking contact and directory photos,
 the message list and reader try the enabled sources in this order:
 
-1. **BIMI brand logos.** DoodleMail uses MimeKit to check the original message
+1. **BIMI brand logos.** Doodle Mail uses MimeKit to check the original message
    locally. It requires a full, aligned DKIM signature and a passing, enforcing
    DMARC policy (quarantine or reject at 100%). It never downloads a message
    just to check a logo. DNS lookups disclose the domains being checked, and the
    domain's logo host can learn your IP address and when you view mail.
-   DoodleMail looks up the default BIMI selector and accepts static SVG Tiny PS
+   Doodle Mail looks up the default BIMI selector and accepts static SVG Tiny PS
    artwork over HTTPS. It does not validate mark certificates.
-2. **Gravatar.** DoodleMail sends Gravatar a SHA-256 hash of the email address
+2. **Gravatar.** Doodle Mail sends Gravatar a SHA-256 hash of the email address
    to request a G-rated photo.
-3. **Website icons.** DoodleMail sends Google the sender's domain, not the
+3. **Website icons.** Doodle Mail sends Google the sender's domain, not the
    mailbox address, to request its favicon. Common personal mail domains such
    as `gmail.com` and `outlook.com` are skipped for both kinds of logos.
 
@@ -630,11 +630,11 @@ never send addresses to Graph or Google People.
 For an existing mailbox, select its Inbox in Mail and choose **View > Reconnect**
 to grant the additional permissions. Photo lookups never open a consent prompt.
 
-Signing in to Gmail or Microsoft 365 grants DoodleMail access to sync and edit
+Signing in to Gmail or Microsoft 365 grants Doodle Mail access to sync and edit
 your personal contacts. For an account added before contacts were included in
 sign-in, select its mailbox in Mail and choose **Reconnect** to grant access.
 Opening People, typing a recipient, and editing a contact never open a browser
-to request permissions. DoodleMail caches contact details locally; typing in
+to request permissions. Doodle Mail caches contact details locally; typing in
 To, Cc, or Bcc searches **Local Contacts** alongside the selected From account's cache,
 never another mailbox's contacts. Both sources work offline. Exact email
 addresses rank above prefix and substring matches; favorites break ties. Suggestions
@@ -787,7 +787,7 @@ To delete several contacts, check their rows and choose **Delete**. Review the
 account and contact count before confirming. Filtering drops checks on hidden
 rows, and changing folders clears the checks.
 
-To change an existing contact, select **Edit**. For synced contacts, DoodleMail loads the latest
+To change an existing contact, select **Edit**. For synced contacts, Doodle Mail loads the latest
 contact online using the selected account's sign-in. Switching editor sections
 keeps your changes in the form. **Save** updates the selected address book;
 **Cancel** does not.
@@ -814,7 +814,7 @@ message was already read.
 Under **Settings > Mail > Mark as read**, choose immediate marking, a delay, or no automatic marking.
 
 **Mark as read** and **Mark as unread** update the selected IMAP rows immediately,
-without clearing the list. DoodleMail saves the change locally before sending it.
+without clearing the list. Doodle Mail saves the change locally before sending it.
 The folder badge and unread total follow the server's count as it confirms batches,
 not the number of messages selected. They keep the last confirmed count while offline.
 If the server is offline, the edit survives a restart and is retried when the
@@ -822,11 +822,11 @@ account reconnects. If the server opens the folder read-only, the previous state
 is restored. A bulk command reports how many messages it skipped because their
 UIDs were not yet known; it never guesses a UID from a list position.
 
-While watching an IMAP folder, DoodleMail also picks up read and unread changes
+While watching an IMAP folder, Doodle Mail also picks up read and unread changes
 from other clients. It updates cached and visible messages in place, preserving
 your selection, scroll position, and any newer local edit still waiting to sync.
 
-While an IMAP folder is open and idle, DoodleMail fills its on-disk message list
+While an IMAP folder is open and idle, Doodle Mail fills its on-disk message list
 cache in small batches. In Index order it starts at the top and works down the
 list (newest first by default); other sorts use ascending mailbox order. It
 reuses an ordered `UID SEARCH ALL` snapshot collected after the initial page is
@@ -834,11 +834,11 @@ displayed. Even rows without summaries then have known identities. Idle batches
 use `UID FETCH` only for UIDs without cached envelopes. Foreground work takes
 priority after the current batch. This does not download full messages or
 attachments. If the connection drops during background sync (for example,
-after sleep), DoodleMail retries the active folder using saved credentials.
+after sleep), Doodle Mail retries the active folder using saved credentials.
 Retry delays start at two seconds and grow to at most one minute. Switching
 folders cancels the pending retry; already cached summaries are kept.
 
-When scrolling, DoodleMail reads locally available summaries before fetching
+When scrolling, Doodle Mail reads locally available summaries before fetching
 missing rows. For IMAP Index order it keeps verified server positions in
 `positions.db` alongside the account cache. Positions from a different mailbox
 generation, message count, or next UID are not reused. Older caches without
@@ -846,7 +846,7 @@ position data are indexed as pages are visited or filled in the background.
 
 ## Local action timings
 
-DoodleMail writes tab-separated timings to
+Doodle Mail writes tab-separated timings to
 `%LOCALAPPDATA%\DoodleMail\Logs\actions-*.tsv` in both Debug and Release.
 Nothing is uploaded. The columns are UTC time, action ID (within the process),
 action, stage, milliseconds since that action began, and the duration of the
@@ -876,7 +876,7 @@ queue fills, it drops timing records rather than delaying the UI.
 
 ## Local parser diagnostics
 
-When a mail library throws a format, argument, or protocol exception, DoodleMail
+When a mail library throws a format, argument, or protocol exception, Doodle Mail
 writes a separate `parser-errors-*.tsv` file in `%LOCALAPPDATA%\DoodleMail\Logs`
 (`~/.local/share/DoodleMail/Logs` on Linux).
 These first-chance records include handled exceptions; a record alone does not
@@ -901,7 +901,7 @@ the writer falls behind, entries can be dropped rather than blocking mail work.
 
 ## Local IMAP protocol transcripts
 
-To capture a wire transcript for a reproduction, launch DoodleMail from PowerShell:
+To capture a wire transcript for a reproduction, launch Doodle Mail from PowerShell:
 
 ```powershell
 $env:DOODLEMAIL_DEVELOPER = '1'
@@ -926,13 +926,13 @@ before the next launch. Existing files are not erased; delete them when no longe
 
 ## Connecting accounts
 
-DoodleMail pins a revision of MailKit's `offline-imap` branch in
-`submodules\MailKit`. Clone DoodleMail with `--recurse-submodules`, or run
+Doodle Mail pins a revision of MailKit's `offline-imap` branch in
+`submodules\MailKit`. Clone Doodle Mail with `--recurse-submodules`, or run
 `git submodule update --init --recursive` from an existing checkout to obtain
 the pinned MailKit and MimeKit revisions. To test a different MailKit checkout,
 set the `MailKitSourceRoot` MSBuild property.
 
-DoodleMail uses [Avalonia](https://avaloniaui.net/) and runs on Windows and Linux
+Doodle Mail uses [Avalonia](https://avaloniaui.net/) and runs on Windows and Linux
 (x64). With the .NET 11 SDK (or newer), run
 `dotnet run --project src/DoodleMail.Desktop`, or open `DoodleMail.slnx` in
 Visual Studio or Rider, set `DoodleMail.Desktop` as the startup project, and
@@ -974,7 +974,7 @@ to print its headers and body. Select an IMAP folder to see messages in reverse 
 order (last added first) unless you have saved a different sort. This loads the
 visible page without sorting the whole IMAP folder. Choose **Date** for exact
 receipt-time order, which may differ for imported mail. On servers without SORT,
-DoodleMail can open a selected message between sort batches. DoodleMail reads
+Doodle Mail can open a selected message between sort batches. Doodle Mail reads
 summaries from the offline cache and fills gaps from IMAP. Selecting a message
 shows its headers and body. IMAP bodies are downloaded on demand and remain
 available offline. The reading pane uses the native web view to
@@ -982,7 +982,7 @@ render sanitized HTML. Plain text, including `format=flowed`, is converted to
 HTML by MimeKit. Embedded raster images are displayed from the message itself;
 scripts, remote resources, and navigation inside the reader are blocked.
 Clicking a web link opens the system browser. Clicking a `mailto:` link opens
-a DoodleMail composer where you can review the recipients, subject, and body before sending.
+a Doodle Mail composer where you can review the recipients, subject, and body before sending.
 
 Open the **⋯** on a folder row to see its total and unread counts. The menu
 includes folder operations, **Mark all as read**, favorites, and **Move up**
@@ -1011,7 +1011,7 @@ By default, a countdown appears above the status bar for ten seconds. Choose
 **Undo** to cancel delivery and return to the editor, or **Send now** to skip
 the remaining delay. Each message has its own countdown. **Settings → Mail →
 Compose → Undo send** offers Off, 5, 10, 20 or 30 seconds. This delays SMTP
-submission; it cannot recall mail after delivery starts. Closing DoodleMail
+submission; it cannot recall mail after delivery starts. Closing Doodle Mail
 leaves the message queued with its original deadline.
 
 In **Settings → Accounts → Your accounts**, drag the handle beside an account
@@ -1027,8 +1027,8 @@ open a browser. Select an address and choose **Save** to set a default on
 this device without changing the provider's settings.
 
 - **Gmail:** Choose **Manage in Gmail** to add, edit or remove **Send mail as**
-  addresses. Verify new addresses in Gmail, then refresh in DoodleMail.
-- **Microsoft 365:** DoodleMail reads the primary SMTP address and aliases
+  addresses. Verify new addresses in Gmail, then refresh in Doodle Mail.
+- **Microsoft 365:** Doodle Mail reads the primary SMTP address and aliases
   from your Microsoft Graph profile. Your Exchange Online administrator
   manages aliases and must enable **Sending from aliases** in the Exchange
   admin center under **Settings → Mail flow**. Otherwise Exchange may
@@ -1042,10 +1042,10 @@ draft's address is no longer available, choose a new one before sending.
 
 The arrow beside **Send** opens a menu with **Send** and
 **Schedule Send**. Choose **Schedule Send** to open a local date
-and time picker. Undo send does not delay scheduled messages. DoodleMail must be open to send; overdue messages are picked
+and time picker. Undo send does not delay scheduled messages. Doodle Mail must be open to send; overdue messages are picked
 up the next time it opens. After SMTP accepts a message, IMAP accounts file it
 in the account's **Sent** folder. If the server saves sent mail itself (the
-default setting for new Gmail, Microsoft 365, and Outlook.com accounts), DoodleMail
+default setting for new Gmail, Microsoft 365, and Outlook.com accounts), Doodle Mail
 does not append a second copy. For an existing account, choose **Manage** in
 Settings, enable **My server automatically saves a copy in Sent** under **Filing folders**, and save. POP3
 uses local **Sent** instead. **Save draft** stages IMAP drafts durably in
@@ -1098,7 +1098,7 @@ mailboxes or remove queued Outbox entries. To queue an existing `.eml`, use
 Call `Connect("localhost")` (or `ConnectAsync`) to start an
 already-authenticated local session; no server is contacted. `Authenticate` does
 not check or save a password. Neither the SQLite index nor the `.eml` files are
-encrypted by DoodleMail. Open a folder read-only for browsing or read-write for
+encrypted by Doodle Mail. Open a folder read-only for browsing or read-write for
 changing flags and filing messages. Protocol-specific features such as quotas,
 ACLs and modification sequences throw `NotSupportedException`.
 
@@ -1115,7 +1115,7 @@ copies. Both operations accept explicit internal dates independent of the MIME
 `Date` header.
 
 Enter your email address and select **Continue**. The wizard looks up only the domain in
-[Thunderbird's ISPDB](https://autoconfig.thunderbird.net/). DoodleMail caches
+[Thunderbird's ISPDB](https://autoconfig.thunderbird.net/). Doodle Mail caches
 successful provider profiles for 30 days and fills in the server settings and
 usernames locally. If the profile advertises OAuth2 on a recognized Microsoft
 or Google IMAP host and browser sign-in is configured, it starts automatically.
@@ -1127,7 +1127,7 @@ or **Other mail provider** for IMAP or POP3. For Google, save the downloaded
 `gmail_secret.json` beside `settings.json`, or set
 `DOODLEMAIL_GOOGLE_CLIENT_SECRET` for the built-in Google desktop client.
 
-For missing server settings, DoodleMail looks up IMAP and SMTP
+For missing server settings, Doodle Mail looks up IMAP and SMTP
 submission SRV records and checks the services without sending credentials.
 For manual setup, enter the account description and outgoing display name,
 then choose IMAP (the default) or POP3. Review the incoming settings and
@@ -1139,7 +1139,7 @@ For OAuth, mailbox users sign in through their default browser, not by pasting a
 
 | Provider | Registration |
 |---|---|
-| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permissions `User.Read` (sending identities), `Contacts.ReadWrite` and `MailboxSettings.ReadWrite` (Outlook categories). Sign-in requests consent for both services; DoodleMail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
+| Microsoft 365 | No client ID setup is required. To use your own registration, set `DOODLEMAIL_MICROSOFT_CLIENT_ID` to its public mobile/desktop client ID and configure the redirect `http://localhost`, delegated Exchange Online permissions `IMAP.AccessAsUser.All` and `SMTP.Send`, and delegated Microsoft Graph permissions `User.Read` (sending identities), `Contacts.ReadWrite` and `MailboxSettings.ReadWrite` (Outlook categories). Sign-in requests consent for both services; Doodle Mail acquires a separate Graph token rather than sending the Exchange token to Graph. For a single-tenant registration, also set `DOODLEMAIL_MICROSOFT_TENANT` to its tenant ID. SMTP AUTH must be enabled for the mailbox to send mail. |
 | Google / Gmail | Follow [Register a Google OAuth desktop client](#register-a-google-oauth-desktop-client) to enable the People API and configure Gmail and contacts access. |
 | Other IMAP / POP3 | The server type selects the incoming settings from Thunderbird's provider profile, with DNS discovery as a fallback. Only the domain is sent for discovery. Verify the proposed host before connecting; all settings remain editable. STARTTLS, when selected, is required. |
 
@@ -1154,7 +1154,7 @@ also need `https://www.googleapis.com/auth/directory.readonly` and a directory
 that permits access. Personal Gmail accounts do not request directory access.
 Neither contacts nor directory access is required to add a Gmail mailbox.
 
-After IMAP sign-in, DoodleMail suggests Sent and Drafts using the server's
+After IMAP sign-in, Doodle Mail suggests Sent and Drafts using the server's
 SPECIAL-USE roles (or XLIST), then unambiguous folder names. Choose other
 folders manually when the server doesn't advertise roles. Roles can remain
 unassigned for reading, but sending requires a Sent mapping and saving an IMAP
@@ -1163,7 +1163,7 @@ account in Settings, edit **Filing folders**, and select **Save**. If either map
 also offers **Choose filing folders** without discarding the message.
 POP3 has no server-side folders. In
 **Account settings** for a saved POP3 account, select
-**Download new messages to Local Inbox** to keep an offline copy. DoodleMail
+**Download new messages to Local Inbox** to keep an offline copy. Doodle Mail
 leaves originals on the server and remembers each account's UIDLs across
 restarts. Reliable incremental downloads require distinct UIDLs.
 
@@ -1172,8 +1172,8 @@ select the message to read the saved error, including after restarting.
 Select a scheduled message to see its send time.
 Failed or interrupted deliveries stay on hold until you choose **Retry delivery**.
 Once SMTP acceptance is recorded, a message still in Outbox needs only
-filing. DoodleMail retries the move to Sent, including after restart, without
-sending again or blocking other messages. If DoodleMail stops before recording
+filing. Doodle Mail retries the move to Sent, including after restart, without
+sending again or blocking other messages. If Doodle Mail stops before recording
 the server's reply, the outcome is unknown and the message stays on hold.
 If the connection dropped after submission, check whether the server already
 accepted the message before retrying. To cancel a pending schedule, remove
@@ -1185,11 +1185,11 @@ its `.eml` files.
 the sending server accepts the reply. Saving a draft or scheduling a send
 does not set the reply arrow. Changing the sending account does not change
 which message gets the arrow. If the original IMAP account is offline,
-DoodleMail retries the flag update without resending the reply.
+Doodle Mail retries the flag update without resending the reply.
 
 The link from a reply draft to the original is private to this installation.
 An uploaded draft carries an opaque `X-DoodleMail-Filing-Id`, not the original
-account, folder, or UID. Without a matching local record, DoodleMail does not
+account, folder, or UID. Without a matching local record, Doodle Mail does not
 guess which message to mark.
 
 Double-click a message in local Drafts or the account’s mapped Drafts folder to
@@ -1198,7 +1198,7 @@ saves without closing the composer. Changed drafts also autosave every 30 second
 typing can continue during autosave. Closing with unsaved edits lets you save
 them, discard just those edits, or keep writing. Sending or scheduling retires
 the saved draft once the Outbox entry is safely queued. Rich drafts reopen in the
-formatted editor. DoodleMail keeps a rich-text alternative in its drafts to restore
+formatted editor. Doodle Mail keeps a rich-text alternative in its drafts to restore
 editor formatting; this alternative is not sent. Drafts with body structures
 the editor cannot preserve (such as signed messages) remain available in the reader.
 
@@ -1223,19 +1223,19 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    With these scopes, External Testing refresh tokens
    expire after seven days.
 2. **Create the client.** Choose **Desktop app** (not **Web application**) and
-   name it `DoodleMail Development`. The browser redirects back to the desktop
+   name it `Doodle Mail Development`. The browser redirects back to the desktop
    app on a local port; no hosted redirect URL is needed. Download the client
    JSON when Google displays the credentials and keep it outside the repository.
-3. **Configure DoodleMail.** Rename the downloaded file to `gmail_secret.json`
+3. **Configure Doodle Mail.** Rename the downloaded file to `gmail_secret.json`
    and place it beside `settings.json`:
 
    - Windows: `%LOCALAPPDATA%\DoodleMail\gmail_secret.json`
    - Linux: `$XDG_DATA_HOME/DoodleMail/gmail_secret.json` (normally
      `~/.local/share/DoodleMail/gmail_secret.json`)
 
-   DoodleMail reads `installed.client_id` and `installed.client_secret` at
+   Doodle Mail reads `installed.client_id` and `installed.client_secret` at
    sign-in and token renewal. The file is plaintext; keep it readable only
-   by your user. DoodleMail does not copy these values into `settings.json`.
+   by your user. Doodle Mail does not copy these values into `settings.json`.
 
    **Environment override:** A nonblank `DOODLEMAIL_GOOGLE_CLIENT_SECRET`
    skips the file entirely. It uses `DOODLEMAIL_GOOGLE_CLIENT_ID` if set,
@@ -1259,12 +1259,12 @@ not an image. Its appearance in the editor or a recipient's app depends on that 
    ```
 
 4. **Verify mail and contacts.** In **Add account**, choose Google / Gmail
-   and use browser sign-in with the authorized account. DoodleMail requests
+   and use browser sign-in with the authorized account. Doodle Mail requests
    Gmail for IMAP and SMTP, contacts for sync and editing, and `openid` and
    `email` to verify the account. Open the Inbox, send yourself a message,
    and open **People** to see your saved contacts.
 
-DoodleMail verifies mailbox access before saving a profile. OAuth credentials
+Doodle Mail verifies mailbox access before saving a profile. OAuth credentials
 and generic mail passwords are encrypted with Windows current-user DPAPI, or on
 Linux with AES-GCM under a key kept in the desktop keyring (Secret Service); without
 a keyring the key falls back to a file readable only by you. Profile names and

@@ -127,7 +127,7 @@
         <MenuItem Header="Se_ttings" Click="OnSettings">
           <MenuItem.Icon><PathIcon Data="{StaticResource Settings}"/></MenuItem.Icon>
         </MenuItem>
-        <MenuItem Header="A_bout DoodleMail" Click="OnAbout">
+        <MenuItem Header="A_bout Doodle Mail" Click="OnAbout">
           <MenuItem.Icon><PathIcon Data="{StaticResource Info}"/></MenuItem.Icon>
         </MenuItem>
         <MenuItem Header="E_xit" Click="OnCloseWindow">

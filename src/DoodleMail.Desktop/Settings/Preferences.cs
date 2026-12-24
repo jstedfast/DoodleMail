@@ -1635,7 +1635,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Preferences backed by the current user's DoodleMail settings file in local application data.
+		/// Preferences backed by the current user's Doodle Mail settings file in local application data.
 		/// </summary>
 		internal static readonly Preferences User = new Preferences (Path.Combine (
 			Environment.GetFolderPath (Environment.SpecialFolder.LocalApplicationData), "DoodleMail", "settings.json"));
@@ -2013,7 +2013,7 @@ namespace DoodleMail.Desktop {
 			try {
 				return Load ()[key] is { } value ? value.Deserialize (TypeInfo<T> ()) : default;
 			} catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) {
-				Trace.TraceWarning ("Cannot read DoodleMail setting {0}: {1}", key, ex.Message);
+				Trace.TraceWarning ("Cannot read Doodle Mail setting {0}: {1}", key, ex.Message);
 				return default;
 			}
 		}

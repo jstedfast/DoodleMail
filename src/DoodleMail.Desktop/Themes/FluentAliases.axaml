@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <!--
   The WPF version used resource keys from WPF's Fluent theme (WinUI design tokens). Avalonia's Fluent theme does not
-  define them, so this dictionary maps each key DoodleMail uses to the WinUI light and dark values. Views keep
+  define them, so this dictionary maps each key Doodle Mail uses to the WinUI light and dark values. Views keep
   referring to these keys with DynamicResource and follow the theme variant automatically.
 -->
 <ResourceDictionary xmlns="https://github.com/avaloniaui"

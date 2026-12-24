@@ -552,7 +552,7 @@
               <RadioButton x:Name="AppearanceNav" Theme="{StaticResource SettingsSubpage}" Content="Appearance"/>
               <RadioButton x:Name="NotificationsNav" Theme="{StaticResource SettingsSubpage}" Content="Notifications"/>
               <RadioButton x:Name="AccessibilityNav" Theme="{StaticResource SettingsSubpage}" Content="Accessibility"/>
-              <RadioButton x:Name="AboutNav" Theme="{StaticResource SettingsSubpage}" Content="About DoodleMail" IsCheckedChanged="OnAboutSelected"/>
+              <RadioButton x:Name="AboutNav" Theme="{StaticResource SettingsSubpage}" Content="About Doodle Mail" IsCheckedChanged="OnAboutSelected"/>
             </StackPanel>
           </Border>
           <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="Language and time" IsVisible="{Binding #LanguageNav.IsChecked}">
@@ -632,7 +632,7 @@
               </Expander>
             </StackPanel>
           </HeaderedContentControl>
-          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="About DoodleMail" IsVisible="{Binding #AboutNav.IsChecked}">
+          <HeaderedContentControl Grid.Column="1" Theme="{StaticResource SettingsPage}" Header="About Doodle Mail" IsVisible="{Binding #AboutNav.IsChecked}">
             <StackPanel>
               <TextBlock Classes="SectionTitle" Text="Version"/>
               <Border BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="8">
@@ -648,7 +648,7 @@
                       <Setter Property="Background" Value="Transparent"/>
                     </Style>
                   </Grid.Styles>
-                  <Label x:Name="AppVersionLabel" Content="DoodleMail version:" Target="{Binding #AppVersion}" VerticalAlignment="Center"/>
+                  <Label x:Name="AppVersionLabel" Content="Doodle Mail version:" Target="{Binding #AppVersion}" VerticalAlignment="Center"/>
                   <TextBox Grid.Column="1" x:Name="AppVersion" AutomationProperties.LabeledBy="{Binding #AppVersionLabel}"/>
                   <Label Grid.Row="1" x:Name="AvaloniaVersionLabel" Content="Avalonia version:" Target="{Binding #AvaloniaVersion}" VerticalAlignment="Center"/>
                   <TextBox Grid.Row="1" Grid.Column="1" x:Name="AvaloniaVersion" AutomationProperties.LabeledBy="{Binding #AvaloniaVersionLabel}"/>
@@ -965,7 +965,7 @@
               <TextBlock TextWrapping="Wrap" Text="Change this for an individual message under Security. Sending and scheduling require a trusted email encryption certificate for you and each recipient. Send to blind recipients separately."/>
               <TextBlock Margin="0,8,0,0" TextWrapping="Wrap" Text="Required encryption protects draft bodies and attachments for your sending account. Subjects and address headers remain visible. Reopened encrypted drafts stay encrypted when saved or exported."/>
               <CheckBox x:Name="SignByDefault" Content="Digitally sign new messages by default" Margin="0,16,0,8" Click="OnSignByDefault"/>
-              <TextBlock TextWrapping="Wrap" Text="DoodleMail automatically selects a signing certificate from your personal certificate store. It must be trusted, match your From address, and have a private key. If signing fails, the message stays open and is not queued. When encryption is also selected, DoodleMail signs first, then encrypts."/>
+              <TextBlock TextWrapping="Wrap" Text="Doodle Mail automatically selects a signing certificate from your personal certificate store. It must be trusted, match your From address, and have a private key. If signing fails, the message stays open and is not queued. When encryption is also selected, Doodle Mail signs first, then encrypts."/>
               <Border Classes="SectionDivider">
                 <TextBlock Classes="SectionTitle" Text="Digital IDs (Certificates)"/>
               </Border>
@@ -1002,7 +1002,7 @@
             <StackPanel>
               <StackPanel.Styles><StyleInclude Source="avares://DoodleMail.Desktop/Security/KeyListStyles.axaml"/></StackPanel.Styles>
               <TextBlock Classes="SectionTitle" Text="Sender photos"/>
-              <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Text="When no contact photo is available, DoodleMail tries the sources below in order, then shows colored initials. A logo does not verify the sender's identity."/>
+              <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Text="When no contact photo is available, Doodle Mail tries the sources below in order, then shows colored initials. A logo does not verify the sender's identity."/>
               <CheckBox Name="BimiLogos" Content="Show brand logos from _BIMI" Click="OnSenderPhotos"/>
               <TextBlock TextWrapping="Wrap" Margin="0,4,0,8" Text="Checks message authentication using DNS and downloads the logo from the site specified by the sender's domain. That site can learn your IP address and when you view mail."/>
               <CheckBox Name="GravatarPhotos" Content="Show sender photos from _Gravatar" Click="OnSenderPhotos"/>

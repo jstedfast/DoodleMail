@@ -141,7 +141,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("General → Time zone", "language and time local timezone", GeneralTab, WindowsTimeZone),
 				new SearchEntry ("General → Appearance", "choose mode theme light dark use system settings accent color swatches Windows", GeneralTab, AppearanceNav),
 				new SearchEntry ("General → Accessibility", "keyboard shortcuts view supported shortcuts hotkeys", GeneralTab, AccessibilityNav),
-				new SearchEntry ("General → About DoodleMail", "app version build Avalonia MailKit MimeKit WebView2 WebKit native browser copy all", GeneralTab, AppVersion),
+				new SearchEntry ("General → About Doodle Mail", "app version build Avalonia MailKit MimeKit WebView2 WebKit native browser copy all", GeneralTab, AppVersion),
 				new SearchEntry ("General → Notifications", "mail new email notification style desktop none show envelope badge taskbar choose sound test Windows", GeneralTab, NotificationsNav),
 				new SearchEntry ("Mail → Reading Pane → Layout", "position right bottom below", MailTab, RightPane),
 				new SearchEntry ("Mail → Folder Pane → Show favorites", "layout favorite folders shortcuts hide", MailTab, ShowFavorites),
@@ -356,7 +356,7 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
-			await MessageBox.ShowAsync (this, "Cannot copy version details to the clipboard.", "About DoodleMail",
+			await MessageBox.ShowAsync (this, "Cannot copy version details to the clipboard.", "About Doodle Mail",
 				MessageBoxButton.OK, MessageBoxImage.Error);
 		}
 
@@ -1178,7 +1178,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Selects the About DoodleMail page on the General tab of this window.
+		/// Selects the About Doodle Mail page on the General tab of this window.
 		/// </summary>
 		internal void ShowAboutPage ()
 		{
@@ -1504,7 +1504,7 @@ namespace DoodleMail.Desktop {
 				if (!IsVisible)
 					return;
 
-				string warning = $"Remove {account.EmailAddress ?? account.Login} ({account.Host}) from DoodleMail and permanently delete its offline cache?";
+				string warning = $"Remove {account.EmailAddress ?? account.Login} ({account.Host}) from Doodle Mail and permanently delete its offline cache?";
 
 				if (pending)
 					warning += "\n\nThis cache contains unsynced changes. Deleting it will discard those changes permanently.";

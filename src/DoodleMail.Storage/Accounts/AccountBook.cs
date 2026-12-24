@@ -59,7 +59,7 @@ namespace DoodleMail.Storage {
 				}
 
 				if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8))
-					throw new NotSupportedException ($"Unsupported DoodleMail account database version {version}. Preserve the database for recovery.");
+					throw new NotSupportedException ($"Unsupported Doodle Mail account database version {version}. Preserve the database for recovery.");
 
 				// Pre-release v1 did not include the Archive mapping.
 				cmd.CommandText = "SELECT 1 FROM pragma_table_info('options') WHERE name='archive'";

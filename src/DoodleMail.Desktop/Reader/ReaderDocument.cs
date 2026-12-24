@@ -89,7 +89,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		// All reader banners, including ones added after load, belong above the sender-content boundary.
-		static string ReaderControls (string? details) => $"<section class=\"reader-controls conversation-ui\" aria-label=\"DoodleMail message controls\">{details}</section>";
+		static string ReaderControls (string? details) => $"<section class=\"reader-controls conversation-ui\" aria-label=\"Doodle Mail message controls\">{details}</section>";
 
 		/// <summary>
 		/// Formats security notices and attachment menus for the trusted shell, outside the message body.

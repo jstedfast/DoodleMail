@@ -92,7 +92,7 @@ namespace DoodleMail.Storage {
 	/// Stores transferable public certificates and separate local verification decisions in openpgp.db.
 	/// </summary>
 	/// <remarks>
-	/// The database is shared by the accounts in one DoodleMail profile. Personal keys are stored separately
+	/// The database is shared by the accounts in one Doodle Mail profile. Personal keys are stored separately
 	/// from public certificates, protected both by their OpenPGP passphrase and the caller's protector.
 	/// Importing a certificate establishes neither ownership of its advertised addresses nor suitability for encryption.
 	/// </remarks>
@@ -107,7 +107,7 @@ namespace DoodleMail.Storage {
 		/// Construction only retains the directory path. The first database operation creates the
 		/// directory and schema if needed and checks the version of an existing store.
 		/// </remarks>
-		/// <param name="directory">Directory containing the DoodleMail account database.</param>
+		/// <param name="directory">Directory containing the Doodle Mail account database.</param>
 		public OpenPgpKeyStore (string directory)
 		{
 			this.directory = directory;

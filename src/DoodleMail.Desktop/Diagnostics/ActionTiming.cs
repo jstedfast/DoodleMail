@@ -367,7 +367,7 @@ namespace DoodleMail.Desktop {
 							try {
 								File.Delete (old);
 							} catch (IOException ex) {
-								Trace.TraceWarning ("DoodleMail timing log retention: {0}", ex.GetType ().Name);
+								Trace.TraceWarning ("Doodle Mail timing log retention: {0}", ex.GetType ().Name);
 							}
 						}
 					}
@@ -385,14 +385,14 @@ namespace DoodleMail.Desktop {
 					file.Flush ();
 				}
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				Trace.TraceWarning ("DoodleMail timing log unavailable: {0}", ex.GetType ().Name);
+				Trace.TraceWarning ("Doodle Mail timing log unavailable: {0}", ex.GetType ().Name);
 			} finally {
 				lines.Writer.TryComplete ();
 
 				try {
 					file?.Dispose ();
 				} catch (IOException ex) {
-					Trace.TraceWarning ("DoodleMail timing log flush failed: {0}", ex.GetType ().Name);
+					Trace.TraceWarning ("Doodle Mail timing log flush failed: {0}", ex.GetType ().Name);
 				}
 			}
 		}

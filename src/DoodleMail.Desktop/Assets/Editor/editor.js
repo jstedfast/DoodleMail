@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The HTML message editor hosted by DoodleMail's HtmlEditor control. The host calls the functions on
+// The HTML message editor hosted by Doodle Mail's HtmlEditor control. The host calls the functions on
 // window.editor and receives JSON messages ({ type: ... }) through window.doodleMail.postMessage.
 "use strict";
 

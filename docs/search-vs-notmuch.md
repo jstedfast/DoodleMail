@@ -1,21 +1,21 @@
-# DoodleMail and Notmuch: comparing email search
+# Doodle Mail and Notmuch: comparing email search
 
-DoodleMail and Notmuch can both find **unread messages in conversations
+Doodle Mail and Notmuch can both find **unread messages in conversations
 you joined**, even when the unread message and your reply are in different
 folders. The biggest difference is what you search and what you get back.
-DoodleMail is a desktop mail client. It searches selected local and IMAP
+Doodle Mail is a desktop mail client. It searches selected local and IMAP
 mailboxes and lists matching folder copies. Notmuch searches a local
 index of messages. By default, `notmuch search` summarizes the threads
 that contain those messages.
 
-DoodleMail has more built-in ways to distinguish recipients, accounts,
+Doodle Mail has more built-in ways to distinguish recipients, accounts,
 received dates and attachment names. Notmuch has more ways to match text,
 organize mail with tags and use search results in scripts.
 
-This compares DoodleMail's desktop search with the
+This compares Doodle Mail's desktop search with the
 [Notmuch 0.40](https://notmuchmail.org/news/release-0.40/) command line.
 Notmuch frontends, such as Emacs, can present results differently.
-Enter DoodleMail examples in the search box using Gmail-style syntax
+Enter Doodle Mail examples in the search box using Gmail-style syntax
 unless marked otherwise. For Notmuch, pass each query as one shell argument,
 as in `notmuch search 'from:maya and tag:unread'`.
 
@@ -30,13 +30,13 @@ follows up, and Noah gives the final approval. Your reply is in Sent and
 the other three messages are in Inbox. Assume both tools see all four
 messages as one thread, with no duplicates or exclusions.
 
-| What you want | DoodleMail | Notmuch |
+| What you want | Doodle Mail | Notmuch |
 | --- | --- | --- |
 | Only Maya's messages | `from:maya` | `notmuch search --output=messages 'from:maya'` |
 | Read those messages with the surrounding replies | Select a result, then **Show conversation** | `notmuch show --entire-thread=true 'from:maya'` |
 | Make all four messages match | `thread:(from:maya)` | `notmuch search --output=messages 'thread:"{from:maya}"'` |
 
-In DoodleMail, choose **Current account** so both Inbox and Sent are in
+In Doodle Mail, choose **Current account** so both Inbox and Sent are in
 scope. **Show conversation** displays **2 of 4 matched** and labels each
 card **Match** or **Context** with its source folder. Opening your Sent
 reply leaves Maya's message selected. **Select All** and bulk actions
@@ -57,7 +57,7 @@ replies.
 
 ### Which message has to satisfy each condition?
 
-| Find | DoodleMail | Notmuch query |
+| Find | Doodle Mail | Notmuch query |
 | --- | --- | --- |
 | Conversations where both Maya and Noah wrote | `thread:(from:maya) AND thread:(from:noah)` | `thread:"{from:maya}" and thread:"{from:noah}"` |
 | Conversations where Maya sent an attachment | `thread:(from:maya has:attachment)` | `thread:"{from:maya and tag:attachment}"` |
@@ -68,7 +68,7 @@ replies.
 
 Inside one group, **the same message** must meet all conditions. Separate
 groups can match different messages. Outside a group, a condition limits
-which individual messages match. DoodleMail doesn't allow nested `thread:`
+which individual messages match. Doodle Mail doesn't allow nested `thread:`
 groups. Notmuch also accepts its own thread IDs, such as
 `thread:0000000000063c10`. Those aren't Internet Message-IDs.
 
@@ -83,13 +83,13 @@ groups. Notmuch also accepts its own thread IDs, such as
 [Gmail server criteria](#additional-gmail-server-criteria) |
 [S-expressions](#notmuch-s-expression-criteria)
 
-The tables cover DoodleMail's built-in fields and aliases, the native
+The tables cover Doodle Mail's built-in fields and aliases, the native
 Gmail criteria it recognizes, and Notmuch's documented infix prefixes
 and optional S-expression operators. User-defined tags, properties,
 headers and saved queries are open-ended, so the examples show how to
 search them rather than enumerating their names.
 
-**DoodleMail** means both Gmail-style and Outlook-style syntax unless
+**Doodle Mail** means both Gmail-style and Outlook-style syntax unless
 specified. Both work with Local Folders and IMAP. **Gmail only** means
 the search actually needs Google's server, not just Gmail-style syntax.
 **None** means no built-in test for that criterion. Where a query is
@@ -99,14 +99,14 @@ For example, these all ask for unread invoices from Amy:
 
 | Interface | Query |
 | --- | --- |
-| DoodleMail, Gmail-style | `from:amy subject:invoice is:unread` |
-| DoodleMail, Outlook-style | `from:amy subject:invoice read:no` |
+| Doodle Mail, Gmail-style | `from:amy subject:invoice is:unread` |
+| Doodle Mail, Outlook-style | `from:amy subject:invoice read:no` |
 | Notmuch, infix | `from:amy and subject:invoice and tag:unread` |
 | Notmuch, S-expression | `(and (from amy) (subject invoice) (tag unread))` |
 
 ### Text and Boolean operators
 
-| Criterion | DoodleMail | Notmuch |
+| Criterion | Doodle Mail | Notmuch |
 | --- | --- | --- |
 | All messages | Clear the search and select the **All** list filter | `*` |
 | Unqualified text | `invoice` searches Subject, From and body | `invoice` also searches recipient headers |
@@ -127,16 +127,16 @@ For example, these all ask for unread invoices from Amy:
 | Approximate text | `fuzzy:invoice` or `fuzzy:(from:amy OR subject:invoice)` requires IMAP `SEARCH=FUZZY` | None; stemming and prefix matching are different tests |
 | Regular expression | `regex:(subject:"^Re:")` or `regex:(from:"@example[.]org$")` | `subject:"/^Re:/"` or `from:"/@example[.]org/"` |
 
-In DoodleMail, `/5` permits five intervening words and `/0` means adjacent.
+In Doodle Mail, `/5` permits five intervening words and `/0` means adjacent.
 Gmail's own matching rules apply when it runs a native `AROUND` query.
 
-**Implicit operators differ.** DoodleMail treats plain `release notes` as
+**Implicit operators differ.** Doodle Mail treats plain `release notes` as
 one phrase. In a structured query, adjacent terms imply `AND`. Use uppercase
 `NOT`, `AND`, `OR`, in that order of precedence. Notmuch normally implies
 `and` but can combine terms with a common prefix using `or`. Spell out the
 operator when repeating a field, especially in `tag:work and tag:review`.
 
-**Text matching differs too.** DoodleMail's local literal search matches
+**Text matching differs too.** Doodle Mail's local literal search matches
 substrings, so `subject:invoice` also finds `invoices` and `reinvoice`.
 `subject:invoice*` finds `invoices` but not `reinvoice`. Notmuch generally
 ignores punctuation and stems lowercase English words. Capitalizing a word
@@ -146,7 +146,7 @@ assume Gmail counts distances the same way. Notmuch's infix regex forms
 are `from:`, `subject:`, `tag:`/`is:`, `mid:`, `folder:` and `path:`.
 Use `mid:` rather than `id:` for a Message-ID regex in Notmuch.
 
-DoodleMail uses `regex:(...)` in both dialects, not slash delimiters. Its
+Doodle Mail uses `regex:(...)` in both dialects, not slash delimiters. Its
 case-insensitive .NET non-backtracking patterns support `(?-i)` for case
 sensitivity, but not backreferences or lookarounds. They work on the address
 fields (names and addresses separately), `subject:`, `body:`, `header:`,
@@ -156,14 +156,14 @@ For example, `regex:(body:"invoice\s+\d+")` searches visible text in local
 or cached IMAP bodies. Unavailable text can leave results incomplete even
 under negation. Notmuch doesn't offer body regex matching.
 
-DoodleMail accepts grouped values for address and text fields, `account:`,
+Doodle Mail accepts grouped values for address and text fields, `account:`,
 `folder:`, `filename:`, `ext:` and `mimetype:`. A `fuzzy:` group accepts
 only text and address conditions. Use an explicit address instead of `me`
 and keep other criteria outside, as in `fuzzy:invoice ext:pdf`.
 
 ### People and headers
 
-| Criterion | DoodleMail | Notmuch |
+| Criterion | Doodle Mail | Notmuch |
 | --- | --- | --- |
 | Author (From) | `from:amy` | `from:amy` |
 | To only | `to:amy` | `to:amy` is broader; configure a To prefix to isolate it |
@@ -179,7 +179,7 @@ and keep other criteria outside, as in `fuzzy:invoice ext:pdf`.
 | Mailing list by address | `list:team@example.org` (Gmail only) | No built-in list-address test; a configured list header may help |
 | Delivery address | `deliveredto:amy@example.org` (Gmail only); `header:Delivered-To:amy@example.org` searches the stored header | Configure a Delivered-To prefix for the stored header |
 
-DoodleMail resolves `me` in all eight portable address fields using the
+Doodle Mail resolves `me` in all eight portable address fields using the
 account address and cached sending aliases. Local Folders use all configured
 identities. `participant:` does not include Sender or Reply-To.
 
@@ -192,12 +192,12 @@ notmuch config set index.header.List List-Id
 ```
 
 After indexing (or reindexing existing mail), `CopyTo:amy` and
-`List:gcc.gcc.gnu.org` search those headers. DoodleMail's `header:` takes
+`List:gcc.gcc.gnu.org` search those headers. Doodle Mail's `header:` takes
 the header name at query time and searches each occurrence separately.
 
 ### Identifiers, conversations and location
 
-| Criterion | DoodleMail | Notmuch |
+| Criterion | Doodle Mail | Notmuch |
 | --- | --- | --- |
 | Complete Message-ID | `messageid:abc@example.org`; Gmail-style alias `rfc822msgid:` | `id:abc@example.org` or `mid:abc@example.org` |
 | Part of a Message-ID | `header:Message-ID:example.org` | `mid:"/@example[.]org$/"` |
@@ -212,7 +212,7 @@ the header name at query time and searches each occurrence separately.
 | Whole subtree | Choose **Subfolders** in the scope selector | `path:Projects/**` includes the directory and its descendants |
 | Saved criteria | `query:Patches` | `query:Patches` |
 
-DoodleMail accepts Message-IDs with or without angle brackets. Omit
+Doodle Mail accepts Message-IDs with or without angle brackets. Omit
 them in Notmuch. A reference search can find indirect replies that
 still mention the ID, but unlike a thread search it won't automatically
 include the original or siblings. Notmuch folder names depend on the
@@ -248,9 +248,9 @@ In Notmuch, **`is:` means `tag:`**. For example, `is:read` looks for a
 tag literally named `read`, not the absence of `unread`. The mappings
 above assume conventional tags. `maildir.synchronize_flags` synchronizes
 `draft`, `flagged`, `passed`, `replied` and `unread` with Maildir flags.
-Neither Notmuch's `tag:replied` nor DoodleMail's `is:answered` searches
+Neither Notmuch's `tag:replied` nor Doodle Mail's `is:answered` searches
 Sent for a reply. Notmuch assigns `attachment`, `signed` and `encrypted` during
-indexing; DoodleMail checks MIME structure, not editable tags.
+indexing; Doodle Mail checks MIME structure, not editable tags.
 
 `property:` matches a stored key/value pair. A message can have several
 values for one key, including both `index.decryption=success` and
@@ -260,7 +260,7 @@ revision. Changing tags or filenames can change that revision.
 
 ### Attachment names, MIME types and size
 
-| Criterion | DoodleMail | Notmuch |
+| Criterion | Doodle Mail | Notmuch |
 | --- | --- | --- |
 | Attachment name | `filename:report` matches a substring | `attachment:report` matches an indexed filename term |
 | Whole filename pattern | `filename:gcc-*.tar.*` | No whole-name glob; `attachment:gcc*` is a word prefix |
@@ -272,7 +272,7 @@ revision. Changing tags or filenames can change that revision.
 | Gmail size threshold | `size:1000000` (Gmail only) | None |
 
 An inline image can satisfy a MIME test without being an attachment.
-DoodleMail's filename `*` matches zero or more characters. Its portable
+Doodle Mail's filename `*` matches zero or more characters. Its portable
 size tests compare the **whole message**, not the matching part, and
 exclude equality. Use bytes or `B`, `K`/`KB`, `M`/`MB`, `G`/`GB` in
 powers of 1,024.
@@ -291,12 +291,12 @@ powers of 1,024.
 | Time of day or sub-day interval | None | None | `date:2hours..`, `date:today_09:00..today_17:00` |
 | Unix timestamp range | None | None | `date:@1704067200..@1704153599` or legacy `1704067200..1704153599` |
 
-Notmuch's `date:` and DoodleMail's `sent:` use the message's Date header.
+Notmuch's `date:` and Doodle Mail's `sent:` use the message's Date header.
 A letter sent in 2020 and imported in 2026 can match `received:2026` in
-DoodleMail and `date:2020-01-01..2020-12-31` in Notmuch. `date:`, `sent:`
+Doodle Mail and `date:2020-01-01..2020-12-31` in Notmuch. `date:`, `sent:`
 and `received:` accept inclusive ranges with either endpoint omitted.
 
-DoodleMail accepts `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, `MM/DD/YYYY` and
+Doodle Mail accepts `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, `MM/DD/YYYY` and
 (Gmail-style) `YYYY/MM/DD`. Named periods are `today`, `yesterday`, and
 `this` or `last` followed by `week`, `month` or `year`. Quote spaces as
 in `received:"last week"`. Gmail-style boundaries use the **first day**
@@ -307,7 +307,7 @@ In Notmuch relative dates, `m` means minutes and `M` means months.
 
 ### Additional Gmail server criteria
 
-These are the remaining named values DoodleMail recognizes in Gmail-style
+These are the remaining named values Doodle Mail recognizes in Gmail-style
 syntax on a server advertising `X-GM-EXT-1`. Each value below takes the
 prefix in its row, for example `has:green-check`. Notmuch doesn't query
 Gmail. A folder or tag can stand in only if the corresponding information
@@ -324,7 +324,7 @@ has been brought into the local store.
 | Colored stars | `has:` | `yellow-star`, `orange-star`, `red-star`, `purple-star`, `blue-star`, `green-star` | `tag:flagged` doesn't distinguish colors |
 | Other markers | `has:` | `red-bang`, `orange-guillemet`, `yellow-bang`, `green-check`, `blue-info`, `purple-question` | No built-in marker distinctions |
 
-Even `in:anywhere` doesn't expand DoodleMail's selected scope. Native
+Even `in:anywhere` doesn't expand Doodle Mail's selected scope. Native
 Gmail criteria can't always be mixed directly with client-side ones.
 For example, save `label:travel` as **Travel**, then use
 `query:Travel ext:pdf` rather than `label:travel ext:pdf`.
@@ -335,7 +335,7 @@ On builds with `built_with.sexp_queries` enabled, use
 `notmuch search --query=sexp '(and (from amy) (tag unread))'`.
 This syntax reuses the fields above but adds ways to combine them.
 
-| Criterion | Notmuch S-expression | DoodleMail comparison |
+| Criterion | Notmuch S-expression | Doodle Mail comparison |
 | --- | --- | --- |
 | Match all; test for a nonempty field | `()`; `(subject *)` | Clear the search; no general field-presence operator |
 | No tags | `(not (tag *))` | No general tag test; Gmail's `has:nouserlabels` ignores system labels |
@@ -361,16 +361,16 @@ by modifier:
 
 ## Scope, copies and offline mail
 
-| | DoodleMail | Notmuch |
+| | Doodle Mail | Notmuch |
 | --- | --- | --- |
 | Search boundary | Current folder, subfolders, current account or all accounts. `account:work folder:Inbox` narrows the chosen scope. | One database, which can contain several accounts. Use the actual mail layout, such as `folder:work/INBOX` or recursive `path:work/**`, or your own tags. |
 | Exclusions | Broader scopes skip Outbox and omit Junk and Trash unless included. The **All**, **Unread** or **Flagged** list filter also applies. | `search.exclude_tags` controls exclusions, often `deleted` and `spam`. Naming an excluded tag explicitly overrides its exclusion. `--exclude=false` disables all tag exclusions. |
 | Copies | Each folder membership can match separately and has its own flags. Conversations never cross account boundaries. | Files with the same Message-ID normally represent one message with shared tags. `folder:` matches if any copy is there. Threads can span folders in the database. |
-| Local index | SQLite FTS5 narrows the candidates. DoodleMail checks original values and scans local mail still waiting for indexing. | Xapian searches indexed local mail. A separate tool can synchronize IMAP mail; `notmuch new` incorporates new files. |
-| Incomplete data | DoodleMail can ask IMAP to resolve unknowns. It reports partial coverage rather than treating missing content as a nonmatch. | Queries see the current database. Mail not yet synchronized or indexed won't appear, even if it exists on the server. |
+| Local index | SQLite FTS5 narrows the candidates. Doodle Mail checks original values and scans local mail still waiting for indexing. | Xapian searches indexed local mail. A separate tool can synchronize IMAP mail; `notmuch new` incorporates new files. |
+| Incomplete data | Doodle Mail can ask IMAP to resolve unknowns. It reports partial coverage rather than treating missing content as a nonmatch. | Queries see the current database. Mail not yet synchronized or indexed won't appear, even if it exists on the server. |
 
 Suppose you read the Inbox copy of a message but leave the Archive copy
-unread. In DoodleMail, `folder:Inbox is:unread` misses it and
+unread. In Doodle Mail, `folder:Inbox is:unread` misses it and
 `folder:Archive is:unread` finds it. In Notmuch, `folder:INBOX and tag:unread`
 and `folder:Archive and tag:unread` either both match that message or
 neither does. The tag belongs to the message, not to a particular file.
@@ -378,14 +378,14 @@ Even `notmuch search --output=files 'folder:INBOX'` can list the Archive
 copy because the folder condition selects the message.
 
 The scope also determines which messages can establish a conversation
-match in DoodleMail. If a `thread:` search can't check a folder even
-after asking the IMAP server, DoodleMail withholds that account's results.
+match in Doodle Mail. If a `thread:` search can't check a folder even
+after asking the IMAP server, Doodle Mail withholds that account's results.
 For example, a missing Sent folder could otherwise make
 `NOT thread:(from:me)` appear to match a conversation you joined.
 
 **Indexing policy matters.** Notmuch can index selected attachment types
 as text with `index.as_text` and can index decrypted content according to
-`index.decrypt`. That can expose sensitive text through the index. DoodleMail's
+`index.decrypt`. That can expose sensitive text through the index. Doodle Mail's
 local body search skips attachments and attached messages, and its indexer
 doesn't decrypt mail. `is:signed` and `is:encrypted` check the outer MIME
 wrapper, not signature validity or the contents. Notmuch's `tag:signed`
@@ -393,10 +393,10 @@ and `tag:encrypted` are tags assigned during indexing.
 
 ## Working with results
 
-DoodleMail provides operator and value suggestions, **Search options**
+Doodle Mail provides operator and value suggestions, **Search options**
 with a query preview, and **Find messages like this**. Highlights, body
 excerpts and matching attachment names show why a result appeared.
-DoodleMail won't download a body just to make an excerpt.
+Doodle Mail won't download a body just to make an excerpt.
 
 Notmuch can return IDs, files, tags and JSON for scripts. These examples
 count threads, count files rather than messages, and list senders with
@@ -411,7 +411,7 @@ notmuch address --output=count 'tag:inbox'
 ## Reusing a search
 
 To keep a list of unread patches, save `ext:(patch OR diff) OR subject:"[PATCH]"`
-as **Patches** in DoodleMail. Use `query:Patches is:unread` in Gmail-style
+as **Patches** in Doodle Mail. Use `query:Patches is:unread` in Gmail-style
 syntax or `query:Patches read:no` in Outlook-style syntax. Opening the saved
 search restores its scope and sort order. Referencing it with `query:` keeps
 the current scope and sort order. Pin it as a smart folder for a cache-only

@@ -557,7 +557,7 @@ namespace DoodleMail.Storage {
 			}
 		}
 
-		const int ContactsApplicationId = 0x444D4342; // "DMCB": DoodleMail Contacts Book.
+		const int ContactsApplicationId = 0x444D4342; // "DMCB": Doodle Mail Contacts Book.
 
 		static void CreateContactsCache (SqliteCommand cmd)
 		{

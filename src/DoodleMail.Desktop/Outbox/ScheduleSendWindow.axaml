@@ -18,7 +18,7 @@
       </StackPanel>
     </Grid>
     <TextBlock x:Name="ZoneLabel" TextWrapping="Wrap"/>
-    <TextBlock Text="If DoodleMail is closed at the scheduled time, it will send when you reopen the app."
+    <TextBlock Text="If Doodle Mail is closed at the scheduled time, it will send when you reopen the app."
                Margin="0,5,0,0" TextWrapping="Wrap"/>
     <TextBlock x:Name="Feedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"
                Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
