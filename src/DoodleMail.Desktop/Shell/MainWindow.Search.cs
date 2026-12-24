@@ -831,11 +831,12 @@ namespace DoodleMail.Desktop {
 			state.ReadingCachedPage = true;
 
 			var stop = searchRequest?.Token ?? CancellationToken.None;
+			var attachments = ImapAttachmentMatches.Create (state.Query.Plan);
 
 			try {
 				while (state.CachedOffset < Math.Min (state.CachedLimit, state.CachedKeys.Count)) {
 					var keys = state.CachedKeys.GetRange (state.CachedOffset, Math.Min (PageSize, Math.Min (state.CachedLimit, state.CachedKeys.Count) - state.CachedOffset));
-					var page = await Task.Run (() => ImapInbox.CachedHits (state.Target.Account, state.Target.Folder, keys, stop), stop);
+					var page = await Task.Run (() => ImapInbox.CachedHits (state.Target.Account, state.Target.Folder, keys, stop, attachments), stop);
 
 					if (stop.IsCancellationRequested || search != state || state.Server != null || Messages.ItemsSource != source)
 						return;

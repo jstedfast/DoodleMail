@@ -238,7 +238,7 @@ namespace DoodleMail.Storage {
 		/// Collects folder UIDs matching a case-insensitive subject, sender, or body search. Empty text selects all entries.
 		/// </summary>
 		/// <remarks>
-		/// Resolve the resulting UID snapshot with <see cref="ReadRows"/>; memberships may disappear between calls.
+		/// Resolve the resulting UID snapshot with <see cref="ReadRows(ReadOnlySpan{long})"/>; memberships may disappear between calls.
 		/// </remarks>
 		/// <exception cref="OperationCanceledException">
 		/// Cancellation was requested.
@@ -261,7 +261,7 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		/// <remarks>
 		/// Flags belong to the folder membership, not the shared message. With empty text, the query reads
-		/// only archive metadata. Resolve the UID snapshot with <see cref="ReadRows"/>; memberships may
+		/// only archive metadata. Resolve the UID snapshot with <see cref="ReadRows(ReadOnlySpan{long})"/>; memberships may
 		/// disappear between calls.
 		/// </remarks>
 		/// <param name="text">The text to match, or an empty string for no text restriction.</param>
@@ -292,7 +292,7 @@ namespace DoodleMail.Storage {
 		/// written in the Date header; missing or invalid dates do not match sent-date tests.
 		/// Body tests and missing search metadata can require opening the MIME file without marking it read.
 		/// Newly indexed headers and attachment details are shared across copies of the archived message.
-		/// Resolve the resulting membership snapshot with <see cref="ReadRows"/>.
+		/// Resolve the resulting membership snapshot with <see cref="ReadRows(ReadOnlySpan{long})"/>.
 		/// </remarks>
 		/// <param name="plan">The predicates for messages with and without attachments.</param>
 		/// <param name="field">The primary sort key.</param>
@@ -375,6 +375,17 @@ namespace DoodleMail.Storage {
 		public List<ArchiveRow> ReadRows (ReadOnlySpan<long> uids)
 		{
 			return store.ReadResultRows (Id, uids);
+		}
+
+		/// <summary>
+		/// Reads a search page with matching names from the archive's attachment index.
+		/// </summary>
+		/// <param name="uids">Up to 200 folder-local UIDs.</param>
+		/// <param name="highlights">Terms resolved for this folder, or null for ordinary rows.</param>
+		/// <returns>Existing memberships keyed by their UID, not necessarily in request order.</returns>
+		public List<ArchiveRow> ReadRows (ReadOnlySpan<long> uids, MailSearchHighlights? highlights)
+		{
+			return store.ReadResultRows (Id, uids, highlights);
 		}
 
 		/// <summary>

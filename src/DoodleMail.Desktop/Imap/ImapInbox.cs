@@ -138,6 +138,11 @@ namespace DoodleMail.Desktop {
 		public string? Preview { get; private set; } = Preview;
 
 		/// <summary>
+		/// Gets the matching attachment name for this result, independent of the cached body preview.
+		/// </summary>
+		internal string? MatchingAttachment { get; init; }
+
+		/// <summary>
 		/// Indicates whether this row's supplemental summary data has been loaded.
 		/// </summary>
 		/// <remarks>
@@ -459,7 +464,7 @@ namespace DoodleMail.Desktop {
 		static bool HasExtras (OfflineImapMessageSummary summary) =>
 			(summary.Fields & MessageSummaryItems.PreviewText) != 0 && CachedHeaders.All (summary.FetchedHeaders.Contains);
 
-		static InboxRow Row (MailAccount account, OfflineImapMessageSummary summary)
+		static InboxRow Row (MailAccount account, OfflineImapMessageSummary summary, ImapAttachmentMatches? attachments = null)
 		{
 			return new InboxRow (summary.Key, summary.UniqueId, MessageHeaders.FromEnvelope (summary.Envelope) with { AccountId = account.Id },
 				summary.InternalDate?.ToLocalTime (), summary.IsSeen == false, summary.PreviewText) {
@@ -467,6 +472,7 @@ namespace DoodleMail.Desktop {
 				Flagged = (summary.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
 				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
 				ExtrasLoaded = HasExtras (summary),
+				MatchingAttachment = attachments?.Find (summary),
 				ListIdHeader = CachedListIdHeader (summary),
 				Size = summary.Size, Importance = MailImportance.Parse (summary.Headers), MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
 				ThreadReferences = References (summary.References, summary.Envelope)
@@ -925,7 +931,8 @@ namespace DoodleMail.Desktop {
 		/// A missing UID inventory, unknown predicate or missing matching envelope requires server completion.
 		/// </remarks>
 		/// <returns>True if every match was reported and a server search can be skipped.</returns>
-		internal static bool SearchCachedFolder (MailAccount account, string name, ImapSearchCriteria query, Action<CachedSearchProgress, InboxRow[]> progress, CancellationToken token)
+		internal static bool SearchCachedFolder (MailAccount account, string name, ImapSearchCriteria query, Action<CachedSearchProgress, InboxRow[]> progress,
+			CancellationToken token, ImapAttachmentMatches? attachments)
 		{
 			var directory = DirectoryFor (account);
 
@@ -953,7 +960,7 @@ namespace DoodleMail.Desktop {
 			bool complete = query.SearchCached (cache, folder.Key, expected, (coverage, keys) => {
 				token.ThrowIfCancellationRequested ();
 
-				var rows = ResolveCachedMatches (cache, folder, keys, token).Select (summary => Row (account, summary)).ToArray ();
+				var rows = ResolveCachedMatches (cache, folder, keys, token).Select (summary => Row (account, summary, attachments)).ToArray ();
 
 				resolved &= rows.Length == keys.Count;
 				progress (coverage, rows);
@@ -1139,11 +1146,13 @@ namespace DoodleMail.Desktop {
 		/// <param name="name">Full name of the expected folder.</param>
 		/// <param name="keys">Membership keys to resolve.</param>
 		/// <param name="cancellationToken">Cancellation token for row lookup.</param>
+		/// <param name="attachments">Filename filters for this provisional result, or null for ordinary rows.</param>
 		/// <returns>Rows still present in the requested folder; missing or moved entries are skipped.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// Lookup was canceled.
 		/// </exception>
-		public static InboxRow[] CachedHits (MailAccount account, string name, IEnumerable<Guid> keys, CancellationToken cancellationToken)
+		public static InboxRow[] CachedHits (MailAccount account, string name, IEnumerable<Guid> keys, CancellationToken cancellationToken,
+			ImapAttachmentMatches? attachments)
 		{
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
@@ -1163,6 +1172,7 @@ namespace DoodleMail.Desktop {
 					Deleted = (offlineMessage.Flags & MessageFlags.Deleted) != 0,
 					Flagged = (offlineMessage.Flags & MessageFlags.Flagged) == MessageFlags.Flagged,
 					Answered = (offlineMessage.Flags & MessageFlags.Answered) == MessageFlags.Answered,
+					MatchingAttachment = attachments?.FindCached (offlineMessage.BodyStructure),
 					ListIdHeader = offlineMessage.HeaderValues?.TryGetValue ("LIST-ID", out var lists) == true ? lists.FirstOrDefault () ?? "" : null,
 					Size = offlineMessage.Size, MessageId = envelope?.MessageId, ThreadId = offlineMessage.ThreadId,
 					ThreadReferences = References (offlineMessage.References, envelope)

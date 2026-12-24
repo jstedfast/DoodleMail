@@ -44,6 +44,12 @@ the cached original or cached text parts for the displayed rows. It never
 downloads a message or part just for a snippet, so a server-only match
 may appear without a highlight.
 
+For `filename:` and `ext:` searches, the preview shows the first matching
+attachment name instead of body text. For example, `filename:regression`
+shows **Attachment:** gcc-**regression**-fix.patch. Wildcard searches
+highlight the literal parts of the pattern. DoodleMail uses indexed names
+or IMAP message structure, without downloading the attachment.
+
 ## Accounts and folders
 
 In either syntax, `account:` and `folder:` narrow the selected scope. They

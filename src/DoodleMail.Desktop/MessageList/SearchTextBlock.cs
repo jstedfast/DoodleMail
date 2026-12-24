@@ -66,7 +66,7 @@ namespace DoodleMail.Desktop {
 
 			if (change.Property == SourceTextProperty || change.Property == FieldProperty || change.Property == HighlightsProperty ||
 				(change.Property == ExcerptProperty && Field == SearchTerm.BodyContains) ||
-				(change.Property == DataContextProperty && Field == SearchTerm.FromContains))
+				(change.Property == DataContextProperty && Field is SearchTerm.FromContains or SearchTerm.BodyContains))
 				UpdateText ();
 		}
 
@@ -76,6 +76,19 @@ namespace DoodleMail.Desktop {
 			var highlights = GetValue (HighlightsProperty);
 
 			if (Field == SearchTerm.BodyContains) {
+				var entry = DataContext is SearchHit hit ? hit.Entry : DataContext;
+				var attachment = entry switch {
+					ArchiveRow local => local.MatchingAttachment,
+					InboxRow remote => remote.MatchingAttachment,
+					_ => null
+				};
+
+				if (MessageListView.FormatListText (attachment) is { } name && highlights?.FindAttachment (name) is { } ranges) {
+					Classes.Remove ("emptyPreview");
+					ShowMatches (name, ranges, "Attachment: ");
+					return;
+				}
+
 				if (GetValue (ExcerptProperty) is { } excerpt && highlights?.NeedsBodyExcerpt (text) == true)
 					text = MessageListView.FormatListText (excerpt);
 
@@ -92,9 +105,14 @@ namespace DoodleMail.Desktop {
 			var field = Field == SearchTerm.FromContains && DataContext is not IFolderEntry ? SearchTerm.ToContains : Field;
 			var (display, matches) = highlights.Find (field, text);
 
+			ShowMatches (display, matches);
+		}
+
+		void ShowMatches (string display, IReadOnlyList<(int Start, int Length)> matches, string prefix = "")
+		{
 			if (matches.Count == 0) {
 				Inlines = null;
-				Text = display;
+				Text = prefix + display;
 				return;
 			}
 
@@ -102,6 +120,9 @@ namespace DoodleMail.Desktop {
 
 			Text = null;
 			Inlines = new InlineCollection ();
+
+			if (prefix.Length != 0)
+				Inlines.Add (new Run (prefix));
 
 			foreach (var (start, length) in matches) {
 				if (start > offset)

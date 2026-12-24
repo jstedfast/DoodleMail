@@ -628,6 +628,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="hideDeleted">Whether to exclude deleted messages from the live candidates.</param>
 		/// <param name="serviceRead">Services pending reader work between search and metadata batches.</param>
 		/// <param name="cancellationToken">Cancellation token for selection, search, and fetch.</param>
+		/// <param name="attachments">Lookup for matching attachment names scoped to the returned snapshot.</param>
 		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is unknown or its UID generation cannot be verified.
@@ -641,7 +642,8 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client, string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken)
+		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client,
+			string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken, ImapAttachmentMatches? attachments)
 		{
 			var field = query.Field;
 			var descending = query.Descending;
@@ -695,7 +697,7 @@ namespace DoodleMail.Desktop {
 
 					snapshot ??= lease.Account.CreateQuerySnapshot (folderKey, validity, matches);
 					return snapshot.GetCachedPage (lease.Account, offset, count, cancellationToken);
-				}, serviceRead, cancellationToken).ConfigureAwait (false);
+				}, serviceRead, cancellationToken, attachments).ConfigureAwait (false);
 			}
 
 			if (native)
@@ -818,18 +820,19 @@ namespace DoodleMail.Desktop {
 		/// <param name="start">Zero-based result position of the first requested row.</param>
 		/// <param name="count">Number of positions to read.</param>
 		/// <param name="cancellationToken">Cancellation token for the page read.</param>
+		/// <param name="attachments">Matching names and filename filters for this snapshot.</param>
 		/// <returns>Available rows keyed by absolute result position, not by page offset or UID.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The read was canceled.
 		/// </exception>
 		public static async Task<IReadOnlyDictionary<int, object>> ReadSnapshotAsync (MailAccount account, ImapClient client,
-			OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken cancellationToken)
+			OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken cancellationToken, ImapAttachmentMatches? attachments)
 		{
 			using var cacheLease = Open (account, baseOnly: true);
 			var cache = cacheLease.Account;
 			var page = await ActionTiming.MeasureAsync ("imap-cache.snapshot-page", () => snapshot.GetPageAsync (cache, client, start, count, cancellationToken), requested: count, returned: page => page.Rows.Count).ConfigureAwait (false);
 
-			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary));
+			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary, attachments));
 		}
 
 		/// <summary>
@@ -843,17 +846,19 @@ namespace DoodleMail.Desktop {
 		/// <param name="start">Zero-based position of the first requested row.</param>
 		/// <param name="count">Number of positions to inspect.</param>
 		/// <param name="cancellationToken">Cancellation token for the cache read.</param>
+		/// <param name="attachments">Matching names and filename filters for this snapshot.</param>
 		/// <returns>Available rows keyed by absolute result position.</returns>
 		/// <exception cref="OperationCanceledException">
 		/// The page read was canceled.
 		/// </exception>
-		internal static IReadOnlyDictionary<int, object> ReadCachedSnapshot (MailAccount account, OfflineImapQuerySnapshot snapshot, int start, int count, CancellationToken cancellationToken)
+		internal static IReadOnlyDictionary<int, object> ReadCachedSnapshot (MailAccount account, OfflineImapQuerySnapshot snapshot, int start, int count,
+			CancellationToken cancellationToken, ImapAttachmentMatches? attachments)
 		{
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
 			var page = snapshot.GetCachedPage (cache, start, count, cancellationToken);
 
-			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary));
+			return page.Rows.Where (row => row.Summary.Envelope != null).ToDictionary (row => row.ResultIndex, row => (object) Row (account, row.Summary, attachments));
 		}
 	}
 }

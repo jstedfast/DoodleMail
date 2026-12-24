@@ -212,6 +212,7 @@ namespace DoodleMail.Desktop {
 		{
 			return Task.Run (() => {
 				var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
+				var highlights = query.Text.Length == 0 ? null : new MailSearchHighlights (plan);
 				IReadOnlyDictionary<long, string>? snippets = null;
 				long[] ids;
 
@@ -229,7 +230,7 @@ namespace DoodleMail.Desktop {
 						operationCancellationToken.ThrowIfCancellationRequested ();
 
 						int length = Math.Min (200, end - pos);
-						var batch = folder.ReadRows (ids.AsSpan (pos, length)).ToDictionary (r => r.Uid);
+						var batch = folder.ReadRows (ids.AsSpan (pos, length), highlights).ToDictionary (r => r.Uid);
 
 						for (int i = 0; i < length; i++) {
 							if (batch.TryGetValue (ids[pos + i], out var row))
@@ -368,7 +369,7 @@ namespace DoodleMail.Desktop {
 		{
 			var criteria = query.Criteria (HideDeleted);
 
-			return Task.Run (() => ImapInbox.SearchCachedFolder (account, name, criteria, progress, token), token);
+			return Task.Run (() => ImapInbox.SearchCachedFolder (account, name, criteria, progress, token, ImapAttachmentMatches.Create (query.Plan)), token);
 		}
 
 		bool HideDeleted {
@@ -409,7 +410,7 @@ namespace DoodleMail.Desktop {
 				if (result is not { } cached)
 					return null;
 
-				return (cached.Window, SnapshotResult (cached.Snapshot, cached.Uids, null, query.Filter == FolderFilter.Flagged));
+				return (cached.Window, SnapshotResult (cached.Snapshot, cached.Uids, null, query.Filter == FolderFilter.Flagged, ImapAttachmentMatches.Create (query.Plan)));
 			}, cancellationToken);
 		}
 
@@ -438,6 +439,7 @@ namespace DoodleMail.Desktop {
 					return ImapInbox.CachedMailboxOrder (account, name, query.Descending, cancellationToken);
 
 				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.Criteria (HideDeleted), query.Field, query.Descending, cancellationToken);
+				var attachments = ImapAttachmentMatches.Create (query.Plan);
 
 				return new FolderResult (keys.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
@@ -445,7 +447,7 @@ namespace DoodleMail.Desktop {
 					if (count == 0)
 						return new Dictionary<int, object> ();
 
-					var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], operationCancellationToken).ToDictionary (r => r.Key);
+					var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], operationCancellationToken, attachments).ToDictionary (r => r.Key);
 					var result = new Dictionary<int, object> ();
 
 					for (int i = start; i < start + count; i++) {
@@ -490,20 +492,21 @@ namespace DoodleMail.Desktop {
 				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
 					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, cancellationToken, refreshFirstPage, removed);
 
-				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead, cancellationToken);
+				var attachments = ImapAttachmentMatches.Create (query.Plan);
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead, cancellationToken, attachments);
 
-				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged);
+				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged, attachments);
 			}, cancellationToken);
 		}
 
-		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool>? current, bool flagged)
+		FolderResult SnapshotResult (OfflineImapQuerySnapshot snapshot, UniqueId[] uids, Func<bool>? current, bool flagged, ImapAttachmentMatches? attachments)
 		{
 			Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> readCached = (start, count, cancellationToken) =>
-				Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancellationToken), cancellationToken);
+				Task.Run (() => ImapInbox.ReadCachedSnapshot (account, snapshot, start, count, cancellationToken, attachments), cancellationToken);
 
 			// A cache-only snapshot must neither reconnect for paging nor seed a membership removed since the scan.
 			return new FolderResult (snapshot.Count, current == null ? readCached : (start, count, cancellationToken) => Task.Run (async () =>
-					await ImapInbox.ReadSnapshotAsync (account, await getClient (cancellationToken), snapshot, start, count, cancellationToken), cancellationToken),
+					await ImapInbox.ReadSnapshotAsync (account, await getClient (cancellationToken), snapshot, start, count, cancellationToken, attachments), cancellationToken),
 					readCached,
 					(_, start, count, _) => Task.FromResult (uids[start..(start + count)]),
 					(start, count, cancellationToken) => Task.Run (() => ImapInbox.ResolveSnapshotUids (account, name, snapshot.FolderKey, snapshot.UidValidity,
@@ -517,7 +520,7 @@ namespace DoodleMail.Desktop {
 					using var lease = ImapInbox.OpenFlagJournal (account, cancellationToken);
 					var subset = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, kept);
 
-					return SnapshotResult (subset, kept, current, true);
+					return SnapshotResult (subset, kept, current, true, attachments);
 				}, cancellationToken)
 			};
 		}

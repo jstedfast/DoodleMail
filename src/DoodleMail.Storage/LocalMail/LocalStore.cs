@@ -1081,18 +1081,31 @@ namespace DoodleMail.Storage {
 			}
 		}
 
-		static readonly string SelectRows = $"""
+		static readonly string SelectRows = RowQuery (false);
+		static readonly string SelectRowsWithNames = RowQuery (true);
+
+		static string RowQuery (bool filenames) => $"""
 			SELECT uid,id,subject,sender,unread,message_id,thread_refs,internal_ticks,
 				CASE WHEN mailbox={LocalMailbox.Outbox} THEN (SELECT error FROM submissions WHERE submissions.email=emails.id) END, flagged,answered,
 				COALESCE(recipients, CASE WHEN mailbox IN ({LocalMailbox.Sent},{LocalMailbox.Outbox},{LocalMailbox.Drafts}) THEN archive_to(id) ELSE '' END),
-				size,importance,cc_headers,list_id_headers
+				size,importance,cc_headers,list_id_headers{(filenames ? ",attachment_names" : "")}
 			FROM memberships JOIN emails ON email=id
 			WHERE mailbox=$mailbox
 			""";
 
-		static ArchiveRow ReadRow (SqliteDataReader reader)
+		static ArchiveRow ReadRow (SqliteDataReader reader, MailSearchHighlights? highlights = null)
 		{
+			string? attachment = null;
+
+			if (highlights is { HasFilenameTerms: true } && !reader.IsDBNull (16)) {
+				var json = reader.GetString (16);
+
+				if (json != "[]")
+					attachment = highlights.MatchingAttachment (JsonSerializer.Deserialize (json, StorageJson.Default.StringArray)!);
+			}
+
 			return new ArchiveRow (reader.GetInt64 (0), Guid.ParseExact (reader.GetString (1), "N"), reader.GetString (2), reader.GetString (3)) {
+				MatchingAttachment = attachment,
 				To = reader.GetString (11),
 				Cc = reader.IsDBNull (14) ? string.Empty : reader.GetString (14),
 				ListIdHeaders = reader.IsDBNull (15) ? string.Empty : reader.GetString (15),
@@ -1331,7 +1344,7 @@ namespace DoodleMail.Storage {
 		/// Collects ordered folder UIDs without retaining the matching messages. Empty text selects the whole folder.
 		/// </summary>
 		/// <remarks>
-		/// Use <see cref="ReadResultRows"/> to fetch a bounded window of this snapshot without rerunning the search.
+		/// Use <see cref="ReadResultRows(long, ReadOnlySpan{long})"/> to fetch a bounded window of this snapshot without rerunning the search.
 		/// </remarks>
 		/// <param name="mailbox">The numeric local folder identifier.</param>
 		/// <param name="text">The case-insensitive text to match.</param>
@@ -1409,6 +1422,15 @@ namespace DoodleMail.Storage {
 		/// </exception>
 		public List<ArchiveRow> ReadResultRows (long mailbox, ReadOnlySpan<long> uids)
 		{
+			return ReadResultRows (mailbox, uids, null);
+		}
+
+		/// <summary>
+		/// Reads one UID batch, selecting indexed attachment names only for positive filename searches.
+		/// </summary>
+		/// <returns>Available folder memberships with query-specific filenames, without opening MIME bodies.</returns>
+		internal List<ArchiveRow> ReadResultRows (long mailbox, ReadOnlySpan<long> uids, MailSearchHighlights? highlights)
+		{
 			if (uids.IsEmpty)
 				return [];
 
@@ -1421,14 +1443,16 @@ namespace DoodleMail.Storage {
 			for (int i = 0; i < uids.Length; i++)
 				cmd.Parameters.AddWithValue (names[i] = "$u" + i, uids[i]);
 
-			cmd.CommandText = SelectRows + " AND uid IN (" + string.Join (",", names) + ")";
+			var select = highlights?.HasFilenameTerms == true ? SelectRowsWithNames : SelectRows;
+
+			cmd.CommandText = select + " AND uid IN (" + string.Join (",", names) + ")";
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			using var reader = cmd.ExecuteReader ();
 			var rows = new List<ArchiveRow> ();
 
 			while (reader.Read ())
-				rows.Add (ReadRow (reader));
+				rows.Add (ReadRow (reader, highlights));
 
 			return rows;
 		}

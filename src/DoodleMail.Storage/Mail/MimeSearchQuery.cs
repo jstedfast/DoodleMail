@@ -105,6 +105,17 @@ namespace DoodleMail.Storage {
 		/// <returns>Whether the value matches, ignoring case and Unicode composition differences.</returns>
 		public bool Matches (string? candidate)
 		{
+			return Matches (candidate, null);
+		}
+
+		/// <summary>
+		/// Tests one value and optionally records the literal spans of a matching filename.
+		/// </summary>
+		/// <remarks>
+		/// Offsets refer to the trimmed, normalized name. A failed wildcard match leaves no spans.
+		/// </remarks>
+		internal bool Matches (string? candidate, List<(int Start, int Length)>? ranges)
+		{
 			const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
 
 			if (string.IsNullOrWhiteSpace (candidate))
@@ -118,32 +129,62 @@ namespace DoodleMail.Storage {
 					candidate.Equals (value, comparison);
 			}
 
-			var name = candidate.Trim ().Normalize ().AsSpan ();
+			var name = candidate.Trim ().Normalize ();
 
 			if (Name == "ext") {
 				int dot = name.LastIndexOf ('.');
 
-				return dot >= 0 && name[(dot + 1)..].Equals (value, comparison);
-			}
-
-			if (segments == null)
-				return name.Contains (value, comparison);
-
-			// Anchor both ends and consume each literal once, without regex backtracking.
-			if (!name.StartsWith (segments[0], comparison))
-				return false;
-
-			name = name[segments[0].Length..];
-			for (int i = 1; i < segments.Length - 1; i++) {
-				int offset = name.IndexOf (segments[i], comparison);
-
-				if (offset < 0)
+				if (dot < 0 || !name.AsSpan (dot + 1).Equals (value, comparison))
 					return false;
 
-				name = name[(offset + segments[i].Length)..];
+				ranges?.Add ((dot + 1, value.Length));
+				return true;
 			}
 
-			return name.EndsWith (segments[^1], comparison);
+			if (segments == null) {
+				int first = name.IndexOf (value, comparison);
+
+				if (first < 0)
+					return false;
+
+				if (ranges != null) {
+					for (int index = first; index >= 0; index = name.IndexOf (value, index + 1, comparison))
+						ranges.Add ((index, value.Length));
+				}
+
+				return true;
+			}
+
+			// Anchor both ends and consume each literal once, without regex backtracking.
+			if (!name.StartsWith (segments[0], comparison) || !name.AsSpan (segments[0].Length).EndsWith (segments[^1], comparison))
+				return false;
+
+			int start = segments[0].Length;
+			int end = name.Length - segments[^1].Length;
+			int previous = ranges?.Count ?? 0;
+
+			if (start != 0)
+				ranges?.Add ((0, start));
+
+			for (int i = 1; i < segments.Length - 1; i++) {
+				if (segments[i].Length == 0)
+					continue;
+
+				int offset = name.IndexOf (segments[i], start, end - start, comparison);
+
+				if (offset < 0) {
+					ranges?.RemoveRange (previous, ranges.Count - previous);
+					return false;
+				}
+
+				ranges?.Add ((offset, segments[i].Length));
+				start = offset + segments[i].Length;
+			}
+
+			if (segments[^1].Length != 0)
+				ranges?.Add ((end, segments[^1].Length));
+
+			return true;
 		}
 
 		/// <summary>

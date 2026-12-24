@@ -67,6 +67,35 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void AttachmentHighlightsUseOnlyMatchingPositiveFilenamePatterns ()
+		{
+			var plan = MailSearchPlan.Parse ("(filename:gcc-*15*missing*xz OR ext:xz) -filename:old", SearchSyntax.Outlook);
+			var highlights = new MailSearchHighlights (plan);
+			var name = highlights.MatchingAttachment ([null, "old.patch", "gcc-15.2.TAR.xz", "other.xz"]);
+
+			Assert.That (name, Is.EqualTo ("gcc-15.2.TAR.xz"));
+			Assert.That (highlights.FindAttachment (name!), Is.EqualTo (new[] { (13, 2) }));
+			Assert.That (highlights.FindAttachment ("a.xz.bak"), Is.Null);
+
+			var wildcard = new MailSearchHighlights (MailSearchPlan.Parse ("filename:gcc-*.tar.* ext:xz", SearchSyntax.Gmail));
+			var any = new MailSearchHighlights (MailSearchPlan.Parse ("filename:*", SearchSyntax.Gmail));
+
+			Assert.That (wildcard.FindAttachment (name!), Is.EqualTo (new[] { (0, 4), (8, 7) }));
+			Assert.That (any.FindAttachment (name!), Is.Empty);
+		}
+
+		[TestCase ("-filename:notes")]
+		[TestCase ("has:attachment")]
+		[TestCase ("mimetype:text/plain")]
+		[TestCase ("(-has:attachment filename:notes) OR subject:notes")]
+		public void OtherPredicatesDoNotLabelUnrelatedAttachments (string text)
+		{
+			var highlights = new MailSearchHighlights (MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+
+			Assert.That (highlights.MatchingAttachment (["notes.txt"]), Is.Null);
+		}
+
+		[Test]
 		public void HighlightsKeepPhrasesIntactAndMoveLatePreviewHitsIntoView ()
 		{
 			var plan = MailSearchPlan.Parse ("release notes", SearchSyntax.Outlook);

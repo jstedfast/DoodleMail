@@ -52,7 +52,7 @@ namespace DoodleMail.Desktop {
 			var highlights = hit == null ? GetValue (SearchTextBlock.HighlightsProperty) : hit.Highlights;
 
 			if (account == null || highlights == null || (hit?.Entry ?? item) is not InboxRow remote ||
-				remote.Headers.AccountId != account.Id || !highlights.NeedsBodyExcerpt (FormatListText (remote.Preview)))
+				remote.Headers.AccountId != account.Id || remote.MatchingAttachment != null || !highlights.NeedsBodyExcerpt (FormatListText (remote.Preview)))
 				return;
 
 			pendingExcerpts[row] = new ExcerptRequest (row, item, account, remote.Key, highlights);

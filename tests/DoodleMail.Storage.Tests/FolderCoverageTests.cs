@@ -142,11 +142,28 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
+		[Test]
+		public void AttachmentExplanationsUseCachedStructureAndExcludeInlineNames ()
+		{
+			var matches = ImapAttachmentMatches.Create (MailSearchPlan.Parse ("filename:*.pdf", SearchSyntax.Gmail))!;
+			var part = new BodyPartBasic (new ContentType ("application", "pdf"), "1") {
+				ContentDisposition = new ContentDisposition ("attachment") { FileName = "report.PDF" }
+			};
+			var summary = new MessageSummary (0) { Body = part };
+
+			Assert.That (matches.Find (summary), Is.EqualTo ("report.PDF"));
+			Assert.That (matches.FindCached (part.ToString ()), Is.EqualTo ("report.PDF"));
+
+			part.ContentDisposition.Disposition = "inline";
+			Assert.That (matches.FindCached (part.ToString ()), Is.Null);
+			Assert.That (matches.FindCached (null), Is.Null);
+		}
+
 		[TestCase ("has:attachment", new uint[] { 1 })]
 		[TestCase ("-has:attachment", new uint[] { 2 })]
 		[TestCase ("subject:known OR has:attachment", new uint[] { 2, 1 })]
-		[TestCase ("filename:\"annual report\"", new uint[] { 1 })]
-		[TestCase ("ext:(pdf OR docx)", new uint[] { 1 })]
+		[TestCase ("filename:\"annual report\"", new uint[] { 1 }, false, "Annual Report.PDF")]
+		[TestCase ("ext:(pdf OR docx)", new uint[] { 1 }, false, "Annual Report.PDF")]
 		[TestCase ("-filename:*.pdf", new uint[] { 2 })]
 		[TestCase ("mimetype:image/*", new uint[] { 2 })]
 		[TestCase ("is:signed", new uint[] { 1 }, true)]
@@ -154,9 +171,10 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("-is:signed", new uint[] { 2 }, true)]
 		[TestCase ("-is:encrypted", new uint[] { 1 }, true)]
 		[TestCase ("has:attachment -mimetype:image/png", new uint[] { 1 })]
-		[TestCase ("subject:known OR ext:pdf", new uint[] { 2, 1 })]
-		[TestCase ("-(-subject:known -filename:*.pdf)", new uint[] { 2, 1 })]
-		public async Task AttachmentSearchUsesStructureNotBodiesAndOmitsVanishedUids (string text, uint[] expected, bool protectedMail = false)
+		[TestCase ("subject:known OR ext:pdf", new uint[] { 2, 1 }, false, "Annual Report.PDF")]
+		[TestCase ("-(-subject:known -filename:*.pdf)", new uint[] { 2, 1 }, false, "Annual Report.PDF")]
+		public async Task AttachmentSearchUsesStructureNotBodiesAndOmitsVanishedUids (string text, uint[] expected, bool protectedMail = false,
+			string? expectedName = null)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
@@ -203,10 +221,16 @@ namespace DoodleMail.Storage.Tests
 				Assert.Throws<OperationCanceledException> (() => indexed.SearchCached (cache, key, ids.Length, (_, _) => { }, new CancellationToken (true)));
 				Assert.That (wire.Count, Is.EqualTo (before));
 
+				var attachments = ImapAttachmentMatches.Create (plan);
 				var matches = await criteria.RefineAsync (folder, 17, ids,
-					(start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token), () => Task.CompletedTask, stop.Token);
+					(start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token), () => Task.CompletedTask, stop.Token, attachments);
+
+				var rows = snapshot.GetCachedPage (cache, 0, ids.Length, stop.Token).Rows;
 
 				Assert.That (matches.Select (uid => uid.Id), Is.EqualTo (expected));
+				Assert.That (attachments?.Find (rows.Single (r => r.Summary.UniqueId.Id == 1).Summary), Is.EqualTo (expectedName));
+				Assert.That (attachments?.Find (rows.Single (r => r.Summary.UniqueId.Id == 2).Summary), Is.Null);
+
 				var fetch = wire.Skip (before).Where (s => s.StartsWith ("UID FETCH ")).Single ();
 				Assert.That (fetch, Does.Contain ("BODYSTRUCTURE").And.Not.Contain ("BODY["));
 				Assert.That (fetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }), "The cached structure must not be fetched again.");

@@ -13,6 +13,7 @@ namespace DoodleMail.Storage {
 	public sealed class MailSearchHighlights
 	{
 		readonly Dictionary<SearchTerm, HashSet<string>> terms = new Dictionary<SearchTerm, HashSet<string>> ();
+		readonly List<MimeSearchQuery> filenames = [];
 
 		/// <summary>
 		/// Collects displayable terms from both attachment branches of a resolved search.
@@ -21,19 +22,21 @@ namespace DoodleMail.Storage {
 		{
 			ArgumentNullException.ThrowIfNull (plan);
 
-			Collect (plan.WithAttachments, false);
+			Collect (plan.WithAttachments, false, true);
 
 			if (plan.WithoutAttachments != plan.WithAttachments)
-				Collect (plan.WithoutAttachments, false);
+				Collect (plan.WithoutAttachments, false, false);
 		}
 
-		void Collect (SearchQuery? query, bool negated)
+		void Collect (SearchQuery? query, bool negated, bool attached)
 		{
 			if (query is BinarySearchQuery binary) {
-				Collect (binary.Left, negated);
-				Collect (binary.Right, negated);
+				Collect (binary.Left, negated, attached);
+				Collect (binary.Right, negated, attached);
 			} else if (query is UnarySearchQuery { Term: SearchTerm.Not } not) {
-				Collect (not.Operand, !negated);
+				Collect (not.Operand, !negated, attached);
+			} else if (attached && !negated && query is MimeSearchQuery { Name: "filename" or "ext" } mime) {
+				filenames.Add (mime);
 			} else if (!negated && query is HeaderSearchQuery header) {
 				switch (header.Field.ToUpperInvariant ()) {
 				case "SUBJECT": Add (SearchTerm.SubjectContains, header.Value); break;
@@ -44,6 +47,45 @@ namespace DoodleMail.Storage {
 				text.Term is SearchTerm.SubjectContains or SearchTerm.FromContains or SearchTerm.ToContains or SearchTerm.BodyContains) {
 				Add (text.Term, text.Text);
 			}
+		}
+
+		/// <summary>
+		/// Gets whether a positive filename or extension filter can explain an attachment match.
+		/// </summary>
+		public bool HasFilenameTerms {
+			get { return filenames.Count != 0; }
+		}
+
+		/// <summary>
+		/// Selects the first decoded attachment name matching a positive filename or extension filter.
+		/// </summary>
+		/// <returns>The normalized name, or null when no attachment explains the result.</returns>
+		public string? MatchingAttachment (IEnumerable<string?> names)
+		{
+			foreach (var name in names) {
+				foreach (var filter in filenames) {
+					if (name != null && filter.Matches (name))
+						return name.Trim ().Normalize ();
+				}
+			}
+
+			return null;
+		}
+
+		/// <summary>
+		/// Locates the literal portions of matching filename patterns, excluding wildcard spans.
+		/// </summary>
+		/// <param name="name">A normalized name returned by <see cref="MatchingAttachment"/>.</param>
+		/// <returns>Nonoverlapping ranges, empty for a wildcard alone, or null for a different query.</returns>
+		public IReadOnlyList<(int Start, int Length)>? FindAttachment (string name)
+		{
+			var ranges = new List<(int Start, int Length)> ();
+			bool matched = false;
+
+			foreach (var filter in filenames)
+				matched |= filter.Matches (name, ranges);
+
+			return matched ? Merge (ranges) : null;
 		}
 
 		void Add (SearchTerm field, string value)
@@ -148,6 +190,11 @@ namespace DoodleMail.Storage {
 				}
 			}
 
+			return (text, Merge (ranges));
+		}
+
+		static List<(int Start, int Length)> Merge (List<(int Start, int Length)> ranges)
+		{
 			ranges.Sort ();
 			int count = 0;
 
@@ -164,7 +211,7 @@ namespace DoodleMail.Storage {
 			}
 
 			ranges.RemoveRange (count, ranges.Count - count);
-			return (text, ranges);
+			return ranges;
 		}
 	}
 }

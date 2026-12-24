@@ -648,6 +648,14 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (StructuredQuery (folder, "cc:first OR bcc:second OR sent:2020-01-01", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (folder.Query ("Cafe\u0301", MailSortField.Subject, false, default), Is.EqualTo (new[] { row.Uid }));
 
+				var highlights = new MailSearchHighlights (MailSearchPlan.Parse ("filename:afe\u0301", SearchSyntax.Outlook));
+				var hit = folder.ReadRows ([row.Uid], highlights).Single ();
+
+				Assert.That (hit.MatchingAttachment, Is.EqualTo ("Caf\u00e9.txt"));
+				Assert.That (highlights.FindAttachment (hit.MatchingAttachment!), Is.EqualTo (new[] { (1, 3) }));
+				Assert.That (hit.Preview, Is.Null);
+				Assert.That (folder.ReadRows ([row.Uid]).Single ().MatchingAttachment, Is.Null);
+
 				using var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False");
 				using var cmd = db.CreateCommand ();
 

@@ -129,6 +129,11 @@ namespace DoodleMail.Storage {
 		public string? Preview { get; init; }
 
 		/// <summary>
+		/// Gets the decoded attachment name that matches this search, or null for an ordinary row.
+		/// </summary>
+		public string? MatchingAttachment { get; init; }
+
+		/// <summary>
 		/// Compares membership identity, displayed metadata, read state, and the sequence of thread references.
 		/// </summary>
 		/// <remarks>
@@ -141,7 +146,8 @@ namespace DoodleMail.Storage {
 			return other is not null &&
 				Uid == other.Uid && EmailId == other.EmailId && Subject == other.Subject && Sender == other.Sender &&
 				Received == other.Received && Unread == other.Unread && Flagged == other.Flagged && Answered == other.Answered &&
-				Preview == other.Preview && DeliveryError == other.DeliveryError && MessageId == other.MessageId &&
+				Preview == other.Preview && MatchingAttachment == other.MatchingAttachment &&
+				DeliveryError == other.DeliveryError && MessageId == other.MessageId &&
 				ThreadReferences.AsSpan ().SequenceEqual (other.ThreadReferences);
 		}
 

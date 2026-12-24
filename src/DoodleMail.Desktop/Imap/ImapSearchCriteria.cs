@@ -8,6 +8,70 @@ using MailKit.Search;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// Resolves matching attachment names for a single IMAP search snapshot.
+	/// </summary>
+	/// <remarks>
+	/// A direct BODYSTRUCTURE fetch during refinement does not populate the offline summary.
+	/// Keep only the matching name for those UIDs. Cached rows use their own structure at page time.
+	/// </remarks>
+	internal sealed class ImapAttachmentMatches
+	{
+		readonly Dictionary<UniqueId, string> fetched = [];
+		readonly MailSearchHighlights highlights;
+
+		ImapAttachmentMatches (MailSearchHighlights highlights)
+		{
+			this.highlights = highlights;
+		}
+
+		/// <summary>
+		/// Creates a snapshot-local lookup only for a resolved search with positive filename terms.
+		/// </summary>
+		internal static ImapAttachmentMatches? Create (MailSearchPlan? plan)
+		{
+			if (plan == null || !MimeSearchQuery.ContainsFilter (plan.WithAttachments))
+				return null;
+
+			var highlights = new MailSearchHighlights (plan);
+
+			return highlights.HasFilenameTerms ? new ImapAttachmentMatches (highlights) : null;
+		}
+
+		string? Match (IMessageSummary summary)
+		{
+			return highlights.MatchingAttachment (summary.Attachments.Select (part => part.FileName));
+		}
+
+		/// <summary>
+		/// Captures a name from an accepted server UID before the refinement batch is released.
+		/// </summary>
+		internal void Remember (IMessageSummary summary)
+		{
+			if (Match (summary) is { } name)
+				fetched[summary.UniqueId] = name;
+		}
+
+		/// <summary>
+		/// Gets the matching name for a row in this snapshot without fetching additional metadata.
+		/// </summary>
+		internal string? Find (IMessageSummary summary)
+		{
+			return fetched.GetValueOrDefault (summary.UniqueId) ?? Match (summary);
+		}
+
+		/// <summary>
+		/// Reads a provisional cached membership's serialized structure without needing its mailbox index.
+		/// </summary>
+		internal string? FindCached (string? structure)
+		{
+			if (structure == null || !BodyPart.TryParse (structure, out var body))
+				return null;
+
+			return Match (new MessageSummary (0) { Body = body });
+		}
+	}
+
+	/// <summary>
 	/// Counts cached memberships examined for one query, not all messages on the server.
 	/// </summary>
 	/// <param name="Examined">Number of memberships visited so far, including undecided ones.</param>
@@ -525,6 +589,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="readCache">Reads a range of snapshot positions without network I/O.</param>
 		/// <param name="serviceRead">Services queued reader work between batches.</param>
 		/// <param name="cancellationToken">Cancels refinement and pending IMAP operations.</param>
+		/// <param name="attachments">Optional destination for names from newly fetched structures in this snapshot.</param>
 		/// <returns>The matching UIDs, in their original order.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is no longer open or its UIDVALIDITY is zero or differs from the snapshot's.
@@ -536,7 +601,8 @@ namespace DoodleMail.Desktop {
 		/// Cancellation was requested before refinement completed.
 		/// </exception>
 		internal async Task<UniqueId[]> RefineAsync (IMailFolder folder, uint validity, UniqueId[] candidates,
-			Func<int, int, OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken cancellationToken)
+			Func<int, int, OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken cancellationToken,
+			ImapAttachmentMatches? attachments = null)
 		{
 			EnsureGeneration (folder, validity);
 
@@ -621,8 +687,10 @@ namespace DoodleMail.Desktop {
 						wanted.Remove (row.UniqueId);
 						incomplete.Remove (row.UniqueId);
 
-						if (match (row.UniqueId, row) == true)
+						if (match (row.UniqueId, row) == true) {
 							accepted.Add (row.UniqueId);
+							attachments?.Remember (row);
+						}
 					}
 
 					if (incomplete.Count != 0)
