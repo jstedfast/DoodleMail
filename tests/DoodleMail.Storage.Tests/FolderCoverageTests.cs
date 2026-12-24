@@ -502,7 +502,8 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("""regex:(body:"^invo\w+$")""", false, new int[] { 1 }, new int[] { 4 })]
 		[TestCase ("""NOT regex:(body:"^invo\w+$")""", false, new int[] { 2 }, new int[] { 4 })]
 		[TestCase ("""regex:(subject:^arrival$ OR body:"^invo\w+$")""", true, new int[] { 4, 1 }, new int[] { 2 })]
-		public async Task LiveRegexSearchOnlyFetchesMissingMetadata (string text, bool missingSecond, int[] expected, int[] pending)
+		[TestCase ("NOT body:(invoice NEAR/2 total)", false, new int[] { 2, 1 }, new int[] { 4 })]
+		public async Task LivePatternSearchOnlyFetchesMissingMetadata (string text, bool missingSecond, int[] expected, int[] pending)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
@@ -546,8 +547,9 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
-		[Test]
-		public async Task SearchExcerptsUseOnlyCachedOriginalsAndTextSections ()
+		[TestCase ("""NOT regex:(body:"invoice\s+total")""")]
+		[TestCase ("NOT body:(invoice ADJ/0 total)")]
+		public async Task SearchExcerptsUseOnlyCachedOriginalsAndTextSections (string text)
 		{
 			var directory = Directory.CreateTempSubdirectory ();
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
@@ -592,7 +594,7 @@ namespace DoodleMail.Storage.Tests
 				// With the worker stopped, no missing content can be downloaded.
 				Assert.That (cache.GetCachedMembership (partial.Key)?.BodyStructure, Is.Not.Null);
 				var before = wire.Count;
-				var criteria = FolderQuery.Parse ("""NOT regex:(body:"invoice\s+total")""", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true).Criteria (false);
+				var criteria = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true).Criteria (false);
 				var hits = new List<Guid> ();
 				CachedSearchProgress coverage = default;
 				var complete = criteria.SearchCached (cache, folder, 3, (progress, keys) => {

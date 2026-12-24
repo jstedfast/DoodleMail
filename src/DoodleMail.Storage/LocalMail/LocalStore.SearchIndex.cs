@@ -24,7 +24,16 @@ namespace DoodleMail.Storage {
 				CREATE TRIGGER delete_email_search AFTER DELETE ON emails WHEN OLD.search_rowid IS NOT NULL BEGIN
 					DELETE FROM email_search WHERE rowid=OLD.search_rowid;
 				END;
-				PRAGMA user_version=9;
+				PRAGMA user_version=10;
+				""";
+			cmd.ExecuteNonQuery ();
+		}
+
+		static void ResetSearchIndex (SqliteCommand cmd)
+		{
+			cmd.CommandText = """
+				INSERT INTO email_search(email_search) VALUES('delete-all');
+				UPDATE emails SET search_rowid=NULL WHERE search_rowid IS NOT NULL;
 				""";
 			cmd.ExecuteNonQuery ();
 		}
@@ -72,11 +81,7 @@ namespace DoodleMail.Storage {
 				using var transaction = db.BeginTransaction ();
 
 				cmd.Transaction = transaction;
-				cmd.CommandText = """
-					INSERT INTO email_search(email_search) VALUES('delete-all');
-					UPDATE emails SET search_rowid=NULL WHERE search_rowid IS NOT NULL;
-					""";
-				cmd.ExecuteNonQuery ();
+				ResetSearchIndex (cmd);
 				cancellationToken.ThrowIfCancellationRequested ();
 				transaction.Commit ();
 				cmd.Transaction = null;
@@ -155,10 +160,30 @@ namespace DoodleMail.Storage {
 			}
 
 			var filenames = JsonSerializer.Deserialize (names, StorageJson.Default.StringArray)!;
-			var body = string.Join ('\n', SearchableBodyParts (message, cancellationToken).Select (part => part.Text));
+			var author = new StringBuilder (reader.GetString (2).Normalize ());
+			var recipients = new StringBuilder (headers);
+			var body = new StringBuilder ();
 
-			return new SearchDocument (id, reader.GetString (1).Normalize ().ToUpperInvariant (), reader.GetString (2).Normalize ().ToUpperInvariant (),
-				headers.ToUpperInvariant (), string.Join ('\n', filenames).ToUpperInvariant (), body.ToUpperInvariant ());
+			foreach (var header in message.Headers) {
+				if (header.Id is not (HeaderId.From or HeaderId.To or HeaderId.Cc or HeaderId.Bcc or HeaderId.Sender or HeaderId.ReplyTo))
+					continue;
+
+				var target = header.Id == HeaderId.From ? author : recipients;
+
+				foreach (var value in FieldSearchQuery.AddressValues (header))
+					target.Append ('\n').Append (value);
+			}
+
+			foreach (var part in SearchableBodyParts (message, cancellationToken)) {
+				var text = part.Text;
+
+				body.Append (text).Append ('\n');
+				if (part.IsHtml)
+					body.Append (FieldSearchQuery.VisibleHtml (text)).Append ('\n');
+			}
+
+			return new SearchDocument (id, reader.GetString (1).Normalize ().ToUpperInvariant (), author.ToString ().ToUpperInvariant (),
+				recipients.ToString ().ToUpperInvariant (), string.Join ('\n', filenames).ToUpperInvariant (), body.ToString ().ToUpperInvariant ());
 		}
 
 		static void SaveSearchDocuments (SqliteConnection db, List<SearchDocument> batch, CancellationToken cancellationToken)
@@ -230,6 +255,18 @@ namespace DoodleMail.Storage {
 
 			if (query is MimeSearchQuery mime)
 				return IndexPhrase ("filenames", mime.FilenameLiteral);
+
+			if (query is ProximitySearchQuery proximity) {
+				var column = proximity.Name switch {
+					"subject" => "subject",
+					"from" => "author",
+					"body" => "body",
+					_ => "headers"
+				};
+				var words = proximity.Words.Select (word => IndexPhrase (column, word)).OfType<string> ().Distinct ().Take (2).ToArray ();
+
+				return words.Length == 2 ? $"({words[0]} AND {words[1]})" : words.FirstOrDefault ();
+			}
 
 			if (query is HeaderSearchQuery header && indexedHeaders.TryGetValue (header.Field, out var id)) {
 				var column = id == HeaderId.Subject ? "subject" : id == HeaderId.From ? "author" : "headers";

@@ -253,7 +253,8 @@ namespace DoodleMail.Desktop {
 								if (query.CanSearchCache) {
 									var cached = await SearchCombinedCacheAsync (state, target, path, query, remote, results, interval, token);
 
-									if (cached.Complete && changedFolders?.Contains (target) != true) {
+									if (cached.Complete && changedFolders?.Contains (target) != true &&
+										!query.PrefersServer (connection.For (target.Account!.Id)?.Capabilities)) {
 										state.CompletedFolders++;
 										continue;
 									}

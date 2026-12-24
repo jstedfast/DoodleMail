@@ -623,6 +623,9 @@ namespace DoodleMail.Desktop {
 		static ImapSearchCriteria PrepareSearch (OfflineImapAccount cache, Guid key, uint validity, FolderQuery query,
 			ImapSearchCriteria criteria, bool hideDeleted, ImapClient client, CancellationToken token)
 		{
+			if (query.PrefersServer (client.Capabilities))
+				return criteria;
+
 			if (!query.CanSearchCache)
 				return criteria.WithCachedPatterns (cache, key, validity, token);
 

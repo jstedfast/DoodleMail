@@ -319,6 +319,83 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void ProximityChecksDecodedFieldsAndIndividualPartsBeforeAndAfterIndexing (SearchSyntax syntax)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var mail = "Subject: Budget for next year\r\nFrom: =?utf-8?Q?Lee=2C_Amy?= <sales@example.org>\r\n" +
+					"Content-Type: multipart/mixed; boundary=m\r\n\r\n" +
+					"--m\r\nContent-Type: text/html\r\n\r\n<p title=\"hidden phrase\">Invo&#105;ce <b>total</b> due</p>\r\n" +
+					"--m\r\nContent-Type: text/plain\r\n\r\ntomorrow\r\n" +
+					"--m\r\nContent-Type: text/plain\r\nContent-Disposition: attachment\r\n\r\nhidden phrase\r\n--m--\r\n";
+				using var input = new MemoryStream (Encoding.ASCII.GetBytes (mail));
+				var row = folder.Import (input);
+				var plan = MailSearchPlan.Parse ("\"invoice total\" ADJ/0 due", syntax);
+
+				foreach (bool indexed in new[] { false, true }) {
+					if (indexed)
+						store.UpdateSearchIndex (false, default);
+
+					var (uids, snippets) = folder.QueryWithSnippets (plan, MailSortField.Index, false, FolderFilter.All, default);
+
+					Assert.That (uids, Is.EqualTo (new[] { row.Uid }));
+					Assert.That (snippets[row.Uid], Is.EqualTo ("Invoice total due"));
+					Assert.That (StructuredQuery (folder, "subject:(year NEAR/2 budget) from:(lee ADJ/0 amy)", syntax), Is.EqualTo (uids));
+					Assert.That (StructuredQuery (folder, "NOT subject:(year ADJ/2 budget) body:total NEAR/0 invoice", syntax), Is.EqualTo (uids));
+					Assert.That (StructuredQuery (folder, "year NEAR/5 invoice OR due NEAR/5 tomorrow OR hidden NEAR/1 phrase OR amy NEAR/1 sales", syntax), Is.Empty);
+					Assert.That (StructuredQuery (folder, "subject:\"budget NEAR/3 year\"", syntax), Is.Empty);
+				}
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void UpgradingRawHtmlIndexKeepsVisibleWordsSearchableDuringRebuild ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				const string html = """<p title="old raw">Invo&#105;ce <b>total</b></p>""";
+				using var input = new MemoryStream (Encoding.ASCII.GetBytes ("Content-Type: text/html\r\n\r\n" + html));
+				long uid;
+
+				using (var store = new LocalStore (root.FullName))
+					uid = store.GetFolder (LocalMailbox.Inbox).Import (input).Uid;
+
+				using (var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False")) {
+					using var cmd = db.CreateCommand ();
+
+					db.Open ();
+					db.CreateCollation ("BIRCH_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
+					cmd.CommandText = """
+						INSERT INTO email_search(body) VALUES($body);
+						UPDATE emails SET search_rowid=last_insert_rowid();
+						PRAGMA user_version=9;
+						""";
+					cmd.Parameters.AddWithValue ("$body", html.ToUpperInvariant ());
+					cmd.ExecuteNonQuery ();
+				}
+
+				using var upgraded = new LocalStore (root.FullName);
+				var inbox = upgraded.GetFolder (LocalMailbox.Inbox);
+				const string query = "body:(invoice ADJ/0 total)";
+
+				Assert.That (StructuredQuery (inbox, query, SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+				upgraded.UpdateSearchIndex (false, default);
+				Assert.That (StructuredQuery (inbox, query, SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+				Assert.That (StructuredQuery (inbox, "body:(old ADJ/0 raw)", SearchSyntax.Gmail), Is.Empty);
+				Assert.That (StructuredQuery (inbox, "body:\"old raw\"", SearchSyntax.Gmail), Is.EqualTo (new[] { uid }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		static void RestoreLegacySchema (DirectoryInfo root, int version)
 		{
 			using var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False");
@@ -329,7 +406,7 @@ namespace DoodleMail.Storage.Tests {
 			cmd.CommandText = "PRAGMA application_id";
 			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 			cmd.CommandText = "PRAGMA user_version";
-			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (9));
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (10));
 
 			cmd.CommandText = """
 				DROP TRIGGER delete_email_search;
@@ -544,6 +621,7 @@ namespace DoodleMail.Storage.Tests {
 
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (inbox.Query ("missing", MailSortField.Index, false, default), Is.Empty);
+				Assert.That (StructuredQuery (inbox, "invoice NEAR/1 missing", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (inbox.Query ("[PATCH]", MailSortField.Index, false, default), Is.EqualTo (new[] { row.Uid }));
 				Assert.That (StructuredQuery (inbox, "body:multipart OR body:notes.txt", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (StructuredQuery (inbox, "hasattachment:yes body:private", SearchSyntax.Outlook), Is.Empty);
@@ -1363,8 +1441,10 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (8, 0, typeof (InvalidDataException))]
 		[TestCase (9, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (9, 0, typeof (InvalidDataException))]
-		[TestCase (10, 0x444D4C41, typeof (NotSupportedException))]
-		[TestCase (10, 0, typeof (NotSupportedException))]
+		[TestCase (10, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (10, 0, typeof (InvalidDataException))]
+		[TestCase (11, 0x444D4C41, typeof (NotSupportedException))]
+		[TestCase (11, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
 		{
 			var root = Directory.CreateTempSubdirectory ("doodlemail-old-archive-");

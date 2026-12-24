@@ -9,6 +9,57 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class MailSearchPlanTests
 	{
+		[TestCase ("alpha NEAR/1 beta", "BETA, and alpha", true)]
+		[TestCase ("alpha NEAR/0 beta", "BETA, and alpha", false)]
+		[TestCase ("alpha ADJ/1 beta", "BETA, and alpha", false)]
+		[TestCase ("alpha ADJ/0 beta", "Alpha--beta!", true)]
+		[TestCase ("alpha NEAR/2 beta", "alphabet beta", false)]
+		[TestCase ("go NEAR/0 go", "go", false)]
+		[TestCase ("go NEAR/0 go", "go go", true)]
+		[TestCase ("\"go go\" ADJ/0 \"go now\"", "go go now", false)]
+		[TestCase ("\"go go\" ADJ/0 \"go now\"", "go go go now", true)]
+		[TestCase ("\"go go now\" ADJ/0 home", "go go go now home", true)]
+		[TestCase ("alpha NEAR/1 beta", "alpha two words beta alpha", true)]
+		[TestCase ("alpha NEAR/1 beta", "alpha two words beta", false)]
+		[TestCase ("alpha NEAR/2147483647 beta", "alpha and beta", true)]
+		public void ProximityCountsOnlyInterveningWords (string expression, string text, bool expected)
+		{
+			foreach (var syntax in new[] { SearchSyntax.Gmail, SearchSyntax.Outlook }) {
+				var plan = MailSearchPlan.Parse ($"subject:({expression})", syntax);
+				var field = (FieldSearchQuery) plan.WithAttachments!;
+
+				Assert.That (field.IsMatch (text), Is.EqualTo (expected));
+				Assert.That (plan.CanUseGmailRaw, Is.False);
+			}
+		}
+
+		[TestCase ("alpha NEAR/ beta")]
+		[TestCase ("alpha ADJ/-1 beta")]
+		[TestCase ("alpha NEAR/2147483648 beta")]
+		[TestCase ("alpha NEAR/2")]
+		[TestCase ("alpha ADJ/1 OR beta")]
+		[TestCase ("alpha NEAR/1 subject:beta")]
+		[TestCase ("alpha NEAR/1 \"!!!\"")]
+		[TestCase ("folder:(alpha ADJ/2 beta)")]
+		[TestCase ("fuzzy:(alpha NEAR/1 beta)")]
+		[TestCase ("label:foo alpha ADJ/1 beta")]
+		public void InvalidProximityIsNotForwardedToGmail (string text)
+		{
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse (text, SearchSyntax.Gmail));
+		}
+
+		[Test]
+		public void ProximityHighlightsOnlyParticipatingPhrases ()
+		{
+			var plan = MailSearchPlan.Parse ("subject:(red NEAR/1 fox) OR -subject:(old ADJ/0 news)", SearchSyntax.Gmail);
+			var highlights = new MailSearchHighlights (plan);
+			var subject = highlights.Find (SearchTerm.SubjectContains, "red old news fox red red fox");
+
+			Assert.That (subject.Matches, Is.EqualTo (new[] { (13, 3), (17, 3), (21, 3), (25, 3) }));
+			Assert.That (highlights.Find (SearchTerm.SubjectContains, "red NEAR/1 fox").Matches, Is.Empty);
+			Assert.That (highlights.BodyExcerpt ("red fox"), Is.Null);
+		}
+
 		[TestCase ("regex:invoice")]
 		[TestCase ("regex:()")]
 		[TestCase ("regex:(body:\"[\")")]
@@ -528,8 +579,6 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase ("label:family from:me")]
 		[TestCase ("has:drive OR is:important")]
 		[TestCase ("+unicorn")]
-		[TestCase ("budget AROUND 5 forecast")]
-		[TestCase ("\"budget AROUND 5 forecast\"")]
 		[TestCase ("from:ann (+unicorn OR party AROUND 3 tonight)")]
 		public void ReportsUntranslatedGmailOperators (string text)
 		{

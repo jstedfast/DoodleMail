@@ -62,7 +62,7 @@ its run number and attempt as the second argument to `publish.ps1`.
 ## First release checklist
 
 - [x] Fresh account databases (`accounts.db`) use schema version 8; local mail
-  archives (`archive.db`) use version 9. Versions 1 through 8 upgrade in place;
+  archives (`archive.db`) use version 10. Versions 1 through 9 upgrade in place;
   searches fill in missing metadata as needed. Opening a supported version 1 account
   database preserves the old sender name as both the initial local description
   and the outgoing display name. Unrecognized pre-release layouts are
@@ -281,7 +281,9 @@ The desktop app builds a shared SQLite FTS5 trigram index in the background
 for headers, attachment names and decoded body text. The index stores search
 terms and positions, not a second copy of the text. It is not encrypted.
 Searches still check the original values and scan messages awaiting indexing.
-Indexing resumes on restart and never decrypts mail.
+Indexing resumes on restart and never decrypts mail. Version 9 archives
+rebuild the index in the background to include visible HTML text and
+individual mailbox names and addresses.
 
 The IMAP cache indexes decoded subjects and addresses with FTS5. Body and
 full-text searches also index unprotected messages and text sections as
@@ -302,6 +304,10 @@ Otherwise DoodleMail searches a broad date range and checks message
 24-hour periods even under `OR` and negation. The server clock is used for
 native `WITHIN`; local refinement uses the client clock. Relative calendar
 months and years remain Gmail-native rather than approximated as fixed days.
+In either syntax, `budget NEAR/5 forecast` allows up to five intervening
+words in either order. Use `ADJ/5` to require the given order. Gmail-style
+`AROUND` uses Gmail's own search when available and works locally otherwise.
+
 In either syntax, `regex:(subject:"^\[PATCH v\d+\]")` explicitly requests
 case-insensitive, non-backtracking regular expression matching. Body patterns
 such as `regex:(body:"invoice\s+\d+")` use only local or cached content.

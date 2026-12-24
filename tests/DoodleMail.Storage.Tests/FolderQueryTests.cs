@@ -12,6 +12,42 @@ namespace DoodleMail.Storage.Tests {
 	{
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
+		[TestCase ("budget AROUND 1 forecast", true)]
+		[TestCase ("\"budget AROUND 1 forecast\"", false)]
+		public void AroundUsesGmailWhenAvailableAndHasAPortableFallback (string text, bool reverse)
+		{
+			var query = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var native = (TextSearchQuery) query.Criteria (false, Gmail).Candidates;
+			var portable = query.Criteria (true);
+			var highlights = new MailSearchHighlights (query.Plan!);
+
+			Assert.That (native.Term, Is.EqualTo (SearchTerm.GMailRaw));
+			Assert.That (native.Text, Is.EqualTo (text));
+			Assert.That (query.CanSearchCache, Is.True);
+			Assert.That (query.PrefersServer (Gmail), Is.True);
+			Assert.That (query.PrefersServer (null), Is.False);
+			Assert.That (query.PrefersServer (new ImapCapabilities ([])), Is.False);
+			Assert.That (portable.Candidates, Is.SameAs (SearchQuery.NotDeleted));
+			Assert.That (portable.NeedsRefinement, Is.True);
+			Assert.That (highlights.BodyExcerpt ("forecast and budget") != null, Is.EqualTo (reverse));
+			Assert.That (highlights.BodyExcerpt ("budget and forecast"), Is.Not.Null);
+			Assert.That (highlights.BodyExcerpt ("budget and more forecast"), Is.Null);
+		}
+
+		[TestCase ("budget NEAR/1 forecast")]
+		[TestCase ("budget ADJ/0 forecast")]
+		[TestCase ("body:(budget AROUND 0 forecast)")]
+		[TestCase ("budget AROUND 1 forecast body:cost")]
+		public void PortableProximityNeverReachesGmail (string text)
+		{
+			var query = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var criteria = query.Criteria (false, Gmail);
+
+			Assert.That (query.PrefersServer (Gmail), Is.False);
+			Assert.That (criteria.NeedsRefinement, Is.True);
+			Assert.That (criteria.Candidates.Term, Is.EqualTo (text.EndsWith ("body:cost") ? SearchTerm.BodyContains : SearchTerm.All));
+		}
+
 		[TestCase (SearchSyntax.Gmail)]
 		[TestCase (SearchSyntax.Outlook)]
 		public void RegexRulesKeepPatternEscapesAndDoNotReachTheServer (SearchSyntax syntax)
@@ -728,6 +764,8 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase ("+budget")]
 		[TestCase ("budget AROUND 5 forecast")]
 		[TestCase ("\"budget AROUND 5 forecast\"")]
+		[TestCase ("subject:(budget ADJ/0 forecast)")]
+		[TestCase ("budget NEAR/2 forecast OR from:amy")]
 		[TestCase ("from:amy OR +budget")]
 		[TestCase ("-(from:amy +budget)")]
 		[TestCase ("subject:(report \" padded \")")]

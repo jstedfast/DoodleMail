@@ -11,7 +11,6 @@ using MailKit;
 using MailKit.Security;
 using Microsoft.Data.Sqlite;
 using MimeKit;
-using MimeKit.Text;
 using MimeKit.Utils;
 
 namespace DoodleMail.Storage {
@@ -65,7 +64,7 @@ namespace DoodleMail.Storage {
 
 			if (version == 0) {
 				CreateArchive (cmd);
-			} else if (version is < 1 or > 9) {
+			} else if (version is < 1 or > 10) {
 				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
@@ -138,6 +137,12 @@ namespace DoodleMail.Storage {
 
 			if (version < 9)
 				CreateSearchIndex (cmd);
+			else if (version == 9) {
+				// Existing trigrams omit visible HTML and individual decoded mailboxes.
+				ResetSearchIndex (cmd);
+				cmd.CommandText = "PRAGMA user_version=10";
+				cmd.ExecuteNonQuery ();
+			}
 
 			cmd.CommandText = "CREATE TABLE IF NOT EXISTS read_receipts (account TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY(account,original)) WITHOUT ROWID";
 			cmd.ExecuteNonQuery ();
@@ -1515,7 +1520,7 @@ namespace DoodleMail.Storage {
 				if (match is { Snippet: null }) {
 					// The search also matches HTML source. Never show markup for a hit in an attribute.
 					if (part.IsHtml) {
-						content = new HtmlToText { OutputLinkUrls = false }.Convert (content);
+						content = FieldSearchQuery.VisibleHtml (content);
 
 						cancellationToken.ThrowIfCancellationRequested ();
 

@@ -121,10 +121,13 @@ For example, these all ask for unread invoices from Amy:
 | Body only | `body:invoice` in either syntax; Outlook-style also accepts `content:invoice` | `body:invoice` |
 | Word prefix | None for free text; `*` has special meanings in filenames and MIME types | `optim*` |
 | Exact word versus stemming | `+invoice` (Gmail only); local text matches substrings, not word boundaries | `"invoice"` disables stemming; not a literal punctuation match |
-| Nearby words, either order | `budget AROUND 5 forecast` (Gmail only) | `budget NEAR/5 forecast` |
-| Nearby words, in order | `"budget AROUND 5 forecast"` (Gmail only) | `budget ADJ/5 forecast` |
+| Nearby words, either order | `budget NEAR/5 forecast` or Gmail-style `budget AROUND 5 forecast` | `budget NEAR/5 forecast` |
+| Nearby words, in order | `budget ADJ/5 forecast` or Gmail-style `"budget AROUND 5 forecast"` | `budget ADJ/5 forecast` |
 | Approximate text | `fuzzy:invoice` or `fuzzy:(from:amy OR subject:invoice)` requires IMAP `SEARCH=FUZZY` | None; stemming and prefix matching are different tests |
 | Regular expression | `regex:(subject:"^Re:")` or `regex:(from:"@example[.]org$")` | `subject:"/^Re:/"` or `from:"/@example[.]org/"` |
+
+In DoodleMail, `/5` permits five intervening words and `/0` means adjacent.
+Gmail's own matching rules apply when it runs a native `AROUND` query.
 
 **Implicit operators differ.** DoodleMail treats plain `release notes` as
 one phrase. In a structured query, adjacent terms imply `AND`. Use uppercase

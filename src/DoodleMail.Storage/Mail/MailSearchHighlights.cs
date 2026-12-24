@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Text.RegularExpressions;
 using MailKit.Search;
 
 namespace DoodleMail.Storage {
 	/// <summary>
-	/// Locates positive literal and regular expression matches in message list fields.
+	/// Locates positive literal, regular expression and proximity matches in message list fields.
 	/// </summary>
 	/// <remarks>
 	/// Use the parsed plan for the result folder, not the text currently being edited.
@@ -14,7 +13,7 @@ namespace DoodleMail.Storage {
 	public sealed class MailSearchHighlights
 	{
 		readonly Dictionary<SearchTerm, HashSet<string>> terms = new Dictionary<SearchTerm, HashSet<string>> ();
-		readonly Dictionary<SearchTerm, HashSet<Regex>> patterns = [];
+		readonly Dictionary<SearchTerm, HashSet<FieldSearchQuery>> patterns = [];
 		readonly List<MimeSearchQuery> filenames = [];
 
 		/// <summary>
@@ -43,8 +42,8 @@ namespace DoodleMail.Storage {
 					Collect (thread.Operand.WithoutAttachments, false, false);
 			} else if (attached && !negated && query is MimeSearchQuery { Name: "filename" or "ext" } mime) {
 				filenames.Add (mime);
-			} else if (!negated && query is RegexSearchQuery regex) {
-				var field = regex.HeaderName?.ToUpperInvariant () switch {
+			} else if (!negated && query is FieldSearchQuery pattern) {
+				var field = pattern.HeaderName?.ToUpperInvariant () switch {
 					null => SearchTerm.BodyContains,
 					"SUBJECT" => SearchTerm.SubjectContains,
 					"FROM" => SearchTerm.FromContains,
@@ -56,7 +55,7 @@ namespace DoodleMail.Storage {
 					if (!patterns.TryGetValue (field, out var values))
 						patterns.Add (field, values = []);
 
-					values.Add (regex.Pattern);
+					values.Add (pattern);
 				}
 			} else if (!negated && query is HeaderSearchQuery header) {
 				switch (header.Field.ToUpperInvariant ()) {
@@ -154,13 +153,10 @@ namespace DoodleMail.Storage {
 				return first;
 
 			foreach (var pattern in expressions) {
-				foreach (var hit in pattern.EnumerateMatches (text)) {
-					if (hit.Length == 0)
-						continue;
+				int index = pattern.Match (text).Offset;
 
-					first = Math.Min (first, hit.Index);
-					break;
-				}
+				if (index >= 0)
+					first = Math.Min (first, index);
 			}
 
 			return first;
@@ -218,12 +214,8 @@ namespace DoodleMail.Storage {
 			var ranges = new List<(int Start, int Length)> ();
 
 			if (expressions != null) {
-				foreach (var pattern in expressions) {
-					foreach (var hit in pattern.EnumerateMatches (text)) {
-						if (hit.Length > 0)
-							ranges.Add ((hit.Index, hit.Length));
-					}
-				}
+				foreach (var pattern in expressions)
+					pattern.Match (text, ranges);
 			}
 
 			if (values != null) {

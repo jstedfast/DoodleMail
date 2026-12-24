@@ -952,6 +952,10 @@ namespace DoodleMail.Desktop {
 		async Task<bool> TryShowCachedSnapshotAsync (FolderSearch state, MailboxPositions window, FolderResult hits, CancellationToken token)
 		{
 			var client = connection.For (state.Target.Account!.Id);
+
+			if (state.Query.PrefersServer (client?.Capabilities))
+				return false;
+
 			var folder = client == null ? null : await client.GetFolderAsync (state.Target.Folder, token);
 
 			token.ThrowIfCancellationRequested ();

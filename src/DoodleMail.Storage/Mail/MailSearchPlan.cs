@@ -111,8 +111,8 @@ namespace DoodleMail.Storage {
 	/// <remarks>
 	/// A null predicate means no message in that branch can match. When both properties refer to the
 	/// same predicate, the caller does not need to determine whether a message has an attachment.
-	/// Either branch can contain <see cref="MimeSearchQuery"/> filters that must be resolved
-	/// locally rather than sent to IMAP.
+	/// Either branch can contain <see cref="MimeSearchQuery"/> or <see cref="FieldSearchQuery"/>
+	/// filters that must be resolved locally rather than sent to IMAP.
 	/// Resolve <c>me</c> with <see cref="ForIdentities"/> before <see cref="ForAccount"/> to include sending
 	/// aliases. For multi-folder conversation searches, construct a <see cref="ConversationFilter"/>
 	/// before calling <see cref="ForFolder"/> on the individual conditions.
@@ -160,6 +160,13 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		/// <value>False for plain text, Outlook syntax, and expressions using portable-only syntax.</value>
 		public bool CanUseGmailRaw { get; }
+
+		/// <summary>
+		/// Gets whether Gmail's native AROUND result should supersede portable cache matches.
+		/// </summary>
+		public bool PrefersGmail {
+			get { return gmailText != null && ContainsTerm (query => query is ProximitySearchQuery); }
+		}
 
 		/// <summary>
 		/// Identifies a conversation condition that must be evaluated before filtering individual results.
@@ -734,8 +741,10 @@ namespace DoodleMail.Storage {
 		/// the local day at parse time and the current culture's first day of the week.
 		/// Full dates use year-month-day or US month/day/year; Gmail also accepts year/month/day. Size comparisons
 		/// are strict, use the whole message size in bytes, and use powers of 1024 for unit suffixes.
-		/// Outlook permits a space between the quantity and unit. Gmail exact-word (+word) and
-		/// proximity (word AROUND distance word) searches require Gmail server evaluation.
+		/// Outlook permits a space between the quantity and unit. Gmail exact-word (+word)
+		/// searches require Gmail server evaluation. NEAR/n and ADJ/n allow up to n intervening
+		/// words in either order or in the given order, respectively. Gmail AROUND searches
+		/// use native evaluation when available and the same word-gap rules otherwise.
 		/// Gmail newer_than/older_than accept positive day counts as fixed 24-hour durations;
 		/// months, years and day counts beyond the portable seconds limit require Gmail.
 		/// In both dialects, <c>recipient:</c> searches To, Cc and Bcc, and <c>participant:</c>
@@ -948,8 +957,7 @@ namespace DoodleMail.Storage {
 		/// Distinguishes search operands, grouping delimiters and operators during parsing.
 		/// </summary>
 		/// <remarks>
-		/// The parser recognizes Gmail's exact-word and proximity operators even though they
-		/// require native evaluation. Treating them as ordinary words would change the search.
+		/// Treating Gmail's exact-word and proximity operators as ordinary words would change the search.
 		/// </remarks>
 		enum Kind
 		{
@@ -1016,7 +1024,12 @@ namespace DoodleMail.Storage {
 			/// <summary>
 			/// Introduces the maximum distance between two Gmail search terms.
 			/// </summary>
-			Around
+			Around,
+
+			/// <summary>
+			/// A portable NEAR/n or ADJ/n operator including its distance.
+			/// </summary>
+			Proximity
 		}
 
 		readonly record struct Token (Kind Kind, string Value, int Start);
@@ -1290,6 +1303,7 @@ namespace DoodleMail.Storage {
 					} else {
 						kind = word switch {
 							"AND" => Kind.And, "OR" => Kind.Or, "NOT" => Kind.Not,
+							_ when regexDepth == 0 && (word.StartsWith ("NEAR/") || word.StartsWith ("ADJ/")) => Kind.Proximity,
 							"AROUND" when syntax == SearchSyntax.Gmail && DistanceFollows (text.AsSpan (offset)) => Kind.Around,
 							_ when syntax == SearchSyntax.Gmail && ExactWord (word) => Kind.Exact,
 							_ => Kind.Word
@@ -1485,32 +1499,7 @@ namespace DoodleMail.Storage {
 					return any;
 				case Kind.Word:
 				case Kind.Quoted:
-					if (inRegexGroup && scope == null) {
-						var pattern = RegexSearchQuery.Compile (token.Value);
-						var anywhere = new RegexSearchQuery ("subject", pattern).Or (new RegexSearchQuery ("from", pattern)).Or (new RegexSearchQuery ("body", pattern));
-
-						return TextOperand (token.Start, Both (anywhere), token.Value);
-					}
-
-					// Gmail proximity is term AROUND positive-integer term. Quoting the
-					// sequence requests ordered proximity. Neither is a substring search.
-					if (syntax == SearchSyntax.Gmail && scope == null) {
-						if (Current.Kind == Kind.Around) {
-							index++;
-
-							if (Current.Kind != Kind.Word || !ValidDistance (tokens[index++].Value) || Current.Kind is not (Kind.Word or Kind.Quoted))
-								throw new FormatException ("Expected AROUND followed by a distance and a search term.");
-
-							index++;
-
-							return TextOperand (token.Start, Unsupported ("AROUND"));
-						}
-
-						if (token.Kind == Kind.Quoted && OrderedProximity (token.Value))
-							return TextOperand (token.Start, Unsupported ("AROUND"));
-					}
-
-					return scope == null ? TextOperand (token.Start, Both (Phrase (token.Value)), token.Value) : ReadField (token.Start, scope, token.Value);
+					return ReadText (token.Start, scope, token);
 				case Kind.Exact:
 					return TextOperand (token.Start, Unsupported ("+"));
 				case Kind.Field:
@@ -1602,7 +1591,7 @@ namespace DoodleMail.Storage {
 						return references?.Resolve (name, depth + 1, today) ?? throw new FormatException ($"No saved search named \"{name}\".");
 					}
 
-					return ReadField (token.Start, token.Value, tokens[index++].Value);
+					return ReadText (token.Start, token.Value, tokens[index++]);
 				default:
 					throw new FormatException ("Expected a search term.");
 				}
@@ -1643,21 +1632,47 @@ namespace DoodleMail.Storage {
 				return result;
 			}
 
-			static bool ValidDistance (string value)
+			MailSearchPlan ReadText (int start, string? scope, Token token)
 			{
-				return int.TryParse (value, NumberStyles.None, CultureInfo.InvariantCulture, out int distance) && distance > 0;
-			}
+				if (inRegexGroup && scope == null) {
+					var pattern = RegexSearchQuery.Compile (token.Value);
 
-			static bool OrderedProximity (string phrase)
-			{
-				var terms = phrase.Split ((char[]?) null, StringSplitOptions.RemoveEmptyEntries);
-
-				for (int i = 1; i + 2 < terms.Length; i++) {
-					if (terms[i] == "AROUND" && ValidDistance (terms[i + 1]))
-						return true;
+					return TextOperand (start, Both (RegexSearchQuery.Create (null, pattern)), token.Value);
 				}
 
-				return false;
+				if (!inRegexGroup && Current.Kind is Kind.Around or Kind.Proximity) {
+					var op = tokens[index++];
+					bool gmail = op.Kind == Kind.Around;
+					var gap = gmail ? tokens[index++].Value.AsSpan () : op.Value.AsSpan (op.Value.IndexOf ('/') + 1);
+
+					if (!int.TryParse (gap, NumberStyles.None, CultureInfo.InvariantCulture, out int distance) || Current.Kind is not (Kind.Word or Kind.Quoted))
+						throw new FormatException ("Expected a nonnegative proximity distance and a second word or phrase.");
+
+					return Proximity (start, scope, token.Value, tokens[index++].Value, distance, op.Value.StartsWith ("ADJ/", StringComparison.Ordinal), gmail);
+				}
+
+				if (scope == null && syntax == SearchSyntax.Gmail && token.Kind == Kind.Quoted && token.Value.Contains ("AROUND", StringComparison.Ordinal)) {
+					var terms = token.Value.Split ((char[]?) null, StringSplitOptions.RemoveEmptyEntries);
+
+					for (int i = 1; i + 2 < terms.Length; i++) {
+						if (terms[i] == "AROUND" && int.TryParse (terms[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int distance))
+							return Proximity (start, scope, string.Join (' ', terms[..i]), string.Join (' ', terms[(i + 2)..]), distance, true, true);
+					}
+				}
+
+				return scope == null ? TextOperand (start, Both (Phrase (token.Value)), token.Value) : ReadField (start, scope, token.Value);
+			}
+
+			MailSearchPlan Proximity (int start, string? scope, string first, string second, int distance, bool ordered, bool gmail)
+			{
+				var field = scope == null ? null : MailSearchOperator.Find (scope, syntax);
+
+				if (inFuzzyGroup || (scope != null && field?.Name is not ("subject" or "body") &&
+					field is not { ValueKind: SearchValueKind.Address, Requirement: SearchRequirement.None }))
+					throw new FormatException ("Proximity requires an ordinary subject, address or body text search.");
+
+				gmailExtension |= !gmail || scope != null;
+				return TextOperand (start, Both (ProximitySearchQuery.Create (field?.Name, first, second, distance, ordered)));
 			}
 
 			MailSearchPlan Unsupported (string key)

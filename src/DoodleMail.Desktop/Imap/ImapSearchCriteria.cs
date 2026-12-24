@@ -112,24 +112,24 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Enumerates locally evaluated patterns, leaving conversation operands to their own search.
 		/// </summary>
-		internal static IEnumerable<RegexSearchQuery> RegexTerms (SearchQuery? query)
+		internal static IEnumerable<FieldSearchQuery> FieldTerms (SearchQuery? query)
 		{
-			if (query is RegexSearchQuery regex) {
-				yield return regex;
+			if (query is FieldSearchQuery field) {
+				yield return field;
 			} else if (query is BinarySearchQuery binary) {
-				foreach (var term in RegexTerms (binary.Left))
+				foreach (var term in FieldTerms (binary.Left))
 					yield return term;
 
-				foreach (var term in RegexTerms (binary.Right))
+				foreach (var term in FieldTerms (binary.Right))
 					yield return term;
 			} else if (query is UnarySearchQuery unary) {
-				foreach (var term in RegexTerms (unary.Operand))
+				foreach (var term in FieldTerms (unary.Operand))
 					yield return term;
 			}
 		}
 
-		IEnumerable<RegexSearchQuery> Patterns {
-			get { return With == Without ? RegexTerms (With) : RegexTerms (With).Concat (RegexTerms (Without)); }
+		IEnumerable<FieldSearchQuery> Patterns {
+			get { return With == Without ? FieldTerms (With) : FieldTerms (With).Concat (FieldTerms (Without)); }
 		}
 
 		/// <summary>
@@ -250,7 +250,7 @@ namespace DoodleMail.Desktop {
 							continue;
 
 						foreach (var pattern in patterns) {
-							if (CacheAgeSearch.MatchesRegex (cache, row, pattern, token) is { } match) {
+							if (CacheAgeSearch.MatchesField (cache, row, pattern, token) is { } match) {
 								var sets = decisions[pattern];
 
 								(match ? sets.Matches : sets.NonMatches).Add (row.UniqueId);
@@ -325,7 +325,7 @@ namespace DoodleMail.Desktop {
 		// With a date, resolve ages exactly and leave MIME tests for local refinement.
 		SearchQuery? Rewrite (SearchQuery? query, DateTimeOffset? reference, DateTimeOffset? received, bool upper = true)
 		{
-			if (!received.HasValue && query != null && (query is MimeSearchQuery or RegexSearchQuery or MailSearchPlan.ThreadQuery || CachedText?.ContainsKey (query) == true))
+			if (!received.HasValue && query != null && (query is MimeSearchQuery or FieldSearchQuery or MailSearchPlan.ThreadQuery || CachedText?.ContainsKey (query) == true))
 				return upper ? SearchQuery.All : null;
 
 			if (reference is { } clock && query is NumericSearchQuery age && age.Term is SearchTerm.Older or SearchTerm.Younger) {
@@ -623,7 +623,7 @@ namespace DoodleMail.Desktop {
 				if (local.Matches.Validity != validity)
 					throw new InvalidOperationException ("Mailbox identity changed during search.");
 
-				if (term is RegexSearchQuery)
+				if (term is FieldSearchQuery)
 					continue;
 
 				var hits = new HashSet<UniqueId> ();
@@ -673,11 +673,11 @@ namespace DoodleMail.Desktop {
 			if (branch is MimeSearchQuery mime)
 				return (_, summary) => mime.MatchesStructure (summary);
 
-			if (branch is RegexSearchQuery regex) {
-				if (CachedText != null && CachedText.TryGetValue (regex, out var sets))
-					return (uid, summary) => sets.Matches.Contains (uid) ? true : sets.NonMatches.Contains (uid) ? false : CacheAgeSearch.MatchesMetadata (summary, regex);
+			if (branch is FieldSearchQuery field) {
+				if (CachedText != null && CachedText.TryGetValue (field, out var sets))
+					return (uid, summary) => sets.Matches.Contains (uid) ? true : sets.NonMatches.Contains (uid) ? false : CacheAgeSearch.MatchesMetadata (summary, field);
 
-				return (_, summary) => CacheAgeSearch.MatchesMetadata (summary, regex);
+				return (_, summary) => CacheAgeSearch.MatchesMetadata (summary, field);
 			}
 
 			if (text != null && text.TryGetValue (branch, out var matches)) {
@@ -687,7 +687,7 @@ namespace DoodleMail.Desktop {
 				return (uid, _) => matches.Contains (uid);
 			}
 
-			if (MimeSearchQuery.ContainsFilter (branch) || RegexTerms (branch).Any () || (text != null && ContainsResolvedText (branch, text))) {
+			if (MimeSearchQuery.ContainsFilter (branch) || FieldTerms (branch).Any () || (text != null && ContainsResolvedText (branch, text))) {
 				if (branch is UnarySearchQuery { Term: SearchTerm.Not } not) {
 					var operand = await ServerBranchAsync (folder, validity, not.Operand, proven, scope, text, cancellationToken).ConfigureAwait (false);
 

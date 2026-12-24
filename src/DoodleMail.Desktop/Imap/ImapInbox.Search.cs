@@ -107,7 +107,7 @@ namespace DoodleMail.Desktop {
 
 					if (parts.Current.IsAttachment || parts.Current is MessagePart)
 						parts.SkipChildren ();
-					else if (parts.Current is TextPart text && matches (RegexSearchQuery.BodyText (text)))
+					else if (parts.Current is TextPart text && matches (FieldSearchQuery.BodyText (text)))
 						return true;
 				}
 
@@ -138,7 +138,7 @@ namespace DoodleMail.Desktop {
 
 				if (entity is not TextPart { IsAttachment: false } text)
 					complete = false;
-				else if (matches (RegexSearchQuery.BodyText (text)))
+				else if (matches (FieldSearchQuery.BodyText (text)))
 					return true;
 			}
 

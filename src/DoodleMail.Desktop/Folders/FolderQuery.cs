@@ -276,6 +276,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Determines whether the connected server should decide the result even if the cache is complete.
+		/// </summary>
+		internal bool PrefersServer (ImapCapabilities? capabilities)
+		{
+			return capabilities?.Contains (ImapCapability.GMailExt1) == true && Plan?.PrefersGmail == true;
+		}
+
+		/// <summary>
 		/// Gets whether the text or the active membership filter can exclude rows.
 		/// </summary>
 		/// <value>True when the submitted text is nonempty or a flag filter is active.</value>

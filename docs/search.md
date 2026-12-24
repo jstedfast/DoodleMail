@@ -103,6 +103,38 @@ then `OR`. `-from:amy` is shorthand for `NOT from:amy`. In Gmail syntax,
 `{from:amy from:lee}` means `from:amy OR from:lee`. Inside a quoted value,
 write `\"` for a literal quote and `\\` for a backslash.
 
+## Nearby words
+
+In either syntax, use uppercase `NEAR/n` for either order or `ADJ/n` for
+the order you typed. The number is the maximum count of **intervening
+words**. Zero means adjacent. Punctuation and whitespace separate words
+but don't count toward the gap.
+
+| Find | Search |
+| --- | --- |
+| Budget and forecast with up to five words between them | `budget NEAR/5 forecast` |
+| A subject containing “release notes” followed by “draft” with at most one word between | `subject:("release notes" ADJ/1 draft)` |
+| Invoice immediately followed by total, even in “Invoice: total” | `body:(invoice ADJ/0 total)` |
+| Exclude senders named Amy Lee or Lee Amy | `-from:(amy NEAR/0 lee)` |
+
+Local matching ignores case and matches whole words, not substrings.
+Both operands must occur in the same subject, mailbox name, address or
+visible body part. Without a field, DoodleMail checks Subject, From and
+body. Quote each phrase separately. A pair is one condition for `NOT`,
+`AND` and `OR`. In **Advanced options**, it stays in **Current query**.
+
+In Gmail syntax, `budget AROUND 5 forecast` allows either order. Quoting
+the entire expression (`"budget AROUND 5 forecast"`) requires that order.
+When the whole query can run natively on Gmail, Gmail decides the match.
+Otherwise DoodleMail uses the local word-gap rules. Use `NEAR/n` or `ADJ/n`
+to request those rules even on Gmail.
+
+Local Folders index both HTML source and the visible text produced by
+MimeKit's `HtmlToText`. Proximity checks only visible text, not attributes,
+attachments or embedded messages. On IMAP the portable matcher uses cached
+originals or text sections without downloading bodies. Missing text can
+leave results incomplete, even under `NOT`.
+
 ## Regular expressions
 
 Use `regex:(...)` in either syntax, or choose **matches regex**
@@ -397,7 +429,7 @@ count and `?` means a count is unavailable.
 **Online Gmail.** Native searches include `label:travel`, `in:inbox`,
 `category:promotions`, `list:team@example.org`,
 `deliveredto:amy@example.org`, `is:important`,
-`has:drive`, `+invoice` and `budget AROUND 5 forecast`. They require Gmail
+`has:drive` and `+invoice`. They require Gmail
 syntax and a server supporting `X-GM-EXT-1`. They do not expand the selected
 folder scope. DoodleMail cannot send a mixed expression such as
 `label:travel ext:pdf` directly to Gmail. Save `label:travel` as **Travel**
