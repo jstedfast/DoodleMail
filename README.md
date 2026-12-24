@@ -304,6 +304,11 @@ Otherwise DoodleMail searches a broad date range and checks message
 24-hour periods even under `OR` and negation. The server clock is used for
 native `WITHIN`; local refinement uses the client clock. Relative calendar
 months and years remain Gmail-native rather than approximated as fixed days.
+
+Use `compil*`, `*tion` or `*pil*` to match the beginning, end or any part
+of a word. Use `from:*@example.org` for an exact sender domain. Quote
+`"compil*"` to find the literal asterisk.
+
 In either syntax, `budget NEAR/5 forecast` allows up to five intervening
 words in either order. Use `ADJ/5` to require the given order. Gmail-style
 `AROUND` uses Gmail's own search when available and works locally otherwise.

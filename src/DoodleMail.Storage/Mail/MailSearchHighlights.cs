@@ -4,7 +4,7 @@ using MailKit.Search;
 
 namespace DoodleMail.Storage {
 	/// <summary>
-	/// Locates positive literal, regular expression and proximity matches in message list fields.
+	/// Locates positive literal, wildcard, regular expression and proximity matches in message list fields.
 	/// </summary>
 	/// <remarks>
 	/// Use the parsed plan for the result folder, not the text currently being edited.

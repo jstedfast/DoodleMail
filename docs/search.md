@@ -103,6 +103,34 @@ then `OR`. `-from:amy` is shorthand for `NOT from:amy`. In Gmail syntax,
 `{from:amy from:lee}` means `from:amy OR from:lee`. Inside a quoted value,
 write `\"` for a literal quote and `\\` for a backslash.
 
+## Word wildcards
+
+In either syntax, put `*` at the start or end of an unquoted word, or
+both. Matching ignores case. Each star stands for zero or more characters
+within that word, never across punctuation or spaces.
+
+| Find | Search |
+| --- | --- |
+| Words starting with “compil”, such as compiler or compilation | `compil*` |
+| Subject words ending in “tion” | `subject:*tion` |
+| Body words containing “pil”, including recompile | `body:*pil*` |
+| Senders at example.org, excluding subdomains | `from:*@example.org` |
+| The literal text “compil*” in a subject | `subject:"compil*"` |
+
+Without a field, DoodleMail checks Subject, From and body. Address fields
+check words in names and addresses separately. The special `*@example.org`
+form checks only the actual mailbox domain, never a display name.
+
+Use the search box or **Current query** in Advanced options. A wildcard
+makes the query structured, so `compil* regression` requires both terms.
+An asterisk alone, repeated stars and internal stars such as `com*ler`
+remain literal. `filename:`, `mimetype:`, `regex:`, `fuzzy:` and proximity
+searches keep their own rules.
+
+Body wildcards search visible text, not HTML markup. On IMAP they use
+only cached originals or text sections. A missing body can leave results
+incomplete even when the wildcard is negated.
+
 ## Nearby words
 
 In either syntax, use uppercase `NEAR/n` for either order or `ADJ/n` for

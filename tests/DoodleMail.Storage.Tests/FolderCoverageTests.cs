@@ -267,6 +267,7 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("messageid:root@example.org", 1, false)]
 		[TestCase ("regex:(messageid:^root@)", 1, false)]
 		[TestCase ("regex:(sender:^relay@)", 1, true)]
+		[TestCase ("sender:*@example.org", 1, true)]
 		[TestCase ("regex:(replyto:^support@ header:X-Mailer:^Thunder)", 2, true)]
 		public async Task CachedHeaderSearchDistinguishesMissingHeadersFromUnfetchedHeaders (string text, int expected, bool needsHeaders)
 		{
@@ -503,6 +504,8 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("""NOT regex:(body:"^invo\w+$")""", false, new int[] { 2 }, new int[] { 4 })]
 		[TestCase ("""regex:(subject:^arrival$ OR body:"^invo\w+$")""", true, new int[] { 4, 1 }, new int[] { 2 })]
 		[TestCase ("NOT body:(invoice NEAR/2 total)", false, new int[] { 2, 1 }, new int[] { 4 })]
+		[TestCase ("NOT body:*voice", false, new int[] { 2 }, new int[] { 4 })]
+		[TestCase ("subject:arriv* OR body:*voi*", true, new int[] { 4, 1 }, new int[] { 2 })]
 		public async Task LivePatternSearchOnlyFetchesMissingMetadata (string text, bool missingSecond, int[] expected, int[] pending)
 		{
 			var directory = Directory.CreateTempSubdirectory ();

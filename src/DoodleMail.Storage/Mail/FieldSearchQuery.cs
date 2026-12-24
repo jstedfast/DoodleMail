@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Globalization;
+using System.Text;
 using MailKit;
 using MailKit.Search;
 using MimeKit;
@@ -16,6 +18,16 @@ namespace DoodleMail.Storage {
 		/// Gets the corresponding message header, or null for body text.
 		/// </summary>
 		public string? HeaderName { get; }
+
+		/// <summary>
+		/// Gets whether to exclude display names when testing mailboxes.
+		/// </summary>
+		internal bool AddressOnly { get; init; }
+
+		/// <summary>
+		/// Gets literal substrings required for a match, if known before scanning.
+		/// </summary>
+		internal virtual IEnumerable<string> RequiredLiterals => [];
 
 		/// <summary>
 		/// Maps a canonical search field to the source of its decoded values.
@@ -48,6 +60,29 @@ namespace DoodleMail.Storage {
 		internal abstract (bool Matched, int Offset) Match (string text, List<(int Start, int Length)>? ranges = null);
 
 		/// <summary>
+		/// Enumerates word ranges in UTF-16 units, keeping combining marks with the preceding letter or digit.
+		/// </summary>
+		internal static IEnumerable<(int Start, int Length)> Tokenize (string text)
+		{
+			int start = -1, offset = 0;
+
+			foreach (var rune in text.EnumerateRunes ()) {
+				if (Rune.IsLetterOrDigit (rune)) {
+					if (start < 0)
+						start = offset;
+				} else if (start >= 0 && Rune.GetUnicodeCategory (rune) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark)) {
+					yield return (start, offset - start);
+					start = -1;
+				}
+
+				offset += rune.Utf16SequenceLength;
+			}
+
+			if (start >= 0)
+				yield return (start, offset - start);
+		}
+
+		/// <summary>
 		/// Expands a composite field into alternatives that each test a single value.
 		/// </summary>
 		internal static SearchQuery Expand (string? field, Func<string, FieldSearchQuery> create)
@@ -69,16 +104,16 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// Enumerates the same decoded mailbox values for indexing and exact matching.
 		/// </summary>
-		internal static IEnumerable<string> AddressValues (Header header)
+		internal static IEnumerable<string> AddressValues (Header header, bool addressOnly = false)
 		{
 			// Parse before decoding so an encoded comma in a name cannot split the mailbox.
-			return InternetAddressList.TryParse (header.RawValue, out var addresses) ? AddressValues (addresses) : [];
+			return InternetAddressList.TryParse (header.RawValue, out var addresses) ? AddressValues (addresses, addressOnly) : [];
 		}
 
-		static IEnumerable<string> AddressValues (InternetAddressList addresses)
+		static IEnumerable<string> AddressValues (InternetAddressList addresses, bool addressOnly)
 		{
 			foreach (var mailbox in addresses.Mailboxes) {
-				if (!string.IsNullOrEmpty (mailbox.Name))
+				if (!addressOnly && !string.IsNullOrEmpty (mailbox.Name))
 					yield return mailbox.Name.Normalize ();
 
 				yield return mailbox.Address;
@@ -89,7 +124,7 @@ namespace DoodleMail.Storage {
 		{
 			switch (Name) {
 			case "from" or "to" or "cc" or "bcc" or "replyto" or "sender":
-				return AddressValues (header).Any (IsMatch);
+				return AddressValues (header, AddressOnly).Any (IsMatch);
 			case "listid":
 				return MailingListId.FromHeader (header.Value) is { } id && IsMatch (id);
 			case "messageid" or "references" or "inreplyto":
@@ -137,10 +172,10 @@ namespace DoodleMail.Storage {
 		{
 			return Name switch {
 				"subject" => IsMatch (envelope.Subject?.Normalize () ?? string.Empty),
-				"from" => AddressValues (envelope.From).Any (IsMatch),
-				"to" => AddressValues (envelope.To).Any (IsMatch),
-				"cc" => AddressValues (envelope.Cc).Any (IsMatch),
-				"bcc" => AddressValues (envelope.Bcc).Any (IsMatch),
+				"from" => AddressValues (envelope.From, AddressOnly).Any (IsMatch),
+				"to" => AddressValues (envelope.To, AddressOnly).Any (IsMatch),
+				"cc" => AddressValues (envelope.Cc, AddressOnly).Any (IsMatch),
+				"bcc" => AddressValues (envelope.Bcc, AddressOnly).Any (IsMatch),
 				"messageid" => envelope.MessageId != null && IsMatch (envelope.MessageId),
 				_ => throw new InvalidOperationException ("The search field is not available in ENVELOPE.")
 			};

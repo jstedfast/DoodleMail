@@ -119,7 +119,8 @@ For example, these all ask for unread invoices from Amy:
 | Subject | `subject:"release notes"` | `subject:"release notes"` |
 | Both words in one field | `subject:(release notes)` | `subject:"(release notes)"` or `subject:release and subject:notes` |
 | Body only | `body:invoice` in either syntax; Outlook-style also accepts `content:invoice` | `body:invoice` |
-| Word prefix | None for free text; `*` has special meanings in filenames and MIME types | `optim*` |
+| Word prefix | `optim*` | `optim*` |
+| Word ending or part of a word | `*tion` or `*tim*` | No leading wildcard in a term prefix |
 | Exact word versus stemming | `+invoice` (Gmail only); local text matches substrings, not word boundaries | `"invoice"` disables stemming; not a literal punctuation match |
 | Nearby words, either order | `budget NEAR/5 forecast` or Gmail-style `budget AROUND 5 forecast` | `budget NEAR/5 forecast` |
 | Nearby words, in order | `budget ADJ/5 forecast` or Gmail-style `"budget AROUND 5 forecast"` | `budget ADJ/5 forecast` |
@@ -135,8 +136,9 @@ one phrase. In a structured query, adjacent terms imply `AND`. Use uppercase
 `and` but can combine terms with a common prefix using `or`. Spell out the
 operator when repeating a field, especially in `tag:work and tag:review`.
 
-**Text matching differs too.** DoodleMail's local search matches substrings,
-so `subject:invoice` also finds `invoices` and `reinvoice`. Notmuch generally
+**Text matching differs too.** DoodleMail's local literal search matches
+substrings, so `subject:invoice` also finds `invoices` and `reinvoice`.
+`subject:invoice*` finds `invoices` but not `reinvoice`. Notmuch generally
 ignores punctuation and stems lowercase English words. Capitalizing a word
 or quoting a phrase disables stemming. `NEAR` and `ADJ` default to a
 ten-word window; don't
@@ -339,7 +341,7 @@ This syntax reuses the fields above but adds ways to combine them.
 | No tags | `(not (tag *))` | No general tag test; Gmail's `has:nouserlabels` ignores system labels |
 | Logical operations | `(and (from amy) (or (tag unread) (tag flagged)) (not (tag replied)))` | `from:amy (is:unread OR is:flagged) NOT is:answered` |
 | Range with an open end | `(date 2026-06-01 *)` or `(lastmod 100 *)` | Outlook-style `sent:2026-06-01..`; no revision field |
-| Prefix | `(subject (starts-with optim))` | No word-prefix operator |
+| Prefix | `(subject (starts-with optim))` | `subject:optim*` |
 | Regex | `(subject (rx "^Re:"))`; `regex` is an alias for `rx` | `regex:(subject:"^Re:")` |
 | Expand a match to a thread | `(thread (matching (from amy)))` | `thread:(from:amy)` |
 | Expand by another field | `(folder (of (id abc@example.org)))` | No query for all folders containing a given message |

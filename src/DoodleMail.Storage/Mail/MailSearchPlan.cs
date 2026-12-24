@@ -745,6 +745,8 @@ namespace DoodleMail.Storage {
 		/// searches require Gmail server evaluation. NEAR/n and ADJ/n allow up to n intervening
 		/// words in either order or in the given order, respectively. Gmail AROUND searches
 		/// use native evaluation when available and the same word-gap rules otherwise.
+		/// In either syntax an unquoted word can have a leading or trailing asterisk or both.
+		/// Address fields also accept <c>*@example.org</c> for an exact mailbox domain.
 		/// Gmail newer_than/older_than accept positive day counts as fixed 24-hour durations;
 		/// months, years and day counts beyond the portable seconds limit require Gmail.
 		/// In both dialects, <c>recipient:</c> searches To, Cc and Bcc, and <c>participant:</c>
@@ -1357,7 +1359,7 @@ namespace DoodleMail.Storage {
 				if (Current.Kind == Kind.End)
 					return Both (SearchQuery.All, false);
 
-				if (tokens.All (t => t.Kind is Kind.Word or Kind.End)) {
+				if (tokens.All (t => t.Kind == Kind.End || (t.Kind == Kind.Word && !WildcardSearchQuery.IsWordPattern (t.Value)))) {
 					references?.CountTokens (1);
 					return Both (Phrase (text), false);
 				}
@@ -1657,6 +1659,15 @@ namespace DoodleMail.Storage {
 					for (int i = 1; i + 2 < terms.Length; i++) {
 						if (terms[i] == "AROUND" && int.TryParse (terms[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int distance))
 							return Proximity (start, scope, string.Join (' ', terms[..i]), string.Join (' ', terms[(i + 2)..]), distance, true, true);
+					}
+				}
+
+				if (!inRegexGroup && !inFuzzyGroup && token.Kind == Kind.Word && token.Value.Contains ('*')) {
+					var field = scope == null ? null : MailSearchOperator.Find (scope, syntax);
+
+					if ((scope == null || field != null) && WildcardSearchQuery.Create (field, token.Value) is { } wildcard) {
+						gmailExtension = true;
+						return TextOperand (start, Both (wildcard));
 					}
 				}
 

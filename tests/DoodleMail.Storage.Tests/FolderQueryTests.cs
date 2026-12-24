@@ -12,6 +12,23 @@ namespace DoodleMail.Storage.Tests {
 	{
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void WildcardTermsStayLocalAndQuotedStarsSurviveEditing (SearchSyntax syntax)
+		{
+			const string text = "subject:compil* from:\"*@example.org\"";
+			var query = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, syntax, true);
+			var criteria = query.Criteria (false, Gmail);
+			var (remaining, rules) = FolderQuery.SplitRules (text, syntax, true);
+			var term = rules!.Operands.Single ();
+
+			Assert.That (remaining, Is.EqualTo ("subject:compil*"));
+			Assert.That (FolderQuery.Condition (term.Field, term.Value!, false, syntax), Is.EqualTo ("from:\"*@example.org\""));
+			Assert.That (criteria.NeedsRefinement, Is.True);
+			Assert.That (criteria.Candidates.Term, Is.EqualTo (SearchTerm.FromContains));
+			Assert.That (((TextSearchQuery) criteria.Candidates).Text, Is.EqualTo ("*@example.org"));
+		}
+
 		[TestCase ("budget AROUND 1 forecast", true)]
 		[TestCase ("\"budget AROUND 1 forecast\"", false)]
 		public void AroundUsesGmailWhenAvailableAndHasAPortableFallback (string text, bool reverse)

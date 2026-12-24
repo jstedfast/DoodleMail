@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-using System.Globalization;
-using System.Text;
 using MailKit.Search;
 
 namespace DoodleMail.Storage {
@@ -36,28 +34,8 @@ namespace DoodleMail.Storage {
 		/// <summary>
 		/// Gets the required words for conservative substring index lookups.
 		/// </summary>
-		internal IEnumerable<string> Words {
+		internal override IEnumerable<string> RequiredLiterals {
 			get { return left.Words.Concat (right.Words); }
-		}
-
-		static IEnumerable<(int Start, int Length)> Tokenize (string text)
-		{
-			int start = -1, offset = 0;
-
-			foreach (var rune in text.EnumerateRunes ()) {
-				if (Rune.IsLetterOrDigit (rune)) {
-					if (start < 0)
-						start = offset;
-				} else if (start >= 0 && Rune.GetUnicodeCategory (rune) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark)) {
-					yield return (start, offset - start);
-					start = -1;
-				}
-
-				offset += rune.Utf16SequenceLength;
-			}
-
-			if (start >= 0)
-				yield return (start, offset - start);
 		}
 
 		readonly record struct Hit (int EndWord, int Start, int Length);

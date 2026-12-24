@@ -413,6 +413,8 @@ namespace DoodleMail.Desktop {
 				var prefix = field == null ? string.Empty : field.Name + ":";
 
 				term = "regex:(" + prefix + "\"" + value.Replace ("\"", "\\\"") + "\")";
+			} else if (field is { ValueKind: SearchValueKind.Address or SearchValueKind.Text } && value.Contains ('*')) {
+				term = field.Name + ":" + Quote (value);
 			} else {
 				term = field == null ? Quote (value) : field.Name + ":" + FieldValue (value);
 			}

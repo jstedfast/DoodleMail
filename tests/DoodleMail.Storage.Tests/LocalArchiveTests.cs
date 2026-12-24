@@ -321,6 +321,36 @@ namespace DoodleMail.Storage.Tests {
 
 		[TestCase (SearchSyntax.Gmail)]
 		[TestCase (SearchSyntax.Outlook)]
+		public void WildcardsMatchVisibleWordsAndExactMailboxDomains (SearchSyntax syntax)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				using var mail = new MemoryStream ("Subject: Compiler\r\nFrom: Amy Lee <amy+work@EXAMPLE.org>\r\nTo: Team <team@work.test>\r\nContent-Type: text/html\r\n\r\n<p title=\"hidden\">Regress&#105;on found</p>"u8.ToArray ());
+				using var other = new MemoryStream ("Subject: recompile compil*\r\nFrom: \"amy@example.org\" <amy@sub.example.org>\r\n\r\nunrelated"u8.ToArray ());
+				var first = folder.Import (mail);
+				var second = folder.Import (other);
+
+				foreach (bool indexed in new[] { false, true }) {
+					if (indexed)
+						store.UpdateSearchIndex (false, default);
+
+					Assert.That (StructuredQuery (folder, "compil* *sion", syntax), Is.EqualTo (new[] { first.Uid }));
+					Assert.That (StructuredQuery (folder, "from:*@example.org recipient:*@work.test from:am* body:*gres*", syntax), Is.EqualTo (new[] { first.Uid }));
+					Assert.That (StructuredQuery (folder, "-participant:*@example.org", syntax), Is.EqualTo (new[] { second.Uid }));
+					Assert.That (StructuredQuery (folder, "subject:\"compil*\"", syntax), Is.EqualTo (new[] { second.Uid }));
+					Assert.That (StructuredQuery (folder, "\"compil*\"", syntax), Is.EqualTo (new[] { second.Uid }));
+					Assert.That (StructuredQuery (folder, "body:hid*", syntax), Is.Empty);
+				}
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
 		public void ProximityChecksDecodedFieldsAndIndividualPartsBeforeAndAfterIndexing (SearchSyntax syntax)
 		{
 			var root = Directory.CreateTempSubdirectory ();
@@ -622,6 +652,7 @@ namespace DoodleMail.Storage.Tests {
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
 				Assert.That (inbox.Query ("missing", MailSortField.Index, false, default), Is.Empty);
 				Assert.That (StructuredQuery (inbox, "invoice NEAR/1 missing", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (StructuredQuery (inbox, "missin*", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (inbox.Query ("[PATCH]", MailSortField.Index, false, default), Is.EqualTo (new[] { row.Uid }));
 				Assert.That (StructuredQuery (inbox, "body:multipart OR body:notes.txt", SearchSyntax.Outlook), Is.Empty);
 				Assert.That (StructuredQuery (inbox, "hasattachment:yes body:private", SearchSyntax.Outlook), Is.Empty);

@@ -9,6 +9,39 @@ namespace DoodleMail.Storage.Tests {
 	[TestFixture]
 	public class MailSearchPlanTests
 	{
+		[TestCase ("compil*", "Compiler", true)]
+		[TestCase ("compil*", "recompile", false)]
+		[TestCase ("*tion", "Compilation", true)]
+		[TestCase ("*tion", "compilations", false)]
+		[TestCase ("*pil*", "recompile", true)]
+		[TestCase ("*pil*", "pi-le", false)]
+		[TestCase ("*pil*", "pil", true)]
+		[TestCase ("compil*", "compil", true)]
+		[TestCase ("*caf\u00e9", "CAF\u00c9!", true)]
+		public void WordWildcardsRespectBoundaries (string pattern, string text, bool expected)
+		{
+			foreach (var syntax in new[] { SearchSyntax.Gmail, SearchSyntax.Outlook }) {
+				var plan = MailSearchPlan.Parse (pattern, syntax);
+				var highlights = new MailSearchHighlights (plan);
+
+				Assert.That (plan.IsStructured, Is.True);
+				Assert.That (plan.CanUseGmailRaw, Is.False);
+				Assert.That (highlights.BodyExcerpt (text) != null, Is.EqualTo (expected));
+			}
+		}
+
+		[Test]
+		public void WildcardsHighlightOnlyMatchingWordsInPositiveFields ()
+		{
+			var plan = MailSearchPlan.Parse ("subject:(compil* OR *tion) -subject:old* body:*pil*", SearchSyntax.Gmail);
+			var highlights = new MailSearchHighlights (plan);
+			var subject = highlights.Find (SearchTerm.SubjectContains, "old compiler recompile action");
+
+			Assert.That (subject.Matches, Is.EqualTo (new[] { (4, 8), (23, 6) }));
+			Assert.That (highlights.Find (SearchTerm.BodyContains, "recompile").Matches, Is.EqualTo (new[] { (0, 9) }));
+			Assert.Throws<FormatException> (() => MailSearchPlan.Parse ("label:family compil*", SearchSyntax.Gmail));
+		}
+
 		[TestCase ("alpha NEAR/1 beta", "BETA, and alpha", true)]
 		[TestCase ("alpha NEAR/0 beta", "BETA, and alpha", false)]
 		[TestCase ("alpha ADJ/1 beta", "BETA, and alpha", false)]
@@ -159,6 +192,13 @@ namespace DoodleMail.Storage.Tests {
 		/// Prose, reply prefixes and ordinary URL punctuation do not opt into an expression search.
 		/// </summary>
 		[TestCase ("  bread and  butter ")]
+		[TestCase ("price * quantity")]
+		[TestCase ("comp*ler")]
+		[TestCase ("compil**")]
+		[TestCase ("**")]
+		[TestCase ("https://example.org/path/*")]
+		[TestCase ("*@example.org")]
+		[TestCase ("*.cs")]
 		[TestCase ("Re: read https://example.test/a?b=c:d at 12:45")]
 		[TestCase ("Reminder: pizzas + drinks AROUND noon")]
 		[TestCase ("C++ work around 11:30")]

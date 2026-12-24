@@ -256,14 +256,14 @@ namespace DoodleMail.Storage {
 			if (query is MimeSearchQuery mime)
 				return IndexPhrase ("filenames", mime.FilenameLiteral);
 
-			if (query is ProximitySearchQuery proximity) {
-				var column = proximity.Name switch {
+			if (query is FieldSearchQuery field) {
+				var column = field.Name switch {
 					"subject" => "subject",
 					"from" => "author",
 					"body" => "body",
 					_ => "headers"
 				};
-				var words = proximity.Words.Select (word => IndexPhrase (column, word)).OfType<string> ().Distinct ().Take (2).ToArray ();
+				var words = field.RequiredLiterals.Select (word => IndexPhrase (column, word)).OfType<string> ().Distinct ().Take (2).ToArray ();
 
 				return words.Length == 2 ? $"({words[0]} AND {words[1]})" : words.FirstOrDefault ();
 			}
