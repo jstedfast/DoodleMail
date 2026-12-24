@@ -567,7 +567,8 @@ namespace DoodleMail.Storage {
 				",answered" +
 				(usesMime ? ",attachment_names,mime_types,mime_protection" : string.Empty) +
 				" FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" +
-				MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
+				MembershipPredicate (filter) + SearchIndexPredicate (cmd, IndexExpression (with, without)) +
+				OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			var uids = new List<long> ();

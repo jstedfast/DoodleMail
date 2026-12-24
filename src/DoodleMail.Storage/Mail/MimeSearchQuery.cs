@@ -59,6 +59,21 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Gets a literal every matching filename must contain, or null for other MIME tests.
+		/// </summary>
+		internal string? FilenameLiteral {
+			get {
+				if (IsMimeType || IsProtection)
+					return null;
+
+				if (Name == "ext")
+					return "." + value;
+
+				return segments?.MaxBy (segment => segment.Length) ?? value;
+			}
+		}
+
+		/// <summary>
 		/// Classifies the declared outer MIME wrapper without verifying signatures or decrypting content.
 		/// </summary>
 		/// <returns>Signed or encrypted in search syntax, or an empty string if neither is declared.</returns>

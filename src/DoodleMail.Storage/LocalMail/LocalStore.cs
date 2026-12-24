@@ -64,7 +64,7 @@ namespace DoodleMail.Storage {
 
 			if (version == 0) {
 				CreateArchive (cmd);
-			} else if (version is not (1 or 2 or 3 or 4 or 5 or 6 or 7 or 8)) {
+			} else if (version is < 1 or > 9) {
 				throw new NotSupportedException ($"Unsupported DoodleMail archive version {version}. Preserve the archive and use a new directory.");
 			} else {
 				cmd.CommandText = "PRAGMA application_id";
@@ -135,6 +135,9 @@ namespace DoodleMail.Storage {
 				}
 			}
 
+			if (version < 9)
+				CreateSearchIndex (cmd);
+
 			cmd.CommandText = "CREATE TABLE IF NOT EXISTS read_receipts (account TEXT NOT NULL, original TEXT NOT NULL, PRIMARY KEY(account,original)) WITHOUT ROWID";
 			cmd.ExecuteNonQuery ();
 			transaction.Commit ();
@@ -187,7 +190,6 @@ namespace DoodleMail.Storage {
 					(7,'{LocalMailbox.ArchiveName}',1,1+(random() & 2147483647));
 				INSERT INTO folder_sequence SELECT max(id) FROM mailboxes;
 				PRAGMA application_id={ArchiveApplicationId};
-				PRAGMA user_version=8;
 				""";
 			cmd.ExecuteNonQuery ();
 			CreateReplySchema (cmd);
@@ -926,6 +928,9 @@ namespace DoodleMail.Storage {
 			// A failed commit can have an ambiguous outcome; never unlink published files at that point.
 			tx.Commit ();
 
+			if (paths.Count != 0)
+				indexRequests.Writer.TryWrite (true);
+
 			return result;
 		}
 
@@ -1445,7 +1450,8 @@ namespace DoodleMail.Storage {
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 
-			cmd.CommandText = SelectRows + MembershipPredicate (filter) + OrderBy (db, mailbox, field, descending);
+			cmd.CommandText = SelectRows + MembershipPredicate (filter) +
+				SearchIndexPredicate (cmd, IndexPhrase ("{subject author body}", text)) + OrderBy (db, mailbox, field, descending);
 			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
 
 			using var reader = cmd.ExecuteReader ();
@@ -1460,6 +1466,8 @@ namespace DoodleMail.Storage {
 					BodyContains (row.EmailId, text, cancellationToken))
 					yield return row;
 			}
+
+			cancellationToken.ThrowIfCancellationRequested ();
 		}
 
 		bool BodyContains (Guid email, string text, CancellationToken cancellationToken)
@@ -1472,6 +1480,11 @@ namespace DoodleMail.Storage {
 
 		static bool BodyContains (MimeMessage message, string text, CancellationToken cancellationToken)
 		{
+			return SearchableBodyText (message, cancellationToken).Any (part => part.Contains (text, StringComparison.OrdinalIgnoreCase));
+		}
+
+		static IEnumerable<string> SearchableBodyText (MimeMessage message, CancellationToken cancellationToken)
+		{
 			using var iter = new MimeIterator (message);
 
 			while (iter.MoveNext ()) {
@@ -1479,11 +1492,9 @@ namespace DoodleMail.Storage {
 
 				if (iter.Current.IsAttachment || iter.Current is MessagePart)
 					iter.SkipChildren ();
-				else if (iter.Current is TextPart part && part.Text.Contains (text, StringComparison.OrdinalIgnoreCase))
-					return true;
+				else if (iter.Current is TextPart part)
+					yield return part.Text;
 			}
-
-			return false;
 		}
 
 		/// <summary>

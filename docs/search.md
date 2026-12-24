@@ -116,6 +116,12 @@ Local searches reuse indexed fields or read the message's outer headers
 on demand. IMAP searches use cached headers or the server's `HEADER` search.
 An unfetched header is unknown offline, even when the search is negated.
 
+Local Folders build a search index in the background. You can search immediately:
+messages waiting to be indexed are scanned directly. The index narrows down
+possible matches for ASCII substrings of three or more characters. Shorter
+terms and Unicode text still work. Body searches check each decoded text part
+separately and skip attachments and attached messages.
+
 ## Find a message and its replies
 
 Use the complete **Message-ID** from a message's headers, with or without

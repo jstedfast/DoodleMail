@@ -216,9 +216,16 @@ namespace DoodleMail.Storage.Tests {
 			cmd.CommandText = "PRAGMA application_id";
 			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (0x444D4C41));
 			cmd.CommandText = "PRAGMA user_version";
-			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (8));
+			Assert.That (cmd.ExecuteScalar (), Is.EqualTo (9));
 
-			cmd.CommandText = "ALTER TABLE emails DROP COLUMN mime_protection;";
+			cmd.CommandText = """
+				DROP TRIGGER delete_email_search;
+				DROP TABLE email_search;
+				DROP INDEX emails_search;
+				ALTER TABLE emails DROP COLUMN search_rowid;
+				""";
+			if (version < 8)
+				cmd.CommandText += "ALTER TABLE emails DROP COLUMN mime_protection;";
 			if (version < 7)
 				cmd.CommandText += "ALTER TABLE emails DROP COLUMN in_reply_to_headers;";
 			if (version < 6)
@@ -303,6 +310,136 @@ namespace DoodleMail.Storage.Tests {
 			using var file = new MemoryStream (Encoding.ASCII.GetBytes (raw));
 
 			return folder.Import (file).Uid;
+		}
+
+		/// <summary>
+		/// Indexed searches skip unrelated files but still check literal substrings and the original MIME boundaries.
+		/// </summary>
+		[Test]
+		public void TrigramsNarrowSearchWithoutChangingLiteralOrMimeMatches ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-trigrams-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var inbox = store.GetFolder (LocalMailbox.Inbox);
+				var attached = ImportMime (inbox, "attachment");
+				var inline = ImportMime (inbox, "inline");
+				using var input = new MemoryStream ("Subject: [Patch] one\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nCafé \"AND\" foo-bar"u8.ToArray ());
+				var row = inbox.Import (input);
+
+				store.UpdateSearchIndex (false, default);
+
+				Assert.That (inbox.Query ("\"and\" FOO-", MailSortField.Index, false, default), Is.EqualTo (new[] { row.Uid }));
+				Assert.That (inbox.Query ("AF\u00c9", MailSortField.Index, false, default), Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (inbox, "body:vo OR subject:patch", SearchSyntax.Outlook), Is.EquivalentTo (new[] { attached, inline, row.Uid }));
+				Assert.That (StructuredQuery (inbox, "NOT body:voice", SearchSyntax.Outlook), Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (inbox, "body:private", SearchSyntax.Outlook), Is.EqualTo (new[] { inline }));
+				Assert.That (StructuredQuery (inbox, "recipient:sale participant:amy filename:n*tes.txt ext:TXT", SearchSyntax.Gmail), Is.EqualTo (new[] { attached }));
+				Assert.That (StructuredQuery (inbox, "cc:sales OR filename:other*.txt", SearchSyntax.Gmail), Is.Empty);
+				Assert.That (StructuredQuery (inbox, "(hasattachment:yes body:voice) OR (hasattachment:no subject:patch)", SearchSyntax.Outlook),
+					Is.EquivalentTo (new[] { attached, row.Uid }));
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				Assert.That (inbox.Query ("missing", MailSortField.Index, false, default), Is.Empty);
+				Assert.That (inbox.Query ("[PATCH]", MailSortField.Index, false, default), Is.EqualTo (new[] { row.Uid }));
+				Assert.That (StructuredQuery (inbox, "body:multipart OR body:notes.txt", SearchSyntax.Outlook), Is.Empty);
+				Assert.That (StructuredQuery (inbox, "hasattachment:yes body:private", SearchSyntax.Outlook), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// The worker wakes after commit, skips a missing file and retries it on the next pass.
+		/// </summary>
+		[Test]
+		public async Task SearchWorkerIndexesNewMailDespiteAnUnavailableMessage ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-index-worker-");
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				using var stop = new CancellationTokenSource ();
+				using var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False");
+				using var cmd = db.CreateCommand ();
+				var original = Import (store, "Delayed");
+				var path = Directory.GetFiles (root.FullName, "*.eml", SearchOption.AllDirectories).Single ();
+
+				db.Open ();
+				cmd.CommandText = "SELECT count(*) FROM emails WHERE search_rowid IS NOT NULL";
+				File.Move (path, path + ".offline");
+				var worker = store.RunSearchIndexerAsync (stop.Token);
+
+				try {
+					Import (store, "Next");
+					Assert.That (() => cmd.ExecuteScalar (), Is.EqualTo (1).After (5000, 25));
+					File.Move (path + ".offline", path);
+					Assert.That (store.Search (LocalMailbox.Inbox, "needle", default).Select (row => row.Uid), Does.Contain (original.Uid));
+					Import (store, "Last");
+					Assert.That (() => cmd.ExecuteScalar (), Is.EqualTo (3).After (5000, 25));
+				} finally {
+					stop.Cancel ();
+
+					try {
+						await worker.WaitAsync (TimeSpan.FromSeconds (5));
+					} catch (OperationCanceledException) when (worker.IsCanceled) {
+					}
+				}
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// An upgrade is lazy; interrupted work and later imports retain scan coverage until the next completed batch.
+		/// </summary>
+		[TestCase (1)]
+		[TestCase (8)]
+		public void SearchIndexResumesAndFollowsTheLastCopy (int version)
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-index-upgrade-");
+
+			try {
+				long original;
+
+				using (var store = new LocalStore (root.FullName))
+					original = ImportMime (store.GetFolder (LocalMailbox.Inbox), "attachment");
+
+				RestoreLegacySchema (root, version);
+
+				using var upgraded = new LocalStore (root.FullName);
+				var inbox = upgraded.GetFolder (LocalMailbox.Inbox);
+				var copy = inbox.CopyTo (original, inbox);
+
+				Assert.Throws<OperationCanceledException> (() => upgraded.UpdateSearchIndex (false, new CancellationToken (true)));
+				Assert.That (StructuredQuery (inbox, "body:voice", SearchSyntax.Outlook), Is.EqualTo (new[] { copy, original }));
+				upgraded.UpdateSearchIndex (false, default);
+				var pending = Import (upgraded, "Pending");
+
+				Assert.That (inbox.Query ("needle", MailSortField.Index, false, default), Is.EqualTo (new[] { pending.Uid }));
+				Assert.That (StructuredQuery (inbox, "body:needle OR filename:notes", SearchSyntax.Outlook),
+					Is.EquivalentTo (new[] { original, copy, pending.Uid }));
+
+				using var reopened = new LocalStore (root.FullName);
+				using var db = new SqliteConnection ($"Data Source={Path.Combine (root.FullName, "archive.db")};Pooling=False");
+				using var cmd = db.CreateCommand ();
+
+				db.Open ();
+				cmd.CommandText = "SELECT count(*) FROM email_search";
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo (1));
+				reopened.UpdateSearchIndex (false, default);
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo (2));
+				reopened.UpdateSearchIndex (true, default);
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo (2));
+				inbox.Delete (original);
+				Assert.That (StructuredQuery (inbox, "to:sales filename:notes body:invoice", SearchSyntax.Outlook), Is.EqualTo (new[] { copy }));
+				inbox.Delete (copy);
+				Assert.That (cmd.ExecuteScalar (), Is.EqualTo (1));
+				Assert.That (StructuredQuery (inbox, "body:needle", SearchSyntax.Outlook), Is.EqualTo (new[] { pending.Uid }));
+			} finally {
+				root.Delete (true);
+			}
 		}
 
 		[Test]
@@ -1013,8 +1150,9 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (7, 0, typeof (InvalidDataException))]
 		[TestCase (8, 0x444D4C41, typeof (InvalidDataException))]
 		[TestCase (8, 0, typeof (InvalidDataException))]
-		[TestCase (9, 0x444D4C41, typeof (NotSupportedException))]
-		[TestCase (9, 0, typeof (NotSupportedException))]
+		[TestCase (9, 0x444D4C41, typeof (InvalidDataException))]
+		[TestCase (9, 0, typeof (InvalidDataException))]
+		[TestCase (10, 0x444D4C41, typeof (NotSupportedException))]
 		[TestCase (10, 0, typeof (NotSupportedException))]
 		public void OlderArchiveIsRejectedWithoutMigration (int version, int applicationId, Type expectedError)
 		{

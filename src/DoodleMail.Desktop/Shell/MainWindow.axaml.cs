@@ -35,6 +35,7 @@ namespace DoodleMail.Desktop {
 		readonly ReaderConnection connection = new ReaderConnection ();
 		Location location = new Location (Destination.Inbox);
 		Task contactRefresh = Task.CompletedTask;
+		Task searchIndexer = Task.CompletedTask;
 		bool otherWorkspaceViewTab;
 		MailAccount? lastAccount;
 		CancellationTokenSource? reading;
@@ -200,6 +201,7 @@ namespace DoodleMail.Desktop {
 				try {
 					await Task.WhenAll (TimeWorkerStopAsync (delivery, timing, "outbox-stopped"),
 						TimeWorkerStopAsync (contactRefresh, timing, "contact-refresh-stopped"),
+						TimeWorkerStopAsync (searchIndexer, timing, "search-indexer-stopped"),
 						TimeWorkerStopAsync (smartCountWork, timing, "smart-folder-counts-stopped"),
 						TimeWorkerStopAsync (folderWork, timing, "folder-work-stopped"),
 						TimeWorkerStopAsync (summaryWork, timing, "summaries-stopped"),
@@ -431,6 +433,16 @@ namespace DoodleMail.Desktop {
 			return ex is IOException or InvalidDataException or UnauthorizedAccessException or SqliteException or FormatException or NotSupportedException;
 		}
 
+		async Task IndexLocalMailAsync (LocalStore store, CancellationToken cancellationToken)
+		{
+			try {
+				await Task.Run (() => store.RunSearchIndexerAsync (cancellationToken), cancellationToken);
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+			} catch (Exception ex) when (IsMailError (ex)) {
+				Status.Text = $"Local indexing stopped. Searches will scan unindexed messages. {ex.Message}";
+			}
+		}
+
 		async void OnLoaded (object? sender, RoutedEventArgs e)
 		{
 			using var action = ActionTiming.Begin ("MainWindow.Loaded");
@@ -463,6 +475,7 @@ namespace DoodleMail.Desktop {
 
 				Populate (profiles);
 				StartDelivery (archive, directory);
+				searchIndexer = IndexLocalMailAsync (archive, deliveryStop.Token);
 				contactRefresh = Task.Run (() => AddressSuggestions.RunAsync (deliveryStop.Token));
 
 				if (FolderTree.LocalExpanded)

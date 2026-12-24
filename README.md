@@ -62,7 +62,7 @@ its run number and attempt as the second argument to `publish.ps1`.
 ## First release checklist
 
 - [x] Fresh account databases (`accounts.db`) use schema version 8; local mail
-  archives (`archive.db`) use version 4. Versions 1 through 3 upgrade in place;
+  archives (`archive.db`) use version 9. Versions 1 through 8 upgrade in place;
   searches fill in missing metadata as needed. Opening a supported version 1 account
   database preserves the old sender name as both the initial local description
   and the outgoing display name. Unrecognized pre-release layouts are
@@ -276,7 +276,11 @@ Local Folders index decoded headers, the sender's calendar date, attachment
 presence, decoded filenames and MIME types at import. Folder copies share this
 metadata. Header and filename searches ignore case and treat composed and
 decomposed Unicode characters alike.
-Searches open the original message only for body text or missing metadata.
+The desktop app builds a shared SQLite FTS5 trigram index in the background
+for headers, attachment names and decoded body text. The index stores search
+terms and positions, not a second copy of the text. It is not encrypted.
+Searches still check the original values and scan messages awaiting indexing.
+Indexing resumes on restart and never decrypts mail.
 
 On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use
 `X-GM-RAW`, including Gmail-only operators such as `label:`. Outlook-style
