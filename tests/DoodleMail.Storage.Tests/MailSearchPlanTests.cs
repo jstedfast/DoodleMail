@@ -250,6 +250,12 @@ namespace DoodleMail.Storage.Tests {
 
 				foreach (var alias in field.Aliases) {
 					var text = alias.ToUpperInvariant () + field.Example[field.Name.Length..];
+
+					if (MailSearchOperator.Find (alias, syntax) == null) {
+						Assert.Throws<FormatException> (() => MailSearchPlan.Parse (text, syntax), text);
+						continue;
+					}
+
 					var alternate = MailSearchPlan.Parse (text, syntax);
 
 					Assert.That (Describe (alternate.WithAttachments), Is.EqualTo (Describe (plan.WithAttachments)), text);
@@ -321,7 +327,6 @@ namespace DoodleMail.Storage.Tests {
 		/// <summary>
 		/// Field suggestions must not cross dialects, even when an alias is followed by whitespace.
 		/// </summary>
-		[TestCase (SearchSyntax.Gmail, "content")]
 		[TestCase (SearchSyntax.Gmail, "hasattachments")]
 		[TestCase (SearchSyntax.Outlook, "newer")]
 		[TestCase (SearchSyntax.Outlook, "label")]
@@ -359,6 +364,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Outlook, "isanswered:TRUE answered:no", "And(Answered,NotAnswered)")]
 		[TestCase (SearchSyntax.Gmail, "from:me@example.com", "FromContains:me@example.com")]
 		[TestCase (SearchSyntax.Gmail, "subject:(release notes OR \"known issues\")", "Or(And(SubjectContains:release,SubjectContains:notes),SubjectContains:known issues)")]
+		[TestCase (SearchSyntax.Gmail, "from:amy -body:(regression OR \"known issues\")", "And(FromContains:amy,Not(Or(BodyContains:regression,BodyContains:known issues)))")]
 		[TestCase (SearchSyntax.Gmail, "after:2024/2/29 before:03/01/2024", "And(DeliveredAfter:2024-02-29,DeliveredBefore:2024-03-01)")]
 		[TestCase (SearchSyntax.Gmail, "newer:2024-02 older:2025", "And(DeliveredAfter:2024-02-01,DeliveredBefore:2025-01-01)")]
 		[TestCase (SearchSyntax.Gmail, "larger:5M smaller:8000000", "And(LargerThan:5242880,SmallerThan:8000000)")]
@@ -618,7 +624,8 @@ namespace DoodleMail.Storage.Tests {
 		/// <summary>
 		/// Invalid syntax and dialect mismatches cannot fall back to a server or a literal phrase.
 		/// </summary>
-		[TestCase (SearchSyntax.Gmail, "body:example")]
+		[TestCase (SearchSyntax.Gmail, "content: example")]
+		[TestCase (SearchSyntax.Gmail, "label:team body:example")]
 		[TestCase (SearchSyntax.Outlook, "has:attachment")]
 		[TestCase (SearchSyntax.Outlook, "rfc822msgid:abc@example.org")]
 		[TestCase (SearchSyntax.Outlook, "isread:maybe")]

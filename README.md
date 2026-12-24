@@ -202,6 +202,7 @@ lists or senders. Review the suggestions before choosing **Search**.
 Choose **Settings → Mail → Search → Search syntax** to use
 **Gmail-style** (default) or **Outlook-style** queries across all accounts.
 Plain text still searches the whole phrase in the subject, sender, or body.
+Use `body:"release notes"` in either syntax to search only the message body.
 Type part of an operator, such as `fi`, to see suggestions and examples.
 After the colon, try `is:` in Gmail syntax, `read:` in Outlook syntax, or
 `ext:` and `mimetype:` in either. Keep typing to narrow the suggested values.

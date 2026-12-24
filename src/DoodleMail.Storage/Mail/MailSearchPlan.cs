@@ -675,9 +675,11 @@ namespace DoodleMail.Storage {
 		/// Parses a Gmail or Outlook expression without contacting a mail store.
 		/// </summary>
 		/// <remarks>
-		/// Plain text matches the entire phrase in subject, sender or body. Structured searches
-		/// support quoted phrases, parentheses, negation, implicit or explicit AND, and OR, in
-		/// descending precedence. Write Boolean keywords in uppercase to distinguish them from prose.
+		/// Plain text matches the entire phrase in subject, sender or body. Use <c>body:</c>
+		/// in either syntax to search only the body. Outlook also accepts <c>content:</c>.
+		/// Structured searches support quoted phrases, parentheses, negation, implicit or explicit
+		/// AND, and OR, in descending precedence. Write Boolean keywords in uppercase to distinguish
+		/// them from prose.
 		/// Gmail after/before compare the received calendar date (inclusive/exclusive); Outlook
 		/// sent/received accept a period or an inclusive <c>start..end</c> range with either end optional.
 		/// A year, year-month or named period such as <c>"last week"</c> selects the entire period
@@ -1853,13 +1855,15 @@ namespace DoodleMail.Storage {
 
 					return Both (new IdentifierSearchQuery ("References", token).Or (SearchQuery.HeaderContains ("In-Reply-To", token)));
 				case "subject": return Both (SearchQuery.SubjectContains (value));
+				case "body":
+					gmailExtension = true;
+					return Both (SearchQuery.BodyContains (value));
 				}
 
 				if (syntax == SearchSyntax.Gmail)
 					return GmailField (field, key, value);
 
 				switch (field.Name) {
-				case "body": return Both (SearchQuery.BodyContains (value));
 				case "read": return Both (Boolean (value) ? SearchQuery.Seen : SearchQuery.NotSeen);
 				case "unread": return Both (Boolean (value) ? SearchQuery.NotSeen : SearchQuery.Seen);
 				case "flagged": return Both (Boolean (value) ? SearchQuery.Flagged : SearchQuery.NotFlagged);

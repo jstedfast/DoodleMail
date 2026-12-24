@@ -389,7 +389,8 @@ namespace DoodleMail.Desktop {
 					continue;
 
 				var name = field.Name.StartsWith (prefix, StringComparison.OrdinalIgnoreCase) ? field.Name :
-					field.Aliases.FirstOrDefault (alias => alias.StartsWith (prefix, StringComparison.OrdinalIgnoreCase));
+					field.Aliases.FirstOrDefault (alias => alias.StartsWith (prefix, StringComparison.OrdinalIgnoreCase) &&
+						MailSearchOperator.Find (alias, syntax) != null);
 
 				if (name == null)
 					continue;

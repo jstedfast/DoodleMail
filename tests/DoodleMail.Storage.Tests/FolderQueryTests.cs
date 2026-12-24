@@ -256,6 +256,9 @@ namespace DoodleMail.Storage.Tests {
 			var gmail = SearchSuggestion.Find ("is", 2, SearchSyntax.Gmail, false);
 			var outlook = SearchSuggestion.Find ("is", 2, SearchSyntax.Outlook, false);
 
+			Assert.That (SearchSuggestion.Find ("bo", 2, SearchSyntax.Gmail, false).Single ().Text, Is.EqualTo ("body:"));
+			Assert.That (SearchSuggestion.Find ("cont", 4, SearchSyntax.Gmail, false), Is.Empty);
+			Assert.That (SearchSuggestion.Find ("cont", 4, SearchSyntax.Outlook, false).Single ().Text, Is.EqualTo ("content:"));
 			Assert.That (gmail.Single ().Text, Is.EqualTo ("is:"));
 			Assert.That (outlook.Select (match => match.Text), Is.EquivalentTo (new[] {
 				"isread:", "isunread:", "isflagged:", "isanswered:", "issigned:", "isencrypted:"
@@ -884,6 +887,19 @@ namespace DoodleMail.Storage.Tests {
 		public void InvalidSizeCannotBecomeASearchTerm (string size)
 		{
 			Assert.That (() => FolderQuery.AddFilters (string.Empty, new FolderSearchOptions (Size: size), SearchSyntax.Gmail), Throws.TypeOf<FormatException> ());
+		}
+
+		/// <summary>
+		/// Body-only searches stay portable even when the server supports native Gmail searches.
+		/// </summary>
+		[Test]
+		public void BodySearchUsesImapBodyEvenOnGmail ()
+		{
+			var query = FolderQuery.Parse ("body:\"release notes\"", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var gmail = (TextSearchQuery) query.Criteria (false, Gmail).Candidates;
+
+			Assert.That (query.CanSearchCache, Is.True);
+			Assert.That ((gmail.Term, gmail.Text), Is.EqualTo ((SearchTerm.BodyContains, "release notes")));
 		}
 
 		/// <summary>

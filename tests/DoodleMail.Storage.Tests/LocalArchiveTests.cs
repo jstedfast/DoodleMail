@@ -1068,6 +1068,7 @@ namespace DoodleMail.Storage.Tests {
 				var inline = ImportMime (folder, "inline");
 				var other = Import (store, "invoice");
 
+				Assert.That (StructuredQuery (folder, "body:invoice", SearchSyntax.Gmail), Is.EqualTo (new[] { inline, attached }));
 				Assert.That (StructuredQuery (folder, "from:AMY to:SALES cc:LEE bcc:PAT body:INVOICE", SearchSyntax.Outlook),
 					Is.EqualTo (new[] { inline, attached }));
 				Assert.That (StructuredQuery (folder, "to:pat OR bcc:sales OR cc:amy", SearchSyntax.Gmail), Is.Empty);

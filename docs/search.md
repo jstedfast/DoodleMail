@@ -117,7 +117,11 @@ write `\"` for a literal quote and `\\` for a backslash.
 | `replyto:` | `replyto:support@example.org` | The Reply-To header |
 | `subject:` | `subject:"[PATCH]"` | Text in the subject |
 | `listid:` | `listid:gcc.gcc.gnu.org` | The complete List-Id identifier, not the list's display name |
-| `body:` (Outlook only) | `body:"order number"` | Message body only; `content:` is an alias |
+| `body:` | `body:"order number"` | Message body only; Outlook-style syntax also accepts `content:` |
+
+In either syntax, `from:amy body:(invoice OR receipt)` requires one of
+those words in the body, not just in the subject or sender. `body:` is a
+DoodleMail extension to Gmail-style syntax, not a native Gmail operator.
 
 Use `participant:amy participant:lee` to find messages involving both
 people, regardless of who wrote them. To find messages where Amy was

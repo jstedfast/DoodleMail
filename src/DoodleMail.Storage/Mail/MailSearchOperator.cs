@@ -162,6 +162,7 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("replyto", null, SearchValueKind.Address, "Name or address in Reply-To", "support@example.com"),
 			new MailSearchOperator ("sender", null, SearchValueKind.Address, "Name or address in the Sender header", "notifications@example.com"),
 			new MailSearchOperator ("subject", null, SearchValueKind.Text, "Text in the subject", "\"release notes\""),
+			new MailSearchOperator ("body", null, SearchValueKind.Text, "Text in the message body", "invoice", aliases: ["content"]),
 			new MailSearchOperator ("header", null, SearchValueKind.Text, "Header name and text to find, separated by a colon", "X-Mailer:Thunderbird"),
 			new MailSearchOperator ("query", null, SearchValueKind.SavedSearch, "Saved search in the current scope", "Receipts"),
 			new MailSearchOperator ("thread", null, SearchValueKind.Thread, "Any message in the conversation matches", "(from:alice)"),
@@ -190,7 +191,6 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("list", SearchSyntax.Gmail, SearchValueKind.Text, "Mailing list", "team@example.com", SearchRequirement.Gmail),
 			new MailSearchOperator ("deliveredto", SearchSyntax.Gmail, SearchValueKind.Address, "Delivery address", "amy@example.com", SearchRequirement.Gmail),
 
-			new MailSearchOperator ("body", SearchSyntax.Outlook, SearchValueKind.Text, "Text in the message body", "invoice", aliases: ["content"]),
 			new MailSearchOperator ("read", SearchSyntax.Outlook, SearchValueKind.Boolean, "Read status", "no", aliases: ["isread"]),
 			new MailSearchOperator ("unread", SearchSyntax.Outlook, SearchValueKind.Boolean, "Unread status", "yes", aliases: ["isunread"]),
 			new MailSearchOperator ("flagged", SearchSyntax.Outlook, SearchValueKind.Boolean, "Flagged status", "yes", aliases: ["isflagged", "flag", "hasflag"]),
@@ -316,7 +316,8 @@ namespace DoodleMail.Storage {
 		public string Name { get; }
 
 		/// <summary>
-		/// Gets alternative spellings with identical value and matching rules.
+		/// Gets alternative spellings with identical value and matching rules. Use
+		/// <see cref="Find(string, SearchSyntax)"/> to check whether a dialect accepts an alias.
 		/// </summary>
 		public IReadOnlyList<string> Aliases { get; }
 
@@ -401,6 +402,9 @@ namespace DoodleMail.Storage {
 		public static MailSearchOperator? Find (string name, SearchSyntax syntax)
 		{
 			if (syntax != SearchSyntax.Gmail && name.Equals ("rfc822msgid", StringComparison.OrdinalIgnoreCase))
+				return null;
+
+			if (syntax != SearchSyntax.Outlook && name.Equals ("content", StringComparison.OrdinalIgnoreCase))
 				return null;
 
 			var field = Find (name);
