@@ -10,6 +10,7 @@ using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
 using MailKit.Search;
 using MailKit.Security;
+using Microsoft.Data.Sqlite;
 using MimeKit;
 using NUnit.Framework;
 
@@ -697,6 +698,75 @@ namespace DoodleMail.Storage.Tests
 			} finally {
 				await peer;
 				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A foreground preview fetch and an opened message feed the same cache-only worker.
+		/// The preview can supply search excerpts even though the original MIME section is absent.
+		/// </summary>
+		[Test]
+		public async Task IndexerReusesCompletePreviewAfterForegroundLeaseEnds ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var indexing = CancellationTokenSource.CreateLinkedTokenSource (stop.Token);
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, excerpts: true);
+			var worker = ImapCacheLease.RunIndexerAsync (directory.FullName, "search", indexing.Token);
+
+			try {
+				using var client = new ImapClient ();
+				var policy = new OfflineImapSummaryPolicy ();
+				Guid key;
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+
+				using (var lease = ImapCacheLease.Acquire (directory.FullName, "search", policy, true)) {
+					var cache = lease.Account;
+
+					await cache.DiscoverFoldersAsync (client, stop.Token);
+
+					var folder = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+					var page = await cache.RefreshFirstPageAsync (client, folder, [OrderBy.Index], 3, stop.Token);
+					var preview = page.Single (row => row.UniqueId.Id == 2);
+
+					key = preview.Key;
+					await cache.DownloadMessageAsync (client, page[0].Key, stop.Token);
+					cache.SetSummaryPolicy (folder, OfflineImapSummaryPolicy.Reader);
+					await cache.RefreshCachedPageExtrasAsync (client, folder, [preview.UniqueId], stop.Token);
+				}
+
+				using var db = new SqliteConnection ($"Data Source={Path.Combine (directory.FullName, "account.db")};Pooling=False");
+				using var command = db.CreateCommand ();
+
+				db.Open ();
+				command.CommandText = "SELECT COUNT(*) FROM content_trigrams";
+				while ((long) command.ExecuteScalar ()! < 2) {
+					if (worker.IsCompleted)
+						await worker;
+					await Task.Delay (30, stop.Token);
+				}
+
+				using var reader = ImapCacheLease.Acquire (directory.FullName, "search", policy, false);
+				var highlights = new MailSearchHighlights (MailSearchPlan.Parse ("body:invoice", SearchSyntax.Outlook));
+
+				Assert.That (await ImapInbox.CachedExcerptAsync (reader.Account, key, highlights, stop.Token), Is.EqualTo ("Invoice & receipt"));
+				Assert.That (wire.Where (line => line.StartsWith ("UID FETCH 2 ")), Is.EqualTo (new[] {
+					"UID FETCH 2 (UID BODYSTRUCTURE)", "UID FETCH 2 (BODY.PEEK[TEXT]<0.16384>)"
+				}));
+			} finally {
+				indexing.Cancel ();
+				try {
+					await worker;
+				} catch (OperationCanceledException) when (indexing.IsCancellationRequested) {
+				} finally {
+					await peer;
+					directory.Delete (true);
+				}
 			}
 		}
 
@@ -1882,6 +1952,7 @@ namespace DoodleMail.Storage.Tests
 			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false,
 			bool protectedMail = false, bool textSearch = false, bool excerpts = false)
 		{
+			const string previewBody = "<html><body>Invoice &amp; receipt</body></html>";
 			const string signed = "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 12 1)(\"APPLICATION\" \"PGP-SIGNATURE\" NIL NIL NIL \"7BIT\" 12) \"SIGNED\" (\"PROTOCOL\" \"application/pgp-signature\"))";
 			const string encrypted = "(\"APPLICATION\" \"PKCS7-MIME\" (\"SMIME-TYPE\" \"enveloped-data\") NIL NIL \"BASE64\" 12)";
 			const string attachment = "(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 12 NIL (\"ATTACHMENT\" (\"FILENAME\" \"Annual Report.PDF\")))";
@@ -1960,6 +2031,10 @@ namespace DoodleMail.Storage.Tests
 						new string ('x', 200) + " Invoice total " + new string ('y', 200) + "\r\n--m--\r\n";
 
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 1 BODY[] {{{body.Length}}}\r\n{body})");
+				} else if (excerpts && command == "UID FETCH 2 (UID BODYSTRUCTURE)") {
+					await writer.WriteLineAsync ($"* 2 FETCH (UID 2 BODYSTRUCTURE (\"TEXT\" \"HTML\" NIL NIL NIL \"7BIT\" {previewBody.Length} 1))");
+				} else if (excerpts && command == "UID FETCH 2 (BODY.PEEK[TEXT]<0.16384>)") {
+					await writer.WriteLineAsync ($"* 2 FETCH (UID 2 BODY[TEXT]<0> {{{previewBody.Length}}}\r\n{previewBody})");
 				} else if (excerpts && command.StartsWith ("UID FETCH 2 ") && command.Contains ("BODY.PEEK[1")) {
 					var mime = command.Contains ("1.MIME");
 					var body = mime ? "Content-Type: text/html\r\n\r\n" : "<p title=\"hidden\">Invoice &amp; receipt</p>";

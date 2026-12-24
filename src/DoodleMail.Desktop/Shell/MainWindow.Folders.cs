@@ -119,8 +119,10 @@ namespace DoodleMail.Desktop {
 
 			FolderTree.Populate (profiles, folders, book.FolderExpansion (), folders.ToDictionary (f => f.Id, f => f.UnreadCount));
 
-			foreach (var account in profiles.Where (a => a.Provider != MailHost.Pop3))
+			foreach (var account in profiles.Where (a => a.Provider != MailHost.Pop3)) {
+				StartImapIndexer (account);
 				UpdateBranches (account);
+			}
 
 			ReloadSmartFolders ();
 			UpdateLocalCounts ();

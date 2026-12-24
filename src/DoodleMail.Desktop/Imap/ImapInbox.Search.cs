@@ -134,7 +134,7 @@ namespace DoodleMail.Desktop {
 				if (sections.Current is not BodyPartText { IsAttachment: false } part)
 					continue;
 
-				using var entity = await cache.GetCachedBodyPartAsync (key, part, token).ConfigureAwait (false);
+				using var entity = await cache.GetCachedSearchTextAsync (key, part, token).ConfigureAwait (false);
 
 				if (entity is not TextPart { IsAttachment: false } text)
 					complete = false;

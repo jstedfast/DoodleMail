@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.IO;
+using System.Threading.Channels;
 using MailKit.Net.Imap.Offline;
 
 namespace DoodleMail.Desktop {
@@ -42,6 +44,8 @@ namespace DoodleMail.Desktop {
 		}
 
 		static readonly Dictionary<string, Owner> owners = new Dictionary<string, Owner> (StringComparer.OrdinalIgnoreCase);
+		static readonly Dictionary<string, (OfflineImapAccount.ContentIndexer Indexer, Channel<bool> Wake)> indexers =
+			new Dictionary<string, (OfflineImapAccount.ContentIndexer, Channel<bool>)> (StringComparer.OrdinalIgnoreCase);
 		readonly string directory;
 		readonly Owner owner;
 		bool disposed;
@@ -62,6 +66,67 @@ namespace DoodleMail.Desktop {
 		/// <value>The shared offline account for this directory.</value>
 		internal OfflineImapAccount Account {
 			get { return owner.Account; }
+		}
+
+		static ImapCacheLease Open (string directory, OfflineImapAccount account)
+		{
+			try {
+				var owner = new Owner (account);
+
+				if (indexers.TryGetValue (directory, out var worker))
+					worker.Indexer.Attach (account);
+
+				owners.Add (directory, owner);
+
+				return new ImapCacheLease (directory, owner);
+			} catch {
+				account.Dispose ();
+				throw;
+			}
+		}
+
+		/// <summary>
+		/// Indexes already cached mail in short batches between foreground uses of this directory.
+		/// </summary>
+		/// <remarks>
+		/// Start once per account. Cancel and await the worker before moving or deleting its cache.
+		/// No directory is created for an account that has not been synchronized yet.
+		/// </remarks>
+		internal static async Task RunIndexerAsync (string directory, string id, CancellationToken cancellationToken)
+		{
+			using var indexer = new OfflineImapAccount.ContentIndexer ();
+			var wake = Channel.CreateBounded<bool> (1);
+
+			lock (owners) {
+				indexers.Add (directory, (indexer, wake));
+				wake.Writer.TryWrite (true);
+			}
+
+			try {
+				while (await wake.Reader.ReadAsync (cancellationToken).ConfigureAwait (false)) {
+					await Task.Delay (100, cancellationToken).ConfigureAwait (false);
+
+					if (!File.Exists (Path.Combine (directory, "account.db")))
+						continue;
+
+					ImapCacheLease lease;
+
+					lock (owners) {
+						// A foreground lease will wake us again when the last reader leaves.
+						if (owners.ContainsKey (directory))
+							continue;
+
+						cancellationToken.ThrowIfCancellationRequested ();
+						lease = Open (directory, new OfflineImapAccount (directory, id, true));
+					}
+
+					using (lease)
+						indexer.ProcessBatch (lease.Account, cancellationToken);
+				}
+			} finally {
+				lock (owners)
+					indexers.Remove (directory);
+			}
 		}
 
 		/// <summary>
@@ -95,10 +160,7 @@ namespace DoodleMail.Desktop {
 					cancellationToken.ThrowIfCancellationRequested ();
 				}
 
-				var owner = new Owner (new OfflineImapAccount (directory, id, true, policy));
-				owners.Add (directory, owner);
-
-				return new ImapCacheLease (directory, owner);
+				return Open (directory, new OfflineImapAccount (directory, id, true, policy));
 			}
 		}
 
@@ -124,6 +186,9 @@ namespace DoodleMail.Desktop {
 				} finally {
 					owners.Remove (directory);
 					Monitor.PulseAll (owners);
+
+					if (indexers.TryGetValue (directory, out var worker) && worker.Indexer.HasPendingWork)
+						worker.Wake.Writer.TryWrite (true);
 				}
 			}
 		}

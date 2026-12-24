@@ -296,11 +296,18 @@ Indexing resumes on restart and never decrypts mail. Version 9 archives
 rebuild the index in the background to include visible HTML text and
 individual mailbox names and addresses.
 
-The IMAP cache indexes decoded subjects and addresses with FTS5. Body and
-full-text searches also index unprotected messages and text sections as
-they read them. Later searches can skip files that cannot match. Copies
-share the same index entry until the cache evicts the file. Indexing never
-downloads mail, and missing content can still leave a result undecided.
+The IMAP cache indexes decoded subjects and addresses with FTS5. Between
+foreground operations, DoodleMail indexes cached originals and text parts in
+small batches. Searches can still read and index files awaiting a batch.
+Copies share the same index entry until the cache evicts the file. Protected
+cache content is not copied into the index.
+
+When MailKit generates a preview locally, the server sometimes returns an
+entire text part within the preview request. DoodleMail can keep that text
+for offline search and excerpts without downloading it again. It is not a
+copy of the original MIME headers. Truncated responses and server-generated
+previews do not count as complete body text. Indexing never downloads mail,
+and missing content can still leave a result undecided.
 
 On a server advertising `X-GM-EXT-1`, native Gmail-style expressions can use
 `X-GM-RAW`, including Gmail-only operators such as `label:`. Outlook-style

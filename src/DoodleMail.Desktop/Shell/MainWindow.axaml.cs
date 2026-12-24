@@ -36,6 +36,8 @@ namespace DoodleMail.Desktop {
 		Location location = new Location (Destination.Inbox);
 		Task contactRefresh = Task.CompletedTask;
 		Task searchIndexer = Task.CompletedTask;
+		readonly Dictionary<Guid, (CancellationTokenSource Stop, Task Work)> imapIndexers =
+			new Dictionary<Guid, (CancellationTokenSource, Task)> ();
 		bool otherWorkspaceViewTab;
 		MailAccount? lastAccount;
 		CancellationTokenSource? reading;
@@ -204,6 +206,7 @@ namespace DoodleMail.Desktop {
 					await Task.WhenAll (TimeWorkerStopAsync (delivery, timing, "outbox-stopped"),
 						TimeWorkerStopAsync (contactRefresh, timing, "contact-refresh-stopped"),
 						TimeWorkerStopAsync (searchIndexer, timing, "search-indexer-stopped"),
+						TimeWorkerStopAsync (Task.WhenAll (imapIndexers.Keys.ToArray ().Select (StopImapIndexerAsync)), timing, "imap-indexers-stopped"),
 						TimeWorkerStopAsync (refinementWork, timing, "refinements-stopped"),
 						TimeWorkerStopAsync (smartCountWork, timing, "smart-folder-counts-stopped"),
 						TimeWorkerStopAsync (folderWork, timing, "folder-work-stopped"),
@@ -444,6 +447,37 @@ namespace DoodleMail.Desktop {
 			} catch (Exception ex) when (IsMailError (ex)) {
 				Status.Text = $"Local indexing stopped. Searches will scan unindexed messages. {ex.Message}";
 			}
+		}
+
+		void StartImapIndexer (MailAccount account)
+		{
+			if (account.Provider == MailHost.Pop3 || imapIndexers.ContainsKey (account.Id) || deliveryStop.IsCancellationRequested)
+				return;
+
+			var stop = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
+
+			imapIndexers.Add (account.Id, (stop, IndexImapMailAsync (account, stop.Token)));
+		}
+
+		async Task IndexImapMailAsync (MailAccount account, CancellationToken cancellationToken)
+		{
+			try {
+				await ImapCacheLease.RunIndexerAsync (ImapInbox.DirectoryFor (account), account.Id.ToString ("N"), cancellationToken);
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+			} catch (Exception ex) when (IsMailError (ex)) {
+				Status.Text = $"IMAP indexing stopped. Searches will scan cached messages. {ex.Message}";
+			}
+		}
+
+		async Task StopImapIndexerAsync (Guid id)
+		{
+			if (!imapIndexers.Remove (id, out var worker))
+				return;
+
+			using var stop = worker.Stop;
+
+			stop.Cancel ();
+			await worker.Work;
 		}
 
 		async void OnLoaded (object? sender, RoutedEventArgs e)
@@ -808,6 +842,8 @@ namespace DoodleMail.Desktop {
 				string path = ImapInbox.DirectoryFor (account);
 				string? staged = null;
 
+				await StopImapIndexerAsync (account.Id);
+
 				if (Directory.Exists (path)) {
 					staged = path + ".deleting-" + Guid.NewGuid ().ToString ("N");
 					MailboxPositions.ReleasePool (path);
@@ -844,6 +880,9 @@ namespace DoodleMail.Desktop {
 			} finally {
 				statusTimer.Start ();
 				ScheduleSmartFolderCounts ();
+
+				if (!removed)
+					StartImapIndexer (account);
 
 				if (!removed && search == null && previous != null && previous.Target == location) {
 					SearchBox.Text = previous.Text;
