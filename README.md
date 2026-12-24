@@ -153,9 +153,10 @@ affect the search nor block it. For example, in **Advanced options**, add a
 **Subject** condition for `gcc` and a nested **Match any** group with two
 **File extension** conditions for `patch` and `diff`.
 
-In a date rule, type a date or use the calendar button to pick a day or a
-shortcut such as **Yesterday**. In Outlook syntax, drag across days to select
-an inclusive range for **Received** or **Sent**.
+In a date rule, type a date or a period such as `last week`. The calendar
+button inserts a fixed date, even for shortcuts such as **Yesterday**.
+In Outlook syntax, drag across days to select an inclusive range for
+**Received** or **Sent**.
 
 The preview shows the combined query as you work, without searching your mail.
 **Edit as text** lets you change that query directly. **Revert to form** discards
@@ -200,8 +201,13 @@ Type part of an operator, such as `fi`, to see suggestions and examples.
 After the colon, try `is:` in Gmail syntax, `read:` in Outlook syntax, or
 `ext:` and `mimetype:` in either. Keep typing to narrow the suggested values.
 For `after:` and `before:` in Gmail syntax or `received:` and `sent:` in Outlook
-syntax, select a suggested date or **Choose a date...** to open the calendar.
-The search box inserts a fixed date, such as `2026/02/01` or `2026-02-01`.
+syntax, select a suggestion or **Choose a date...** to open the calendar.
+Named periods update each time you search. For the previous calendar month,
+use `after:"last month" before:"this month"` in Gmail syntax or
+`received:"last month"` in Outlook syntax. You can also specify a year or
+month, such as `received:2026-06`, or leave one end of an Outlook range
+open, as in `sent:2026-06..`.
+
 For any address field, type part of a name or address to match
 local contacts, cached contacts from the selected account (**All accounts**
 includes the other accounts), and correspondents from loaded message summaries.

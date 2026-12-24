@@ -52,12 +52,12 @@ namespace DoodleMail.Storage {
 		Feature,
 
 		/// <summary>
-		/// A single calendar date.
+		/// A calendar day or the first day of a period.
 		/// </summary>
 		Date,
 
 		/// <summary>
-		/// A calendar date or inclusive pair of dates.
+		/// A calendar period or an inclusive range with either endpoint optional.
 		/// </summary>
 		DateRange,
 
@@ -159,8 +159,8 @@ namespace DoodleMail.Storage {
 
 			new MailSearchOperator ("is", SearchSyntax.Gmail, SearchValueKind.State, "Message state", "unread"),
 			new MailSearchOperator ("has", SearchSyntax.Gmail, SearchValueKind.Feature, "Message feature", "attachment"),
-			new MailSearchOperator ("after", SearchSyntax.Gmail, SearchValueKind.Date, "Received on or after a date", "2026/01/01", aliases: ["newer"]),
-			new MailSearchOperator ("before", SearchSyntax.Gmail, SearchValueKind.Date, "Received before a date", "2026/02/01", aliases: ["older"]),
+			new MailSearchOperator ("after", SearchSyntax.Gmail, SearchValueKind.Date, "Received on or after a date or the start of a period", "2026/01/01", aliases: ["newer"]),
+			new MailSearchOperator ("before", SearchSyntax.Gmail, SearchValueKind.Date, "Received before a date or the start of a period", "2026/02/01", aliases: ["older"]),
 			new MailSearchOperator ("newer_than", SearchSyntax.Gmail, SearchValueKind.Age, "Received within an interval", "7d"),
 			new MailSearchOperator ("older_than", SearchSyntax.Gmail, SearchValueKind.Age, "Received at least this long ago", "30d"),
 			new MailSearchOperator ("larger", SearchSyntax.Gmail, SearchValueKind.Size, "Message larger than a size", "5M"),
@@ -180,8 +180,8 @@ namespace DoodleMail.Storage {
 			new MailSearchOperator ("signed", SearchSyntax.Outlook, SearchValueKind.Boolean, "Signed MIME message", "yes", aliases: ["issigned"]),
 			new MailSearchOperator ("encrypted", SearchSyntax.Outlook, SearchValueKind.Boolean, "Encrypted MIME message", "yes", aliases: ["isencrypted"]),
 			new MailSearchOperator ("hasattachment", SearchSyntax.Outlook, SearchValueKind.Boolean, "Attachment presence", "yes", aliases: ["hasattachments"]),
-			new MailSearchOperator ("received", SearchSyntax.Outlook, SearchValueKind.DateRange, "Date received", "2026-01-01..2026-01-31"),
-			new MailSearchOperator ("sent", SearchSyntax.Outlook, SearchValueKind.DateRange, "Date sent", "2026-01-01"),
+			new MailSearchOperator ("received", SearchSyntax.Outlook, SearchValueKind.DateRange, "Date received, calendar period or range", "2026-01-01..2026-01-31"),
+			new MailSearchOperator ("sent", SearchSyntax.Outlook, SearchValueKind.DateRange, "Date sent, calendar period or range", "2026-01-01"),
 			new MailSearchOperator ("messagesize", SearchSyntax.Outlook, SearchValueKind.SizeComparison, "Message size comparison", ">5MB")
 		];
 		static readonly Dictionary<string, MailSearchOperator> byName = new Dictionary<string, MailSearchOperator> (StringComparer.OrdinalIgnoreCase);

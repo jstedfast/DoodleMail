@@ -223,7 +223,7 @@ namespace DoodleMail.Storage {
 		/// Reuse this instant for every local comparison, including later fetch batches. A server
 		/// evaluating native <c>OLDER</c> or <c>YOUNGER</c> uses its own clock instead.
 		/// </remarks>
-		/// <value>The reference for relative age comparisons across candidates and folder sources.</value>
+		/// <value>The reference for local calendar periods and relative age comparisons across folder sources.</value>
 		public DateTimeOffset ReferenceTime { get; private set; }
 
 		/// <summary>
@@ -344,8 +344,11 @@ namespace DoodleMail.Storage {
 		/// support quoted phrases, parentheses, negation, implicit or explicit AND, and OR, in
 		/// descending precedence. Write Boolean keywords in uppercase to distinguish them from prose.
 		/// Gmail after/before compare the received calendar date (inclusive/exclusive); Outlook
-		/// sent/received accept a single date or an inclusive <c>start..end</c> range. Dates use
-		/// year-month-day or US month/day/year; Gmail also accepts year/month/day. Size comparisons
+		/// sent/received accept a period or an inclusive <c>start..end</c> range with either end optional.
+		/// A year, year-month or named period such as <c>"last week"</c> selects the entire period
+		/// in Outlook syntax and its first day as a boundary in Gmail syntax. Relative dates use
+		/// the local day at parse time and the current culture's first day of the week.
+		/// Full dates use year-month-day or US month/day/year; Gmail also accepts year/month/day. Size comparisons
 		/// are strict, use the whole message size in bytes, and use powers of 1024 for unit suffixes.
 		/// Outlook permits a space between the quantity and unit. Gmail exact-word (+word) and
 		/// proximity (word AROUND distance word) searches require Gmail server evaluation.
@@ -416,9 +419,10 @@ namespace DoodleMail.Storage {
 		{
 			ArgumentNullException.ThrowIfNull (searches);
 
-			var plan = CreateParser (text, syntax, searches.Count == 0 ? null : new References (searches)).Parse ();
+			var now = DateTimeOffset.UtcNow;
+			var plan = CreateParser (text, syntax, now.LocalDateTime.Date, searches.Count == 0 ? null : new References (searches)).Parse ();
 
-			plan.ReferenceTime = DateTimeOffset.UtcNow;
+			plan.ReferenceTime = now;
 			return plan;
 		}
 
@@ -443,10 +447,10 @@ namespace DoodleMail.Storage {
 		/// </exception>
 		public static MailSearchExpression ParseExpression (string text, SearchSyntax syntax)
 		{
-			return CreateParser (text, syntax).ParseExpression ();
+			return CreateParser (text, syntax, DateTime.Today).ParseExpression ();
 		}
 
-		static Parser CreateParser (string text, SearchSyntax syntax, References? references = null)
+		static Parser CreateParser (string text, SearchSyntax syntax, DateTime today, References? references = null)
 		{
 			ArgumentNullException.ThrowIfNull (text);
 
@@ -459,7 +463,7 @@ namespace DoodleMail.Storage {
 			if (text.Any (c => char.IsControl (c) && !char.IsWhiteSpace (c)))
 				throw new FormatException ("Control characters are not allowed in search text.");
 
-			return new Parser (text, syntax, references);
+			return new Parser (text, syntax, today, references);
 		}
 
 		static MailSearchPlan Both (SearchQuery query, bool structured = true)
@@ -654,7 +658,7 @@ namespace DoodleMail.Storage {
 			/// <summary>
 			/// Parses one referenced expression and applies its filter before any outer negation.
 			/// </summary>
-			internal MailSearchPlan Resolve (string name, int depth)
+			internal MailSearchPlan Resolve (string name, int depth, DateTime today)
 			{
 				var saved = searches.FirstOrDefault (item => item.Name.Equals (name, StringComparison.OrdinalIgnoreCase))
 					?? throw new FormatException ($"No saved search named \"{name}\".");
@@ -665,7 +669,7 @@ namespace DoodleMail.Storage {
 				MailSearchPlan plan;
 
 				try {
-					plan = CreateParser (saved.Text, saved.Syntax, this).Parse (depth);
+					plan = CreateParser (saved.Text, saved.Syntax, today, this).Parse (depth);
 				} catch (UnsupportedSearchOperatorException) when (saved.Syntax == SearchSyntax.Gmail) {
 					plan = Both (SearchQuery.GMailRawSearch (saved.Text));
 				}
@@ -688,6 +692,7 @@ namespace DoodleMail.Storage {
 			readonly List<Token> tokens = new List<Token> ();
 			readonly References? references;
 			readonly SearchSyntax syntax;
+			readonly DateTime today;
 			readonly string text;
 
 			MailSearchExpression? expression;
@@ -708,11 +713,13 @@ namespace DoodleMail.Storage {
 			/// </remarks>
 			/// <param name="text">Original text, retained for literal whole-phrase matching.</param>
 			/// <param name="syntax">Dialect used to interpret fields, units and provider-specific operators.</param>
+			/// <param name="today">The local calendar day shared by the outer query and all saved searches.</param>
 			/// <param name="references">The saved searches and remaining budget for this expression, if available.</param>
-			internal Parser (string text, SearchSyntax syntax, References? references)
+			internal Parser (string text, SearchSyntax syntax, DateTime today, References? references)
 			{
 				this.text = text;
 				this.syntax = syntax;
+				this.today = today;
 				this.references = references;
 			}
 
@@ -1146,7 +1153,7 @@ namespace DoodleMail.Storage {
 							return Both (SearchQuery.All);
 						}
 
-						return references?.Resolve (name, depth + 1) ?? throw new FormatException ($"No saved search named \"{name}\".");
+						return references?.Resolve (name, depth + 1, today) ?? throw new FormatException ($"No saved search named \"{name}\".");
 					}
 
 					return ReadField (token.Start, token.Value, tokens[index++].Value);
@@ -1239,42 +1246,93 @@ namespace DoodleMail.Storage {
 				return new FormatException ($"Invalid value for the {key}: search operator.");
 			}
 
-			DateTime ReadDate (string key, string value)
+			static (DateTime Start, DateTime End) CalendarMonth (DateTime day)
+			{
+				return (new DateTime (day.Year, day.Month, 1), new DateTime (day.Year, day.Month, DateTime.DaysInMonth (day.Year, day.Month)));
+			}
+
+			static (DateTime Start, DateTime End) CalendarYear (int year)
+			{
+				return (new DateTime (year, 1, 1), new DateTime (year, 12, 31));
+			}
+
+			(DateTime Start, DateTime End) ReadPeriod (string key, string value)
 			{
 				var formats = syntax == SearchSyntax.Gmail ? GmailDates : OutlookDates;
 
-				if (!DateTime.TryParseExact (value, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-					throw InvalidValue (key);
+				if (DateTime.TryParseExact (value, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) {
+					gmailExtension |= value.Contains ('-');
+					return (date, date);
+				}
 
-				gmailExtension |= value.Contains ('-');
+				gmailExtension = true;
 
-				return date;
+				if (DateTime.TryParseExact (value, "yyyy-MM", CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
+					return CalendarMonth (date);
+
+				if (DateTime.TryParseExact (value, "yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
+					return CalendarYear (date.Year);
+
+				var period = value.ToLowerInvariant ();
+
+				switch (period) {
+				case "today": return (today, today);
+				case "yesterday":
+					var yesterday = today.AddDays (-1);
+
+					return (yesterday, yesterday);
+				case "this week" or "last week":
+					var first = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+					int days = (7 + (int) today.DayOfWeek - (int) first) % 7;
+					var start = today.AddDays (-days - (period == "last week" ? 7 : 0));
+
+					return (start, start.AddDays (6));
+				case "this month": return CalendarMonth (today);
+				case "last month": return CalendarMonth (today.AddMonths (-1));
+				case "this year": return CalendarYear (today.Year);
+				case "last year": return CalendarYear (today.Year - 1);
+				default: throw InvalidValue (key);
+				}
 			}
 
-			// sent:date and received:start..end each take one token. Both range ends
-			// are inclusive, so translate the upper date to BEFORE the following day.
+			// An inclusive upper period ends just before the day following its last day.
 			MailSearchPlan OutlookDate (string key, string value)
 			{
 				bool sent = key == "sent";
 				int split = value.IndexOf ("..", StringComparison.Ordinal);
-				var start = ReadDate (key, split < 0 ? value : value[..split]);
+				DateTime? start, end;
 
-				if (split < 0)
-					return Both (sent ? SearchQuery.SentOn (start) : SearchQuery.DeliveredOn (start));
+				if (split < 0) {
+					var period = ReadPeriod (key, value);
 
-				var end = ReadDate (key, value[(split + 2)..]);
+					if (period.Start == period.End)
+						return Both (sent ? SearchQuery.SentOn (period.Start) : SearchQuery.DeliveredOn (period.Start));
 
-				if (start > end)
-					throw InvalidValue (key);
+					(start, end) = period;
+				} else {
+					start = split == 0 ? null : ReadPeriod (key, value[..split]).Start;
+					end = split + 2 == value.Length ? null : ReadPeriod (key, value[(split + 2)..]).End;
 
-				var lower = sent ? SearchQuery.SentSince (start) : SearchQuery.DeliveredAfter (start);
+					if ((!start.HasValue && !end.HasValue) || start > end)
+						throw InvalidValue (key);
+				}
 
-				if (end == DateTime.MaxValue.Date)
-					return Both (lower);
+				if (!end.HasValue || end == DateTime.MaxValue.Date) {
+					// Even ..9999 requires a valid Date header for sent:.
+					var since = start ?? DateTime.MinValue;
 
-				var next = end.AddDays (1);
+					return Both (sent ? SearchQuery.SentSince (since) : SearchQuery.DeliveredAfter (since));
+				}
 
-				return Both (lower.And (sent ? SearchQuery.SentBefore (next) : SearchQuery.DeliveredBefore (next)));
+				var next = end.Value.AddDays (1);
+				var upper = sent ? SearchQuery.SentBefore (next) : SearchQuery.DeliveredBefore (next);
+
+				if (!start.HasValue)
+					return Both (upper);
+
+				var lower = sent ? SearchQuery.SentSince (start.Value) : SearchQuery.DeliveredAfter (start.Value);
+
+				return Both (lower.And (upper));
 			}
 
 			static long SizeUnit (string suffix)
@@ -1340,8 +1398,8 @@ namespace DoodleMail.Storage {
 				}
 
 				switch (field.Name) {
-				case "after": return Both (SearchQuery.DeliveredAfter (ReadDate (key, value)));
-				case "before": return Both (SearchQuery.DeliveredBefore (ReadDate (key, value)));
+				case "after": return Both (SearchQuery.DeliveredAfter (ReadPeriod (key, value).Start));
+				case "before": return Both (SearchQuery.DeliveredBefore (ReadPeriod (key, value).Start));
 				case "larger": return Both (SearchQuery.LargerThan (ReadSize (key, value)));
 				case "smaller": return Both (SearchQuery.SmallerThan (ReadSize (key, value)));
 				case "newer_than" or "older_than":

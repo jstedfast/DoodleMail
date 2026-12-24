@@ -120,6 +120,10 @@ namespace DoodleMail.Desktop {
 	/// <param name="Example">An example for an operator, or an empty string for a complete expression.</param>
 	internal sealed record SearchSuggestion (int Start, int End, string Text, string Label, string Description, string Example)
 	{
+		static readonly string[] relativeDates = [
+			"today", "yesterday", "this week", "last week", "this month", "last month", "this year", "last year"
+		];
+
 		/// <summary>
 		/// Gets whether accepting this row opens the calendar instead of inserting text immediately.
 		/// </summary>
@@ -215,6 +219,22 @@ namespace DoodleMail.Desktop {
 		}
 
 		static void AddDates (List<SearchSuggestion> matches, string name, SearchSyntax syntax, int start, ReadOnlySpan<char> prefix)
+		{
+			if (prefix.IsEmpty || char.IsAsciiDigit (prefix[0]))
+				AddFixedDates (matches, name, syntax, start, prefix);
+
+			foreach (var period in relativeDates) {
+				if (period.Length <= prefix.Length || !period.AsSpan ().StartsWith (prefix, StringComparison.OrdinalIgnoreCase))
+					continue;
+
+				var text = FolderQuery.FieldValue (period);
+				var description = syntax == SearchSyntax.Gmail && period.Contains (' ') ? "Start of the period, updated each search" : "Updated each search";
+
+				matches.Add (new SearchSuggestion (start, start + prefix.Length, text, name + ":" + text, description, string.Empty));
+			}
+		}
+
+		static void AddFixedDates (List<SearchSuggestion> matches, string name, SearchSyntax syntax, int start, ReadOnlySpan<char> prefix)
 		{
 			var presets = DatePresets (DateOnly.FromDateTime (DateTime.Today), syntax);
 			var example = presets[0].Value;

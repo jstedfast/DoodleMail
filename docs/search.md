@@ -166,20 +166,33 @@ even when `has:attachment` would not.
 | Find | Gmail | Outlook |
 | --- | --- | --- |
 | Received on June 1 | `after:2026/06/01 before:2026/06/02` | `received:2026-06-01` |
-| Received during June | `after:2026/06/01 before:2026/07/01` | `received:2026-06-01..2026-06-30` |
+| Received during June | `after:2026-06 before:2026-07` | `received:2026-06` |
+| Received last week | `after:"last week" before:"this week"` | `received:"last week"` |
+| Received since the start of 2025 | `after:2025` | `received:2025..` |
+| Received through June 2026 | `before:2026-07` | `received:..2026-06` |
 | Sent during June | No separate sent-date field | `sent:2026-06-01..2026-06-30` |
 | Larger than 5 MB | `larger:5M` | `messagesize:>5MB` |
 | Smaller than 500 KB | `smaller:500K` | `messagesize:<500 KB` |
 
-Gmail's `after:` includes the specified day and `before:` excludes it.
-`newer:` and `older:` are aliases. Outlook ranges include both endpoints.
-Both syntaxes accept `YYYY-MM-DD` and `MM/DD/YYYY`; Gmail also accepts
-`YYYY/MM/DD`. Received dates use the mailbox's internal date, usually the
-import date for archived mail. `sent:` uses the message's Date header.
+Both syntaxes accept `YYYY`, `YYYY-MM`, `YYYY-MM-DD` and `MM/DD/YYYY`;
+Gmail also accepts `YYYY/MM/DD`. Received dates use the mailbox's internal
+date, usually the import date for archived mail. `sent:` uses the message's
+Date header.
+
+For dates that move each time you search, use `today`, `yesterday`,
+`"this week"`, `"last week"`, `"this month"`, `"last month"`, `"this year"`
+or `"last year"`. DoodleMail uses your local date and your region's first
+day of the week. Choosing **Yesterday** in the calendar instead inserts a
+**fixed date**.
+
+In Gmail syntax, `after:` includes the first day of the period and `before:`
+excludes that day. `newer:` and `older:` are aliases. In Outlook syntax,
+`received:` and `sent:` match the entire period. Ranges include both
+endpoints, and you can leave either one open. If a range contains spaces,
+quote the whole value, as in `sent:"last month..yesterday"`.
 
 In Gmail syntax, `newer_than:7d` means the last seven 24-hour periods and
 `older_than:30d` means at least 30 days old. These move with each search.
-Choosing **Yesterday** in the calendar instead inserts a **fixed date**.
 Month and year intervals such as `older_than:1y` require online Gmail.
 
 Sizes refer to the entire message, not an individual attachment. Comparisons

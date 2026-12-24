@@ -174,7 +174,7 @@ namespace DoodleMail.Storage.Tests {
 			var today = DateTime.Today;
 			var matches = SearchSuggestion.Find (field, field.Length, syntax, false);
 			var format = syntax == SearchSyntax.Gmail ? "yyyy'/'MM'/'dd" : "yyyy-MM-dd";
-			var dates = matches.Where (match => !match.IsDatePicker).ToArray ();
+			var dates = matches.Where (match => !match.IsDatePicker && char.IsAsciiDigit (match.Text[0])).ToArray ();
 
 			Assert.That (dates.Select (match => match.Text), Is.EqualTo (new[] { today, today.AddDays (-1), today.AddDays (-7), today.AddMonths (-1) }
 				.Select (day => day.ToString (format, System.Globalization.CultureInfo.InvariantCulture))));
@@ -182,6 +182,25 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (date.Label, Is.EqualTo (field + date.Text));
 				Assert.That (MailSearchPlan.Parse (date.Label, syntax).IsStructured, Is.True);
 			}
+		}
+
+		/// <summary>
+		/// Completion and rule editing retain moving calendar values rather than today's fixed dates.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail, "after:la", "after:\"last week\"")]
+		[TestCase (SearchSyntax.Gmail, "before:th", "before:\"this month\"")]
+		[TestCase (SearchSyntax.Outlook, "received:ye", "received:yesterday")]
+		[TestCase (SearchSyntax.Outlook, "sent:la", "sent:\"last year\"")]
+		public void RelativeDateSuggestionsSurviveRuleEditing (SearchSyntax syntax, string prefix, string expected)
+		{
+			var match = SearchSuggestion.Find (prefix, prefix.Length, syntax, false).Single (item => item.Label == expected);
+			var completed = prefix[..match.Start] + match.Text + prefix[match.End..];
+			var (remaining, rules) = FolderQuery.SplitRules (completed, syntax, false);
+			var term = rules!.Operands.Single ();
+
+			Assert.That (completed, Is.EqualTo (expected));
+			Assert.That (remaining, Is.Empty);
+			Assert.That (FolderQuery.Condition (term.Field, term.Value!, term.Negated, syntax), Is.EqualTo (expected));
 		}
 
 		[TestCase (SearchSyntax.Gmail, "2024/02/29")]

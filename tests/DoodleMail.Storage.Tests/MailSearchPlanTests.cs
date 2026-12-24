@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Globalization;
 using MailKit.Search;
 using DoodleMail.Desktop;
 using NUnit.Framework;
@@ -252,6 +253,7 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "from:me@example.com", "FromContains:me@example.com")]
 		[TestCase (SearchSyntax.Gmail, "subject:(release notes OR \"known issues\")", "Or(And(SubjectContains:release,SubjectContains:notes),SubjectContains:known issues)")]
 		[TestCase (SearchSyntax.Gmail, "after:2024/2/29 before:03/01/2024", "And(DeliveredAfter:2024-02-29,DeliveredBefore:2024-03-01)")]
+		[TestCase (SearchSyntax.Gmail, "newer:2024-02 older:2025", "And(DeliveredAfter:2024-02-01,DeliveredBefore:2025-01-01)")]
 		[TestCase (SearchSyntax.Gmail, "larger:5M smaller:8000000", "And(LargerThan:5242880,SmallerThan:8000000)")]
 		[TestCase (SearchSyntax.Gmail, "newer_than:1d older_than:24855D", "And(Younger:86400,Older:2147472000)")]
 		[TestCase (SearchSyntax.Outlook, "fuzzy:\"winter sale\"", "Fuzzy(Or(Or(SubjectContains:winter sale,FromContains:winter sale),BodyContains:winter sale))")]
@@ -265,6 +267,16 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Outlook, "sent:2024-02-28..2024-02-29", "And(SentSince:2024-02-28,SentBefore:2024-03-01)")]
 		[TestCase (SearchSyntax.Outlook, "received:12/30/2025..12/31/2025", "And(DeliveredAfter:2025-12-30,DeliveredBefore:2026-01-01)")]
 		[TestCase (SearchSyntax.Outlook, "sent:2024-02-29..9999-12-31", "SentSince:2024-02-29")]
+		[TestCase (SearchSyntax.Outlook, "received:2024-02", "And(DeliveredAfter:2024-02-01,DeliveredBefore:2024-03-01)")]
+		[TestCase (SearchSyntax.Outlook, "sent:2025", "And(SentSince:2025-01-01,SentBefore:2026-01-01)")]
+		[TestCase (SearchSyntax.Outlook, "received:2025..2026", "And(DeliveredAfter:2025-01-01,DeliveredBefore:2027-01-01)")]
+		[TestCase (SearchSyntax.Outlook, "sent:2023-11..2024-02", "And(SentSince:2023-11-01,SentBefore:2024-03-01)")]
+		[TestCase (SearchSyntax.Outlook, "received:2025-01-01..", "DeliveredAfter:2025-01-01")]
+		[TestCase (SearchSyntax.Outlook, "received:..2020-01-01", "DeliveredBefore:2020-01-02")]
+		[TestCase (SearchSyntax.Outlook, "sent:..2024-02", "SentBefore:2024-03-01")]
+		[TestCase (SearchSyntax.Outlook, "sent:2024..", "SentSince:2024-01-01")]
+		[TestCase (SearchSyntax.Outlook, "sent:9999-12", "SentSince:9999-12-01")]
+		[TestCase (SearchSyntax.Outlook, "sent:..9999", "SentSince:0001-01-01")]
 		[TestCase (SearchSyntax.Outlook, "messagesize:>5MB OR messagesize:<5KB", "Or(LargerThan:5242880,SmallerThan:5120)")]
 		[TestCase (SearchSyntax.Outlook, "messagesize:>5 MB OR messagesize:<5 kb", "Or(LargerThan:5242880,SmallerThan:5120)")]
 		[TestCase (SearchSyntax.Outlook, "messagesize:>5 subject:MB", "And(LargerThan:5,SubjectContains:MB)")]
@@ -276,6 +288,54 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (plan.IsStructured, Is.True);
 			Assert.That (plan.WithAttachments, Is.SameAs (plan.WithoutAttachments));
 			Assert.That (Describe (plan.WithAttachments), Is.EqualTo (expected));
+		}
+
+		/// <summary>
+		/// Named days in saved searches share the outer search's local calendar, even across dialects.
+		/// </summary>
+		[Test]
+		public void RelativeDaysUseTheSearchClock ()
+		{
+			var saved = new SavedSearch ("Today", "received:TODAY", SearchSyntax.Outlook, default, "local", FolderFilter.All, MailSortField.Date, false);
+			var plan = MailSearchPlan.ParseWithSavedSearches ("query:Today after:yesterday before:today", SearchSyntax.Gmail, [saved]);
+			var today = plan.ReferenceTime.LocalDateTime.Date;
+
+			Assert.That (Describe (plan.ForGmail ().WithAttachments),
+				Is.EqualTo ($"And(And(DeliveredOn:{today:yyyy-MM-dd},DeliveredAfter:{today.AddDays (-1):yyyy-MM-dd}),DeliveredBefore:{today:yyyy-MM-dd})"));
+		}
+
+		/// <summary>
+		/// Last week ends at the local calendar boundary, not at the current time.
+		/// </summary>
+		[Test]
+		public void CalendarWeekUsesTheConfiguredFirstDay ()
+		{
+			var plan = MailSearchPlan.Parse ("received:\"last week\"", SearchSyntax.Outlook);
+			var range = (BinarySearchQuery) plan.WithAttachments!;
+			var start = ((DateSearchQuery) range.Left).Date;
+			var end = ((DateSearchQuery) range.Right).Date;
+			var today = plan.ReferenceTime.LocalDateTime.Date;
+
+			Assert.That (start.DayOfWeek, Is.EqualTo (CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek));
+			Assert.That (end, Is.EqualTo (start.AddDays (7)));
+			Assert.That (today, Is.InRange (end, end.AddDays (6)));
+			Assert.That (plan.RequiresWithin, Is.False);
+		}
+
+		/// <summary>
+		/// Gmail uses the start of each period, while an Outlook range includes the complete end period.
+		/// </summary>
+		[Test]
+		public void NamedPeriodsAreCalendarBoundaries ()
+		{
+			var gmail = MailSearchPlan.Parse ("after:\"last month\" before:\"this month\"", SearchSyntax.Gmail);
+			var month = gmail.ReferenceTime.LocalDateTime.Date;
+			var first = month.AddDays (1 - month.Day);
+			var outlook = MailSearchPlan.Parse ("sent:\"last year..this year\"", SearchSyntax.Outlook);
+			int year = outlook.ReferenceTime.LocalDateTime.Year;
+
+			Assert.That (Describe (gmail.ForGmail ().WithAttachments), Is.EqualTo ($"And(DeliveredAfter:{first.AddMonths (-1):yyyy-MM-dd},DeliveredBefore:{first:yyyy-MM-dd})"));
+			Assert.That (Describe (outlook.WithAttachments), Is.EqualTo ($"And(SentSince:{year - 1}-01-01,SentBefore:{year + 1}-01-01)"));
 		}
 
 		/// <summary>
@@ -370,6 +430,9 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "is:signed", false)]
 		[TestCase (SearchSyntax.Gmail, "is:encrypted", false)]
 		[TestCase (SearchSyntax.Gmail, "after:2026-01-01", false)]
+		[TestCase (SearchSyntax.Gmail, "after:today", false)]
+		[TestCase (SearchSyntax.Gmail, "before:2026", false)]
+		[TestCase (SearchSyntax.Gmail, "after:2026/01/01", true)]
 		[TestCase (SearchSyntax.Gmail, "smaller:5MB", false)]
 		[TestCase (SearchSyntax.Outlook, "subject:x", false)]
 		public void PermitsOnlyNativeGmailSyntaxForRawSearch (SearchSyntax syntax, string text, bool raw)
@@ -431,7 +494,13 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase (SearchSyntax.Gmail, "larger:9000000000000G", "larger")]
 		[TestCase (SearchSyntax.Gmail, "smaller:2KK", "smaller")]
 		[TestCase (SearchSyntax.Outlook, "sent:2024-02-29..2024-02-01", "sent")]
-		[TestCase (SearchSyntax.Outlook, "received:2025-01-01..", "received")]
+		[TestCase (SearchSyntax.Outlook, "received:..", "received")]
+		[TestCase (SearchSyntax.Outlook, "received:2026..2024-12", "received")]
+		[TestCase (SearchSyntax.Outlook, "sent:2024..2025..2026", "sent")]
+		[TestCase (SearchSyntax.Outlook, "sent:0000", "sent")]
+		[TestCase (SearchSyntax.Outlook, "received:2026-13", "received")]
+		[TestCase (SearchSyntax.Gmail, "before:2026..", "before")]
+		[TestCase (SearchSyntax.Gmail, "after:\"past week\"", "after")]
 		[TestCase (SearchSyntax.Outlook, "messagesize:5GB", "messagesize")]
 		[TestCase (SearchSyntax.Outlook, "messagesize:<-2KB", "messagesize")]
 		public void NamesInvalidOperator (SearchSyntax syntax, string text, string key)

@@ -324,6 +324,9 @@ namespace DoodleMail.Storage.Tests {
 				Assert.That (StructuredQuery (folder, "sent:2021-04-17", SearchSyntax.Outlook), Is.Empty);
 
 				Assert.That (StructuredQuery (folder, "received:2021-04-17", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
+				Assert.That (StructuredQuery (folder, "received:..2021-04-17 sent:2020-03", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
+				Assert.That (StructuredQuery (folder, "sent:2020-03-02.. received:2021", SearchSyntax.Outlook), Is.EqualTo (new[] { second }));
+				Assert.That (StructuredQuery (folder, "after:2021-04 before:2021-05", SearchSyntax.Gmail), Is.EquivalentTo (new[] { first, second }));
 				Assert.That (StructuredQuery (folder, "after:2021/04/17 before:2021/04/18", SearchSyntax.Gmail), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "after:2021/04/18", SearchSyntax.Gmail), Is.EqualTo (new[] { second }));
 			} finally {
