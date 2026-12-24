@@ -190,6 +190,10 @@ namespace DoodleMail.Desktop {
 			for (var parent = node.Parent as TreeViewItem; parent != null; parent = parent.Parent as TreeViewItem)
 				parent.IsExpanded = true;
 
+			// Realizing a newly populated branch can clear a selection made before layout.
+			if (!node.IsLoaded)
+				Folders.UpdateLayout ();
+
 			Folders.SelectedItem = node;
 			node.IsSelected = true;
 		}
