@@ -77,6 +77,21 @@ namespace DoodleMail.Desktop {
 			public FolderResult? Cached, Server;
 
 			/// <summary>
+			/// Keeps the original single-folder snapshot available when filters replace the displayed result.
+			/// </summary>
+			public FolderResult? FullResult;
+
+			/// <summary>
+			/// Holds all combined hits in display order, including those excluded by refinements.
+			/// </summary>
+			public SearchHit[]? AllHits;
+
+			/// <summary>
+			/// Stores compact refinement fields in the same order as the full result, never a filtered subset.
+			/// </summary>
+			public SearchRefinement.Row[]? Details;
+
+			/// <summary>
 			/// Selected mailbox and last removal revision covered by the displayed server query.
 			/// </summary>
 			public (MailboxPositions.Epoch? Epoch, long Revision) Removals;
@@ -280,6 +295,7 @@ namespace DoodleMail.Desktop {
 
 		void ResetSearch ()
 		{
+			BeginRefinements (false, false);
 			CancelSearchContext ();
 			LeaveSavedSearch ();
 			prefetchStop?.Cancel ();
@@ -476,6 +492,9 @@ namespace DoodleMail.Desktop {
 			bool flagPreview = movePreview == null && IsRemote && query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
 			var flagged = flagPreview && search?.Target == location ? Messages.CaptureLoadedPage (PageSize).OfType<InboxRow> ()
 				.Where (row => row.Flagged && row.PendingMove != true && (!hideDeleted || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
+
+			BeginRefinements (text.Length != 0 && query.CanMatch, search?.Text == text && search.Area == area &&
+				search.Target == location && search.Query.Syntax == syntax);
 
 			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
 				Area = area,
@@ -757,6 +776,11 @@ namespace DoodleMail.Desktop {
 
 				scan?.Dispose ();
 				request.Dispose ();
+			}
+
+			if (state.Text.Length > 0) {
+				state.FullResult = state.Server ?? state.Cached;
+				RefreshRefinements (state);
 			}
 		}
 

@@ -108,6 +108,20 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Formats a sender filter like the message list, without associating it with a particular message.
+		/// </summary>
+		/// <param name="header">The original From list or a placeholder for missing metadata.</param>
+		/// <param name="accountId">The contributing account, or null for local or shared results.</param>
+		/// <returns>The display label and an avatar identity when the header contains a mailbox.</returns>
+		internal static (string Label, object? Avatar) ForSender (string header, Guid? accountId)
+		{
+			var badge = ParseSender (header);
+			var label = badge.Format (false, CultureInfo.CurrentCulture);
+
+			return (label, badge.Address == null ? null : new Recipient (header, label, badge, accountId));
+		}
+
+		/// <summary>
 		/// Caches the sender name and the initials used for its avatar.
 		/// </summary>
 		/// <remarks>

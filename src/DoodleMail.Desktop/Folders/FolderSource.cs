@@ -90,6 +90,20 @@ namespace DoodleMail.Desktop {
 		internal IReadOnlyList<long>? LocalUids { get; init; }
 
 		/// <summary>
+		/// Creates a virtual result over a subset of the original positions in display order.
+		/// </summary>
+		/// <remarks>
+		/// Called off the UI thread. Page reads, date jumps and bulk selections must all use
+		/// the same reduced membership inventory, never positions in the original view.
+		/// </remarks>
+		internal Func<List<int>, CancellationToken, FolderResult>? SelectPositions { get; init; }
+
+		/// <summary>
+		/// Reads filter fields directly from the captured IMAP snapshot without a server connection.
+		/// </summary>
+		internal Func<SearchRefinement.Source, CancellationToken, SearchRefinement.Row[]>? ReadDetails { get; init; }
+
+		/// <summary>
 		/// Gets the exclusive UID bound and direction of a complete, unfiltered IMAP mailbox-order snapshot.
 		/// </summary>
 		/// <remarks>
@@ -245,29 +259,37 @@ namespace DoodleMail.Desktop {
 				else
 					(ids, snippets) = folder.QueryWithSnippets (plan, query.Field, query.Descending, query.Filter, cancellationToken);
 
-				return new FolderResult (ids.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
-					using var phase = ActionTiming.Measure ("cache.page");
-					var rows = new Dictionary<int, object> ();
-					int end = start + count;
+				return LocalResult (ids, highlights, snippets);
+			}, cancellationToken);
+		}
 
-					for (int pos = start; pos < end;) {
-						operationCancellationToken.ThrowIfCancellationRequested ();
+		FolderResult LocalResult (long[] ids, MailSearchHighlights? highlights, IReadOnlyDictionary<long, string>? snippets)
+		{
+			return new FolderResult (ids.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				using var phase = ActionTiming.Measure ("cache.page");
+				var rows = new Dictionary<int, object> ();
+				int end = start + count;
 
-						int length = Math.Min (200, end - pos);
-						var batch = folder.ReadRows (ids.AsSpan (pos, length), highlights).ToDictionary (r => r.Uid);
+				for (int pos = start; pos < end;) {
+					operationCancellationToken.ThrowIfCancellationRequested ();
 
-						for (int i = 0; i < length; i++) {
-							if (batch.TryGetValue (ids[pos + i], out var row))
-								rows.Add (pos + i, snippets != null && snippets.TryGetValue (row.Uid, out var snippet) ? row with { Preview = snippet } : row);
-						}
+					int length = Math.Min (200, end - pos);
+					var batch = folder.ReadRows (ids.AsSpan (pos, length), highlights).ToDictionary (r => r.Uid);
 
-						pos += length;
+					for (int i = 0; i < length; i++) {
+						if (batch.TryGetValue (ids[pos + i], out var row))
+							rows.Add (pos + i, snippets != null && snippets.TryGetValue (row.Uid, out var snippet) ? row with { Preview = snippet } : row);
 					}
 
-					return rows;
-				}, operationCancellationToken), ReadUidsAsync: (_, start, count, _) => Task.FromResult (
-					Array.ConvertAll (ids[start..(start + count)], uid => new UniqueId (folder.UidValidity, checked ((uint) uid))))) { LocalUids = ids };
-			}, cancellationToken);
+					pos += length;
+				}
+
+				return rows;
+			}, operationCancellationToken), ReadUidsAsync: (_, start, count, _) => Task.FromResult (
+				Array.ConvertAll (ids[start..(start + count)], uid => new UniqueId (folder.UidValidity, checked ((uint) uid))))) {
+				LocalUids = ids,
+				SelectPositions = (positions, _) => LocalResult (positions.Select (i => ids[i]).ToArray (), highlights, snippets)
+			};
 		}
 
 		/// <summary>
@@ -486,24 +508,36 @@ namespace DoodleMail.Desktop {
 				var (key, validity, keys) = ImapInbox.CachedSorted (account, name, query.Criteria (HideDeleted), query.Field, query.Descending, cancellationToken);
 				var attachments = ImapAttachmentMatches.Create (query.Plan);
 
-				return new FolderResult (keys.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
-					using var phase = ActionTiming.Measure ("cache.page");
-
-					if (count == 0)
-						return new Dictionary<int, object> ();
-
-					var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], operationCancellationToken, attachments).ToDictionary (r => r.Key);
-					var result = new Dictionary<int, object> ();
-
-					for (int i = start; i < start + count; i++) {
-						if (rows.TryGetValue (keys[i], out var row))
-							result.Add (i, row);
-					}
-
-					return result;
-				}, operationCancellationToken), ReadKnownUidsAsync: (start, count, operationCancellationToken) => Task.Run (() =>
-					ImapInbox.CachedHitUids (account, name, key, validity, keys[start..(start + count)], operationCancellationToken), operationCancellationToken));
+				return CachedResult (keys, attachments) with {
+					ReadKnownUidsAsync = (start, count, operationCancellationToken) => Task.Run (() =>
+						ImapInbox.CachedHitUids (account, name, key, validity, keys[start..(start + count)], operationCancellationToken), operationCancellationToken)
+				};
 			}, cancellationToken);
+		}
+
+		/// <summary>
+		/// Pages through confirmed offline matches without granting bulk selection on a partial search.
+		/// </summary>
+		internal FolderResult CachedResult (Guid[] keys, ImapAttachmentMatches? attachments)
+		{
+			return new FolderResult (keys.Length, (start, count, operationCancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				using var phase = ActionTiming.Measure ("cache.page");
+
+				if (count == 0)
+					return new Dictionary<int, object> ();
+
+				var rows = ImapInbox.CachedHits (account, name, keys[start..(start + count)], operationCancellationToken, attachments).ToDictionary (r => r.Key);
+				var result = new Dictionary<int, object> ();
+
+				for (int i = start; i < start + count; i++) {
+					if (rows.TryGetValue (keys[i], out var row))
+						result.Add (i, row);
+				}
+
+				return result;
+			}, operationCancellationToken)) {
+				SelectPositions = (positions, _) => CachedResult (positions.Select (i => keys[i]).ToArray (), attachments)
+			};
 		}
 
 		/// <summary>
@@ -559,6 +593,26 @@ namespace DoodleMail.Desktop {
 						new ArraySegment<UniqueId> (uids, start, count), current?.Invoke () == true, cancellationToken), cancellationToken)) {
 				OrderedUids = uids,
 				UnknownCount = unknown,
+				ReadDetails = (source, token) => {
+					using var lease = ImapInbox.OpenFlagJournal (account, token);
+					var rows = SearchRefinement.ReadSnapshot (lease.Account, snapshot, source, token);
+
+					if (attachments != null) {
+						for (int i = 0; i < rows.Length; i++) {
+							if (attachments.FetchedTypes (uids[i]) is { } types)
+								rows[i] = rows[i] with { Types = types };
+						}
+					}
+
+					return rows;
+				},
+				SelectPositions = (positions, token) => {
+					var kept = positions.Select (i => uids[i]).ToArray ();
+					using var lease = ImapInbox.OpenFlagJournal (account, token);
+					var subset = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, kept);
+
+					return SnapshotResult (subset, kept, current, false, attachments, unknown);
+				},
 				WithoutFlagsAsync = !flagged ? null : (removed, cancellationToken) => Task.Run (() => {
 					if (removed.Any (id => id.Validity != snapshot.UidValidity))
 						throw new MailboxPositionsChangedException ();

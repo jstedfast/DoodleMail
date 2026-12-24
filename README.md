@@ -150,6 +150,13 @@ includes the selected day and the specified number of days on either side. Choos
 **Search** to apply the query and scope to the search bar, or **Cancel** to
 leave both unchanged.
 
+Searches open **Refine results** by default. Narrow the results by account,
+sender, attachment type or folder. Counts update as you select filters. Switch
+back to **Folders** without losing your selections, remove individual filters
+above the list or choose **Clear all** to return to the original results.
+See [Refining results](docs/search.md#refining-results) for how counts work
+when some IMAP details aren't cached.
+
 Select **Advanced options** to replace the basic form with a rule editor.
 Choose **Match all** or **Match any** for each group and check **Negate group**
 to exclude its matches. Only the visible form's filters apply to **Current

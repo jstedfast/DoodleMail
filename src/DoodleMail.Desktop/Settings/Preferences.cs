@@ -795,6 +795,21 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		/// <summary>
+		/// Gets or saves whether starting a new search switches the folder pane to Refine results.
+		/// </summary>
+		/// <value>True by default. Refreshing the same search preserves the selected tab.</value>
+		/// <exception cref="IOException">
+		/// The settings file is malformed or the new value could not be saved.
+		/// </exception>
+		/// <exception cref="UnauthorizedAccessException">
+		/// Access to the settings file or its directory was denied.
+		/// </exception>
+		internal bool AutoShowRefinements {
+			get => Get<bool?> ("autoShowRefinements") ?? true;
+			set => Set ("autoShowRefinements", value);
+		}
+
 		const string Magenta = "#FF00FF";
 
 		/// <summary>

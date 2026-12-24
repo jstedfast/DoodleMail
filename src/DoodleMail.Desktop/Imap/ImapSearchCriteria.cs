@@ -8,15 +8,16 @@ using MailKit.Search;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Resolves matching attachment names for a single IMAP search snapshot.
+	/// Resolves attachment names and file types for a single IMAP search snapshot.
 	/// </summary>
 	/// <remarks>
 	/// A direct BODYSTRUCTURE fetch during refinement does not populate the offline summary.
-	/// Keep only the matching name for those UIDs. Cached rows use their own structure at page time.
+	/// Keep the matching name and distinct extensions for those UIDs, not the MIME tree.
+	/// Cached rows use their own structure at page time.
 	/// </remarks>
 	internal sealed class ImapAttachmentMatches
 	{
-		readonly Dictionary<UniqueId, string> fetched = [];
+		readonly Dictionary<UniqueId, (string? Name, string[] Types)> fetched = [];
 		readonly MailSearchHighlights highlights;
 
 		ImapAttachmentMatches (MailSearchHighlights highlights)
@@ -25,30 +26,37 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Creates a snapshot-local lookup only for a resolved search with positive filename terms.
+		/// Creates a snapshot-local lookup for searches that may need a direct structure fetch.
 		/// </summary>
 		internal static ImapAttachmentMatches? Create (MailSearchPlan? plan)
 		{
-			if (plan == null || (!MimeSearchQuery.ContainsFilter (plan.WithAttachments) && plan.ThreadQueries.Count == 0))
+			if (plan == null || (plan.WithAttachments == plan.WithoutAttachments &&
+				!MimeSearchQuery.ContainsFilter (plan.WithAttachments) && plan.ThreadQueries.Count == 0))
 				return null;
 
-			var highlights = new MailSearchHighlights (plan);
-
-			return highlights.HasFilenameTerms ? new ImapAttachmentMatches (highlights) : null;
+			return new ImapAttachmentMatches (new MailSearchHighlights (plan));
 		}
 
 		string? Match (IMessageSummary summary)
 		{
-			return highlights.MatchingAttachment (summary.Attachments.Select (part => part.FileName));
+			return highlights.HasFilenameTerms ? highlights.MatchingAttachment (summary.Attachments.Select (part => part.FileName)) : null;
 		}
 
 		/// <summary>
-		/// Captures a name from an accepted server UID before the refinement batch is released.
+		/// Captures attachment details from an accepted server UID before the batch is released.
 		/// </summary>
 		internal void Remember (IMessageSummary summary)
 		{
-			if (Match (summary) is { } name)
-				fetched[summary.UniqueId] = name;
+			if (summary.Body != null)
+				fetched[summary.UniqueId] = (Match (summary), SearchRefinement.CachedTypes (summary));
+		}
+
+		/// <summary>
+		/// Gets the distinct types from a direct structure fetch, or null to consult the cache.
+		/// </summary>
+		internal string[]? FetchedTypes (UniqueId uid)
+		{
+			return fetched.GetValueOrDefault (uid).Types;
 		}
 
 		/// <summary>
@@ -56,7 +64,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal string? Find (IMessageSummary summary)
 		{
-			return fetched.GetValueOrDefault (summary.UniqueId) ?? Match (summary);
+			return fetched.GetValueOrDefault (summary.UniqueId).Name ?? Match (summary);
 		}
 
 		/// <summary>
@@ -64,7 +72,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal string? FindCached (string? structure)
 		{
-			if (structure == null || !BodyPart.TryParse (structure, out var body))
+			if (!highlights.HasFilenameTerms || structure == null || !BodyPart.TryParse (structure, out var body))
 				return null;
 
 			return Match (new MessageSummary (0) { Body = body });

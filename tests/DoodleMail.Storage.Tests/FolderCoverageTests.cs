@@ -159,6 +159,68 @@ namespace DoodleMail.Storage.Tests
 			Assert.That (matches.FindCached (null), Is.Null);
 		}
 
+		[Test]
+		public void RefinementScopesSenderPhotosToTheContributingAccountWithoutMergingNames ()
+		{
+			var work = new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Mail", Guid.NewGuid ());
+			var home = work with { Account = Guid.NewGuid () };
+			var inbox = new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox", work.Account, work.Label);
+			var first = new SearchRefinement.Source (work, inbox);
+			var second = new SearchRefinement.Source (home, inbox with { Account = home.Account });
+			const string shared = "Sam <sam@example.org>";
+			const string other = "Sam <other@example.org>";
+			SearchRefinement.Row[] rows = [
+				new SearchRefinement.Row (first, shared, []),
+				new SearchRefinement.Row (second, shared, []),
+				new SearchRefinement.Row (second, other, []),
+				new SearchRefinement.Row (first, shared, [])
+			];
+
+			var all = SearchRefinement.Apply (rows, [], true, default);
+			var filtered = SearchRefinement.Apply (rows, [inbox], true, default);
+
+			Assert.That (all.SenderAccounts[shared], Is.Null);
+			Assert.That (all.SenderAccounts[other], Is.EqualTo (home.Account));
+			Assert.That (filtered.SenderAccounts[shared], Is.EqualTo (work.Account));
+			Assert.That (filtered.SenderAccounts.ContainsKey (other), Is.False);
+			Assert.That (filtered.Positions, Is.EqualTo (new[] { 0, 3 }));
+		}
+
+		[Test]
+		public void RefinementCountsAlternativesOncePerMembershipAndPreservesUnknownStructure ()
+		{
+			var work = new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Work", Guid.NewGuid ());
+			var home = new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Home", Guid.NewGuid ());
+			var inbox = new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox", work.Account);
+			var local = new SearchRefinement.Source (work, inbox);
+			var other = new SearchRefinement.Source (home, inbox with { Account = home.Account });
+			var pdf = new SearchRefinement.Choice (SearchRefinement.Field.Attachments, "PDF");
+			var patch = new SearchRefinement.Choice (SearchRefinement.Field.Attachments, "PATCH");
+			var alice = new SearchRefinement.Choice (SearchRefinement.Field.Senders, "Alice");
+			SearchRefinement.Row[] rows = [
+				new SearchRefinement.Row (local, "Alice", SearchRefinement.AttachmentTypes (["one.PDF", "two.pdf", "code.patch"])),
+				new SearchRefinement.Row (other, "Alice", SearchRefinement.AttachmentTypes (["one.pdf"])),
+				new SearchRefinement.Row (local, "Bob", SearchRefinement.AttachmentTypes (["code.patch"])),
+				new SearchRefinement.Row (local, "Alice", SearchRefinement.AttachmentTypes (null)),
+				new SearchRefinement.Row (local, "Alice", SearchRefinement.AttachmentTypes ([]))
+			];
+			var result = SearchRefinement.Apply (rows, [work, alice, pdf, patch], true, default);
+			var counts = result.Groups.Values.SelectMany (group => group).ToDictionary ();
+
+			Assert.That (result.Partial, Is.True);
+			Assert.That (result.Positions, Is.EqualTo (new[] { 0 }));
+			Assert.That (counts[pdf], Is.EqualTo (1));
+			Assert.That (counts[patch], Is.EqualTo (1));
+			Assert.That (counts[home], Is.EqualTo (1));
+			Assert.That (counts[alice with { Label = "Bob" }], Is.EqualTo (1));
+			Assert.That (counts[pdf with { Label = "No attachments" }], Is.EqualTo (1));
+			Assert.That (counts[pdf with { Label = "Not cached" }], Is.EqualTo (1));
+			Assert.That (counts[other.Folder], Is.Zero);
+			Assert.That (SearchRefinement.Apply (rows, [inbox, patch], false, default).Positions, Is.EqualTo (new[] { 0, 2 }));
+			Assert.That (SearchRefinement.Apply (rows, [], true, default).Positions, Is.Null);
+			Assert.Throws<OperationCanceledException> (() => SearchRefinement.Apply (rows, [pdf], true, new CancellationToken (true)));
+		}
+
 		[TestCase ("has:attachment", new uint[] { 1 })]
 		[TestCase ("-has:attachment", new uint[] { 2 })]
 		[TestCase ("subject:known OR has:attachment", new uint[] { 2, 1 })]
@@ -221,6 +283,13 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (indexed.SearchCached (cache, key, null, (_, _) => { }, stop.Token), Is.False);
 				Assert.That (indexed.SearchCached (cache, key, ids.Length + 1, (_, _) => { }, stop.Token), Is.False);
 				Assert.Throws<OperationCanceledException> (() => indexed.SearchCached (cache, key, ids.Length, (_, _) => { }, new CancellationToken (true)));
+				var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Work"),
+					new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"));
+				var details = SearchRefinement.ReadSnapshot (cache, snapshot, source, stop.Token);
+
+				Assert.That (details[0].Types, Is.EqualTo (new[] { "Not cached" }));
+				Assert.That (details[1].Types, Is.Not.EqualTo (new[] { "Not cached" }));
+				Assert.That (details[2].Types, Is.EqualTo (new[] { "Not cached" }));
 				Assert.That (wire.Count, Is.EqualTo (before));
 
 				var attachments = ImapAttachmentMatches.Create (plan);
@@ -232,6 +301,8 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (matches.Select (uid => uid.Id), Is.EqualTo (expected));
 				Assert.That (attachments?.Find (rows.Single (r => r.Summary.UniqueId.Id == 1).Summary), Is.EqualTo (expectedName));
 				Assert.That (attachments?.Find (rows.Single (r => r.Summary.UniqueId.Id == 2).Summary), Is.Null);
+				if (text == "has:attachment")
+					Assert.That (attachments?.FetchedTypes (new UniqueId (17, 1)), Is.EqualTo (new[] { "PDF" }));
 
 				var fetch = wire.Skip (before).Where (s => s.StartsWith ("UID FETCH ")).Single ();
 				Assert.That (fetch, Does.Contain ("BODYSTRUCTURE").And.Not.Contain ("BODY["));

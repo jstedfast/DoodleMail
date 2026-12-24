@@ -491,6 +491,18 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets the account heading shared by the folder tree and search filters.
+		/// </summary>
+		/// <param name="account">The account, or null for the local archive.</param>
+		internal static string AccountName (MailAccount? account)
+		{
+			if (account == null)
+				return "Local Folders";
+
+			return string.IsNullOrWhiteSpace (account.Description) ? account.EmailAddress ?? account.Login : account.Description.Trim ();
+		}
+
+		/// <summary>
 		/// Rebuilds the local folder and account roots.
 		/// </summary>
 		/// <remarks>
@@ -521,7 +533,7 @@ namespace DoodleMail.Desktop {
 			smartRoot.IsVisible = false;
 			RememberExpansion (smartRoot, "smartFolders", true);
 			Folders.Items.Add (smartRoot);
-			localRoot = FolderNode ("Local Folders");
+			localRoot = FolderNode (AccountName (null));
 
 			if (NewLocalFolderRequested != null && localRoot.Header is Control header) {
 				var create = new MenuItem { Header = "New local folder..." };
@@ -536,8 +548,7 @@ namespace DoodleMail.Desktop {
 				AddLocalFolder (folder, unreadCounts?.GetValueOrDefault (folder.Id) ?? 0);
 
 			foreach (var account in accounts) {
-				var label = string.IsNullOrWhiteSpace (account.Description) ? account.EmailAddress ?? account.Login : account.Description.Trim ();
-				var group = FolderNode (label, "Person", boldLabel: true);
+				var group = FolderNode (AccountName (account), "Person", boldLabel: true);
 
 				ToolTip.SetTip (group, account.Label);
 				RememberExpansion (group, account.Id.ToString ("N"), true);

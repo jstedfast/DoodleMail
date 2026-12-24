@@ -11,6 +11,8 @@ namespace DoodleMail.Storage {
 	/// runtime reflection. Their serialized shape is shared by readers and writers across sessions.
 	/// </remarks>
 	[JsonSerializable (typeof (string[]))]
+	[JsonSerializable (typeof (long[]))]
+	[JsonSerializable (typeof (int[]))]
 	[JsonSerializable (typeof (ContactField[]))]
 	[JsonSerializable (typeof (ContactGroupMember[]))]
 	internal sealed partial class StorageJson : JsonSerializerContext

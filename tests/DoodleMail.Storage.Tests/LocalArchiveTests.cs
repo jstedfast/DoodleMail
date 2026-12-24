@@ -11,6 +11,37 @@ using NUnit.Framework;
 namespace DoodleMail.Storage.Tests {
 	public class LocalArchiveTests
 	{
+		[Test]
+		public void RefinementUsesIndexedMetadataInResultOrderWithoutOpeningMessages ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var first = Import (store, "First\r\nFrom: alice@example.org");
+				var second = Import (store, "Second\r\nFrom: bob@example.org\r\nContent-Disposition: attachment; filename=report.PDF");
+				var third = Import (store, "Third\r\nFrom: alice@example.org");
+				var fourth = Import (store, "Fourth\r\nContent-Disposition: attachment");
+				var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Local"),
+					new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"));
+
+				foreach (var file in Directory.GetFiles (root.FullName, "*.eml", SearchOption.AllDirectories))
+					File.Delete (file);
+
+				long[] ids = [third.Uid, second.Uid, fourth.Uid, first.Uid];
+				var rows = SearchRefinement.ReadLocal (store, LocalMailbox.Inbox, source, ids, default);
+				var result = SearchRefinement.Apply (rows, [new SearchRefinement.Choice (SearchRefinement.Field.Senders, "alice@example.org")], true, default);
+
+				Assert.That (result.Positions!.Select (i => ids[i]), Is.EqualTo (new[] { third.Uid, first.Uid }));
+				Assert.That (rows[0].Types, Is.EqualTo (new[] { "No attachments" }));
+				Assert.That (rows[1].Types, Is.EqualTo (new[] { "PDF" }));
+				Assert.That (rows[2].Types, Is.EqualTo (new[] { "Other" }));
+				Assert.Throws<InvalidOperationException> (() => SearchRefinement.ReadLocal (store, LocalMailbox.Sent, source, ids, default));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		static ConversationFolder ConversationEvidence (LocalFolder folder, MailSearchPlan.ConversationFilter filter)
 		{
 			var (rows, matches) = folder.QueryConversation (filter.Conditions, null, default);

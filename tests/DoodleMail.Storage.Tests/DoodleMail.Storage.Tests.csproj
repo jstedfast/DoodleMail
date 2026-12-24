@@ -45,6 +45,7 @@
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\MailboxPositions.cs" Link="MailboxPositions.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Imap\SummaryBackfill.cs" Link="SummaryBackfill.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\MessageList\ConversationLayout.cs" Link="ConversationLayout.cs" />
+    <Compile Include="..\..\src\DoodleMail.Desktop\MessageList\SearchRefinement.cs" Link="SearchRefinement.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\MessageList\ViewportDemand.cs" Link="ViewportDemand.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Outbox\OutboxDispatcher.cs" Link="OutboxDispatcher.cs" />
     <Compile Include="..\..\src\DoodleMail.Desktop\Reader\AutoReadTarget.cs" Link="AutoReadTarget.cs" />

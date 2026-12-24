@@ -133,6 +133,53 @@ namespace DoodleMail.Storage {
 			};
 		}
 
+		/// <summary>
+		/// Groups a batch of result positions by indexed sender and attachment names without opening message files.
+		/// </summary>
+		/// <remarks>
+		/// Positions refer to the supplied folder UIDs, not the order of the SQLite rows. Missing memberships
+		/// are omitted. Null names mean unknown structure, an empty array means no attachments, and an
+		/// empty name represents an attachment with no indexed filename.
+		/// </remarks>
+		public IEnumerable<(int[] Positions, string Sender, string[]? Names)> ReadSearchDetails (long mailbox, long[] uids, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var db = OpenDatabase ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = """
+				SELECT json_group_array(h.key),sender,has_attachments,attachment_names
+				FROM json_each($uids) AS h
+				CROSS JOIN memberships AS m ON m.mailbox=$mailbox AND m.uid=h.value
+				JOIN emails AS e ON e.id=m.email
+				GROUP BY sender,has_attachments,attachment_names
+				""";
+			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
+			cmd.Parameters.AddWithValue ("$uids", JsonSerializer.Serialize (uids, StorageJson.Default.Int64Array));
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				var positions = JsonSerializer.Deserialize (reader.GetString (0), StorageJson.Default.Int32Array)!;
+				string[]? names = null;
+
+				if (!reader.IsDBNull (2)) {
+					if (!reader.GetBoolean (2))
+						names = [];
+					else if (!reader.IsDBNull (3)) {
+						names = JsonSerializer.Deserialize (reader.GetString (3), StorageJson.Default.StringArray)!;
+						if (names.Length == 0)
+							names = [string.Empty];
+					}
+				}
+
+				yield return (positions, reader.GetString (1), names);
+			}
+		}
+
 		static void BindSearchMetadata (SqliteCommand cmd, SearchMetadata metadata)
 		{
 			cmd.Parameters.AddWithValue ("$lists", metadata.ListIds);

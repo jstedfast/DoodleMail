@@ -491,6 +491,7 @@
       <RowDefinition Height="Auto" SharedSizeGroup="ListHeader"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
     <DockPanel>
@@ -574,7 +575,22 @@
         </ToggleButton>
       </Grid>
     </DockPanel>
-    <StackPanel x:Name="SearchFeedback" Grid.Row="1" IsVisible="False" Margin="6,4">
+    <StackPanel x:Name="RefinementBar" Grid.Row="1" IsVisible="False" Margin="6,0,6,4">
+      <DockPanel>
+        <Button x:Name="RefineButton" Classes="bar" DockPanel.Dock="Right" ToolTip.Tip="Show or hide search filters">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <Path Classes="headerGlyph" Data="{StaticResource FilterGlyph}"/>
+            <TextBlock Text="Refine" VerticalAlignment="Center"/>
+          </StackPanel>
+        </Button>
+        <TextBlock x:Name="RefinedCount" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                   AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
+      <ScrollViewer MaxHeight="80" HorizontalScrollBarVisibility="Disabled">
+        <WrapPanel x:Name="RefinementChips"/>
+      </ScrollViewer>
+    </StackPanel>
+    <StackPanel x:Name="SearchFeedback" Grid.Row="2" IsVisible="False" Margin="6,4">
       <TextBlock x:Name="SearchFeedbackText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
       <Expander x:Name="SearchDetails" Header="Incomplete folders and accounts" IsVisible="False"
                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,4,0,0">
@@ -586,7 +602,7 @@
                    AutomationProperties.LabeledBy="{Binding #SearchFeedbackText}"/>
     </StackPanel>
     <!-- Table column headers; the code-behind fills the cells in logical order From, Subject, Received. -->
-    <local:MessageTableRow x:Name="TableHeader" Grid.Row="2" IsVisible="False" Background="{DynamicResource MailColumnHeaderBackground}">
+    <local:MessageTableRow x:Name="TableHeader" Grid.Row="3" IsVisible="False" Background="{DynamicResource MailColumnHeaderBackground}">
       <Panel>
         <Button x:Name="FromHeader" Theme="{StaticResource ColumnHeaderButton}" Tag="From" Content="From" Click="OnColumnClick"/>
         <Border Classes="gripper" Tag="0"><Border Width="1" Height="16" HorizontalAlignment="Right" Background="{DynamicResource MailRowDivider}"/></Border>
@@ -600,7 +616,7 @@
         <Border Classes="gripper" Tag="2"><Border Width="1" Height="16" HorizontalAlignment="Right" Background="{DynamicResource MailRowDivider}"/></Border>
       </Panel>
     </local:MessageTableRow>
-    <ListBox x:Name="Messages" Grid.Row="3" Background="Transparent" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
+    <ListBox x:Name="Messages" Grid.Row="4" Background="Transparent" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"
              FontSize="{DynamicResource ListTextSize}" SelectionMode="Multiple" AutomationProperties.Name="Messages"
              ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="OnSelect"
              AutoScrollToSelectedItem="False" IsTextSearchEnabled="False">

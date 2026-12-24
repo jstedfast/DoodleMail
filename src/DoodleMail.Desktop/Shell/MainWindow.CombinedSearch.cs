@@ -60,15 +60,28 @@ namespace DoodleMail.Desktop {
 			if (search != state)
 				return;
 
-			if (state.Count == 0 && matches.Length > 0)
+			if (state.AllHits is not { Length: > 0 } && matches.Length > 0)
 				state.Timing.Mark ("first-results", returned: matches.Length);
 
+			state.AllHits = matches;
+			state.Details = null;
+			state.Cached = null;
+
+			RefreshRefinements (state);
+		}
+
+		void BindCombined (FolderSearch state, SearchHit[] matches)
+		{
 			state.Cached = new FolderResult (matches.Length, (start, count, stop) => {
 				stop.ThrowIfCancellationRequested ();
 				return Task.FromResult<IReadOnlyDictionary<int, object>> (Enumerable.Range (start, count).ToDictionary (i => i, i => (object) matches[i]));
 			});
 
 			Messages.ShowSearchHits (matches);
+
+			if (!state.Busy)
+				Messages.SetSelectableResult (state.Cached);
+
 			Status.Text = FolderListStatus (state);
 		}
 
@@ -99,7 +112,7 @@ namespace DoodleMail.Desktop {
 					break;
 
 				if (!interval.IsRunning || interval.ElapsedMilliseconds >= 250) {
-					if (results.Values.Sum (rows => rows.Count) > state.Count) {
+					if (results.Values.Sum (rows => rows.Count) > (state.AllHits?.Length ?? 0)) {
 						await ShowCombinedAsync (state, results.Values, token);
 						interval.Restart ();
 					}
@@ -288,10 +301,10 @@ namespace DoodleMail.Desktop {
 						}
 					}
 
-					if (state.Cached == null || results.Values.Sum (rows => rows.Count) != state.Count)
+					if (state.AllHits == null || results.Values.Sum (rows => rows.Count) != state.AllHits.Length)
 						await ShowCombinedAsync (state, results.Values, token);
 
-					state.Timing.Mark ("cached-results", returned: state.Count);
+					state.Timing.Mark ("cached-results", returned: state.AllHits?.Length);
 
 					bool changed = false;
 
@@ -348,16 +361,18 @@ namespace DoodleMail.Desktop {
 					Messages.SetSelectableResult (state.Cached);
 					Status.Text = FolderListStatus (state);
 
+					int total = state.AllHits?.Length ?? 0;
+
 					if (failures.Count > 0 || state.MissingAccounts) {
 						var reason = state.MissingAccounts ? "Some accounts have no folder listing." : state.FolderCoverage + ".";
-						var matches = state.Count == 0 ? "No confirmed matches." : $"{state.Count:N0} matches so far.";
+						var matches = total == 0 ? "No confirmed matches." : $"{total:N0} matches so far.";
 
 						Messages.SetSearchFeedback ($"Partial results. {matches} {reason}", details: string.Join (Environment.NewLine, missing.Concat (failures)));
 					} else {
-						Messages.SetSearchFeedback (state.Count == 0 ? "No matches in this scope." : null);
+						Messages.SetSearchFeedback (total == 0 ? "No matches in this scope." : null);
 					}
 
-					state.Timing.Mark ("query-complete", returned: state.Count);
+					state.Timing.Mark ("query-complete", returned: total);
 				} catch (OperationCanceledException) when (token.IsCancellationRequested) {
 					state.Timing.Mark ("canceled");
 				} finally {

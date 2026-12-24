@@ -366,7 +366,53 @@
     <Grid x:Name="MailPanes" Grid.IsSharedSizeScope="True">
       <Grid.ColumnDefinitions><ColumnDefinition Width="250" MinWidth="250"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*" MinWidth="300"/><ColumnDefinition Width="8"/></Grid.ColumnDefinitions>
       <Border Grid.Column="3" Background="{DynamicResource MailNavigationBackground}"/>
-      <local:FolderTreeView x:Name="FolderTree" Background="{DynamicResource MailNavigationBackground}" Padding="8,0,0,0"/>
+      <Grid RowDefinitions="Auto,*" Background="{DynamicResource MailNavigationBackground}">
+        <StackPanel x:Name="RefinementTabs" Orientation="Horizontal" Margin="10,0,0,4" Spacing="6" IsVisible="False">
+          <Grid>
+            <Button Theme="{StaticResource EditorToolbarButton}" Content="Folders" Click="OnShowFolders"/>
+            <Border Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" IsVisible="{Binding #FolderTree.IsVisible}"/>
+          </Grid>
+          <Grid>
+            <Button Theme="{StaticResource EditorToolbarButton}" Content="Refine results" Click="OnShowRefinements"/>
+            <Border Height="2" VerticalAlignment="Bottom" Background="{DynamicResource Accent}" IsVisible="{Binding #RefinementPane.IsVisible}"/>
+          </Grid>
+        </StackPanel>
+        <local:FolderTreeView x:Name="FolderTree" Grid.Row="1" Padding="8,0,0,0"/>
+        <Grid x:Name="RefinementPane" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,Auto,*" Margin="10,0,4,0">
+          <DockPanel Margin="6,0,0,4">
+            <Button x:Name="ClearRefinements" DockPanel.Dock="Right" Theme="{StaticResource EditorToolbarButton}"
+                    Content="Clear all" Click="OnClearRefinements" IsVisible="False"/>
+            <TextBlock Text="Filters" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <TextBlock x:Name="RefinementStatus" Grid.Row="1" Margin="6,0,6,6" TextWrapping="Wrap"
+                     AutomationProperties.LiveSetting="Polite"/>
+          <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="4" Margin="0,0,6,6">
+              <StackPanel.Styles>
+                <Style Selector="Expander">
+                  <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                  <Setter Property="Padding" Value="8,4"/>
+                  <Setter Property="HeaderTemplate">
+                    <DataTemplate x:DataType="x:String">
+                      <TextBlock Text="{Binding}" FontWeight="Bold"/>
+                    </DataTemplate>
+                  </Setter>
+                </Style>
+                <Style Selector="CheckBox">
+                  <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                  <Setter Property="MinHeight" Value="30"/>
+                </Style>
+              </StackPanel.Styles>
+              <Expander Header="Accounts" IsExpanded="True"><StackPanel x:Name="RefinementAccounts"/></Expander>
+              <Expander Header="Senders" IsExpanded="True"><StackPanel x:Name="RefinementSenders"/></Expander>
+              <Expander Header="Attachments" IsExpanded="True"><StackPanel x:Name="RefinementAttachments"/></Expander>
+              <Expander Header="Folders" IsExpanded="True"><StackPanel x:Name="RefinementFolders"/></Expander>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Grid>
       <GridSplitter x:Name="FolderSplitter" Grid.Column="1" HorizontalAlignment="Stretch" ResizeDirection="Columns" Background="{DynamicResource MailNavigationBackground}"/>
       <Canvas x:Name="ReadingAreaHost" Grid.Column="2" ClipToBounds="True" SizeChanged="OnReadingAreaSizeChanged">
       <Grid x:Name="ReadingArea" Width="{Binding #ReadingAreaHost.Bounds.Width}"

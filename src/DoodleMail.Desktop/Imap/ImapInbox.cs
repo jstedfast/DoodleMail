@@ -143,6 +143,11 @@ namespace DoodleMail.Desktop {
 		internal string? MatchingAttachment { get; init; }
 
 		/// <summary>
+		/// Gets file types already learned by the search but not persisted in the summary cache.
+		/// </summary>
+		internal string[]? FetchedTypes { get; init; }
+
+		/// <summary>
 		/// Indicates whether this row's supplemental summary data has been loaded.
 		/// </summary>
 		/// <remarks>
@@ -332,6 +337,49 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Resolves search filter metadata from a captured UID generation or provisional cache keys only.
+		/// </summary>
+		/// <remarks>
+		/// A provisional match may not have a server UID. It must still belong to the original folder.
+		/// Neither path borrows the reader connection or requests missing structures.
+		/// </remarks>
+		internal static SearchRefinement.Row[] ReadRefinement (MailAccount account, string name, SearchRefinement.Source source,
+			IReadOnlyList<UniqueId>? uids, IReadOnlyList<Guid>? keys, CancellationToken token)
+		{
+			using var lease = Open (account, cancellationToken: token);
+			var cache = lease.Account;
+			var folder = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
+
+			if (uids is { Count: > 0 } && uids.All (id => id.IsValid && id.Validity == folder.UidValidity)) {
+				var snapshot = cache.CreateQuerySnapshot (folder.Key, folder.UidValidity, uids.ToArray ());
+
+				return SearchRefinement.ReadSnapshot (cache, snapshot, source, token);
+			}
+
+			if (keys == null)
+				throw new MailboxPositionsChangedException ();
+
+			var rows = new SearchRefinement.Row[keys.Count];
+
+			for (int i = 0; i < keys.Count; i++) {
+				token.ThrowIfCancellationRequested ();
+
+				if (cache.GetCachedMembership (keys[i]) is not { } item || item.FolderKey != folder.Key)
+					throw new MailboxPositionsChangedException ();
+
+				string? sender = item.Envelope != null && Envelope.TryParse (item.Envelope, out var envelope) ? envelope?.From.ToString () : null;
+				var summary = new MessageSummary (0);
+
+				if (item.BodyStructure != null && BodyPart.TryParse (item.BodyStructure, out var body))
+					summary.Body = body;
+
+				rows[i] = new SearchRefinement.Row (source, sender, SearchRefinement.CachedTypes (summary));
+			}
+
+			return rows;
+		}
+
+		/// <summary>
 		/// Borrows the local cache for a sequence of flag edits without selecting a server folder.
 		/// </summary>
 		/// <param name="account">The account whose offline journal will receive the edits.</param>
@@ -473,6 +521,7 @@ namespace DoodleMail.Desktop {
 				Answered = (summary.Flags & MessageFlags.Answered) == MessageFlags.Answered,
 				ExtrasLoaded = HasExtras (summary),
 				MatchingAttachment = attachments?.Find (summary),
+				FetchedTypes = attachments?.FetchedTypes (summary.UniqueId),
 				ListIdHeader = CachedListIdHeader (summary),
 				Size = summary.Size, Importance = MailImportance.Parse (summary.Headers), MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
 				ThreadReferences = References (summary.References, summary.Envelope)

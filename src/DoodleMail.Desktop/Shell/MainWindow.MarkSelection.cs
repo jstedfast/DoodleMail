@@ -255,6 +255,13 @@ namespace DoodleMail.Desktop {
 			}
 
 			Messages.SetSelectableResult (subset);
+
+			if (state.Text.Length > 0) {
+				state.FullResult = subset;
+				state.Details = null;
+				RefreshRefinements (state);
+			}
+
 			Messages.SetSearchFeedback (subset.Count == 0 ? "No matches in this folder." : null);
 			Status.Text = FolderListStatus (state);
 			UpdateFilingButtons ();

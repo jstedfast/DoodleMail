@@ -52,6 +52,11 @@ namespace DoodleMail.Desktop {
 		internal string Path { get; }
 
 		/// <summary>
+		/// Retains only compact filter metadata when a progressive search reuses this membership.
+		/// </summary>
+		internal SearchRefinement.Row? Refinement { get; set; }
+
+		/// <summary>
 		/// Gets the archive or IMAP membership, including local flag changes.
 		/// </summary>
 		internal IFolderEntry Entry { get; private set; }

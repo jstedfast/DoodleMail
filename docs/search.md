@@ -25,6 +25,34 @@ before it clears the search. To build a query visually, open **Search
 options** and try **Advanced options**. The preview shows the equivalent
 text without running the search.
 
+## Refining results
+
+Starting a search opens **Refine results** by default. To keep the folder
+tree visible instead, turn off **Switch to Refine results when a search
+starts** in **Settings → Mail → Search**. You can still choose **Refine**
+above the message list or **Refine results** next to **Folders**.
+
+Select several senders to see mail from **any** of them. Add
+**PDF** under **Attachments** to keep only messages from those senders
+with a PDF. Counts include the other groups' filters, so you can see how
+many messages another sender would contribute. Choose **Show more** to
+see more than the first 15 choices.
+
+**Senders** shows the sender's photo or initials and uses the email address
+when there's no display name. **Folders** groups folders by account using
+the names in the folder tree. Hover over a sender or folder to see the
+full address or path.
+
+Each folder copy counts separately. A message with two PDFs counts once
+under **PDF**. Types come from the final filename extension; **Other**
+includes attachments with no extension. **Not cached** means the sender
+or attachment details are unknown, not that a message has no attachments.
+Opening the pane doesn't download missing IMAP data.
+
+Switching to **Folders** keeps the filters active. Remove a filter above the
+results or choose **Clear all** in the pane. Filters apply to the current
+results, including **Select all**, without editing or saving the query.
+
 ## Reading the results
 
 Select a result and choose **Show conversation** in the reading pane to see

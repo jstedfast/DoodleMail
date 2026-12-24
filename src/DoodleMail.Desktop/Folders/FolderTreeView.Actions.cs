@@ -308,6 +308,11 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Separates the account heading and folder names in a display path.
+		/// </summary>
+		internal const string DisplaySeparator = " › ";
+
+		/// <summary>
 		/// Lists canonical filing destinations, including collapsed folders but not favorites,
 		/// the submission queue, or POP aliases of the local Inbox.
 		/// </summary>
@@ -323,7 +328,7 @@ namespace DoodleMail.Desktop {
 				for (TreeViewItem? ancestor = row; ancestor != null; ancestor = ancestor.Parent as TreeViewItem)
 					path.Push (TextSearch.GetText (ancestor) ?? "");
 
-				yield return (target, RowKey (row), TextSearch.GetText (row) ?? "", string.Join (" › ", path));
+				yield return (target, RowKey (row), TextSearch.GetText (row) ?? "", string.Join (DisplaySeparator, path));
 			}
 		}
 

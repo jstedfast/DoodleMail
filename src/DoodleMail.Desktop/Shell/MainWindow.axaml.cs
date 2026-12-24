@@ -97,6 +97,7 @@ namespace DoodleMail.Desktop {
 			Messages.ConversationMembersChanged += OnConversationMembersChanged;
 			Messages.MessageActivated += OnEditDraft;
 			Messages.JumpRequested += JumpToDate;
+			Messages.RefineButton.Click += (_, _) => ShowRefinements (!RefinementPane.IsVisible);
 			Messages.JumpCanceled += () => {
 				if (jumping is { IsCancellationRequested: false } request) {
 					request.Cancel ();
@@ -203,6 +204,7 @@ namespace DoodleMail.Desktop {
 					await Task.WhenAll (TimeWorkerStopAsync (delivery, timing, "outbox-stopped"),
 						TimeWorkerStopAsync (contactRefresh, timing, "contact-refresh-stopped"),
 						TimeWorkerStopAsync (searchIndexer, timing, "search-indexer-stopped"),
+						TimeWorkerStopAsync (refinementWork, timing, "refinements-stopped"),
 						TimeWorkerStopAsync (smartCountWork, timing, "smart-folder-counts-stopped"),
 						TimeWorkerStopAsync (folderWork, timing, "folder-work-stopped"),
 						TimeWorkerStopAsync (summaryWork, timing, "summaries-stopped"),
@@ -954,7 +956,7 @@ namespace DoodleMail.Desktop {
 			if (search is { Combined: true })
 				return;
 
-			if (search is { Query.IsFiltered: true, Server: null, Folder: ImapFolderSource } partial) {
+			if (search is { Query.IsFiltered: true, Server: null, Cached: null, Folder: ImapFolderSource } partial) {
 				partial.CachedLimit = Math.Max (partial.CachedLimit, partial.CachedOffset + PageSize);
 				ReadCachedSearchPage (partial);
 			} else if (Messages.IsThreaded && search is { ReadingCachedPage: false } state && state.Offset < state.Count) {

@@ -1047,6 +1047,12 @@
               <RadioButton x:Name="GmailSearch" GroupName="SearchSyntax" Content="Gmail-style (e.g. is:unread)" Click="OnSearchSyntax" Margin="0,3"/>
               <RadioButton x:Name="OutlookSearch" GroupName="SearchSyntax" Content="Outlook-style (e.g. read:no)" Click="OnSearchSyntax" Margin="0,3"/>
               <Border Classes="SectionDivider">
+                <TextBlock Classes="SectionTitle" Text="Search results"/>
+              </Border>
+              <CheckBox x:Name="AutoShowRefinements" Margin="0,3" Click="OnAutoShowRefinements">
+                <TextBlock TextWrapping="Wrap">Switch to <Run Text="Refine results" FontWeight="Bold"/> when a search starts</TextBlock>
+              </CheckBox>
+              <Border Classes="SectionDivider">
                 <TextBlock Classes="SectionTitle" Text="Highlight color"/>
               </Border>
               <TextBlock TextWrapping="Wrap" Margin="0,0,0,10">The message list highlights <Run Text="matching text" Background="{DynamicResource SearchHighlight}" Foreground="{DynamicResource SearchHighlightText}"/> in search results.</TextBlock>

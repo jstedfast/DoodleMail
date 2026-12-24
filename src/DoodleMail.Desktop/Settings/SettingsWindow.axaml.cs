@@ -173,6 +173,7 @@ namespace DoodleMail.Desktop {
 				new SearchEntry ("Mail → Images and privacy → Website icons", "sender domain logos Google favicons", MailTab, SenderFavicons),
 				new SearchEntry ("Mail → Images and privacy → Remote images", "automatic download pictures allowed trusted domains hosts privacy block", MailTab, ImageHostName),
 				new SearchEntry ("Mail → Search → Search syntax", "folder query operators Gmail Outlook", MailTab, GmailSearch),
+				new SearchEntry ("Mail → Search → Switch to Refine results when a search starts", "automatically show filters folder pane tab", MailTab, AutoShowRefinements),
 				new SearchEntry ("Mail → Search → Highlight color", "matching text search results magenta background", MailTab, ChooseSearchHighlight),
 				new SearchEntry ("Mail → Reading Pane → Plain-text reading font", "plain text html size typography", MailTab, ReadingFamily),
 				new SearchEntry ("Mail → Compose → Default composition format", "message format html plain text", MailTab, HtmlFormat),
@@ -230,6 +231,7 @@ namespace DoodleMail.Desktop {
 			this.applySenderPhotos = applySenderPhotos;
 			ShowSenderPhotos (Preferences.User.SenderPhotos);
 			ShowSearchSyntax (Preferences.User.SearchSyntax);
+			AutoShowRefinements.IsChecked = Preferences.User.AutoShowRefinements;
 			FormattingOptionsMenu.AddHighlightSwatches (SearchHighlightMenu, SetSearchHighlight);
 			this.addAccount = addAccount;
 			this.saveAccount = saveAccount;
@@ -456,7 +458,7 @@ namespace DoodleMail.Desktop {
 				else if (entry.Target == MediumDensity || entry.Target == GroupConversations || entry.Target == GroupThreads || entry.Target == SenderImages ||
 					entry.Target == PreviewChoice || entry.Target == SenderFirstChoice || entry.Target == DateHeaders)
 					page = MessageListNav;
-				else if (entry.Target == GmailSearch || entry.Target == ChooseSearchHighlight)
+				else if (entry.Target == GmailSearch || entry.Target == AutoShowRefinements || entry.Target == ChooseSearchHighlight)
 					page = MailSearchNav;
 				else
 					page = ImagesAndPrivacyNav;
@@ -591,6 +593,12 @@ namespace DoodleMail.Desktop {
 
 			Edit (Preferences.User.SearchSyntax, syntax, (p, v) => p.SearchSyntax = v,
 				ShowSearchSyntax, v => SearchSyntaxChanged?.Invoke (v));
+		}
+
+		void OnAutoShowRefinements (object? sender, RoutedEventArgs e)
+		{
+			Edit (Preferences.User.AutoShowRefinements, AutoShowRefinements.IsChecked == true,
+				(p, v) => p.AutoShowRefinements = v, v => AutoShowRefinements.IsChecked = v);
 		}
 
 		void OnSearchHighlightMenu (object? sender, RoutedEventArgs e)

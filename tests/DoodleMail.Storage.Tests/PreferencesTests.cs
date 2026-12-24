@@ -235,6 +235,20 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void SearchRefinementsOpenByDefaultAndCanBeDisabledAcrossRestarts ()
+		{
+			var preferences = new Preferences (path) { SearchSyntax = SearchSyntax.Outlook };
+
+			Assert.That (preferences.AutoShowRefinements, Is.True);
+			preferences.Update (edit => edit.AutoShowRefinements = false);
+
+			var reopened = new Preferences (path);
+
+			Assert.That (reopened.AutoShowRefinements, Is.False);
+			Assert.That (reopened.SearchSyntax, Is.EqualTo (SearchSyntax.Outlook));
+		}
+
+		[Test]
 		public void SearchHighlightDefaultsToMagentaAndPersistsOnlyPaletteColors ()
 		{
 			var preferences = new Preferences (path);
