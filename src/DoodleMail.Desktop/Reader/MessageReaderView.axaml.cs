@@ -25,6 +25,17 @@ using MimeKit.Cryptography;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// Pairs a conversation summary with its optional search status and source path.
+	/// </summary>
+	internal sealed record ReaderCard (IFolderEntry Entry, string? Label)
+	{
+		/// <summary>
+		/// Gets the preview and receipt date without loading the message body.
+		/// </summary>
+		public IMessageListItem Item => (IMessageListItem) Entry;
+	}
+
+	/// <summary>
 	/// Displays message headers, body content, and attachments.
 	/// </summary>
 	/// <remarks>
@@ -159,6 +170,26 @@ namespace DoodleMail.Desktop {
 		internal event Action<IFolderEntry>? CardOpened;
 
 		/// <summary>
+		/// Requests expansion, cancellation or dismissal of the selected search result's conversation.
+		/// </summary>
+		internal event Action? SearchContextRequested;
+
+		void OnSearchContext (object? sender, RoutedEventArgs e)
+		{
+			SearchContextRequested?.Invoke ();
+		}
+
+		/// <summary>
+		/// Shows the available conversation action and progress or match count. A null action hides the bar.
+		/// </summary>
+		internal void SetSearchContext (string? action, string? status = null)
+		{
+			SearchContextBar.IsVisible = action != null;
+			SearchContextButton.Content = action;
+			SearchContextStatus.Text = status;
+		}
+
+		/// <summary>
 		/// Requests a response to the message currently open in the reader.
 		/// </summary>
 		internal event Action<ResponseKind, IFolderEntry?>? CardResponse;
@@ -181,8 +212,8 @@ namespace DoodleMail.Desktop {
 
 		void OnOpenCard (object? sender, RoutedEventArgs e)
 		{
-			if (sender is Button { DataContext: IFolderEntry entry })
-				CardOpened?.Invoke (entry);
+			if (sender is Button { DataContext: ReaderCard card })
+				CardOpened?.Invoke (card.Entry);
 		}
 
 		void OnCardReply (object? sender, RoutedEventArgs e)
@@ -207,7 +238,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="before">Entries above the active message in display order, or null for none.</param>
 		/// <param name="after">Entries below the active message in display order, or null for none.</param>
 		/// <param name="selected">The active folder membership, or null if no card is selected.</param>
-		internal void SetConversation (string? subject, IEnumerable<IFolderEntry>? before, IEnumerable<IFolderEntry>? after, IFolderEntry? selected = null)
+		/// <param name="matches">Display keys of search matches, or null outside search expansion.</param>
+		internal void SetConversation (string? subject, IEnumerable<IFolderEntry>? before, IEnumerable<IFolderEntry>? after, IFolderEntry? selected = null,
+			IReadOnlySet<(Guid, long)>? matches = null)
 		{
 			bool changed = selected == null || currentCard == null || ConversationRow.Key (currentCard) != ConversationRow.Key (selected);
 
@@ -228,11 +261,23 @@ namespace DoodleMail.Desktop {
 					conversationPictures[ConversationRow.Key (selected)] = pictures;
 			}
 
-			PrecedingCards.ItemsSource = before?.ToArray ();
-			ConversationCards.ItemsSource = after?.ToArray ();
+			SearchCardLabel.Text = selected == null ? null : CardLabel (selected, matches);
+			SearchCardLabel.IsVisible = SearchCardLabel.Text != null;
+			PrecedingCards.ItemsSource = before?.Select (entry => new ReaderCard (entry, CardLabel (entry, matches))).ToArray ();
+			ConversationCards.ItemsSource = after?.Select (entry => new ReaderCard (entry, CardLabel (entry, matches))).ToArray ();
 
 			if (!changed || selected == null || !PageVisible)
-				UpdateConversationSurface (false);
+				UpdateConversationSurface (joiningConversation && matches != null);
+		}
+
+		static string? CardLabel (IFolderEntry entry, IReadOnlySet<(Guid, long)>? matches)
+		{
+			if (matches == null)
+				return null;
+
+			string label = matches.Contains (ConversationRow.Key (entry)) ? "Match" : "Context";
+
+			return entry is SearchHit hit ? $"{label} · {hit.Path}" : label;
 		}
 
 		/// <summary>
@@ -277,7 +322,7 @@ namespace DoodleMail.Desktop {
 				expandedFrames[ConversationRow.Key (currentCard)] = new ExpandedCard (currentFrame, fields, originalSource, currentDetails);
 		}
 
-		string FormatCard (IFolderEntry entry, string token, HeaderAddresses? addresses, string? frame, string? details = null)
+		string FormatCard (IFolderEntry entry, string token, string? label, HeaderAddresses? addresses, string? frame, string? details = null)
 		{
 			var item = (IMessageListItem) entry;
 			var culture = CultureInfo.CurrentCulture;
@@ -289,16 +334,18 @@ namespace DoodleMail.Desktop {
 			cardEntries.Add (token, entry);
 
 			return ReaderDocument.Card (token, name, initials, $"#{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}",
-				item.Received?.ToString ("g", culture) ?? string.Empty, item.Preview, addresses, frame, details, activeDetailsOwner);
+				item.Received?.ToString ("g", culture) ?? string.Empty, item.Preview, addresses, frame, details, activeDetailsOwner, label);
 		}
 
 		string FormatCards (ItemsControl strip)
 		{
 			var markup = new System.Text.StringBuilder ();
 
-			foreach (IFolderEntry entry in strip.Items.OfType<IFolderEntry> ()) {
+			foreach (var card in strip.Items.OfType<ReaderCard> ()) {
+				var entry = card.Entry;
 				var expanded = expandedFrames.GetValueOrDefault (ConversationRow.Key (entry));
-				markup.Append (FormatCard (entry, CardToken (entry), expanded?.Headers.Addresses, expanded?.Frame, expanded?.Details.Markup));
+
+				markup.Append (FormatCard (entry, CardToken (entry), card.Label, expanded?.Headers.Addresses, expanded?.Frame, expanded?.Details.Markup));
 			}
 
 			return markup.ToString ();
@@ -325,7 +372,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			string before = FormatCards (PrecedingCards), after = FormatCards (ConversationCards);
-			string active = FormatCard (currentCard, "active", (ReaderAvatar.Content as MessageHeaders)?.Addresses, null);
+			string active = FormatCard (currentCard, "active", SearchCardLabel.Text, (ReaderAvatar.Content as MessageHeaders)?.Addresses, null);
 			bool dark = Background is ISolidColorBrush { Color.R: < 128 };
 			int top = 0;
 
@@ -740,6 +787,7 @@ namespace DoodleMail.Desktop {
 		internal void ShowEmpty ()
 		{
 			ForgetExpandedCards ();
+			SetSearchContext (null);
 			SetConversation (null, null, null);
 			ShowNotice (string.Empty);
 			EmptyState.IsVisible = true;

@@ -3,18 +3,18 @@
 <UserControl x:Class="DoodleMail.Desktop.MessageReaderView"
     xmlns="https://github.com/avaloniaui"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="clr-namespace:DoodleMail.Desktop"
-    xmlns:storage="clr-namespace:DoodleMail.Storage;assembly=DoodleMail.Storage">
+    xmlns:local="clr-namespace:DoodleMail.Desktop">
   <UserControl.Resources>
-    <DataTemplate x:Key="ConversationCard" x:DataType="storage:IMessageListItem">
+    <DataTemplate x:Key="ConversationCard" x:DataType="local:ReaderCard">
       <Button Margin="0,2" Padding="8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
               Background="{DynamicResource MailSurfaceBackground}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
               BorderThickness="1" CornerRadius="5" Click="OnOpenCard">
-        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8">
-          <ContentControl Grid.RowSpan="2" Width="32" Height="32" Content="{Binding}" ContentTemplate="{StaticResource SenderAvatar}"/>
-          <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Converter={StaticResource Badge}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Preview}" Opacity=".75" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Grid.Row="1" Grid.Column="2" Text="{Binding Received, StringFormat='{}{0:g}'}"/>
+        <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8">
+          <ContentControl Grid.RowSpan="3" Width="32" Height="32" Content="{Binding Entry}" ContentTemplate="{StaticResource SenderAvatar}"/>
+          <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Entry, Converter={StaticResource Badge}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Label}" IsVisible="{Binding Label, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Item.Preview}" Opacity=".75" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Row="2" Grid.Column="2" Text="{Binding Item.Received, StringFormat='{}{0:g}'}"/>
         </Grid>
       </Button>
     </DataTemplate>
@@ -49,6 +49,10 @@
   </UserControl.Template>
   <Grid>
   <DockPanel Margin="10">
+    <DockPanel x:Name="SearchContextBar" DockPanel.Dock="Top" IsVisible="False" Margin="0,0,0,6">
+      <Button x:Name="SearchContextButton" DockPanel.Dock="Left" Padding="8,3" Click="OnSearchContext"/>
+      <TextBlock x:Name="SearchContextStatus" Margin="8,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </DockPanel>
     <TextBlock x:Name="ConversationSubject" DockPanel.Dock="Top" IsVisible="False" FontSize="18" FontWeight="Bold"
                TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding $self.Text}"/>
     <ScrollViewer x:Name="PrecedingScroll" DockPanel.Dock="Top" HorizontalScrollBarVisibility="Disabled">
@@ -78,6 +82,7 @@
       <Border IsVisible="{Binding #DetailsButton.IsVisible}" Background="{DynamicResource ControlAltFillColorTertiaryBrush}"
               BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" CornerRadius="5,5,0,0"/>
       <StackPanel Margin="6,0">
+      <TextBlock x:Name="SearchCardLabel" IsVisible="False" TextTrimming="CharacterEllipsis"/>
       <DockPanel>
         <ContentControl x:Name="ReaderAvatar" Width="44" Height="44" Margin="0,4,10,0" VerticalAlignment="Top"
                         IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>

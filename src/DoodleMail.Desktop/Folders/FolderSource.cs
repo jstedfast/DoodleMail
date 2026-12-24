@@ -195,7 +195,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Reads all local memberships and the message-level evidence for a combined conversation search.
 		/// </summary>
-		internal Task<ConversationFolder> ReadConversationAsync (FolderQuery[] conditions, MailSearchHighlights highlights, CancellationToken token)
+		internal Task<ConversationFolder> ReadConversationAsync (FolderQuery[] conditions, MailSearchHighlights? highlights, CancellationToken token)
 		{
 			return Task.Run (() => {
 				var plans = conditions.Select (condition => condition.Plan ?? throw new InvalidOperationException (condition.Unsupported)).ToArray ();
@@ -388,7 +388,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Reads a complete conversation inventory without connecting, or returns null for a partial cache.
 		/// </summary>
-		internal Task<ConversationFolder?> CachedConversationAsync (FolderQuery[] conditions, MailSearchPlan plan, CancellationToken token)
+		internal Task<ConversationFolder?> CachedConversationAsync (FolderQuery[] conditions, MailSearchPlan? plan, CancellationToken token)
 		{
 			return Task.Run (() => ImapInbox.CachedConversation (account, name, conditions, HideDeleted, ImapAttachmentMatches.Create (plan), token), token);
 		}
@@ -396,7 +396,7 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Captures the online condition matches and threading headers while the caller owns the reader queue.
 		/// </summary>
-		internal Task<ConversationFolder> SearchConversationAsync (FolderQuery[] conditions, MailSearchPlan plan, CancellationToken token)
+		internal Task<ConversationFolder> SearchConversationAsync (FolderQuery[] conditions, MailSearchPlan? plan, CancellationToken token)
 		{
 			return Task.Run (async () => {
 				var client = await getClient (token);

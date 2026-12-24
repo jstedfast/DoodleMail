@@ -118,6 +118,7 @@ namespace DoodleMail.Desktop {
 			Body.OriginalChanged += UpdateUnsubscribeButtons;
 			Body.RecipientSelected += OnRecipientSelected;
 			Body.CardOpened += OpenConversationCard;
+			Body.SearchContextRequested += ToggleSearchContext;
 			Body.CardResponse += async (kind, card) => await ComposeResponseAsync (kind, card);
 			Messages.FavoriteRequested += OnFavoriteRequested;
 			Messages.DeleteRequested += () => OnTrashSelection (this, new RoutedEventArgs ());

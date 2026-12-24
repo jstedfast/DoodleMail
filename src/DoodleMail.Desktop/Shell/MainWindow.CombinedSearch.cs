@@ -194,6 +194,7 @@ namespace DoodleMail.Desktop {
 			var request = searchRequest = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
 
+			state.ContextFolders = FolderTree.SearchFolders (state.Target, state.Area).ToArray ();
 			state.ListedFolders = folders.Length;
 			state.MissingAccounts = missing.Length > 0;
 			Messages.SetSearchFeedback ($"Searching {folders.Length:N0} folders...", true);
@@ -222,6 +223,7 @@ namespace DoodleMail.Desktop {
 							if (matches.Length > 0)
 								await ShowCombinedAsync (state, results.Values, token);
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+							state.IncompleteAccounts.Add (group.Key);
 							failures.Add ($"{first.Account?.Label ?? "Local Folders"}: Conversation search incomplete. {ex.Message}");
 						}
 					}
@@ -271,6 +273,7 @@ namespace DoodleMail.Desktop {
 								state.Timing.Mark ("cache-search-failed");
 								pending.Add ((target, path, query, remote, null));
 							} else {
+								state.IncompleteAccounts.Add (target.Account?.Id);
 								failures.Add ($"{path}: {ex.Message}");
 							}
 						}
@@ -293,6 +296,7 @@ namespace DoodleMail.Desktop {
 
 							await SynchronizeFlagChangesAsync (first, client, token);
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+							state.IncompleteAccounts.Add (account.Key);
 							failures.AddRange (account.Select (item => IncompleteFolder (item.Path, item.Coverage, ex)));
 							continue;
 						}
@@ -311,6 +315,7 @@ namespace DoodleMail.Desktop {
 								state.CompletedFolders++;
 								changed = true;
 							} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+								state.IncompleteAccounts.Add (account.Key);
 								failures.Add (IncompleteFolder (path, coverage, ex));
 							}
 						}

@@ -173,6 +173,16 @@ namespace DoodleMail.Desktop {
 			public int CompletedFolders, ListedFolders;
 
 			/// <summary>
+			/// Captures the reader's scope before folder predicates narrow the list of matching messages.
+			/// </summary>
+			public (Location Target, string Path)[] ContextFolders = [];
+
+			/// <summary>
+			/// Accounts with unconfirmed matches cannot supply accurate conversation counts.
+			/// </summary>
+			public readonly HashSet<Guid?> IncompleteAccounts = [];
+
+			/// <summary>
 			/// Indicates that the number of listed folders understates the possible scope.
 			/// </summary>
 			public bool MissingAccounts;
@@ -270,6 +280,7 @@ namespace DoodleMail.Desktop {
 
 		void ResetSearch ()
 		{
+			CancelSearchContext ();
 			LeaveSavedSearch ();
 			prefetchStop?.Cancel ();
 			summaryStop?.Cancel ();
@@ -435,6 +446,10 @@ namespace DoodleMail.Desktop {
 			loadingExtras?.Cancel ();
 			searchRequest?.Cancel ();
 			summaryStop?.Cancel ();
+			CancelSearchContext ();
+
+			if (searchRoot != null)
+				preserveViewport = false;
 
 			if (submittedSyntax.HasValue)
 				reading?.Cancel ();

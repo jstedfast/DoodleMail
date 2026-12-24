@@ -67,21 +67,18 @@ namespace DoodleMail.Desktop {
 			return new ConversationFolder (account, rows, matches);
 		}
 
-		/// <summary>
-		/// Expands conditions within one account's selected folders and returns the original folder and row offsets.
-		/// </summary>
-		internal static List<(int Folder, int Row)> Select (MailSearchPlan.ConversationFilter filter,
-			IReadOnlyList<ConversationFolder> folders, CancellationToken token)
+		static MailThreadIndex<(int Folder, int Row)> BuildIndex (IReadOnlyList<ConversationFolder> folders,
+			out List<(int Folder, int Row)> keys, CancellationToken token)
 		{
-			var keys = new List<(int Folder, int Row)> ();
 			var summaries = new List<MessageSummary[]> ();
-			var hits = filter.Conditions.Select (_ => new HashSet<(int, int)> ()).ToArray ();
+
+			keys = new List<(int Folder, int Row)> ();
 
 			for (int i = 0; i < folders.Count; i++) {
 				var folder = folders[i];
 				var rows = new MessageSummary[folder.Rows.Count];
 
-				if (folder.Account != folders[0].Account || folder.Matches.Length != hits.Length)
+				if (folder.Account != folders[0].Account)
 					throw new InvalidOperationException ("Inconsistent conversation search scope.");
 
 				for (int j = 0; j < rows.Length; j++) {
@@ -92,14 +89,57 @@ namespace DoodleMail.Desktop {
 				}
 
 				summaries.Add (rows);
+			}
+
+			return new MailThreadIndex<(int, int)> (keys, ConversationLayout.AccountThreads (summaries, token), token);
+		}
+
+		/// <summary>
+		/// Returns just the selected conversation, newest first, with membership in the completed search result.
+		/// </summary>
+		/// <remarks>
+		/// Use the original result rather than testing the query again: opening an unread hit may already
+		/// have changed its flags. Each folder must supply its complete visible inventory.
+		/// </remarks>
+		internal static (int Folder, IFolderEntry Entry, bool Matched)[] Context (IReadOnlyList<ConversationFolder> folders,
+			int folder, Func<IFolderEntry, bool> selected, Func<int, IFolderEntry, bool> matches, CancellationToken token)
+		{
+			var index = BuildIndex (folders, out var keys, token);
+			int anchor = keys.FindIndex (key => key.Folder == folder && selected (folders[folder].Rows[key.Row]));
+
+			if (anchor < 0 || !matches (folder, folders[folder].Rows[keys[anchor].Row]))
+				throw new InvalidOperationException ("The selected message is no longer in the search. Refresh and try again.");
+
+			var members = index.Expand ([keys[anchor]], token);
+
+			return members.Select (key => (key.Folder, Entry: folders[key.Folder].Rows[key.Row]))
+				.OrderByDescending (item => ((IMessageListItem) item.Entry).Received)
+				.Select (item => (item.Folder, item.Entry, matches (item.Folder, item.Entry))).ToArray ();
+		}
+
+		/// <summary>
+		/// Expands conditions within one account's selected folders and returns the original folder and row offsets.
+		/// </summary>
+		internal static List<(int Folder, int Row)> Select (MailSearchPlan.ConversationFilter filter,
+			IReadOnlyList<ConversationFolder> folders, CancellationToken token)
+		{
+			var hits = filter.Conditions.Select (_ => new HashSet<(int, int)> ()).ToArray ();
+
+			for (int i = 0; i < folders.Count; i++) {
+				var folder = folders[i];
+
+				if (folder.Matches.Length != hits.Length)
+					throw new InvalidOperationException ("Inconsistent conversation search scope.");
 
 				for (int j = 0; j < hits.Length; j++) {
-					foreach (int position in folder.Matches[j])
+					foreach (int position in folder.Matches[j]) {
+						token.ThrowIfCancellationRequested ();
 						hits[j].Add ((i, position));
+					}
 				}
 			}
 
-			var index = new MailThreadIndex<(int, int)> (keys, ConversationLayout.AccountThreads (summaries, token), token);
+			var index = BuildIndex (folders, out var keys, token);
 
 			return filter.Select (index, keys, hits, token);
 		}

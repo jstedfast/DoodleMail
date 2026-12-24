@@ -349,8 +349,8 @@ namespace DoodleMail.Desktop {
 		async Task ComposeResponseAsync (ResponseKind kind, IFolderEntry? card = null)
 		{
 			var source = card == null ? Body.OriginalSource : Body.CardSource (card);
-			var folder = MessageFolder;
 			var row = card ?? ReaderEntry;
+			var folder = (row as SearchHit)?.Folder ?? location;
 
 			if (source == null || preparingResponse || row == null || FolderTree.SelectedLocation != location)
 				return;
@@ -368,7 +368,8 @@ namespace DoodleMail.Desktop {
 				using var stream = await source ();
 				using var original = await Task.Run (() => MimeMessage.Load (stream, MimeContentStorage.Source));
 
-				if ((card == null ? Body.OriginalSource : Body.CardSource (card)) != source || FolderTree.SelectedLocation != location || MessageFolder != folder || Messages.SelectedItem is not IFolderEntry)
+				if ((card == null ? Body.OriginalSource : Body.CardSource (card)) != source || FolderTree.SelectedLocation != location ||
+					(card == null && ReaderFolder != folder) || Messages.SelectedItem is not IFolderEntry)
 					return;
 
 				var identities = book.GetSendingIdentities (book.List ());
@@ -378,8 +379,8 @@ namespace DoodleMail.Desktop {
 
 				using var initial = await Task.Run (() => MessageResponse.Create (original, kind, selection, identities.Select (identity => identity.Address)));
 
-				if (IsVisible && (card == null ? Body.OriginalSource : Body.CardSource (card)) == source && FolderTree.SelectedLocation == location && MessageFolder == folder &&
-					(card != null || ReaderEntry is { } current && ConversationRow.Key (current) == ConversationRow.Key (row)) && !deliveryStop.IsCancellationRequested) {
+				if (IsVisible && (card == null ? Body.OriginalSource : Body.CardSource (card)) == source && FolderTree.SelectedLocation == location &&
+					(card != null || ReaderFolder == folder && ReaderEntry is { } current && ConversationRow.Key (current) == ConversationRow.Key (row)) && !deliveryStop.IsCancellationRequested) {
 					preparing = preparingResponse = false;
 					UpdateResponseButtons ();
 

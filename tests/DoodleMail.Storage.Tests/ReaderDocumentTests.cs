@@ -82,6 +82,20 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void SearchCardLabelsAreTextOnBothFoldedAndOpenMessages ()
+		{
+			const string label = "Context · Sent \"<button data-response='reply'>\"";
+			var open = ReaderDocument.Card ("active", "A", "A", "#000", "Today", "", new HeaderAddresses ([], [], []), null, label: "Match");
+			var folded = ReaderDocument.Card ("reply", "B", "B", "#000", "Yesterday", "", null, null, label: label);
+			var ordinary = ReaderDocument.Card ("other", "C", "C", "#000", "Earlier", "", null, null);
+			using var shell = new HtmlParser ().ParseDocument (open + folded + ordinary);
+
+			Assert.That (shell.QuerySelectorAll (".card .search-label").Select (node => node.TextContent), Is.EqualTo (new[] { "Match", label }));
+			Assert.That (shell.QuerySelectorAll (".card time").Select (node => node.TextContent), Is.EqualTo (new[] { "Today", "Yesterday", "Earlier" }));
+			Assert.That (shell.QuerySelector ("[data-response]"), Is.Null);
+		}
+
+		[Test]
 		public void ExpandedCardsKeepSeparateSandboxedBodiesAndTreatSummaryFieldsAsText ()
 		{
 			var parser = new HtmlParser ();

@@ -71,13 +71,15 @@ namespace DoodleMail.Desktop {
 		/// <param name="frame">Isolated body frame markup, or null to produce only the header controls.</param>
 		/// <param name="details">Security and attachment controls to place above the frame, if any.</param>
 		/// <param name="detailsOwner">Message token for a header without its own frame, or null to omit its details button.</param>
+		/// <param name="label">Search match or context label with the source folder, or null for an ordinary card.</param>
 		/// <returns>Header controls alone or a complete conversation article containing the frame.</returns>
-		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, HeaderAddresses? addresses, string? frame, string? details = null, string? detailsOwner = null)
+		internal static string Card (string token, string sender, string initials, string color, string date, string? preview, HeaderAddresses? addresses, string? frame, string? details = null, string? detailsOwner = null, string? label = null)
 		{
 			var id = WebUtility.HtmlEncode (token);
+			string status = label == null ? "" : $"<span class=\"search-label\" title=\"{WebUtility.HtmlEncode (label)}\">{WebUtility.HtmlEncode (label)}</span>";
 			string fold = addresses == null ? "aria-expanded=\"false\"" : $"aria-expanded=\"true\" data-fold=\"{id}\"";
 			string button = $"<button class=\"card\" data-card=\"{id}\" {fold}><span class=\"avatar\"><span style=\"background:{WebUtility.HtmlEncode (color)}\">" +
-				$"{WebUtility.HtmlEncode (initials)}</span></span><strong>{WebUtility.HtmlEncode (sender)}</strong><time>{WebUtility.HtmlEncode (date)}</time>" +
+				$"{WebUtility.HtmlEncode (initials)}</span></span><strong>{WebUtility.HtmlEncode (sender)}</strong><span class=\"stamp\">{status}<time>{WebUtility.HtmlEncode (date)}</time></span>" +
 				$"<span class=\"snippet\" data-preview=\"{WebUtility.HtmlEncode (preview)}\">{WebUtility.HtmlEncode (preview)}</span></button>";
 
 			if (addresses != null)
@@ -225,7 +227,8 @@ namespace DoodleMail.Desktop {
 					.card strong,.snippet {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 					.card strong {grid-area:1/2}
 					.card[aria-expanded=false] strong {grid-column:2/4}
-					.card time {grid-area:2/3;place-self:start end}
+					.card .stamp {grid-area:2/3;place-self:start end;text-align:end}
+					.search-label {display:block;max-width:38vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600}
 					.snippet {grid-area:2/2;align-self:start;opacity:.8}
 					.card[aria-expanded=true] .snippet,.card[aria-expanded=false] ~ .header-addresses {display:none}
 					.card[aria-expanded=true]:has(+ .senders) strong {opacity:0}
@@ -472,6 +475,8 @@ namespace DoodleMail.Desktop {
 				let next = nodes.find(node => node.isConnected) ?? end;
 				for (let node of Array.from(template.content.children)) {
 					const old = existing.get(key(node));
+					if (old && old.querySelector('.search-label')?.textContent !== node.querySelector('.search-label')?.textContent)
+						old.querySelector('.stamp').replaceWith(node.querySelector('.stamp').cloneNode(true));
 					if (old && old.tagName === node.tagName && old.querySelector('iframe')) node = old;
 					else if (old?.matches('button.card') && node.matches('button.card')) {
 						const snippet = old.querySelector('.snippet'), updated = node.querySelector('.snippet');

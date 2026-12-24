@@ -27,6 +27,19 @@ text without running the search.
 
 ## Reading the results
 
+Select a result and choose **Show conversation** in the reading pane to see
+the messages around it. **2 of 5 matched** means two messages in that
+conversation were in the search results. Each card says **Match** or
+**Context** and, for a multi-folder search, shows its source folder.
+Choose **Hide conversation** to return to the selected result.
+
+The conversation stays within the selected search scope and the result's
+account. For example, if the scope includes Inbox and Sent, `folder:Inbox`
+can show a Sent reply as context. DoodleMail checks IMAP if threading
+headers are missing and won't show a count for an incomplete search of
+that account. Opening a card doesn't change the list selection. **Select
+All** and bulk actions still apply only to search results.
+
 The message list highlights matching words and phrases in the subject,
 displayed sender or recipients, and preview. Highlights follow the applied
 search, not edits in the search box. For example, `subject:invoice` only

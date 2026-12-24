@@ -8,6 +8,49 @@ namespace DoodleMail.Storage.Tests {
 	public class ConversationLayoutTests
 	{
 		/// <summary>
+		/// A reader expansion preserves the original matches even after opening one changed its read flag.
+		/// Equal UIDs in another folder do not make a reply a match.
+		/// </summary>
+		[Test]
+		public void SearchContextSurroundsTheSelectedHitWithoutExpandingTheResult ()
+		{
+			var original = new ArchiveRow (1, Guid.CreateVersion7 (DateTimeOffset.UnixEpoch.AddHours (1)), "Plans", "Alice") { MessageId = "a@example.org" };
+			var selected = new ArchiveRow (2, Guid.CreateVersion7 (DateTimeOffset.UnixEpoch.AddHours (2)), "Re: Plans", "Bob") {
+				MessageId = "b@example.org", ThreadReferences = ["a@example.org"], Unread = false
+			};
+			var reply = new ArchiveRow (2, Guid.CreateVersion7 (DateTimeOffset.UnixEpoch.AddHours (3)), "Update", "Carol") {
+				MessageId = "c@example.org", ThreadReferences = ["b@example.org"], Unread = true
+			};
+			var unrelated = new ArchiveRow (3, Guid.Empty, "Other", "Dana") { MessageId = "other@example.org" };
+			var inbox = new ConversationFolder (null, [original, unrelated, selected], []);
+			var sent = new ConversationFolder (null, [reply], []);
+			var results = new HashSet<(int, long)> { (0, 1), (0, 2), (0, 3) };
+			var cards = ConversationFolder.Context ([inbox, sent], 0, row => ReferenceEquals (row, selected),
+				(folder, row) => results.Contains ((folder, ((ArchiveRow) row).Uid)), default);
+
+			Assert.That (cards.Select (card => card.Entry), Is.EqualTo (new[] { reply, selected, original }));
+			Assert.That (cards.Select (card => (card.Folder, card.Matched)), Is.EqualTo (new[] { (1, false), (0, true), (0, true) }));
+			Assert.That (cards.Count (card => card.Matched), Is.EqualTo (2));
+			Assert.That (ConversationFolder.Context ([inbox], 0, row => ReferenceEquals (row, selected), (_, _) => true, default), Has.Length.EqualTo (2));
+		}
+
+		/// <summary>
+		/// Missing anchors and mixed accounts cannot establish a conversation around a confirmed hit.
+		/// </summary>
+		[Test]
+		public void SearchContextRejectsMissingOrUnconfirmedAnchorsAndMixedAccounts ()
+		{
+			var row = new ArchiveRow (1, Guid.Empty, "Plans", "Alice") { MessageId = "a@example.org" };
+			var folder = new ConversationFolder (Guid.NewGuid (), [row], []);
+			var other = folder with { Account = Guid.NewGuid () };
+
+			Assert.Throws<InvalidOperationException> (() => ConversationFolder.Context ([folder], 0, _ => false, (_, _) => true, default));
+			Assert.Throws<InvalidOperationException> (() => ConversationFolder.Context ([folder], 0, _ => true, (_, _) => false, default));
+			Assert.Throws<InvalidOperationException> (() => ConversationFolder.Context ([folder, other], 0, _ => true, (_, _) => true, default));
+			Assert.Throws<OperationCanceledException> (() => ConversationFolder.Context ([folder], 0, _ => true, (_, _) => true, new CancellationToken (true)));
+		}
+
+		/// <summary>
 		/// A shared subject alone cannot link folders, and conflicting server IDs override header links.
 		/// </summary>
 		[Test]

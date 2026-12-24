@@ -30,6 +30,9 @@ namespace DoodleMail.Desktop {
 		IFolderEntry? activeCard;
 		bool showingRecipient;
 		ConversationRow? cardRoot;
+		IFolderEntry? searchRoot;
+		HashSet<(Guid Id, long Uid)>? searchMatches;
+		CancellationTokenSource? loadingContext;
 		CancellationTokenSource? refreshingMembers;
 		CancellationTokenSource? prefetchStop;
 
@@ -85,6 +88,9 @@ namespace DoodleMail.Desktop {
 
 		async void OnConversationMembersChanged ()
 		{
+			if (SearchContextSelected)
+				return;
+
 			if (!Preferences.User.ShowReaderConversation) {
 				if (Body.VisibleCard is { } shown && Messages.SelectedItem is IFolderEntry restored &&
 					ConversationRow.Key (shown) != ConversationRow.Key (restored))
@@ -170,7 +176,12 @@ namespace DoodleMail.Desktop {
 		bool ReaderBranchSelected => cardRoot != null && Messages.SelectedItem is IFolderEntry current &&
 			ConversationRow.Key (current) == ConversationRow.Key (cardRoot.Message);
 
-		IFolderEntry? ReaderEntry => ReaderBranchSelected ? activeCard : Messages.SelectedItem as IFolderEntry;
+		bool SearchContextSelected => searchRoot != null && Messages.SelectedItem is IFolderEntry current &&
+			ConversationRow.Key (current) == ConversationRow.Key (searchRoot);
+
+		IFolderEntry? ReaderEntry => ReaderBranchSelected || SearchContextSelected ? activeCard : Messages.SelectedItem as IFolderEntry;
+
+		Location ReaderFolder => (ReaderEntry as SearchHit)?.Folder ?? location;
 
 		bool UsesReadTimer => autoReadMode is AutoReadMode.AfterDelay or AutoReadMode.Immediately;
 
@@ -248,6 +259,10 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var previousCard = activeCard;
+			CancelSearchContext ();
+			searchRoot = null;
+			searchMatches = null;
+			Body.SetSearchContext (search is { Text.Length: > 0 } && Messages.SelectedItem is IFolderEntry ? "Show conversation" : null);
 			refreshingMembers?.Cancel ();
 			cardRoot = branch;
 			activeCard = null;
@@ -303,7 +318,7 @@ namespace DoodleMail.Desktop {
 
 		void OpenConversationCard (IFolderEntry entry)
 		{
-			if (!ReaderBranchSelected)
+			if (!ReaderBranchSelected && !SearchContextSelected)
 				return;
 
 			var key = ConversationRow.Key (entry);
@@ -326,16 +341,21 @@ namespace DoodleMail.Desktop {
 			int index = Array.IndexOf (cards, activeCard);
 			var before = cards.Take (index);
 			var after = cards.Skip (index + 1);
-			string subject = ((IFolderEntry) cardRoot!.Message).Subject;
+			string subject = (searchRoot ?? (IFolderEntry) cardRoot!.Message).Subject;
 
 			if (Preferences.User.ReaderNewestOnTop)
-				Body.SetConversation (subject, before, after, activeCard);
+				Body.SetConversation (subject, before, after, activeCard, searchMatches);
 			else
-				Body.SetConversation (subject, after.Reverse (), before.Reverse (), activeCard);
+				Body.SetConversation (subject, after.Reverse (), before.Reverse (), activeCard, searchMatches);
 		}
 
 		void ApplyReaderConversation ()
 		{
+			if (SearchContextSelected) {
+				ShowReaderCards ();
+				return;
+			}
+
 			if (Messages.CollapsedSelection == null)
 				return;
 
@@ -347,7 +367,7 @@ namespace DoodleMail.Desktop {
 
 		void UpdateLocalCardReadState (HashSet<long> uids, bool unread)
 		{
-			if (cardRoot == null || activeCard == null)
+			if (cardRoot == null && searchRoot == null || activeCard == null)
 				return;
 
 			bool changed = false;
@@ -538,7 +558,7 @@ namespace DoodleMail.Desktop {
 		async void ProcessReadReceipt ((Location Folder, IFolderEntry Row, ReadReceiptRequest Request) item)
 		{
 			if (archive == null || !Body.IsVisible || !Body.IsDocumentVisible || deliveryStop.IsCancellationRequested ||
-				MessageFolder != item.Folder || FolderTree.SelectedLocation != location || ReaderEntry is not { } current ||
+				ReaderFolder != item.Folder || FolderTree.SelectedLocation != location || ReaderEntry is not { } current ||
 				ConversationRow.Key (current) != ConversationRow.Key (item.Row))
 				return;
 
