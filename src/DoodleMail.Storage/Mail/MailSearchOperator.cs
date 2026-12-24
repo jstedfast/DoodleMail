@@ -362,7 +362,7 @@ namespace DoodleMail.Storage {
 		/// Gets the capability required by every use of the field.
 		/// </summary>
 		/// <remarks>
-		/// Values such as <c>from:me</c> and <c>older_than:1y</c> require Gmail even though
+		/// Values such as <c>older_than:1y</c> require Gmail even though
 		/// other values are portable. Day counts can use WITHIN but do not require it.
 		/// </remarks>
 		public SearchRequirement Requirement { get; }

@@ -12,6 +12,11 @@ using MailKit.Net.Imap;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
+		FolderQuery WithSearchIdentities (FolderQuery query)
+		{
+			return query.Plan?.RequiresIdentities == true ? query with { Identities = book.GetSendingIdentities (notificationAccounts) } : query;
+		}
+
 		/// <summary>
 		/// Tracks the result and paging state of one folder search.
 		/// </summary>
@@ -407,11 +412,11 @@ namespace DoodleMail.Desktop {
 			FolderQuery query;
 
 			try {
-				query = FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches);
+				query = WithSearchIdentities (FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches));
 
 				if (area.Scope == SearchScope.CurrentFolder)
 					query = FolderTree.QueryForFolder (location, query);
-			} catch (FormatException ex) {
+			} catch (Exception ex) when (IsMailError (ex)) {
 				Status.Text = $"Search not applied. {ex.Message}";
 				Messages.SetSearchFeedback (Status.Text);
 				return;

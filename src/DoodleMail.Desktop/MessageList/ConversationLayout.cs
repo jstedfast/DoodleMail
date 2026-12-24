@@ -24,6 +24,88 @@ namespace DoodleMail.Desktop {
 	}
 
 	/// <summary>
+	/// Holds the visible inventory and unexpanded condition matches from one complete mailbox snapshot.
+	/// </summary>
+	/// <remarks>
+	/// Convert UIDs or offline keys to row offsets before combining folders. Equal UIDs in different
+	/// folders and separate memberships of the same archived message remain independent.
+	/// </remarks>
+	internal sealed record ConversationFolder (Guid? Account, IReadOnlyList<IFolderEntry> Rows, int[][] Matches)
+	{
+		/// <summary>
+		/// Binds the complete condition results to their rows before releasing the mailbox snapshot.
+		/// </summary>
+		internal static ConversationFolder Create<TRow, TKey> (Guid? account, IReadOnlyList<TRow> rows,
+			Func<TRow, TKey> key, IReadOnlyList<HashSet<TKey>> hits, CancellationToken token)
+			where TRow : class, IFolderEntry where TKey : notnull
+		{
+			var positions = new Dictionary<TKey, int> (rows.Count);
+			var matches = new int[hits.Count][];
+
+			for (int i = 0; i < rows.Count; i++) {
+				token.ThrowIfCancellationRequested ();
+
+				if (!positions.TryAdd (key (rows[i]), i))
+					throw new InvalidOperationException ("Duplicate membership in conversation search.");
+			}
+
+			for (int i = 0; i < hits.Count; i++) {
+				int offset = 0;
+
+				matches[i] = new int[hits[i].Count];
+
+				foreach (var hit in hits[i]) {
+					token.ThrowIfCancellationRequested ();
+
+					if (!positions.TryGetValue (hit, out int position))
+						throw new InvalidOperationException ("The mailbox changed during conversation search.");
+
+					matches[i][offset++] = position;
+				}
+			}
+
+			return new ConversationFolder (account, rows, matches);
+		}
+
+		/// <summary>
+		/// Expands conditions within one account's selected folders and returns the original folder and row offsets.
+		/// </summary>
+		internal static List<(int Folder, int Row)> Select (MailSearchPlan.ConversationFilter filter,
+			IReadOnlyList<ConversationFolder> folders, CancellationToken token)
+		{
+			var keys = new List<(int Folder, int Row)> ();
+			var summaries = new List<MessageSummary[]> ();
+			var hits = filter.Conditions.Select (_ => new HashSet<(int, int)> ()).ToArray ();
+
+			for (int i = 0; i < folders.Count; i++) {
+				var folder = folders[i];
+				var rows = new MessageSummary[folder.Rows.Count];
+
+				if (folder.Account != folders[0].Account || folder.Matches.Length != hits.Length)
+					throw new InvalidOperationException ("Inconsistent conversation search scope.");
+
+				for (int j = 0; j < rows.Length; j++) {
+					token.ThrowIfCancellationRequested ();
+
+					rows[j] = ConversationLayout.Summary (folder.Rows[j], keys.Count);
+					keys.Add ((i, j));
+				}
+
+				summaries.Add (rows);
+
+				for (int j = 0; j < hits.Length; j++) {
+					foreach (int position in folder.Matches[j])
+						hits[j].Add ((i, position));
+				}
+			}
+
+			var index = new MailThreadIndex<(int, int)> (keys, ConversationLayout.AccountThreads (summaries, token), token);
+
+			return filter.Select (index, keys, hits, token);
+		}
+	}
+
+	/// <summary>
 	/// Independent indicators a message contributes to a collapsed branch.
 	/// </summary>
 	/// <remarks>
@@ -570,6 +652,108 @@ namespace DoodleMail.Desktop {
 
 				yield return parent;
 			}
+		}
+
+		/// <summary>
+		/// Links the selected folders of one account for search. Summary indexes span the entire inventory.
+		/// </summary>
+		/// <remarks>
+		/// Keep subject-based grouping within each folder. Across folders only server identifiers,
+		/// copies of a Message-ID and explicit reply chains can join roots. The trees are for
+		/// membership tests only, not display nesting.
+		/// </remarks>
+		internal static IEnumerable<MessageThread> AccountThreads (IEnumerable<IReadOnlyList<MessageSummary>> folders, CancellationToken token)
+		{
+			var servers = new Dictionary<string, int> (StringComparer.Ordinal);
+			var links = new Dictionary<string, int> (StringComparer.OrdinalIgnoreCase);
+			var headers = new Dictionary<string, int> (StringComparer.OrdinalIgnoreCase);
+			var roots = new List<MessageThread> ();
+			var parents = new List<int> ();
+			var stack = new Stack<MessageThread> ();
+			var references = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+
+			foreach (var folder in folders) {
+				foreach (var root in Threads (folder, token)) {
+					int group = roots.Count;
+					string? server = null;
+
+					references.Clear ();
+					stack.Push (root);
+
+					while (stack.TryPop (out var node)) {
+						token.ThrowIfCancellationRequested ();
+
+						if (node.Message is MessageSummary row) {
+							server ??= row.ThreadId;
+							references.UnionWith (HeaderIds (row));
+						}
+
+						foreach (var child in node.Children)
+							stack.Push (child);
+					}
+
+					roots.Add (root);
+					parents.Add (group);
+
+					if (server != null) {
+						if (!servers.TryAdd (server, group))
+							parents[group] = servers[server];
+
+						foreach (var id in references) {
+							if (!links.TryAdd (id, parents[group]) && links[id] != parents[group])
+								links[id] = -1;
+						}
+
+						continue;
+					}
+
+					foreach (var id in references) {
+						if (!headers.TryAdd (id, group)) {
+							parents[group] = ThreadRoot (parents, headers[id]);
+							group = parents[group];
+						}
+					}
+				}
+			}
+
+			// Attach a header-only component only when all its links agree on one server thread.
+			var targets = new Dictionary<int, int> ();
+
+			foreach (var (id, group) in headers) {
+				token.ThrowIfCancellationRequested ();
+
+				if (!links.TryGetValue (id, out int server))
+					continue;
+
+				int root = ThreadRoot (parents, group);
+
+				if (!targets.TryAdd (root, server) && targets[root] != server)
+					targets[root] = -1;
+			}
+
+			foreach (var (root, server) in targets) {
+				if (server >= 0)
+					parents[root] = server;
+			}
+
+			for (int i = 0; i < roots.Count; i++) {
+				token.ThrowIfCancellationRequested ();
+
+				if (parents[i] != i)
+					roots[ThreadRoot (parents, i)].Children.Add (roots[i]);
+			}
+
+			return roots.Where ((_, i) => parents[i] == i);
+		}
+
+		static int ThreadRoot (List<int> parents, int group)
+		{
+			while (parents[group] != group) {
+				parents[group] = parents[parents[group]];
+				group = parents[group];
+			}
+
+			return group;
 		}
 
 		/// <summary>

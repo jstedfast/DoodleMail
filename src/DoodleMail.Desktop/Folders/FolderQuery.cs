@@ -217,6 +217,13 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets whether any conversation condition remains after resolving the account.
+		/// </summary>
+		internal bool SearchesThreads {
+			get { return Plan?.ThreadQueries.Count > 0; }
+		}
+
+		/// <summary>
 		/// Keeps the original text, sort order and filter while applying a source-specific plan.
 		/// </summary>
 		internal FolderQuery WithPlan (MailSearchPlan plan)
@@ -233,11 +240,26 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Resolves account terms against the tree label and email address. POP mail belongs to Local Folders.
+		/// Gets the sending identities captured once for this search, before selecting individual accounts.
+		/// </summary>
+		internal IReadOnlyList<SendingIdentity> Identities { get; init; } = [];
+
+		/// <summary>
+		/// Resolves account terms and sending addresses. Local Folders has no single owner.
 		/// </summary>
 		internal FolderQuery ForAccount (MailAccount? account)
 		{
-			return Plan is { RequiresScope: true } ? WithPlan (Plan.ForAccount (account)) : this;
+			if (Plan is not { RequiresScope: true } plan)
+				return this;
+
+			if (plan.RequiresIdentities) {
+				var addresses = Identities.Where (identity => account == null || identity.Account.Id == account.Id)
+					.SelectMany (identity => new[] { identity.Address, identity.Account.EmailAddress ?? identity.Account.Login });
+
+				plan = plan.ForIdentities (account == null ? addresses : addresses.Append (account.EmailAddress ?? account.Login));
+			}
+
+			return WithPlan (plan.ForAccount (account));
 		}
 
 		/// <summary>

@@ -193,6 +193,19 @@ namespace DoodleMail.Desktop {
 		public string Name { get { return folder.Name; } }
 
 		/// <summary>
+		/// Reads all local memberships and the message-level evidence for a combined conversation search.
+		/// </summary>
+		internal Task<ConversationFolder> ReadConversationAsync (FolderQuery[] conditions, MailSearchHighlights highlights, CancellationToken token)
+		{
+			return Task.Run (() => {
+				var plans = conditions.Select (condition => condition.Plan ?? throw new InvalidOperationException (condition.Unsupported)).ToArray ();
+				var (rows, hits) = folder.QueryConversation (plans, highlights, token);
+
+				return ConversationFolder.Create (null, rows, row => row.Uid, hits, token);
+			}, token);
+		}
+
+		/// <summary>
 		/// Searches the archive index and prepares a paged view of matching messages.
 		/// </summary>
 		/// <remarks>
@@ -370,6 +383,27 @@ namespace DoodleMail.Desktop {
 			var criteria = query.Criteria (HideDeleted);
 
 			return Task.Run (() => ImapInbox.SearchCachedFolder (account, name, criteria, progress, token, ImapAttachmentMatches.Create (query.Plan)), token);
+		}
+
+		/// <summary>
+		/// Reads a complete conversation inventory without connecting, or returns null for a partial cache.
+		/// </summary>
+		internal Task<ConversationFolder?> CachedConversationAsync (FolderQuery[] conditions, MailSearchPlan plan, CancellationToken token)
+		{
+			return Task.Run (() => ImapInbox.CachedConversation (account, name, conditions, HideDeleted, ImapAttachmentMatches.Create (plan), token), token);
+		}
+
+		/// <summary>
+		/// Captures the online condition matches and threading headers while the caller owns the reader queue.
+		/// </summary>
+		internal Task<ConversationFolder> SearchConversationAsync (FolderQuery[] conditions, MailSearchPlan plan, CancellationToken token)
+		{
+			return Task.Run (async () => {
+				var client = await getClient (token);
+
+				return await ImapInbox.SearchConversationAsync (account, client, name, conditions, HideDeleted,
+					ImapAttachmentMatches.Create (plan), serviceRead, token);
+			}, token);
 		}
 
 		bool HideDeleted {

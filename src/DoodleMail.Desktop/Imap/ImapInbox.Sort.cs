@@ -633,6 +633,33 @@ namespace DoodleMail.Desktop {
 			return prepared.HasCachedText ? prepared : criteria;
 		}
 
+		static async Task<UniqueId[]> SearchConditionAsync (MailAccount account, ImapClient client, IMailFolder folder,
+			Guid folderKey, uint validity, UniqueId[] inventory, Func<bool> current, FolderQuery query, ImapSearchCriteria filter,
+			bool hideDeleted, Func<Task> serviceRead, CancellationToken token, ImapAttachmentMatches? attachments)
+		{
+			ImapSearchCriteria inner;
+
+			await serviceRead ().ConfigureAwait (false);
+
+			if (!current ())
+				throw new MailboxPositionsChangedException ();
+
+			using (var lease = Open (account, baseOnly: true, cancellationToken: token))
+				inner = PrepareSearch (lease.Account, folderKey, validity, query, filter, hideDeleted, client, token);
+
+			var members = await inner.SearchMembersAsync (folder, validity, inventory, batch => {
+				using var lease = Open (account, cancellationToken: token);
+				var page = lease.Account.CreateQuerySnapshot (folderKey, validity, batch);
+
+				return page.GetCachedPage (lease.Account, 0, batch.Length, token);
+			}, serviceRead, token, attachments).ConfigureAwait (false);
+
+			if (!current ())
+				throw new MailboxPositionsChangedException ();
+
+			return members;
+		}
+
 		/// <summary>
 		/// Captures a filtered, ordered set of server UIDs for later paging.
 		/// </summary>
@@ -730,25 +757,8 @@ namespace DoodleMail.Desktop {
 
 					threads = [];
 					foreach (var (group, filter) in criteria.ThreadFilters) {
-						ImapSearchCriteria inner;
-
-						await serviceRead ().ConfigureAwait (false);
-
-						if (!current ())
-							throw new MailboxPositionsChangedException ();
-
-						using (var lease = Open (account, baseOnly: true, cancellationToken: cancellationToken))
-							inner = PrepareSearch (lease.Account, folderKey, validity, query.ForThread (group.Operand), filter, hideDeleted, client, cancellationToken);
-
-						var members = await inner.SearchMembersAsync (folder, validity, inventory, batch => {
-							using var lease = Open (account, cancellationToken: cancellationToken);
-							var page = lease.Account.CreateQuerySnapshot (folderKey, validity, batch);
-
-							return page.GetCachedPage (lease.Account, 0, batch.Length, cancellationToken);
-						}, serviceRead, cancellationToken, attachments).ConfigureAwait (false);
-
-						if (!current ())
-							throw new MailboxPositionsChangedException ();
+						var members = await SearchConditionAsync (account, client, folder, folderKey, validity, inventory, current,
+							query.ForThread (group.Operand), filter, hideDeleted, serviceRead, cancellationToken, attachments).ConfigureAwait (false);
 
 						threads.Add (group, index.Expand (members, cancellationToken));
 					}

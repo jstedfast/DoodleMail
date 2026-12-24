@@ -458,16 +458,38 @@ namespace DoodleMail.Desktop {
 			if (keys.Count != expected || cache.Revision != revision)
 				return null;
 
+			var results = CachedConditions (cache, folder, expected, ThreadFilters!.Values, token);
+
+			if (results == null || cache.Revision != revision)
+				return null;
+
 			var index = new MailThreadIndex<Guid> (keys, ConversationLayout.Threads (summaries, token), token);
 			var matches = new Dictionary<MailSearchPlan.ThreadQuery, HashSet<Guid>> ();
+			int i = 0;
 
-			foreach (var (group, filter) in ThreadFilters!) {
-				var hits = new List<Guid> ();
+			foreach (var group in ThreadFilters.Keys)
+				matches.Add (group, index.Expand (results[i++], token));
 
-				if (!filter.SearchCached (cache, folder, expected, (_, batch) => hits.AddRange (batch), token) || cache.Revision != revision)
+			return matches;
+		}
+
+		/// <summary>
+		/// Searches every condition against a verified inventory without expanding its matches.
+		/// </summary>
+		/// <returns>Offline membership keys per condition, or null if even one result is uncertain.</returns>
+		internal static List<HashSet<Guid>>? CachedConditions (OfflineImapAccount cache, Guid folder, int expected,
+			IEnumerable<ImapSearchCriteria> conditions, CancellationToken token)
+		{
+			long revision = cache.Revision;
+			var matches = new List<HashSet<Guid>> ();
+
+			foreach (var filter in conditions) {
+				var hits = new HashSet<Guid> ();
+
+				if (!filter.SearchCached (cache, folder, expected, (_, batch) => hits.UnionWith (batch), token) || cache.Revision != revision)
 					return null;
 
-				matches.Add (group, index.Expand (hits, token));
+				matches.Add (hits);
 			}
 
 			return matches;

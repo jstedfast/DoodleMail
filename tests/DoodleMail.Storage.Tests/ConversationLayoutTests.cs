@@ -8,6 +8,31 @@ namespace DoodleMail.Storage.Tests {
 	public class ConversationLayoutTests
 	{
 		/// <summary>
+		/// A shared subject alone cannot link folders, and conflicting server IDs override header links.
+		/// </summary>
+		[Test]
+		public void AccountThreadLinksUseServerIdsCopiesAndReferences ()
+		{
+			var root = new ArchiveRow (1, Guid.Empty, "plans", "A") { MessageId = "root@example.org" };
+			var original = ConversationLayout.Summary (root, 0);
+			var other = ConversationLayout.Summary (root with { MessageId = "other@example.org" }, 1);
+			var copy = ConversationLayout.Summary (root, 2);
+			var reply = ConversationLayout.Summary (root with { Subject = "Follow up", MessageId = "reply@example.org", ThreadReferences = ["root@example.org"] }, 3);
+			var related = ConversationLayout.Summary (root with { Subject = "New topic", MessageId = "related@example.org" }, 4);
+			var conflict = ConversationLayout.Summary (root with { MessageId = "related@example.org" }, 5);
+			var ambiguous = ConversationLayout.Summary (root with { MessageId = "related@example.org" }, 6);
+
+			original.ThreadId = related.ThreadId = "gmail:42";
+			conflict.ThreadId = "gmail:43";
+
+			var threads = ConversationLayout.AccountThreads ([[original], [other], [copy], [reply], [related], [ambiguous], [conflict]], default);
+			var index = new MailThreadIndex<int> ([0, 1, 2, 3, 4, 5, 6], threads, default);
+
+			Assert.That (index.Expand ([3], default), Is.EquivalentTo (new[] { 0, 2, 3, 4 }));
+			Assert.That (index.Expand ([6], default), Is.EqualTo (new[] { 6 }));
+		}
+
+		/// <summary>
 		/// Checks that a server conversation can span unrelated subjects without losing the reply tree.
 		/// </summary>
 		[TestCase ("gmail:23", "23")]

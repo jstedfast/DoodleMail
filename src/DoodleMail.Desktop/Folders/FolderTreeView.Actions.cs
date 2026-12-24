@@ -282,15 +282,28 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Lists only folders in the selected scope that can match, with each folder's remaining message predicates.
+		/// Lists folders in the selected scope that can supply results or conversation evidence.
 		/// </summary>
+		/// <remarks>
+		/// For multi-folder conversation searches, defer folder restrictions until each condition
+		/// is evaluated. An Inbox-only result can still depend on a reply in Sent.
+		/// </remarks>
 		internal IEnumerable<(Location Target, string Path, FolderQuery Query)> SearchFolders (Location selected, SearchArea area, FolderQuery query)
 		{
-			foreach (var (target, path) in SearchFolders (selected, area)) {
-				var remaining = QueryForFolder (target, query);
+			foreach (var group in SearchFolders (selected, area).GroupBy (item => item.Target.Account?.Id)) {
+				var account = query.ForAccount (group.First ().Target.Account);
 
-				if (remaining.CanMatch)
-					yield return (target, path, remaining);
+				if (!account.CanMatch)
+					continue;
+
+				bool combined = area.Scope != SearchScope.CurrentFolder && account.SearchesThreads;
+
+				foreach (var (target, path) in group) {
+					var remaining = combined ? account : QueryForFolder (target, account);
+
+					if (remaining.CanMatch)
+						yield return (target, path, remaining);
+				}
 			}
 		}
 

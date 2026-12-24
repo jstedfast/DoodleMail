@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Text;
+using DoodleMail.Desktop;
 using DoodleMail.Storage;
 using MailKit;
 using Microsoft.Data.Sqlite;
@@ -10,6 +11,54 @@ using NUnit.Framework;
 namespace DoodleMail.Storage.Tests {
 	public class LocalArchiveTests
 	{
+		static ConversationFolder ConversationEvidence (LocalFolder folder, MailSearchPlan.ConversationFilter filter)
+		{
+			var (rows, matches) = folder.QueryConversation (filter.Conditions, null, default);
+
+			return ConversationFolder.Create (null, rows, row => row.Uid, matches, default);
+		}
+
+		/// <summary>
+		/// Only selected folders contribute evidence. An outer folder or unread condition must not hide a read reply.
+		/// </summary>
+		[TestCase ("folder:Inbox thread:(folder:Sent from:me)", FolderFilter.All, false, true)]
+		[TestCase ("thread:(from:me) thread:(from:alice)", FolderFilter.Unread, false, true)]
+		[TestCase ("thread:(folder:Sent)", FolderFilter.Unread, false, true)]
+		[TestCase ("-thread:(from:me)", FolderFilter.Unread, true, false)]
+		[TestCase ("thread:(from:me) has:attachment", FolderFilter.All, false, true)]
+		[TestCase ("thread:(from:me) ext:pdf", FolderFilter.All, false, true)]
+		[TestCase ("thread:(from:me has:attachment)", FolderFilter.All, false, false)]
+		[TestCase ("(thread:(from:me) OR subject:missing) -folder:Sent", FolderFilter.All, false, true)]
+		public void ConversationSearchKeepsEvidenceSeparateFromResultFilters (string text, FolderFilter view, bool alone, bool together)
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var inbox = store.GetFolder (LocalMailbox.Inbox);
+				var sent = store.GetFolder (LocalMailbox.Sent);
+				using var original = new MemoryStream ("Message-ID: <root@example.org>\r\nFrom: alice@example.org\r\nSubject: Issue\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=report.pdf\r\n\r\npdf"u8.ToArray ());
+				using var reply = new MemoryStream ("References: <root@example.org>\r\nFrom: sales@example.org\r\nSubject: Fix\r\n\r\nDone"u8.ToArray ());
+				var first = inbox.Import (original);
+				var response = sent.Import (reply);
+				var plan = MailSearchPlan.Parse (text, SearchSyntax.Gmail).ForIdentities (["sales@example.org"]);
+				var filter = new MailSearchPlan.ConversationFilter (plan, view);
+
+				Assert.That (first.Uid, Is.EqualTo (response.Uid));
+				inbox.SetUnread (first.Uid, true);
+				sent.SetUnread (response.Uid, false);
+
+				var received = ConversationEvidence (inbox, filter);
+				var sentItems = ConversationEvidence (sent, filter);
+
+				Assert.That (ConversationFolder.Select (filter, [received], default), Is.EqualTo (alone ? new[] { (0, 0) } : []));
+				Assert.That (ConversationFolder.Select (filter, [received, sentItems], default), Is.EqualTo (together ? new[] { (0, 0) } : []));
+				Assert.Throws<InvalidOperationException> (() => ConversationFolder.Select (filter, [received, sentItems with { Account = Guid.NewGuid () }], default));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		[Test]
 		public void DateJumpReturnsNearestEarlierMembershipInFilteredResultOrder ()
 		{

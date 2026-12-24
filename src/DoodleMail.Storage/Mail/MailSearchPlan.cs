@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using MailKit.Search;
+using MimeKit;
 using MimeKit.Utils;
 
 namespace DoodleMail.Storage {
@@ -105,8 +106,9 @@ namespace DoodleMail.Storage {
 	/// same predicate, the caller does not need to determine whether a message has an attachment.
 	/// Either branch can contain <see cref="MimeSearchQuery"/> filters that must be resolved
 	/// locally rather than sent to IMAP.
-	/// Resolve <c>account:</c> and <c>folder:</c> with <see cref="ForAccount"/> and <see cref="ForFolder"/> before
-	/// evaluating either branch against messages.
+	/// Resolve <c>me</c> with <see cref="ForIdentities"/> before <see cref="ForAccount"/> to include sending
+	/// aliases. For multi-folder conversation searches, construct a <see cref="ConversationFilter"/>
+	/// before calling <see cref="ForFolder"/> on the individual conditions.
 	/// Apply the selected branch to the same folder membership, not to all copies of the MIME
 	/// message: flags and internal dates can differ. The plan does not open a folder or negotiate
 	/// server capabilities.
@@ -156,8 +158,8 @@ namespace DoodleMail.Storage {
 		/// Identifies a conversation condition that must be evaluated before filtering individual results.
 		/// </summary>
 		/// <remarks>
-		/// This is not an IMAP FILTER. Evaluate the operand against all visible memberships in one
-		/// folder, then extend its matches to the other members of those conversations.
+		/// This is not an IMAP FILTER. Evaluate the operand against visible memberships in the
+		/// selected folders of one account, then extend its matches to the rest of each conversation.
 		/// </remarks>
 		public sealed class ThreadQuery : FilterSearchQuery
 		{
@@ -203,6 +205,130 @@ namespace DoodleMail.Storage {
 			}
 		}
 
+		/// <summary>
+		/// Separates a conversation expression into independent message searches for a multi-folder scope.
+		/// </summary>
+		/// <remarks>
+		/// Resolve account identities first, but resolve folder names on each condition separately.
+		/// A folder inside a thread group restricts its evidence, not where the results may appear.
+		/// </remarks>
+		public sealed class ConversationFilter
+		{
+			readonly List<MailSearchPlan> conditions = [];
+			readonly HashSet<int> expand = [];
+			readonly Dictionary<SearchQuery, int> positions = [];
+			readonly Func<bool[], bool> matches;
+			readonly DateTimeOffset reference;
+
+			/// <summary>
+			/// Compiles the Boolean combinations, leaving each complete message predicate to the folder's search engine.
+			/// </summary>
+			public ConversationFilter (MailSearchPlan plan, FolderFilter filter)
+			{
+				ArgumentNullException.ThrowIfNull (plan);
+
+				reference = plan.ReferenceTime;
+
+				if (filter != FolderFilter.All) {
+					var flag = filter switch {
+						FolderFilter.Unread => SearchQuery.NotSeen,
+						FolderFilter.Flagged => SearchQuery.Flagged,
+						_ => throw new ArgumentOutOfRangeException (nameof (filter))
+					};
+
+					plan = Combine (plan, Both (flag), true);
+				}
+
+				var with = Compile (plan.WithAttachments);
+
+				if (SamePredicate (plan.WithAttachments, plan.WithoutAttachments)) {
+					matches = with;
+				} else {
+					var without = Compile (plan.WithoutAttachments);
+					int attached = conditions.Count;
+
+					conditions.Add (new MailSearchPlan (SearchQuery.All, null, true) { ReferenceTime = reference });
+					matches = values => values[attached] ? with (values) : without (values);
+				}
+
+				Conditions = conditions.AsReadOnly ();
+			}
+
+			/// <summary>
+			/// Gets the message searches to run on every selected folder. The view filter is
+			/// included as a per-result condition, never as a restriction on conversation evidence.
+			/// </summary>
+			public IReadOnlyList<MailSearchPlan> Conditions { get; }
+
+			Func<bool[], bool> Compile (SearchQuery? query)
+			{
+				if (query == null || query == SearchQuery.All)
+					return _ => query != null;
+
+				if (positions.TryGetValue (query, out int position))
+					return values => values[position];
+
+				if (query is ThreadQuery group) {
+					expand.Add (conditions.Count);
+					conditions.Add (group.Operand);
+				} else {
+					var plan = new MailSearchPlan (query, query, true) { ReferenceTime = reference };
+
+					if (!plan.ContainsTerm (term => term is ThreadQuery)) {
+						conditions.Add (plan);
+					} else if (query is BinarySearchQuery binary) {
+						var left = Compile (binary.Left);
+						var right = Compile (binary.Right);
+
+						return binary.Term == SearchTerm.And ? values => left (values) && right (values) : values => left (values) || right (values);
+					} else if (query is UnarySearchQuery { Term: SearchTerm.Not } not) {
+						var operand = Compile (not.Operand);
+
+						return values => !operand (values);
+					} else {
+						throw new InvalidOperationException ("Unexpected conversation expression.");
+					}
+				}
+
+				position = conditions.Count - 1;
+				positions.Add (query, position);
+				return values => values[position];
+			}
+
+			/// <summary>
+			/// Applies the complete condition results to the candidate memberships of one account.
+			/// </summary>
+			/// <remarks>
+			/// Keys must distinguish copies in different folders. Never supply incomplete results:
+			/// absence from a set is evidence for negation. Candidates may be narrowed by the view filter.
+			/// </remarks>
+			/// <returns>Matching candidates in input order.</returns>
+			public List<T> Select<T> (MailThreadIndex<T> index, IEnumerable<T> candidates,
+				IReadOnlyList<HashSet<T>> hits, CancellationToken token) where T : notnull
+			{
+				if (hits.Count != conditions.Count)
+					throw new ArgumentException ("Expected a complete result for every condition.", nameof (hits));
+
+				var sets = hits.ToArray ();
+				var values = new bool[sets.Length];
+				var result = new List<T> ();
+
+				foreach (int i in expand)
+					sets[i] = index.Expand (sets[i], token);
+
+				foreach (var key in candidates) {
+					token.ThrowIfCancellationRequested ();
+					for (int i = 0; i < sets.Length; i++)
+						values[i] = sets[i].Contains (key);
+
+					if (matches (values))
+						result.Add (key);
+				}
+
+				return result;
+			}
+		}
+
 		sealed class ScopeQuery : FilterSearchQuery
 		{
 			/// <summary>
@@ -220,19 +346,26 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
-		/// Gets whether account or folder conditions still need to be resolved before searching mail.
+		/// Gets whether account, identity or folder conditions still need to be resolved before searching mail.
 		/// </summary>
 		public bool RequiresScope {
 			get { return ContainsTerm (query => query is ScopeQuery); }
 		}
 
-		static SearchQuery? ResolveScope (SearchQuery? query, SearchValueKind kind, Func<string, bool> matches)
+		/// <summary>
+		/// Gets whether an address field uses the current account's sending identities.
+		/// </summary>
+		public bool RequiresIdentities {
+			get { return ContainsTerm (query => query is ScopeQuery { Kind: SearchValueKind.Address }); }
+		}
+
+		static SearchQuery? ResolveScope (SearchQuery? query, SearchValueKind kind, Func<string, SearchQuery?> resolve)
 		{
 			if (query is ScopeQuery scope && scope.Kind == kind)
-				return matches (scope.Name) ? SearchQuery.All : null;
+				return resolve (scope.Name);
 
 			if (query is ThreadQuery group) {
-				var inner = group.Operand.ResolveScope (kind, matches);
+				var inner = group.Operand.ResolveScope (kind, resolve);
 
 				if (inner.WithAttachments == inner.WithoutAttachments && (inner.WithAttachments == null || inner.WithAttachments == SearchQuery.All))
 					return inner.WithAttachments;
@@ -241,13 +374,13 @@ namespace DoodleMail.Storage {
 			}
 
 			if (query is BinarySearchQuery binary) {
-				var left = ResolveScope (binary.Left, kind, matches);
-				var right = ResolveScope (binary.Right, kind, matches);
+				var left = ResolveScope (binary.Left, kind, resolve);
+				var right = ResolveScope (binary.Right, kind, resolve);
 
 				if (left != binary.Left || right != binary.Right)
 					return Combine (left, right, binary.Term == SearchTerm.And);
 			} else if (query is UnarySearchQuery { Term: SearchTerm.Not } unary) {
-				var operand = ResolveScope (unary.Operand, kind, matches);
+				var operand = ResolveScope (unary.Operand, kind, resolve);
 
 				if (operand != unary.Operand)
 					return Negate (operand);
@@ -256,10 +389,10 @@ namespace DoodleMail.Storage {
 			return query;
 		}
 
-		MailSearchPlan ResolveScope (SearchValueKind kind, Func<string, bool> matches)
+		MailSearchPlan ResolveScope (SearchValueKind kind, Func<string, SearchQuery?> resolve)
 		{
-			var with = ResolveScope (WithAttachments, kind, matches);
-			var without = WithAttachments == WithoutAttachments ? with : ResolveScope (WithoutAttachments, kind, matches);
+			var with = ResolveScope (WithAttachments, kind, resolve);
+			var without = WithAttachments == WithoutAttachments ? with : ResolveScope (WithoutAttachments, kind, resolve);
 
 			if (with == WithAttachments && without == WithoutAttachments)
 				return this;
@@ -268,7 +401,7 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
-		/// Resolves account conditions by case-insensitive substring of the account label or email address.
+		/// Resolves account conditions and uses the configured address for <c>me</c> when no aliases were supplied.
 		/// </summary>
 		/// <remarks>
 		/// Resolve accounts first so excluded accounts need no folder lookup. The original plan
@@ -278,14 +411,59 @@ namespace DoodleMail.Storage {
 		/// <returns>The remaining plan, with both attachment branches null if this account cannot match.</returns>
 		public MailSearchPlan ForAccount (MailAccount? account)
 		{
+			var plan = RequiresIdentities ? ForIdentities (account == null ? [] : [account.EmailAddress ?? account.Login]) : this;
+
 			if (account?.Provider == MailHost.Pop3)
 				account = null;
 
 			var address = account?.EmailAddress ?? account?.Login;
 			var label = account == null ? "Local Folders" : account.Description.Trim ();
 
-			return ResolveScope (SearchValueKind.Account, value => label.Contains (value, StringComparison.OrdinalIgnoreCase) ||
-				address?.Contains (value, StringComparison.OrdinalIgnoreCase) == true);
+			return plan.ResolveScope (SearchValueKind.Account, value => label.Contains (value, StringComparison.OrdinalIgnoreCase) ||
+				address?.Contains (value, StringComparison.OrdinalIgnoreCase) == true ? SearchQuery.All : null);
+		}
+
+		static SearchQuery AddressCondition (string field, string value)
+		{
+			switch (field) {
+			case "from": return SearchQuery.FromContains (value);
+			case "to": return SearchQuery.ToContains (value);
+			case "cc": return SearchQuery.CcContains (value);
+			case "bcc": return SearchQuery.BccContains (value);
+			case "recipient" or "participant":
+				var recipients = SearchQuery.ToContains (value).Or (SearchQuery.CcContains (value)).Or (SearchQuery.BccContains (value));
+
+				return field == "participant" ? SearchQuery.FromContains (value).Or (recipients) : recipients;
+			case "replyto": return SearchQuery.HeaderContains ("Reply-To", value);
+			case "sender": return SearchQuery.HeaderContains ("Sender", value);
+			default: throw new ArgumentOutOfRangeException (nameof (field));
+			}
+		}
+
+		/// <summary>
+		/// Replaces <c>me</c> in address fields with alternatives for the supplied sending addresses.
+		/// </summary>
+		/// <remarks>
+		/// Call before <see cref="ForAccount"/> to include aliases. Only mailbox addresses are used,
+		/// not display names or bare login names. With no usable addresses a positive condition cannot match.
+		/// </remarks>
+		public MailSearchPlan ForIdentities (IEnumerable<string> addresses)
+		{
+			var mailboxes = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+
+			foreach (var address in addresses) {
+				if (MailboxAddress.TryParse (address, out var mailbox) && mailbox.Address.Contains ('@'))
+					mailboxes.Add (mailbox.Address);
+			}
+
+			return ResolveScope (SearchValueKind.Address, field => {
+				SearchQuery? result = null;
+
+				foreach (var mailbox in mailboxes)
+					result = Combine (result, AddressCondition (field, mailbox), false);
+
+				return result;
+			});
 		}
 
 		/// <summary>
@@ -302,7 +480,7 @@ namespace DoodleMail.Storage {
 		public MailSearchPlan ForFolder (string name, string path, string fullName)
 		{
 			return ResolveScope (SearchValueKind.Folder, value => value.Equals (name, StringComparison.OrdinalIgnoreCase) ||
-				value.Equals (path, StringComparison.OrdinalIgnoreCase) || value.Equals (fullName, StringComparison.OrdinalIgnoreCase));
+				value.Equals (path, StringComparison.OrdinalIgnoreCase) || value.Equals (fullName, StringComparison.OrdinalIgnoreCase) ? SearchQuery.All : null);
 		}
 
 		/// <summary>
@@ -529,7 +707,7 @@ namespace DoodleMail.Storage {
 		/// In either dialect, <c>fuzzy:</c> applies IMAP fuzzy matching to a word, quoted
 		/// phrase or parenthesized text expression. Non-text criteria may be combined outside
 		/// the fuzzy group. Fuzzy expressions cannot be sent as native Gmail syntax.
-		/// A <c>thread:(...)</c> group tests for at least one matching member in the folder.
+		/// A <c>thread:(...)</c> group tests for at least one matching member in the selected folders of one account.
 		/// Different groups may match different messages in the same conversation.
 		/// </remarks>
 		/// <param name="text">The search box text. Empty input matches every message.</param>
@@ -1623,18 +1801,17 @@ namespace DoodleMail.Storage {
 				if (field == null)
 					throw new FormatException ($"Unknown {syntax} search operator: {key}:.");
 
-				if (field.ValueKind == SearchValueKind.Address) {
-					bool native = field.Name is "from" or "to" or "cc" or "bcc" or "deliveredto";
+				if (field.ValueKind == SearchValueKind.Address && field.Requirement != SearchRequirement.Gmail) {
+					gmailExtension |= field.Name is not ("from" or "to" or "cc" or "bcc");
 
-					// Only native Gmail fields can resolve 'me' using the signed-in identity.
-					if (syntax == SearchSyntax.Gmail && value.Equals ("me", StringComparison.OrdinalIgnoreCase)) {
-						if (!native)
-							throw new FormatException ($"Use your email address instead of 'me' with {key}:.");
+					if (value.Equals ("me", StringComparison.OrdinalIgnoreCase)) {
+						if (inFuzzyGroup)
+							throw new FormatException ("Use an explicit address within fuzzy: groups.");
 
-						return Unsupported (key);
+						return Both (new ScopeQuery (SearchValueKind.Address, field.Name));
 					}
 
-					gmailExtension |= !native;
+					return Both (AddressCondition (field.Name, value));
 				}
 
 				switch (field.Name) {
@@ -1675,16 +1852,6 @@ namespace DoodleMail.Storage {
 						return Both (new IdentifierSearchQuery ("Message-Id", token));
 
 					return Both (new IdentifierSearchQuery ("References", token).Or (SearchQuery.HeaderContains ("In-Reply-To", token)));
-				case "from": return Both (SearchQuery.FromContains (value));
-				case "to": return Both (SearchQuery.ToContains (value));
-				case "cc": return Both (SearchQuery.CcContains (value));
-				case "bcc": return Both (SearchQuery.BccContains (value));
-				case "recipient" or "participant":
-					var recipients = SearchQuery.ToContains (value).Or (SearchQuery.CcContains (value)).Or (SearchQuery.BccContains (value));
-
-					return Both (field.Name == "participant" ? SearchQuery.FromContains (value).Or (recipients) : recipients);
-				case "replyto": return Both (SearchQuery.HeaderContains ("Reply-To", value));
-				case "sender": return Both (SearchQuery.HeaderContains ("Sender", value));
 				case "subject": return Both (SearchQuery.SubjectContains (value));
 				}
 

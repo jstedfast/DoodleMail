@@ -4,13 +4,13 @@ using MailKit;
 
 namespace DoodleMail.Storage {
 	/// <summary>
-	/// Maps the memberships of one folder snapshot to their conversations for thread searches.
+	/// Maps the memberships of one search scope to their conversations for thread searches.
 	/// </summary>
 	/// <remarks>
 	/// Build once before filtering the result rows. A missing parent can be the root of a real
 	/// conversation, so group by the tree rather than any particular message's Message-ID.
 	/// </remarks>
-	/// <typeparam name="T">Folder UIDs or offline membership keys, never MIME Message-IDs.</typeparam>
+	/// <typeparam name="T">Membership keys unique within the scope, never MIME Message-IDs or unqualified UIDs across folders.</typeparam>
 	public sealed class MailThreadIndex<T> where T : notnull
 	{
 		readonly Dictionary<T, int> groups;
@@ -27,8 +27,10 @@ namespace DoodleMail.Storage {
 			int group = 0;
 
 			groups = new Dictionary<T, int> (keys.Count);
+
 			foreach (var root in threads) {
 				stack.Push (root);
+
 				while (stack.TryPop (out var node)) {
 					token.ThrowIfCancellationRequested ();
 
@@ -62,6 +64,7 @@ namespace DoodleMail.Storage {
 
 			foreach (var (key, group) in groups) {
 				token.ThrowIfCancellationRequested ();
+
 				if (selected.Contains (group))
 					result.Add (key);
 			}

@@ -643,6 +643,57 @@ namespace DoodleMail.Storage {
 			return ScanResultUids (db, mailbox, plan, order, filter, cancellationToken, snippets, transaction, threads);
 		}
 
+		/// <summary>
+		/// Captures independent message predicates against one read transaction, before cross-folder expansion.
+		/// </summary>
+		internal (List<ArchiveRow> Rows, HashSet<long>[] Matches) QueryConversation (
+			long mailbox, MailSearchPlan[] conditions, MailSearchHighlights? highlights, CancellationToken token)
+		{
+			token.ThrowIfCancellationRequested ();
+
+			using var db = OpenDatabase ();
+			using var transaction = db.BeginTransaction (deferred: true);
+			using var cmd = db.CreateCommand ();
+			var matches = new HashSet<long>[conditions.Length];
+			var snippets = new Dictionary<long, string> ();
+			var rows = new List<ArchiveRow> ();
+
+			for (int i = 0; i < conditions.Length; i++) {
+				var plan = conditions[i];
+
+				if (plan.RequiresFuzzy || plan.RequiresGmail || plan.ThreadQueries.Count != 0)
+					throw new InvalidOperationException ("Expected a local message condition for conversation search.");
+
+				if (plan.WithAttachments == null && plan.WithoutAttachments == null) {
+					matches[i] = [];
+					continue;
+				}
+
+				var excerpts = new Dictionary<long, string> ();
+
+				matches[i] = ScanResultUids (db, mailbox, plan, string.Empty, FolderFilter.All, token, excerpts, transaction, null).ToHashSet ();
+
+				foreach (var (uid, text) in excerpts)
+					snippets.TryAdd (uid, text);
+			}
+
+			cmd.Transaction = transaction;
+			cmd.CommandText = (highlights?.HasFilenameTerms == true ? SelectRowsWithNames : SelectRows) + " ORDER BY uid";
+			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				token.ThrowIfCancellationRequested ();
+
+				var row = ReadRow (reader, highlights);
+
+				rows.Add (snippets.TryGetValue (row.Uid, out var snippet) ? row with { Preview = snippet } : row);
+			}
+
+			return (rows, matches);
+		}
+
 		long[] ScanResultUids (SqliteConnection db, long mailbox, MailSearchPlan plan, string order, FolderFilter filter,
 			CancellationToken cancellationToken, Dictionary<long, string>? snippets, SqliteTransaction? transaction,
 			Dictionary<MailSearchPlan.ThreadQuery, ThreadMatches>? threads)

@@ -345,6 +345,19 @@ namespace DoodleMail.Storage {
 			return (ids, snippets);
 		}
 
+		/// <summary>
+		/// Reads the inventory and unexpanded message matches for a multi-folder conversation search.
+		/// </summary>
+		/// <remarks>
+		/// The returned rows and matching folder-local UIDs come from the same SQLite snapshot.
+		/// Resolve sending identities and split the conversation expression before calling this method.
+		/// </remarks>
+		public (List<ArchiveRow> Rows, HashSet<long>[] Matches) QueryConversation (
+			IReadOnlyList<MailSearchPlan> conditions, MailSearchHighlights? highlights, CancellationToken token)
+		{
+			return store.QueryConversation (Id, conditions.Select (ResolveScope).ToArray (), highlights, token);
+		}
+
 		MailSearchPlan ResolveScope (MailSearchPlan plan)
 		{
 			ArgumentNullException.ThrowIfNull (plan);

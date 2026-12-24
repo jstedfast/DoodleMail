@@ -113,8 +113,13 @@ copied but wasn't in To, use `recipient:amy -to:amy`.
 `sender:` and `replyto:` match only explicit headers. If a mailing list
 sends a message on Amy's behalf, `from:amy` can match the author while
 `sender:` matches the list and `replyto:` matches its discussion address.
-Neither extra address counts toward `participant:`. In Gmail syntax, use
-an actual address rather than `me` with these four DoodleMail fields.
+Neither extra address counts toward `participant:`.
+
+In either syntax, use `me` in any of the address fields above. For example,
+`recipient:me -to:me` finds messages where you were copied but weren't in To.
+DoodleMail uses each account's configured address and cached sending aliases.
+Local Folders can contain mail from several accounts, so they use all those
+addresses. Use an explicit address inside `fuzzy:(...)`.
 
 To find a list identifier without reading headers, right-click a message
 and choose **Find messages like this...**. DoodleMail suggests its List-Id
@@ -181,12 +186,20 @@ groups still apply to each result.
 | Conversations where Alice sent a PDF | `thread:(from:alice ext:pdf)` |
 | Messages with PDFs from anyone in a conversation Alice joined | `thread:(from:alice) ext:pdf` |
 | Conversations with no messages from Bob | `NOT thread:(from:bob)` |
+| Unread messages in conversations you joined | `thread:(from:me) is:unread` (Gmail) or `thread:(from:me) read:no` (Outlook) |
+| Inbox messages with a reply from you in Sent | `folder:Inbox thread:(folder:Sent from:me)` |
 
-Use parentheses and don't nest `thread:` groups. DoodleMail groups messages
-within each folder, even when you search several folders at once. A reply
-in Sent won't qualify a conversation in Inbox. For IMAP, DoodleMail needs
-the folder's complete message list and threading headers. If the cache
-can't settle a group, DoodleMail checks with the server before showing hits.
+Use parentheses and don't nest `thread:` groups. Only folders in the selected
+scope contribute. To include Sent replies when searching Inbox, choose a
+scope that includes both folders. A `folder:` inside a group limits which
+messages can satisfy that group; outside it, `folder:` limits the results.
+
+Conversations never cross accounts. DoodleMail links folders using server
+thread IDs, message IDs and reply headers, not a shared subject alone.
+If the IMAP cache lacks a complete inventory, threading headers or enough
+information to decide a condition, DoodleMail checks the server. If a
+folder still can't be searched, results for that account are withheld
+rather than treating missing messages as nonmatches.
 
 ## Message state and attachments
 
@@ -324,7 +337,7 @@ Smart folder unread counts use cached data only: `+` indicates a partial
 count and `?` means a count is unavailable.
 
 **Online Gmail.** Native searches include `label:travel`, `in:inbox`,
-`category:promotions`, `from:me`, `list:team@example.org`,
+`category:promotions`, `list:team@example.org`,
 `deliveredto:amy@example.org`, `is:important`,
 `has:drive`, `+invoice` and `budget AROUND 5 forecast`. They require Gmail
 syntax and a server supporting `X-GM-EXT-1`. They do not expand the selected

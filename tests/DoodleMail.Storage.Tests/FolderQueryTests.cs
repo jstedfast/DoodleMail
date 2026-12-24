@@ -13,6 +13,32 @@ namespace DoodleMail.Storage.Tests {
 		static readonly ImapCapabilities Gmail = new ImapCapabilities ([ImapCapability.GMailExt1]);
 
 		/// <summary>
+		/// Explicit addresses and cached aliases apply only to their owning account, including inside thread groups.
+		/// </summary>
+		[TestCase (SearchSyntax.Gmail)]
+		[TestCase (SearchSyntax.Outlook)]
+		public void MeUsesTheSelectedAccountsSendingIdentities (SearchSyntax syntax)
+		{
+			var work = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "login", "imap.example", 993) { EmailAddress = "amy@example.org" };
+			var home = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "home@example.net", "imap.example", 993);
+			var query = FolderQuery.Parse ("thread:(from:ME)", MailSortField.Index, false, FolderFilter.All, syntax, true) with {
+				Identities = [new SendingIdentity (work, "sales@example.org", "Sales", null, false, true), SendingIdentity.FromAccount (home)]
+			};
+			var aliases = query.ForAccount (work).Criteria (false, Gmail).ThreadFilters!.Values.Single ().Candidates;
+			var personal = query.ForAccount (home).Criteria (false, Gmail).ThreadFilters!.Values.Single ().Candidates;
+
+			Assert.That (query.Plan!.RequiresIdentities, Is.True);
+			Assert.That (aliases, Is.TypeOf<BinarySearchQuery> ());
+			var either = (BinarySearchQuery) aliases;
+
+			Assert.That (either.Term, Is.EqualTo (SearchTerm.Or));
+			Assert.That (new[] { ((TextSearchQuery) either.Left).Text, ((TextSearchQuery) either.Right).Text },
+				Is.EquivalentTo (new[] { "sales@example.org", "amy@example.org" }));
+			Assert.That (((TextSearchQuery) personal).Text, Is.EqualTo ("home@example.net"));
+			Assert.That (query.ForAccount (null).CanSearchCache, Is.True);
+		}
+
+		/// <summary>
 		/// Conversation conditions are local even on Gmail. Only the outer flags restrict the result candidates.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail)]

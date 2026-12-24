@@ -378,6 +378,12 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (cached?.Uids.Select (uid => uid.Id), Is.EqualTo (expected));
 				Assert.That (unknown.Criteria (false).SearchCached (cache, key, 3, (_, keys) => preview.AddRange (keys), stop.Token), Is.False);
 				Assert.That (preview, Is.Empty);
+
+				var conditions = new MailSearchPlan.ConversationFilter (unknown.Plan!, FolderFilter.Unread);
+				var filters = conditions.Conditions.Select (condition => unknown.ForThread (condition).Criteria (false));
+
+				Assert.That (ImapSearchCriteria.CachedConditions (cache, key, 3, filters, stop.Token), Is.Null,
+					"Unknown evidence in one folder must not satisfy a negated group in another.");
 			} finally {
 				await peer;
 				MailboxPositions.ReleasePool (directory.FullName);

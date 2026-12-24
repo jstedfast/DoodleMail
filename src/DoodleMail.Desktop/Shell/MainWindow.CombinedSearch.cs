@@ -120,6 +120,72 @@ namespace DoodleMail.Desktop {
 			return coverage is { } progress ? $"{path} · {progress.Summary}. {error.Message}" : $"{path}: {error.Message}";
 		}
 
+		async Task<(SearchHit[] Matches, bool Complete)> SearchAccountConversationsAsync ((Location Target, string Path, FolderQuery Query)[] folders,
+			FolderSearch? state, IReadOnlySet<Location>? changedFolders, CancellationToken token)
+		{
+			var query = folders[0].Query;
+			var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
+			var filter = new MailSearchPlan.ConversationFilter (plan, query.Filter);
+			var highlights = new MailSearchHighlights (plan);
+			var conditions = folders.Select (folder => filter.Conditions.Select (condition =>
+				FolderTree.QueryForFolder (folder.Target, query.ForThread (condition))).ToArray ()).ToArray ();
+			var evidence = new List<ConversationFolder> (folders.Length);
+			bool connected = false;
+
+			for (int i = 0; i < folders.Length; i++) {
+				token.ThrowIfCancellationRequested ();
+
+				var (target, path, _) = folders[i];
+				var source = await Task.Run (() => GetFolderSource (target), token);
+
+				if (state != null)
+					Messages.SetSearchFeedback ($"{state.FolderCoverage} · Searching {path}", true);
+
+				if (source is LocalFolderSource local) {
+					evidence.Add (await local.ReadConversationAsync (conditions[i], highlights, token));
+					continue;
+				}
+
+				var remote = (ImapFolderSource) source;
+
+				if (changedFolders?.Contains (target) != true) {
+					try {
+						if (await remote.CachedConversationAsync (conditions[i], plan, token) is { } cached) {
+							evidence.Add (cached);
+							continue;
+						}
+					} catch (Exception ex) when (state != null && !token.IsCancellationRequested && IsConnectionError (ex)) {
+						state.Timing.Mark ("cache-search-failed");
+					}
+				}
+
+				// Smart-folder badges never connect. A missing folder can change every
+				// conversation, so don't count even the other folders of this account.
+				if (state == null)
+					return ([], false);
+
+				Messages.SetSearchFeedback ($"{state.FolderCoverage} · Checking IMAP: {path}", true);
+
+				if (!connected) {
+					var client = await Task.Run (() => SearchClientAsync (target, token), token);
+
+					await SynchronizeFlagChangesAsync (target, client, token);
+					connected = true;
+				}
+
+				evidence.Add (await remote.SearchConversationAsync (conditions[i], plan, token));
+			}
+
+			var results = await Task.Run (() => {
+				var matches = ConversationFolder.Select (filter, evidence, token);
+
+				return matches.Select (match => new SearchHit (folders[match.Folder].Target, folders[match.Folder].Path,
+					evidence[match.Folder].Rows[match.Row], highlights)).ToArray ();
+			}, token);
+
+			return (results, true);
+		}
+
 		void QueueCombinedSearch (FolderSearch state, IReadOnlySet<Location>? changedFolders)
 		{
 			var folders = FolderTree.SearchFolders (state.Target, state.Area, state.Query).ToArray ();
@@ -144,7 +210,23 @@ namespace DoodleMail.Desktop {
 				try {
 					await previous;
 
-					foreach (var (target, path, query) in folders) {
+					foreach (var group in folders.Where (folder => folder.Query.SearchesThreads).GroupBy (folder => folder.Target.Account?.Id)) {
+						var account = group.ToArray ();
+						var first = account[0].Target;
+
+						try {
+							var (matches, _) = await SearchAccountConversationsAsync (account, state, changedFolders, token);
+
+							results[first] = matches;
+							state.CompletedFolders += account.Length;
+							if (matches.Length > 0)
+								await ShowCombinedAsync (state, results.Values, token);
+						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+							failures.Add ($"{first.Account?.Label ?? "Local Folders"}: Conversation search incomplete. {ex.Message}");
+						}
+					}
+
+					foreach (var (target, path, query) in folders.Where (folder => !folder.Query.SearchesThreads)) {
 						token.ThrowIfCancellationRequested ();
 
 						IFolderSource? source = null;

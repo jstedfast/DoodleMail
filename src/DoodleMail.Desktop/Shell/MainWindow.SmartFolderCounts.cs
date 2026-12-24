@@ -61,12 +61,21 @@ namespace DoodleMail.Desktop {
 				return (0, false);
 
 			var filter = saved.Filter == FolderFilter.Flagged ? FolderFilter.Flagged : FolderFilter.Unread;
-			var search = FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true, searches: savedSearches);
+			var search = WithSearchIdentities (FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true, searches: savedSearches));
 			var folders = FolderTree.SearchFolders (target, saved.Area, search).ToArray ();
 			bool complete = saved.Area.Scope != SearchScope.AllAccounts || !FolderTree.UnlistedAccounts (notificationAccounts, search).Any ();
 			int unread = 0;
 
-			foreach (var (folder, _, query) in folders) {
+			bool combined = saved.Area.Scope != SearchScope.CurrentFolder;
+
+			foreach (var group in folders.Where (folder => combined && folder.Query.SearchesThreads).GroupBy (folder => folder.Target.Account?.Id)) {
+				var (matches, confirmed) = await SearchAccountConversationsAsync (group.ToArray (), null, null, token);
+
+				complete &= confirmed;
+				unread += matches.Count (hit => hit.Unread);
+			}
+
+			foreach (var (folder, _, query) in folders.Where (folder => !combined || !folder.Query.SearchesThreads)) {
 				token.ThrowIfCancellationRequested ();
 
 				if (!query.CanSearchCache) {

@@ -23,6 +23,31 @@ namespace DoodleMail.Storage.Tests {
 			};
 		}
 
+		/// <summary>
+		/// An empty identity set never searches for the literal substring "me" or matches a bare login.
+		/// </summary>
+		[TestCase ("recipient")]
+		[TestCase ("participant")]
+		[TestCase ("sender")]
+		[TestCase ("replyto")]
+		[TestCase ("to")]
+		[TestCase ("cc")]
+		[TestCase ("bcc")]
+		public void MeExpandsLikeAnExplicitMailboxAndHonorsNegation (string field)
+		{
+			var plan = MailSearchPlan.Parse ($"{field}:me", SearchSyntax.Gmail);
+			var negative = MailSearchPlan.Parse ($"-{field}:me", SearchSyntax.Outlook);
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "login", "imap.example", 993) { EmailAddress = "amy@example.org" };
+			var resolved = plan.ForAccount (account);
+			var expected = MailSearchPlan.Parse ($"{field}:amy@example.org", SearchSyntax.Gmail);
+
+			Assert.That (resolved.RequiresScope, Is.False);
+			Assert.That (Describe (resolved.WithAttachments), Is.EqualTo (Describe (expected.WithAttachments)));
+			Assert.That (plan.ForIdentities (["login"]).WithAttachments, Is.Null);
+			Assert.That (negative.ForIdentities ([]).WithAttachments, Is.SameAs (SearchQuery.All));
+			Assert.That (Describe (negative.ForAccount (account).WithAttachments), Is.EqualTo ($"Not({Describe (expected.WithAttachments)})"));
+		}
+
 		[TestCase ("\"Team <2025>\" (discussion)\r\n\t<Team+Dev.Lists.Example>\r\n", "Team+Dev.Lists.Example")]
 		[TestCase ("team.example", null)]
 		[TestCase ("Offers <<team.example>", null)]
@@ -449,9 +474,8 @@ namespace DoodleMail.Storage.Tests {
 		[TestCase ("older_than:1y")]
 		[TestCase ("older_than:24856d")]
 		[TestCase ("label:family filename:\"family photo.jpg\"")]
-		[TestCase ("from:me")]
-		[TestCase ("cc:ME OR bcc:me")]
-		[TestCase ("to:me")]
+		[TestCase ("deliveredto:me")]
+		[TestCase ("label:family from:me")]
 		[TestCase ("has:drive OR is:important")]
 		[TestCase ("+unicorn")]
 		[TestCase ("budget AROUND 5 forecast")]
@@ -541,7 +565,6 @@ namespace DoodleMail.Storage.Tests {
 		/// Unknown fields, malformed numeric bounds and invalid calendar dates never go to Gmail.
 		/// </summary>
 		[TestCase (SearchSyntax.Gmail, "labal:friends", "labal")]
-		[TestCase (SearchSyntax.Gmail, "recipient:me", "recipient")]
 		[TestCase (SearchSyntax.Gmail, "header:X-Mailer", "header")]
 		[TestCase (SearchSyntax.Outlook, "header:X-Mailer:", "header")]
 		[TestCase (SearchSyntax.Gmail, "header::text", "header")]
