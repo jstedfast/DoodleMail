@@ -860,7 +860,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="query">MailKit search expression evaluated against indexed data.</param>
 		/// <param name="field">Sort field for a complete result.</param>
 		/// <param name="descending">Whether to reverse the primary sort order.</param>
-		/// <param name="progress">Receives the examined count and newly confirmed membership keys on the scanning thread.</param>
+		/// <param name="progress">Receives cumulative cache coverage and newly confirmed membership keys on the scanning thread.</param>
 		/// <param name="incomplete">Signals an incomplete inventory, or null to request only a provisional preview.</param>
 		/// <param name="cancellationToken">Cancellation token for the search.</param>
 		/// <returns>A verified, ordered snapshot, or null when a server search is required.</returns>
@@ -869,7 +869,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal static (MailboxPositions Window, OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids)? ScanCachedMatches (
 			MailAccount account, string name, ImapSearchCriteria query, MailSortField field, bool descending,
-			Action<int, IReadOnlyList<Guid>> progress, Action? incomplete, CancellationToken cancellationToken)
+			Action<CachedSearchProgress, IReadOnlyList<Guid>> progress, Action? incomplete, CancellationToken cancellationToken)
 		{
 			var directory = DirectoryFor (account);
 
@@ -899,7 +899,7 @@ namespace DoodleMail.Desktop {
 		/// A missing UID inventory, unknown predicate or missing matching envelope requires server completion.
 		/// </remarks>
 		/// <returns>True if every match was reported and a server search can be skipped.</returns>
-		internal static bool SearchCachedFolder (MailAccount account, string name, ImapSearchCriteria query, Action<int, InboxRow[]> progress, CancellationToken token)
+		internal static bool SearchCachedFolder (MailAccount account, string name, ImapSearchCriteria query, Action<CachedSearchProgress, InboxRow[]> progress, CancellationToken token)
 		{
 			var directory = DirectoryFor (account);
 
@@ -924,13 +924,13 @@ namespace DoodleMail.Desktop {
 			}
 
 			using var phase = ActionTiming.Measure ("cache.search", expected);
-			bool complete = query.SearchCached (cache, folder.Key, expected, (examined, keys) => {
+			bool complete = query.SearchCached (cache, folder.Key, expected, (coverage, keys) => {
 				token.ThrowIfCancellationRequested ();
 
 				var rows = ResolveCachedMatches (cache, folder, keys, token).Select (summary => Row (account, summary)).ToArray ();
 
 				resolved &= rows.Length == keys.Count;
-				progress (examined, rows);
+				progress (coverage, rows);
 			}, token);
 
 			return complete && resolved;

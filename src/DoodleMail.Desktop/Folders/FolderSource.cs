@@ -360,7 +360,7 @@ namespace DoodleMail.Desktop {
 		/// Searches locally decidable predicates and reports whether the last synchronized inventory was covered.
 		/// </summary>
 		/// <returns>True when all matches have been reported on the scanning thread and no server query is necessary.</returns>
-		internal Task<bool> SearchCachedAsync (FolderQuery query, Action<int, InboxRow[]> progress, CancellationToken token)
+		internal Task<bool> SearchCachedAsync (FolderQuery query, Action<CachedSearchProgress, InboxRow[]> progress, CancellationToken token)
 		{
 			var criteria = query.Criteria (HideDeleted);
 
@@ -381,7 +381,7 @@ namespace DoodleMail.Desktop {
 		/// A sparse cache can confirm some matches without identifying the whole result.
 		/// </remarks>
 		/// <param name="query">Text and membership flags to match against locally available data.</param>
-		/// <param name="progress">Callback on the scanning thread receiving the number examined and newly confirmed membership keys.</param>
+		/// <param name="progress">Callback on the scanning thread receiving cumulative coverage and newly confirmed membership keys.</param>
 		/// <param name="incomplete">Notifies the caller that IMAP can start, or null to request a preview only.</param>
 		/// <param name="cancellationToken">Cancels the cache scan independently of the server query.</param>
 		/// <returns>The verified mailbox window and ordered result, or null for a provisional scan.</returns>
@@ -395,7 +395,7 @@ namespace DoodleMail.Desktop {
 		/// The scan was canceled. Previously reported matches may already have been displayed.
 		/// </exception>
 		internal Task<(MailboxPositions Window, FolderResult Result)?> ScanCachedAsync (FolderQuery query,
-			Action<int, IReadOnlyList<Guid>> progress, Action? incomplete, CancellationToken cancellationToken)
+			Action<CachedSearchProgress, IReadOnlyList<Guid>> progress, Action? incomplete, CancellationToken cancellationToken)
 		{
 			var criteria = query.Criteria (HideDeleted);
 
@@ -486,21 +486,7 @@ namespace DoodleMail.Desktop {
 				if (!HideDeleted && !query.IsFiltered && query.Field == MailSortField.Index)
 					return await ImapInbox.OpenMailboxOrderAsync (account, getClient, name, query.Descending, cancellationToken, refreshFirstPage, removed);
 
-				var criteria = query.Criteria (HideDeleted, client.Capabilities);
-				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, criteria.Candidates, query.Field, query.Descending, serviceRead, cancellationToken);
-
-				if (criteria.NeedsRefinement && uids.Length != 0) {
-					var folder = await client.GetFolderAsync (name, cancellationToken);
-
-					uids = await criteria.RefineAsync (folder, snapshot.UidValidity, uids, (offset, count) => {
-						using var cache = ImapInbox.OpenFlagJournal (account, cancellationToken);
-						return snapshot.GetCachedPage (cache.Account, offset, count, cancellationToken);
-					}, serviceRead, cancellationToken);
-
-					using var lease = ImapInbox.OpenFlagJournal (account, cancellationToken);
-
-					snapshot = lease.Account.CreateQuerySnapshot (snapshot.FolderKey, snapshot.UidValidity, uids);
-				}
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead, cancellationToken);
 
 				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged);
 			}, cancellationToken);

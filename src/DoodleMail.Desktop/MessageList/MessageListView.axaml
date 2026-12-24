@@ -577,6 +577,12 @@
     </DockPanel>
     <StackPanel x:Name="SearchFeedback" Grid.Row="1" IsVisible="False" Margin="6,4">
       <TextBlock x:Name="SearchFeedbackText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+      <Expander x:Name="SearchDetails" Header="Incomplete folders and accounts" IsVisible="False"
+                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,4,0,0">
+        <ScrollViewer MaxHeight="150" HorizontalScrollBarVisibility="Disabled">
+          <SelectableTextBlock x:Name="SearchDetailsText" TextWrapping="Wrap"/>
+        </ScrollViewer>
+      </Expander>
       <ProgressBar x:Name="SearchActivity" Height="3" MinHeight="3" Margin="0,3,0,0" IsIndeterminate="True" Foreground="{DynamicResource Accent}"
                    AutomationProperties.LabeledBy="{Binding #SearchFeedbackText}"/>
     </StackPanel>

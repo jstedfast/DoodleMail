@@ -184,12 +184,17 @@ namespace DoodleMail.Storage.Tests
 				criteria.ScanCache (cache, key, (_, matches) => cached.AddRange (matches), stop.Token);
 				Assert.That (cached.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (expected.Where (uid => uid == 2)));
 				var reported = new List<Guid> ();
-				bool partial = criteria.SearchCached (cache, key, ids.Length, (_, keys) => reported.AddRange (keys), stop.Token);
+				CachedSearchProgress? coverage = null;
+				bool partial = criteria.SearchCached (cache, key, ids.Length, (progress, keys) => {
+					coverage = progress;
+					reported.AddRange (keys);
+				}, stop.Token);
 				var subject = SearchQuery.SubjectContains ("known");
 				var indexed = new ImapSearchCriteria (subject, subject);
 
 				Assert.That (reported, Is.EquivalentTo (cached));
 				Assert.That (partial, Is.False, "Missing BODYSTRUCTURE is not a definite nonmatch.");
+				Assert.That (coverage, Is.EqualTo (new CachedSearchProgress (3, 2)));
 				reported.Clear ();
 				Assert.That (indexed.SearchCached (cache, key, ids.Length, (_, keys) => reported.AddRange (keys), stop.Token), Is.True);
 				Assert.That (reported.Select (id => cache.GetCachedMembership (id)!.Uid), Is.EqualTo (new uint[] { 2 }));
@@ -209,6 +214,16 @@ namespace DoodleMail.Storage.Tests
 					Assert.That (wire.Skip (before), Does.Contain ("UID SEARCH NOT SUBJECT known"));
 				else if (text.Contains ("subject:known"))
 					Assert.That (wire.Skip (before), Does.Contain ("UID SEARCH SUBJECT known"));
+
+				if (text.Contains ("subject:known")) {
+					before = wire.Count;
+					criteria = criteria.WithCachedText (cache, key, 17, stop.Token);
+					matches = await criteria.RefineAsync (folder, 17, ids,
+						(start, count) => snapshot.GetCachedPage (cache, start, count, stop.Token), () => Task.CompletedTask, stop.Token);
+
+					Assert.That (matches.Select (uid => uid.Id), Is.EqualTo (expected));
+					Assert.That (wire.Skip (before), Has.None.Contains ("SUBJECT"));
+				}
 			} finally {
 				await peer;
 				directory.Delete (true);
@@ -253,8 +268,13 @@ namespace DoodleMail.Storage.Tests
 					cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (headers: new HeaderSet (["Sender", "Reply-To", "X-Mailer"])));
 					await cache.RefreshCachedPageExtrasAsync (client, key, ids, stop.Token);
 				}
-				await client.DisconnectAsync (true, stop.Token);
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var online = criteria.WithCachedText (cache, key, 17, stop.Token);
+				var confirmed = await online.RefineAsync (folder, 17, ids, (_, _) => throw new AssertionException ("Unexpected metadata lookup."),
+					() => Task.CompletedTask, stop.Token);
 
+				Assert.That (confirmed.Single ().Id, Is.EqualTo (expected));
+				await client.DisconnectAsync (true, stop.Token);
 				Assert.That (criteria.SearchCached (cache, key, ids.Length, (_, keys) => matches.AddRange (keys), stop.Token), Is.True);
 				Assert.That (cache.GetCachedMembership (matches.Single ())!.Uid, Is.EqualTo (expected));
 			} finally {
@@ -328,21 +348,152 @@ namespace DoodleMail.Storage.Tests
 					(_, _) => { }, () => Assert.Fail (), stop.Token), Is.Null, "INTERNALDATE was not fetched.");
 
 				var missing = SearchQuery.SubjectContains ("absent");
+				CachedSearchProgress? coverage = null;
 				var empty = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, new ImapSearchCriteria (missing, missing),
-					MailSortField.Date, true, (_, _) => { }, () => Assert.Fail (), stop.Token);
+					MailSortField.Date, true, (progress, _) => coverage = progress, () => Assert.Fail (), stop.Token);
 				Assert.That (empty?.Snapshot.Count, Is.Zero);
+				Assert.That (coverage, Is.EqualTo (new CachedSearchProgress (3, 0)));
 
 				var body = SearchQuery.BodyContains ("absent");
 				fallback = false;
 				var unknown = ImapInbox.SearchCachedSnapshot (directory.FullName, cache, folder, new ImapSearchCriteria (body, body),
-					MailSortField.Index, true, (_, _) => Assert.That (fallback, Is.True), () => fallback = true, stop.Token);
+					MailSortField.Index, true, (progress, _) => {
+						Assert.That (fallback, Is.True);
+						coverage = progress;
+					}, () => fallback = true, stop.Token);
 
 				Assert.That (unknown, Is.Null, "Uncached bodies cannot establish an empty result.");
+				Assert.That (coverage, Is.EqualTo (new CachedSearchProgress (3, 3)));
 				Assert.That (fallback, Is.True);
+
+				var mixed = term.Or (body);
+				var known = new List<Guid> ();
+
+				Assert.That (new ImapSearchCriteria (mixed, mixed).SearchCached (cache, key, 3, (progress, keys) => {
+					coverage = progress;
+					known.AddRange (keys);
+				}, stop.Token), Is.False);
+				Assert.That (known, Is.EquivalentTo (preview));
+				Assert.That (coverage, Is.EqualTo (new CachedSearchProgress (3, 1)), "Only messages not already matched by subject need body text.");
 				Assert.That (wire.Count, Is.EqualTo (before));
 			} finally {
 				await peer;
 				MailboxPositions.ReleasePool (directory.FullName);
+				directory.Delete (true);
+			}
+		}
+
+		[TestCase ("body:invoice", "BODY invoice", new uint[] { 4, 1 })]
+		[TestCase ("-body:invoice", "NOT BODY invoice", new uint[] { 2 })]
+		[TestCase ("invoice", "BODY invoice", new uint[] { 4, 1 })]
+		[TestCase ("body:invoice", "BODY invoice", new uint[] { 4, 1 }, true)]
+		[TestCase ("body:invoice", "BODY invoice", new uint[] { 4, 2, 1 }, false, true)]
+		[TestCase ("subject:test OR body:invoice", "BODY invoice", new uint[] { 4, 2, 1 }, false, true)]
+		public async Task TextCompletionSearchesOnlyUndecidedLiveUids (string text, string remoteTerm, uint[] expected, bool hideDeleted = false, bool missingBody = false)
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, textSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+
+				foreach (var row in page) {
+					if (!missingBody || row.UniqueId.Id != 2)
+						await cache.DownloadMessageAsync (client, row.Key, stop.Token);
+				}
+
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var query = FolderQuery.Parse (text, MailSortField.Index, true, FolderFilter.All, SearchSyntax.Outlook, true);
+				var criteria = query.Criteria (hideDeleted).WithCachedText (cache, key, 17, stop.Token);
+				int before = wire.Count;
+
+				// UID 3 was a local hit but is gone. UID 4 arrived after the cached snapshot.
+				var ids = (await folder.SortAsync (criteria.Candidates, [OrderBy.ReverseIndex], stop.Token)).ToArray ();
+				var result = await criteria.RefineAsync (folder, 17, ids, (_, _) => throw new AssertionException ("Unexpected metadata lookup."),
+					() => Task.CompletedTask, stop.Token);
+
+				Assert.That (result.Select (uid => uid.Id), Is.EqualTo (expected));
+				Assert.That (wire.Skip (before), Has.Count.EqualTo (2));
+				Assert.That (wire[before], Is.EqualTo (hideDeleted ? "UID SEARCH UNDELETED" : "UID SEARCH ALL"));
+				bool undecided = missingBody && text == "body:invoice";
+				var scope = undecided ? "2,4" : "4";
+
+				Assert.That (wire[before + 1], Does.StartWith ($"UID SEARCH UID {scope} ").And.Contain (remoteTerm));
+
+				before = wire.Count;
+				var decided = ids.Where (uid => uid.Id < 4 && (!undecided || uid.Id != 2)).ToArray ();
+				var known = await criteria.RefineAsync (folder, 17, decided,
+					(_, _) => throw new AssertionException ("Unexpected metadata lookup."), () => Task.CompletedTask, stop.Token);
+
+				Assert.That (known.Select (uid => uid.Id), Is.EqualTo (expected.Where (uid => uid != 4 && (!undecided || uid != 2))));
+				Assert.That (wire.Count, Is.EqualTo (before), "No text confirmation is needed when all live UIDs are decided.");
+
+				Assert.ThrowsAsync<InvalidOperationException> (async () => await criteria.RefineAsync (folder, 18, ids,
+					(_, _) => throw new AssertionException ("Unexpected metadata lookup."), () => Task.CompletedTask, stop.Token));
+				Assert.That (wire.Count, Is.EqualTo (before));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		[Test]
+		public async Task SparseTextCompletionBatchesRangesAndServicesTheReader ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, textSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var subject = SearchQuery.SubjectContains ("test");
+				var criteria = new ImapSearchCriteria (subject, subject).WithCachedText (cache, key, 17, stop.Token);
+				var unknown = Enumerable.Range (2, 150).Select (i => new UniqueId (17, (uint) i * 2)).ToArray ();
+				UniqueId[] candidates = [.. unknown.Reverse (), new UniqueId (17, 1)];
+				var serviced = new List<int> ();
+				int before = wire.Count;
+
+				var result = await criteria.RefineAsync (folder, 17, candidates, (_, _) => throw new AssertionException ("Unexpected metadata lookup."), () => {
+					serviced.Add (wire.Count - before);
+					return Task.CompletedTask;
+				}, stop.Token);
+
+				Assert.That (result.Select (uid => uid.Id), Is.EqualTo (new uint[] { 4, 1 }));
+				Assert.That (wire.Skip (before), Has.Count.EqualTo (2));
+				Assert.That (serviced, Does.Contain (1), "The reader must get a turn between IMAP commands.");
+				var searched = new List<UniqueId> ();
+
+				foreach (var command in wire.Skip (before)) {
+					Assert.That (command, Does.StartWith ("UID SEARCH UID ").And.EndWith (" SUBJECT test"));
+					Assert.That (UniqueIdSet.TryParse (command.Split (' ')[3], out var batch), Is.True);
+					searched.AddRange (batch);
+				}
+
+				Assert.That (searched, Is.EqualTo (unknown));
+			} finally {
+				await peer;
 				directory.Delete (true);
 			}
 		}
@@ -354,10 +505,11 @@ namespace DoodleMail.Storage.Tests
 		[TestCase ("newer_than:1d", "SINCE 31-Jan-2025", new uint[] { 2, 1 })]
 		[TestCase ("-older_than:1d", "NOT BEFORE 31-Jan-2025", new uint[] { 2 })]
 		[TestCase ("older_than:1d OR subject:known", "OR BEFORE 3-Feb-2025 SUBJECT known", new uint[] { 2, 1 })]
+		[TestCase ("older_than:1d OR subject:known", "ALL", new uint[] { 2, 1 }, true)]
 		[TestCase ("newer_than:1d has:attachment", "SINCE 31-Jan-2025", new uint[] { 1 })]
 		[TestCase ("-(older_than:1d has:attachment)", "ALL", new uint[] { 2 })]
 		[TestCase ("newer_than:1d filename:*.pdf", "SINCE 31-Jan-2025", new uint[] { 1 })]
-		public async Task AgeSearchRefinesMetadataWithoutWithin (string text, string coarse, uint[] expected)
+		public async Task AgeSearchRefinesMetadataWithoutWithin (string text, string coarse, uint[] expected, bool cachedText = false)
 		{
 			var directory = Directory.CreateDirectory (Path.Combine (TestContext.CurrentContext.WorkDirectory, Guid.NewGuid ().ToString ("N")));
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
@@ -386,6 +538,9 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (criteria.SearchCached (cache, key, 3, (_, _) => { }, stop.Token), Is.False);
 				Assert.That (wire.Count, Is.EqualTo (before));
 
+				if (cachedText)
+					criteria = criteria.WithCachedText (cache, key, 17, stop.Token);
+
 				Assert.That (criteria.NeedsRefinement, Is.True);
 				var ids = (await folder.SearchAsync (criteria.Candidates, stop.Token)).Reverse ().ToArray ();
 				var snapshot = cache.CreateQuerySnapshot (key, 17, ids);
@@ -399,7 +554,9 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (dateFetch.Split (' ')[2].Split (','), Is.EquivalentTo (new[] { "1", "3" }));
 				Assert.That (dateFetch, Does.EndWith ("(UID INTERNALDATE)"));
 				Assert.That (commands.Any (s => s.Contains ("OLDER") || s.Contains ("YOUNGER") || s.Contains ("BODY[") || s.Contains ("BODY.PEEK")), Is.False);
-				if (text.Contains ("subject:known"))
+				if (cachedText)
+					Assert.That (commands, Has.None.Contains ("SUBJECT"));
+				else if (text.Contains ("subject:known"))
 					Assert.That (commands, Does.Contain ("UID SEARCH UID 2 SUBJECT known"));
 				if (text.Contains ("has:attachment"))
 					Assert.That (commands, Does.Contain ("UID FETCH 1 (UID BODYSTRUCTURE)"));
@@ -1406,7 +1563,7 @@ namespace DoodleMail.Storage.Tests
 			bool replaceOnReselect = false, bool movingToTrash = false, bool retainAfterMove = false, bool gmail = false,
 			TaskCompletionSource? stalled = null, bool idle = false, bool attachmentSearch = false, bool ageSearch = false,
 			TaskCompletionSource? fetching = null, Task? release = null, int? rejectedMoveRemovals = null, bool listIds = false, bool messageIds = false,
-			bool protectedMail = false)
+			bool protectedMail = false, bool textSearch = false)
 		{
 			const string signed = "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 12 1)(\"APPLICATION\" \"PGP-SIGNATURE\" NIL NIL NIL \"7BIT\" 12) \"SIGNED\" (\"PROTOCOL\" \"application/pgp-signature\"))";
 			const string encrypted = "(\"APPLICATION\" \"PKCS7-MIME\" (\"SMIME-TYPE\" \"enveloped-data\") NIL NIL \"BASE64\" 12)";
@@ -1480,6 +1637,11 @@ namespace DoodleMail.Storage.Tests
 
 						await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (LIST-ID)] {{{header.Length}}}\r\n{header})");
 					}
+				} else if (textSearch && command.StartsWith ("UID FETCH ") && command.Contains ("BODY.PEEK[]")) {
+					var uid = command.Split (' ')[2];
+					var body = "Subject: test\r\n\r\n" + (uid == "2" ? "unrelated" : "invoice");
+
+					await writer.WriteLineAsync ($"* {uid} FETCH (UID {uid} BODY[] {{{body.Length}}}\r\n{body})");
 				} else if (command.StartsWith ("UID FETCH 2 ", StringComparison.Ordinal) && command.Contains ("BODY.PEEK[]", StringComparison.Ordinal)) {
 					await writer.WriteLineAsync ("* 2 FETCH (UID 2 BODY[] {4}\r\ntest)");
 				} else if (ageSearch && command.StartsWith ("UID FETCH ") && command.EndsWith ("(UID INTERNALDATE)")) {
@@ -1543,6 +1705,11 @@ namespace DoodleMail.Storage.Tests
 						if (requested.Contains (uid))
 							await writer.WriteLineAsync ($"* {index} FETCH (UID {uid.Id} FLAGS () RFC822.SIZE 42 ENVELOPE (NIL \"arrival\" NIL NIL NIL NIL NIL NIL NIL NIL))");
 					}
+				} else if (textSearch && command is "UID SEARCH ALL" or "UID SEARCH UNDELETED") {
+					await writer.WriteLineAsync ("* SEARCH 1 2 4");
+				} else if (textSearch && command.StartsWith ("UID SEARCH ")) {
+					// A server that disagrees on the cached messages must not override their verdicts.
+					await writer.WriteLineAsync (command.Contains ("NOT BODY") ? "* SEARCH 1" : "* SEARCH 2 4");
 				} else if (ageSearch && command == "UID SEARCH UID 2 SUBJECT known") {
 					await writer.WriteLineAsync ("* SEARCH 2");
 				} else if (ageSearch && command.StartsWith ("UID SEARCH ")) {

@@ -617,15 +617,16 @@ namespace DoodleMail.Desktop {
 		/// Captures a filtered, ordered set of server UIDs for later paging.
 		/// </summary>
 		/// <remarks>
-		/// Uses the native IMAP order when supported. Otherwise SEARCH supplies the candidates and batched FETCH commands retrieve sort keys without downloading bodies.
+		/// Uses the native IMAP order when supported. Otherwise SEARCH supplies the candidates and batched
+		/// FETCH commands retrieve sort keys for the refined matches without downloading bodies.
+		/// Definite cached text decisions apply only to live UIDs in the same mailbox generation.
 		/// </remarks>
 		/// <param name="account">Owner of the offline cache.</param>
 		/// <param name="client">Authenticated client for the account.</param>
 		/// <param name="name">Full mailbox name.</param>
-		/// <param name="query">Server search criteria.</param>
-		/// <param name="field">Primary sort field.</param>
-		/// <param name="descending">Whether to reverse the primary order.</param>
-		/// <param name="serviceRead">Services pending reader work before each fallback fetch batch.</param>
+		/// <param name="query">Folder-specific search criteria and display order.</param>
+		/// <param name="hideDeleted">Whether to exclude deleted messages from the live candidates.</param>
+		/// <param name="serviceRead">Services pending reader work between search and metadata batches.</param>
 		/// <param name="cancellationToken">Cancellation token for selection, search, and fetch.</param>
 		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
 		/// <exception cref="InvalidOperationException">
@@ -640,46 +641,72 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The operation was canceled.
 		/// </exception>
-		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client, string name, SearchQuery query, MailSortField field, bool descending, Func<Task> serviceRead, CancellationToken cancellationToken)
+		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client, string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken)
 		{
+			var field = query.Field;
+			var descending = query.Descending;
 			var order = NativeSort (field, descending);
+			var criteria = query.Criteria (hideDeleted, client.Capabilities);
+			bool native = order != null && (field == MailSortField.Index || client.Capabilities.Contains (ImapCapability.Sort));
 			IMailFolder folder;
 			Func<bool> current;
 			Guid folderKey;
+			uint validity;
+			UniqueId[] matches;
 
-			using (var cacheLease = Open (account, baseOnly: true)) {
+			using (var cacheLease = Open (account, baseOnly: true, cancellationToken: cancellationToken)) {
 				var cache = cacheLease.Account;
+				var cached = Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}");
 
-				folderKey = (Find (cache, name) ?? throw new InvalidOperationException ($"Unknown cached folder: {name}")).Key;
+				folderKey = cached.Key;
 				folder = await ActionTiming.MeasureAsync ("imap.open-folder", () => cache.OpenReadOnlyFolderAsync (client, folderKey, cancellationToken)).ConfigureAwait (false);
 				current = ObserveSnapshot (client, folder);
+				validity = folder.UidValidity;
+				CheckValidity (folder, validity);
 
-				if (order != null && (field == MailSortField.Index || client.Capabilities.Contains (ImapCapability.Sort))) {
-					uint generation = folder.UidValidity;
-					var result = await ActionTiming.MeasureAsync ("imap-cache.open-query", () => folder.SortAsync (query, [order], cancellationToken), returned: ids => ids.Count).ConfigureAwait (false);
+				if (cached.UidValidity == validity && query.CanSearchCache) {
+					// Gmail's raw translation can hide ordinary substring terms inside a server-only query.
+					var local = client.Capabilities.Contains (ImapCapability.GMailExt1) ? query.Criteria (hideDeleted) : criteria;
+					var prepared = local.WithCachedText (cache, folderKey, validity, cancellationToken);
 
-					CheckValidity (folder, generation);
-
-					var ids = result.Select (uid => new UniqueId (generation, uid.Id)).ToArray ();
-
-					return SelectionSnapshot (cache, folderKey, generation, ids, current, cancellationToken);
+					if (prepared.HasCachedText)
+						criteria = prepared;
 				}
+
+				var candidates = criteria.Candidates;
+				var result = native ?
+					await ActionTiming.MeasureAsync ("imap-cache.open-query", () => folder.SortAsync (candidates, [order!], cancellationToken), returned: ids => ids.Count).ConfigureAwait (false) :
+					await ActionTiming.MeasureAsync ("imap.search", () => folder.SearchAsync (candidates, cancellationToken), folder.Count, returned: ids => ids.Count).ConfigureAwait (false);
+
+				CheckValidity (folder, validity);
+				matches = result.Select (uid => new UniqueId (validity, uid.Id)).ToArray ();
+
+				if (native && !criteria.NeedsRefinement)
+					return SelectionSnapshot (cache, folderKey, validity, matches, current, cancellationToken);
 			}
 
-			uint validity = folder.UidValidity;
+			// Resolve text before fetching fallback sort keys. Only live candidates can survive,
+			// and no cache lease is held while servicing a queued reader between batches.
+			if (criteria.NeedsRefinement && matches.Length != 0) {
+				OfflineImapQuerySnapshot? snapshot = null;
 
-			CheckValidity (folder, validity);
+				matches = await criteria.RefineAsync (folder, validity, matches, (offset, count) => {
+					using var lease = Open (account, cancellationToken: cancellationToken);
 
-			var matches = await ActionTiming.MeasureAsync ("imap.search", () => folder.SearchAsync (query, cancellationToken), folder.Count, returned: ids => ids.Count).ConfigureAwait (false);
+					snapshot ??= lease.Account.CreateQuerySnapshot (folderKey, validity, matches);
+					return snapshot.GetCachedPage (lease.Account, offset, count, cancellationToken);
+				}, serviceRead, cancellationToken).ConfigureAwait (false);
+			}
 
-			CheckValidity (folder, validity);
+			if (native)
+				return await FinishSnapshotAsync (account, client, name, folderKey, validity, matches, current, criteria.HasCachedText, cancellationToken).ConfigureAwait (false);
 
-			var hits = new List<SortHit<UniqueId>> (matches.Count);
+			var hits = new List<SortHit<UniqueId>> (matches.Length);
 			IEnumerable<UniqueId> missing = matches;
 
 			// Small searches probe individual cached rows instead of scanning the whole arrival index.
-			if (field == MailSortField.Date && matches.Count > MetadataBatchSize) {
-				using var phase = ActionTiming.Measure ("cache.reuse-sort-dates", matches.Count);
+			if (field == MailSortField.Date && matches.Length > MetadataBatchSize) {
+				using var phase = ActionTiming.Measure ("cache.reuse-sort-dates", matches.Length);
 				using var lease = Open (account, cancellationToken: cancellationToken);
 				var dates = lease.Account.GetIndexedInternalDates (folderKey, validity, cancellationToken);
 				var remaining = new List<UniqueId> ();
@@ -737,11 +764,20 @@ namespace DoodleMail.Desktop {
 				sorted = SortedKeys (hits, descending, cancellationToken);
 			}
 
-			using var reopenedLease = Open (account, baseOnly: true);
+			return await FinishSnapshotAsync (account, client, name, folderKey, validity, sorted, current, criteria.HasCachedText, cancellationToken).ConfigureAwait (false);
+		}
+
+		static async Task<(OfflineImapQuerySnapshot, UniqueId[], Func<bool>)> FinishSnapshotAsync (MailAccount account, ImapClient client,
+			string name, Guid folderKey, uint validity, UniqueId[] sorted, Func<bool> current, bool requireCurrent, CancellationToken cancellationToken)
+		{
+			using var reopenedLease = Open (account, baseOnly: true, cancellationToken: cancellationToken);
 			var reopened = reopenedLease.Account;
 
 			if (sorted.Length != 0 && Find (reopened, name)?.UidValidity == 0)
 				await reopened.OpenReadOnlyFolderAsync (client, folderKey, cancellationToken).ConfigureAwait (false);
+
+			if (requireCurrent && !current ())
+				throw new MailboxPositionsChangedException ();
 
 			return SelectionSnapshot (reopened, folderKey, validity, sorted, current, cancellationToken);
 		}

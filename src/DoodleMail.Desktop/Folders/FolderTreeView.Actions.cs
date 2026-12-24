@@ -202,11 +202,11 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Checks whether an account that could contribute matches still lacks a folder listing.
+		/// Lists accounts that could contribute matches but have no folder listing yet.
 		/// </summary>
-		internal bool HasUnlistedAccounts (IReadOnlyList<MailAccount> accounts, FolderQuery query)
+		internal IEnumerable<MailAccount> UnlistedAccounts (IReadOnlyList<MailAccount> accounts, FolderQuery query)
 		{
-			return accounts.Any (account => roots.TryGetValue (account.Id, out var root) && root.ItemCount == 0 && query.ForAccount (account).CanMatch);
+			return accounts.Where (account => roots.TryGetValue (account.Id, out var root) && root.ItemCount == 0 && query.ForAccount (account).CanMatch);
 		}
 
 		/// <summary>

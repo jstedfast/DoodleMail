@@ -84,7 +84,7 @@ namespace DoodleMail.Desktop {
 		/// <returns>The last synchronized window and its sorted matches, or null when IMAP must complete the search.</returns>
 		internal static (MailboxPositions Window, OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids)? SearchCachedSnapshot (
 			string directory, OfflineImapAccount cache, OfflineImapFolder folder, ImapSearchCriteria query, MailSortField field,
-			bool descending, Action<int, IReadOnlyList<Guid>> progress, Action incomplete, CancellationToken token)
+			bool descending, Action<CachedSearchProgress, IReadOnlyList<Guid>> progress, Action incomplete, CancellationToken token)
 		{
 			token.ThrowIfCancellationRequested ();
 
@@ -99,9 +99,9 @@ namespace DoodleMail.Desktop {
 			}
 
 			var matches = new List<Guid> ();
-			bool complete = query.SearchCached (cache, folder.Key, inventory.Count, (examined, keys) => {
+			bool complete = query.SearchCached (cache, folder.Key, inventory.Count, (coverage, keys) => {
 				matches.AddRange (keys);
-				progress (examined, keys);
+				progress (coverage, keys);
 			}, token, incomplete);
 
 			if (!complete || cache.Revision != revision)

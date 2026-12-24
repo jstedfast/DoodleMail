@@ -1417,9 +1417,13 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <param name="text">The progress, completion, or error message, or null to hide it.</param>
 		/// <param name="busy">Whether to show the indeterminate progress bar with the message.</param>
-		internal void SetSearchFeedback (string? text, bool busy = false)
+		/// <param name="details">Folder and account errors for a partial search, or null to clear the details.</param>
+		internal void SetSearchFeedback (string? text, bool busy = false, string? details = null)
 		{
 			SearchFeedbackText.Text = text;
+			SearchDetails.IsExpanded = false;
+			SearchDetails.IsVisible = details != null;
+			SearchDetailsText.Text = details;
 			SearchActivity.IsVisible = busy;
 			SearchFeedback.IsVisible = text != null;
 		}

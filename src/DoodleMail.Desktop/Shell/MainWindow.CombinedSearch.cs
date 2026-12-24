@@ -71,21 +71,16 @@ namespace DoodleMail.Desktop {
 			Status.Text = FolderListStatus (state);
 		}
 
-		async Task<bool> SearchCombinedCacheAsync (FolderSearch state, Location target, string path, FolderQuery query, ImapFolderSource remote,
+		async Task<(bool Complete, CachedSearchProgress? Coverage)> SearchCombinedCacheAsync (FolderSearch state, Location target, string path, FolderQuery query, ImapFolderSource remote,
 			Dictionary<Location, IReadOnlyList<SearchHit>> results, Stopwatch interval, CancellationToken token)
 		{
-			var batches = new ConcurrentQueue<InboxRow[]> ();
+			var batches = new ConcurrentQueue<(CachedSearchProgress Coverage, InboxRow[] Rows)> ();
 			var hits = new List<SearchHit> ();
-			int examined = 0;
+			CachedSearchProgress? coverage = null;
 
 			results[target] = hits;
 
-			var scan = remote.SearchCachedAsync (query, (count, rows) => {
-				if (rows.Length != 0)
-					batches.Enqueue (rows);
-
-				Volatile.Write (ref examined, count);
-			}, token);
+			var scan = remote.SearchCachedAsync (query, (progress, rows) => batches.Enqueue ((progress, rows)), token);
 
 			// Coalesce progress even when a single folder takes several seconds to scan.
 			do {
@@ -93,7 +88,8 @@ namespace DoodleMail.Desktop {
 					await Task.WhenAny (scan, Task.Delay (250, token));
 
 				while (batches.TryDequeue (out var batch)) {
-					foreach (var row in batch)
+					coverage = batch.Coverage;
+					foreach (var row in batch.Rows)
 						hits.Add (new SearchHit (target, path, row));
 				}
 
@@ -106,21 +102,32 @@ namespace DoodleMail.Desktop {
 						interval.Restart ();
 					}
 
-					if (!scan.IsCompleted)
-						Messages.SetSearchFeedback ($"Searching cached mail · {state.Count:N0} matches · {Volatile.Read (ref examined):N0} checked in this folder", true);
+					if (!scan.IsCompleted) {
+						var status = coverage is { } progress ? $" · {progress.Summary}" : string.Empty;
+
+						Messages.SetSearchFeedback ($"{state.FolderCoverage} · Searching {path}{status}", true);
+					}
 				}
 			} while (!scan.IsCompleted || !batches.IsEmpty);
 
-			return await scan;
+			return (await scan, coverage);
+		}
+
+		static string IncompleteFolder (string path, CachedSearchProgress? coverage, Exception error)
+		{
+			return coverage is { } progress ? $"{path} · {progress.Summary}. {error.Message}" : $"{path}: {error.Message}";
 		}
 
 		void QueueCombinedSearch (FolderSearch state, IReadOnlySet<Location>? changedFolders)
 		{
 			var folders = FolderTree.SearchFolders (state.Target, state.Area, state.Query).ToArray ();
-			bool missingAccounts = state.Area.Scope == SearchScope.AllAccounts && FolderTree.HasUnlistedAccounts (notificationAccounts, state.Query);
+			var missing = state.Area.Scope == SearchScope.AllAccounts ?
+				FolderTree.UnlistedAccounts (notificationAccounts, state.Query).Select (account => $"{account.Label}: Reconnect to load folders.").ToArray () : [];
 			var request = searchRequest = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
 
+			state.ListedFolders = folders.Length;
+			state.MissingAccounts = missing.Length > 0;
 			Messages.SetSearchFeedback ($"Searching {folders.Length:N0} folders...", true);
 			Status.Text = "Searching cached mail...";
 			UpdateFilingButtons ();
@@ -129,7 +136,7 @@ namespace DoodleMail.Desktop {
 				using var context = state.Timing.Activate ();
 				var results = new Dictionary<Location, IReadOnlyList<SearchHit>> ();
 				var interval = new Stopwatch ();
-				var pending = new List<(Location Target, string Path, FolderQuery Query, ImapFolderSource Source)> ();
+				var pending = new List<(Location Target, string Path, FolderQuery Query, ImapFolderSource Source, CachedSearchProgress? Coverage)> ();
 				var failures = new List<string> ();
 
 				try {
@@ -140,18 +147,27 @@ namespace DoodleMail.Desktop {
 
 						IFolderSource? source = null;
 
+						if (!interval.IsRunning || interval.ElapsedMilliseconds >= 250)
+							Messages.SetSearchFeedback ($"{state.FolderCoverage} · Searching {path}", true);
+
 						try {
 							source = GetFolderSource (target);
 
 							if (source is ImapFolderSource remote) {
-								if (query.CanSearchCache) {
-									bool complete = await SearchCombinedCacheAsync (state, target, path, query, remote, results, interval, token);
+								CachedSearchProgress? coverage = null;
 
-									if (complete && changedFolders?.Contains (target) != true)
+								if (query.CanSearchCache) {
+									var cached = await SearchCombinedCacheAsync (state, target, path, query, remote, results, interval, token);
+
+									if (cached.Complete && changedFolders?.Contains (target) != true) {
+										state.CompletedFolders++;
 										continue;
+									}
+
+									coverage = cached.Coverage;
 								}
 
-								pending.Add ((target, path, query, remote));
+								pending.Add ((target, path, query, remote, coverage));
 							} else {
 								if (!query.CanSearchCache)
 									throw new NotSupportedException (query.Unsupported ?? "Fuzzy search requires an IMAP server.");
@@ -159,6 +175,7 @@ namespace DoodleMail.Desktop {
 								var result = await source.QueryCachedAsync (query, token);
 
 								results[target] = await ReadMatchesAsync (target, path, result, token);
+								state.CompletedFolders++;
 
 								if (results[target].Count > 0 && (!interval.IsRunning || interval.ElapsedMilliseconds >= 250)) {
 									await ShowCombinedAsync (state, results.Values, token);
@@ -168,7 +185,7 @@ namespace DoodleMail.Desktop {
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 							if (source is ImapFolderSource remote) {
 								state.Timing.Mark ("cache-search-failed");
-								pending.Add ((target, path, query, remote));
+								pending.Add ((target, path, query, remote, null));
 							} else {
 								failures.Add ($"{path}: {ex.Message}");
 							}
@@ -180,7 +197,6 @@ namespace DoodleMail.Desktop {
 
 					state.Timing.Mark ("cached-results", returned: state.Count);
 
-					int remaining = pending.Count;
 					bool changed = false;
 
 					foreach (var account in pending.GroupBy (item => item.Target.Account!.Id)) {
@@ -188,26 +204,30 @@ namespace DoodleMail.Desktop {
 
 						try {
 							var first = account.First ().Target;
+							Messages.SetSearchFeedback ($"{state.FolderCoverage} · Connecting to {first.Account!.Label}", true);
 							var client = await Task.Run (() => SearchClientAsync (first, token), token);
 
 							await SynchronizeFlagChangesAsync (first, client, token);
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
-							failures.AddRange (account.Select (item => $"{item.Path}: {ex.Message}"));
-							remaining -= account.Count ();
+							failures.AddRange (account.Select (item => IncompleteFolder (item.Path, item.Coverage, ex)));
 							continue;
 						}
 
-						foreach (var (target, path, query, remote) in account) {
+						foreach (var (target, path, query, remote, coverage) in account) {
 							token.ThrowIfCancellationRequested ();
-							Messages.SetSearchFeedback ($"Checking IMAP: {remaining--:N0} folders remaining...", true);
+
+							var status = coverage is { } progress ? $" · {progress.Summary}" : string.Empty;
+
+							Messages.SetSearchFeedback ($"{state.FolderCoverage} · Checking IMAP: {path}{status}", true);
 
 							try {
 								var result = await remote.QueryServerAsync (query with { Field = MailSortField.Index }, token);
 
 								results[target] = await ReadMatchesAsync (target, path, result, token);
+								state.CompletedFolders++;
 								changed = true;
 							} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
-								failures.Add ($"{path}: {ex.Message}");
+								failures.Add (IncompleteFolder (path, coverage, ex));
 							}
 						}
 					}
@@ -221,11 +241,13 @@ namespace DoodleMail.Desktop {
 						return;
 
 					Messages.SetSelectableResult (state.Cached);
+					Status.Text = FolderListStatus (state);
 
-					if (failures.Count > 0 || missingAccounts) {
-						var reason = missingAccounts ? "Some accounts have no folder listing. Reconnect to load their folders." : failures[0];
+					if (failures.Count > 0 || state.MissingAccounts) {
+						var reason = state.MissingAccounts ? "Some accounts have no folder listing." : state.FolderCoverage + ".";
+						var matches = state.Count == 0 ? "No confirmed matches." : $"{state.Count:N0} matches so far.";
 
-						Messages.SetSearchFeedback ($"Partial results. {reason}");
+						Messages.SetSearchFeedback ($"Partial results. {matches} {reason}", details: string.Join (Environment.NewLine, missing.Concat (failures)));
 					} else {
 						Messages.SetSearchFeedback (state.Count == 0 ? "No matches in this scope." : null);
 					}

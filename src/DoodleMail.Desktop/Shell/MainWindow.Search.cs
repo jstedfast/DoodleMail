@@ -147,6 +147,46 @@ namespace DoodleMail.Desktop {
 			public readonly List<Guid> CachedKeys = new List<Guid> ();
 
 			/// <summary>
+			/// Last reported coverage of this query in the selected IMAP folder.
+			/// </summary>
+			public CachedSearchProgress? CacheProgress;
+
+			/// <summary>
+			/// Gets the provisional result count and what the cache could decide.
+			/// </summary>
+			public string CacheStatus {
+				get {
+					var matches = CachedKeys.Count == 0 ? "No confirmed matches" : $"{CachedKeys.Count:N0} cached matches";
+
+					return CacheProgress is { } progress ? $"{matches} · {progress.Summary}" : matches;
+				}
+			}
+
+			/// <summary>
+			/// Folders with a definitive result and listed folders in scope, excluding accounts with no listing.
+			/// </summary>
+			public int CompletedFolders, ListedFolders;
+
+			/// <summary>
+			/// Indicates that the number of listed folders understates the possible scope.
+			/// </summary>
+			public bool MissingAccounts;
+
+			/// <summary>
+			/// Gets the number of folders fully searched without counting provisional results twice.
+			/// </summary>
+			public string FolderCoverage {
+				get {
+					if (ListedFolders == 0)
+						return MissingAccounts ? "Folder lists unavailable" : "No folders in scope";
+
+					var folders = ListedFolders == 1 ? "folder" : "folders";
+
+					return $"{CompletedFolders:N0} of {ListedFolders:N0} {(MissingAccounts ? "listed " : string.Empty)}{folders} searched";
+				}
+			}
+
+			/// <summary>
 			/// Index of the next cached key to resolve. Includes keys already tried even if their memberships disappeared.
 			/// </summary>
 			public int CachedOffset;
@@ -534,7 +574,7 @@ namespace DoodleMail.Desktop {
 							}
 
 							stop.ThrowIfCancellationRequested ();
-							Messages.SetSearchFeedback ($"Searching IMAP · {state.CachedKeys.Count:N0} cached matches", true);
+							Messages.SetSearchFeedback ($"Searching IMAP · {state.CacheStatus}", true);
 							ReadCachedSearchPage (state);
 						}
 
@@ -683,7 +723,7 @@ namespace DoodleMail.Desktop {
 					return;
 
 				if (state.ServerError != null && scan != null) {
-					Messages.SetSearchFeedback ($"{state.ServerError}. {state.CachedKeys.Count:N0} cached matches (partial); select individual rows only. {state.CacheError}".TrimEnd ());
+					Messages.SetSearchFeedback ($"{state.ServerError}. Partial results · {state.CacheStatus}. Select individual rows only. {state.CacheError}".TrimEnd ());
 					ReadCachedSearchPage (state);
 				} else if (state.Folder is LocalFolderSource && state.ServerError == null) {
 					Messages.SetSearchFeedback (state.Count == 0 ? "No matches in this folder." : null);
@@ -708,6 +748,7 @@ namespace DoodleMail.Desktop {
 		{
 			var pending = new List<Guid> ();
 			var interval = new Stopwatch ();
+			CachedSearchProgress? latest = null;
 			Task published = Task.CompletedTask;
 			Action? incomplete = decision == null ? null : () => decision.TrySetResult (null);
 
@@ -715,9 +756,10 @@ namespace DoodleMail.Desktop {
 				Messages.ItemsSource = new ObservableCollection<InboxRow> ();
 
 			try {
-				var result = await remote.ScanCachedAsync (state.Query, (examined, keys) => {
+				var result = await remote.ScanCachedAsync (state.Query, (coverage, keys) => {
 					cancellationToken.ThrowIfCancellationRequested ();
 
+					latest = coverage;
 					pending.AddRange (keys);
 
 					if (interval.IsRunning && interval.ElapsedMilliseconds < 100)
@@ -734,8 +776,9 @@ namespace DoodleMail.Desktop {
 
 						var status = decision is { Task.IsCompleted: false } ? "Searching cached mail" : state.ServerError ?? "Searching IMAP";
 
+						state.CacheProgress = coverage;
 						state.CachedKeys.AddRange (batch);
-						Messages.SetSearchFeedback ($"{status} · {state.CachedKeys.Count:N0} cached matches · {examined:N0} checked", true);
+						Messages.SetSearchFeedback ($"{status} · {state.CacheStatus}", true);
 						ReadCachedSearchPage (state);
 					}), DispatcherPriority.Normal, cancellationToken).GetTask ();
 				}, incomplete, cancellationToken);
@@ -743,6 +786,7 @@ namespace DoodleMail.Desktop {
 				await published;
 
 				if (search == state && !cancellationToken.IsCancellationRequested) {
+					state.CacheProgress = latest;
 					state.CachedKeys.AddRange (pending);
 
 					if (result != null) {
@@ -753,7 +797,7 @@ namespace DoodleMail.Desktop {
 					ReadCachedSearchPage (state);
 
 					if (state.ServerError == null)
-						Messages.SetSearchFeedback ($"Searching IMAP · {state.CachedKeys.Count:N0} cached matches", true);
+						Messages.SetSearchFeedback ($"Searching IMAP · {state.CacheStatus}", true);
 				}
 			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
 				// The server snapshot or another query superseded the partial results.
@@ -1376,8 +1420,12 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		static string FolderListStatus (FolderSearch state)
 		{
-			if (state.Combined)
-				return $"{state.Count:N0} matches across folders.";
+			if (state.Combined) {
+				bool partial = state.CompletedFolders < state.ListedFolders || state.MissingAccounts;
+				var matches = partial && state.Count == 0 ? "No confirmed matches" : $"{state.Count:N0} matches";
+
+				return $"{matches} · {state.FolderCoverage}{(partial ? " (partial)" : string.Empty)}.";
+			}
 
 			if (state.Server == null && state.Folder is ImapFolderSource)
 				return $"{state.Count:N0} cached {(state.Query.IsFiltered ? "matches" : "messages")} (partial) in {state.Folder.Name}.";

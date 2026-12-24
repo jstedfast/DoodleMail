@@ -256,9 +256,27 @@ one. Missing names and circular references produce errors.
 DoodleMail checks local mail and cached IMAP data first when possible.
 Missing data is not a negative match: for example, a message whose MIME
 structure is unknown cannot yet be counted as having no attachments.
-When a server cannot be reached, results may be partial. Smart folder
-unread counts use cached data only: `+` indicates a partial count and `?`
-means a count is unavailable.
+
+For ordinary text searches, a definite local match or nonmatch takes
+precedence over the server's text matching. If the cache is incomplete,
+DoodleMail can still ask IMAP which messages are present, check flags
+and obtain the sort order. It asks the server to match text only for
+messages it cannot decide locally, including new arrivals. Native Gmail
+and fuzzy searches use the server's matching rules.
+
+While searching, **still unconfirmed** counts cached messages that could
+neither be matched nor ruled out. It is specific to the query, not a count
+of downloaded bodies. For example, a subject match can settle a plain-text
+search even if the body is missing.
+
+Across folders, the status bar counts fully searched folders in the selected
+scope. A folder with provisional matches counts only once the search is
+complete. If the search ends with partial results, expand **Incomplete
+folders and accounts** to see which folders or account listings were
+unavailable. **No confirmed matches** does not mean there are no matches.
+
+Smart folder unread counts use cached data only: `+` indicates a partial
+count and `?` means a count is unavailable.
 
 **Online Gmail.** Native searches include `label:travel`, `in:inbox`,
 `category:promotions`, `from:me`, `list:team@example.org`,
