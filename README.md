@@ -7,7 +7,7 @@ for the full terms. Third-party dependencies retain their own licenses.
 ## Trying a nightly build
 
 The [Nightly Build](https://github.com/jstedfast/DoodleMail/releases/tag/nightly)
-prerelease has two x64 installers. Both use Native AOT and need no separate
+prerelease offers x64 installers that use Native AOT and need no separate
 .NET installation. These builds use your existing Doodle Mail profile, so
 back it up before testing or use a separate OS account. Close Doodle Mail
 before installing an update.
@@ -16,13 +16,16 @@ before installing an update.
   and adds a Start menu shortcut. The installer is unsigned, so Windows may
   show an unknown publisher warning. If WebView2 is missing, the last page
   offers to open Microsoft's download page. Install the Evergreen Runtime.
-- **Debian/Ubuntu:** From the download directory, run
-  `sudo apt install ./doodlemail-linux-amd64.deb`. This installs the desktop
-  launcher and pulls in dependencies such as WebKitGTK 4.1. Start **Doodle Mail**
-  from the launcher or run `doodlemail`.
+- **Debian/Ubuntu:** Run `sudo apt install ./doodlemail-linux-amd64.deb`.
+- **Fedora:** Run `sudo dnf install ./doodlemail-linux-x86_64.rpm`.
+
+On Linux, run the command from the download directory. Both packages install
+the desktop launcher and pull in dependencies such as WebKitGTK 4.1. Start
+**Doodle Mail** from the launcher or run `doodlemail`.
 
 Install a newer download the same way. To uninstall, use Windows **Installed
-apps** or `sudo apt remove doodlemail`. Neither removes your mail or accounts.
+apps**, `sudo apt remove doodlemail` or `sudo dnf remove doodlemail`.
+Uninstalling leaves your mail and accounts in place.
 When reporting a problem, include the version from **Settings → General →
 About Doodle Mail**. Don't include private messages or credentials.
 
@@ -37,7 +40,7 @@ CI builds the Release solution and runs the NUnit suite on Windows and Linux
 for branch pushes and pull requests. **Nightly Build** runs the same checks
 at 06:17 UTC daily or from **Actions → Nightly Build → Run workflow** on the
 default branch. Once both jobs succeed, it updates the `nightly` tag and
-prerelease with both installers, both source archives and `SHA256SUMS`.
+prerelease with all three installers, both source archives and `SHA256SUMS`.
 It requires permission to update that tag and release, but no personal token.
 Downloads from a private repository require repository access. When sharing
 binaries separately, provide the matching GPL source, including the pinned
@@ -54,14 +57,16 @@ development with C++** workload and Inno Setup 6, then run:
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\DoodleMail.iss
 ```
 
-On Debian/Ubuntu with `clang`, `zlib1g-dev` and `dpkg-deb`:
+On Debian/Ubuntu, install `clang` and `zlib1g-dev`. Use `dpkg-deb` for the
+Debian package and `rpmbuild` (from the `rpm` package) for the Fedora RPM:
 
 ```sh
 pwsh -File packaging/publish.ps1 linux-x64
 sh packaging/linux/build-deb.sh
+sh packaging/linux/build-rpm.sh
 ```
 
-Both installers land in `artifacts`. Move or remove the corresponding
+All installers land in `artifacts`. Move or remove the corresponding
 `artifacts/win-x64` or `artifacts/linux-x64` staging directory before
 publishing again. Local builds default to `nightly.0.0`; the workflow passes
 its run number and attempt as the second argument to `publish.ps1`.
@@ -962,9 +967,9 @@ To build and run a local **Native AOT** Release build, run `./run-aot.sh`
 from the repository root in Git Bash on Windows or Bash on Linux. It uses
 the nightly publish profile and reuses `artifacts/local/<runtime>` without
 building an installer. Install the [native build tools](#building-installers)
-first; Inno Setup and `dpkg-deb` aren't needed. As with `dotnet run`, developer
-diagnostics are enabled by default. Use `DOODLEMAIL_DEVELOPER=0 ./run-aot.sh`
-to turn them off.
+first; Inno Setup, `dpkg-deb` and `rpmbuild` aren't needed. As with `dotnet run`,
+developer diagnostics are enabled by default. To turn them off, run
+`DOODLEMAIL_DEVELOPER=0 ./run-aot.sh`.
 
 On Linux install GTK 3, WebKitGTK 4.1 and libsoup 3 (on Debian/Ubuntu:
 `libgtk-3-0 libwebkit2gtk-4.1-0 libsoup-3.0-0`). The app runs natively on Wayland

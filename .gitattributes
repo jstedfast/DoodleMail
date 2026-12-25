@@ -1,3 +1,4 @@
 run-aot.sh text eol=lf
 packaging/linux/*.sh text eol=lf
+packaging/linux/*.spec text eol=lf
 packaging/linux/*.desktop text eol=lf

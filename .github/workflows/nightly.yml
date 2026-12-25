@@ -34,7 +34,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          files=(DoodleMail-win-x64.exe doodlemail-linux-amd64.deb DoodleMail-source.zip DoodleMail-source.tar.gz)
+          files=(DoodleMail-win-x64.exe doodlemail-linux-amd64.deb doodlemail-linux-x86_64.rpm
+                 DoodleMail-source.zip DoodleMail-source.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
           files+=(SHA256SUMS)
           cat > notes.md <<EOF
@@ -43,6 +44,7 @@ jobs:
           Experimental x64 Native AOT builds. No .NET installation required. Back up your profile before testing.
           * **Windows:** Run the unsigned .exe installer. Microsoft Edge WebView2 is required.
           * **Debian/Ubuntu:** Run \`sudo apt install ./doodlemail-linux-amd64.deb\`.
+          * **Fedora:** Run \`sudo dnf install ./doodlemail-linux-x86_64.rpm\`.
 
           **Building from source:** Download \`DoodleMail-source.zip\` or \`DoodleMail-source.tar.gz\`.
           Both include the pinned MailKit and MimeKit sources. GitHub's automatic **Source code** downloads omit submodules.

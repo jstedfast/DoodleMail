@@ -9,15 +9,9 @@ version=$(sed 's/-nightly\./~nightly./' "$publish/VERSION")
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-app="$stage/opt/doodlemail"
-mkdir -p "$app" "$stage/usr/bin" "$stage/DEBIAN"
-cp -R "$publish/." "$app/"
-find "$stage" -type d -exec chmod 755 {} +
-find "$app" -type f -exec chmod 644 {} +
-chmod 755 "$app/DoodleMail.Desktop"
-ln -s /opt/doodlemail/DoodleMail.Desktop "$stage/usr/bin/doodlemail"
-DESTDIR="$stage" sh "$here/install-desktop-entry.sh" doodlemail
-install -Dm644 "$app/licenses/DoodleMail.txt" "$stage/usr/share/doc/doodlemail/copyright"
+sh "$here/stage-app.sh" "$stage"
+mkdir -m 755 "$stage/DEBIAN"
+install -Dm644 "$stage/opt/doodlemail/licenses/DoodleMail.txt" "$stage/usr/share/doc/doodlemail/copyright"
 
 cat > "$stage/DEBIAN/control" <<EOF
 Package: doodlemail
