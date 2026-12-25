@@ -34,6 +34,29 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Package source with pinned submodules
+        if: inputs.package && runner.os == 'Linux'
+        shell: python
+        run: |
+          import subprocess
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          tracked = subprocess.check_output(['git', 'ls-files', '--recurse-submodules', '-z'])
+          files = tracked.decode().rstrip('\0').split('\0')
+          for project in ('submodules/MailKit/MailKit.Net.Imap.Offline/MailKit.Net.Imap.Offline.csproj',
+                          'submodules/MailKit/submodules/MimeKit/MimeKit/MimeKit.csproj'):
+              if project not in files:
+                  raise SystemExit(f'Missing submodule source: {project}')
+
+          Path('artifacts').mkdir(exist_ok=True)
+          with tarfile.open('artifacts/DoodleMail-source.tar.gz', 'w:gz') as tar, \
+               zipfile.ZipFile('artifacts/DoodleMail-source.zip', 'w', zipfile.ZIP_DEFLATED) as zip_file:
+              for path in files:
+                  name = f'DoodleMail-source/{path}'
+                  tar.add(path, arcname=name, recursive=False)
+                  zip_file.write(path, arcname=name)
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '11.0.x'
@@ -51,12 +74,14 @@ jobs:
       - name: Build Debian package
         if: inputs.package && runner.os == 'Linux'
         run: bash packaging/linux/build-deb.sh
-      - name: Stage installer for release
+      - name: Stage release packages
         if: inputs.package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: installer-${{ matrix.runtime }}
-          path: artifacts/${{ matrix.installer }}
+          name: packages-${{ matrix.runtime }}
+          path: |
+            artifacts/${{ matrix.installer }}
+            artifacts/DoodleMail-source.*
           if-no-files-found: error
           compression-level: 0
           retention-days: 2

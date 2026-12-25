@@ -7,7 +7,7 @@ for the full terms. Third-party dependencies retain their own licenses.
 ## Trying a nightly build
 
 The [Nightly Build](https://github.com/jstedfast/DoodleMail/releases/tag/nightly)
-prerelease has two x64 downloads. Both use Native AOT and need no separate
+prerelease has two x64 installers. Both use Native AOT and need no separate
 .NET installation. These builds use your existing Doodle Mail profile, so
 back it up before testing or use a separate OS account. Close Doodle Mail
 before installing an update.
@@ -26,20 +26,27 @@ apps** or `sudo apt remove doodlemail`. Neither removes your mail or accounts.
 When reporting a problem, include the version from **Settings → General →
 About Doodle Mail**. Don't include private messages or credentials.
 
+**Building from source:** Download `DoodleMail-source.zip` or
+`DoodleMail-source.tar.gz` from the nightly release. Both include the pinned
+MailKit and MimeKit sources. GitHub's automatic **Source code** downloads
+omit submodules.
+
 ## Building installers
 
 CI builds the Release solution and runs the NUnit suite on Windows and Linux
 for branch pushes and pull requests. **Nightly Build** runs the same checks
 at 06:17 UTC daily or from **Actions → Nightly Build → Run workflow** on the
 default branch. Once both jobs succeed, it updates the `nightly` tag and
-prerelease with both installers and `SHA256SUMS`. It requires permission to
-update that tag and release, but no personal token. Downloads from a private
-repository require repository access. When sharing binaries separately,
-provide the matching GPL source, including the pinned submodules.
+prerelease with both installers, both source archives and `SHA256SUMS`.
+It requires permission to update that tag and release, but no personal token.
+Downloads from a private repository require repository access. When sharing
+binaries separately, provide the matching GPL source, including the pinned
+submodules.
 
-To build locally, initialize the submodules with
-`git submodule update --init --recursive`. Use the .NET 11 SDK and PowerShell 7
-from the repository root. On Windows, install the Visual Studio **Desktop
+To build locally, extract a complete source archive or initialize the submodules
+in a Git checkout with `git submodule update --init --recursive`.
+Use the .NET 11 SDK and PowerShell 7 from the repository root.
+On Windows, install the Visual Studio **Desktop
 development with C++** workload and Inno Setup 6, then run:
 
 ```powershell
