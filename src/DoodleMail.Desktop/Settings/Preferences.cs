@@ -572,7 +572,7 @@ namespace DoodleMail.Desktop {
 	/// Stores the user-visible signature name and its formatted HTML fragment.
 	/// </summary>
 	/// <remarks>
-	/// Signatures are shared across sending accounts. A signature may be the default for new mail,
+	/// Within a sending account, a signature may be the default for new mail,
 	/// for replies and forwards, for both, or for neither.
 	/// </remarks>
 	/// <param name="Name">The nonblank name, unique without regard to case among saved signatures.</param>
@@ -586,7 +586,7 @@ namespace DoodleMail.Desktop {
 		public ComposerPicture[] Pictures { get; init; } = [];
 
 		/// <summary>
-		/// Gets whether a new blank message starts with this signature, regardless of its sending account.
+		/// Gets whether a new blank message from this account starts with this signature.
 		/// </summary>
 		/// <value>True to insert this signature in new mail without affecting replies or forwards.</value>
 		public bool DefaultForNewMessages { get; init; }
@@ -1911,14 +1911,63 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets or replaces the named signatures shared by this user's accounts.
+		/// Gets or replaces the original shared list used by local drafts and accounts without their own list.
+		/// </summary>
+		internal MailSignature[] Signatures {
+			get => GetSignatures (null);
+			set => SetSignatures (null, value);
+		}
+
+		static string SignatureKey (Guid? account)
+		{
+			return account.HasValue ? $"signatures:{account:N}" : "signatures";
+		}
+
+		/// <summary>
+		/// Gives a newly added account its own editable new-mail signature with an inline mascot.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the PNG stream. An existing list, including one the user emptied, is never replaced.
+		/// </remarks>
+		internal void InitializeSignatures (Guid account, Stream image)
+		{
+			Update (edit => {
+				if (edit.Load ().ContainsKey (SignatureKey (account)))
+					return;
+
+				var picture = ComposerPicture.Read (Guid.NewGuid (), image, "the-dood.png");
+				var html = "<table border=\"0\" cellpadding=\"0\" cellspacing=\"0\"><tr>" +
+					$"<td valign=\"middle\" style=\"padding-right:8px\"><img src=\"cid:{picture.ContentId}\" width=\"32\" height=\"32\" alt=\"\" style=\"display:block\"></td>" +
+					"<td valign=\"middle\">Special delivery from <strong>The Dood</strong><br>" +
+					"<small>Sent by <a href=\"https://doodlemail.app\">Doodle Mail</a></small></td></tr></table>";
+
+				edit.SetSignatures (account, [new MailSignature ("The Dood", html) {
+					DefaultForNewMessages = true, Pictures = [picture]
+				}]);
+			});
+		}
+
+		/// <summary>
+		/// Saves the account's signatures and defaults, or removes its settings when the account is deleted.
+		/// </summary>
+		/// <remarks>
+		/// An empty array explicitly disables all signatures. A null account selects the original shared list.
+		/// </remarks>
+		internal void SetSignatures (Guid? account, MailSignature[]? signatures)
+		{
+			Set (SignatureKey (account), signatures);
+		}
+
+		/// <summary>
+		/// Reads signatures for a sending account, falling back to the shared list for existing profiles.
 		/// </summary>
 		/// <remarks>
 		/// A missing collection is empty. Do not treat unreadable saved signatures as an empty collection that can be overwritten.
 		/// Validation occurs on read. Names must be unique ignoring case, and each kind of message
 		/// can have at most one default signature.
 		/// </remarks>
-		/// <value>The signatures in saved order, including the picture payloads for each HTML fragment.</value>
+		/// <param name="account">The sending account, or null for the original shared list.</param>
+		/// <returns>The signatures in saved order, including the picture payloads for each HTML fragment.</returns>
 		/// <exception cref="IOException">
 		/// The settings file cannot be read or written, or saved signatures contain invalid data,
 		/// duplicate names, unsupported pictures or conflicting defaults.
@@ -1926,33 +1975,33 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="UnauthorizedAccessException">
 		/// Access to the settings file or its directory was denied.
 		/// </exception>
-		internal MailSignature[] Signatures {
-			get {
-				try {
-					var signatures = Load ()["signatures"]?.Deserialize (PreferencesJson.Default.MailSignatureArray) ?? [];
-					var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+		internal MailSignature[] GetSignatures (Guid? account)
+		{
+			try {
+				var settings = Load ();
+				var saved = settings[SignatureKey (account)] ?? settings["signatures"];
+				var signatures = saved?.Deserialize (PreferencesJson.Default.MailSignatureArray) ?? [];
+				var names = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
 
-					foreach (var signature in signatures) {
-						if (signature == null || string.IsNullOrWhiteSpace (signature.Name) || string.IsNullOrEmpty (signature.Html) || !names.Add (signature.Name))
-							throw new IOException ("Invalid saved signatures.");
+				foreach (var signature in signatures) {
+					if (signature == null || string.IsNullOrWhiteSpace (signature.Name) || string.IsNullOrEmpty (signature.Html) || !names.Add (signature.Name))
+						throw new IOException ("Invalid saved signatures.");
 
-						if (signature.Pictures == null || signature.Pictures.Any (p => p == null || p.Bytes is not { Length: > 0 and <= ComposerPicture.MaxBytes } ||
-							p.Subtype is not ("png" or "jpeg" or "gif")))
-							throw new IOException ("Invalid saved signature picture.");
-					}
-
-					if (signatures.Count (s => s.DefaultForNewMessages) > 1)
-						throw new IOException ("Multiple signatures are marked as the default for new messages.");
-
-					if (signatures.Count (s => s.DefaultForResponses) > 1)
-						throw new IOException ("Multiple signatures are marked as the default for replies and forwards.");
-
-					return signatures;
-				} catch (JsonException ex) {
-					throw new IOException ("Cannot read saved signatures.", ex);
+					if (signature.Pictures == null || signature.Pictures.Any (p => p == null || p.Bytes is not { Length: > 0 and <= ComposerPicture.MaxBytes } ||
+						p.Subtype is not ("png" or "jpeg" or "gif")))
+						throw new IOException ("Invalid saved signature picture.");
 				}
+
+				if (signatures.Count (s => s.DefaultForNewMessages) > 1)
+					throw new IOException ("Multiple signatures are marked as the default for new messages.");
+
+				if (signatures.Count (s => s.DefaultForResponses) > 1)
+					throw new IOException ("Multiple signatures are marked as the default for replies and forwards.");
+
+				return signatures;
+			} catch (JsonException ex) {
+				throw new IOException ("Cannot read saved signatures.", ex);
 			}
-			set { Set ("signatures", value); }
 		}
 
 		static bool ValidSearch (SavedSearch? search)

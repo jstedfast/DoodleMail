@@ -513,6 +513,58 @@ namespace DoodleMail.Storage.Tests {
 			Assert.That (preferences.Density, Is.EqualTo (ListDensity.Large));
 		}
 
+		/// <summary>
+		/// Checks that the initial inline signature can be edited or removed for one account without affecting another.
+		/// </summary>
+		[Test]
+		public void NewAccountSignaturesAreIndependentAndStayDeleted ()
+		{
+			var settings = new Preferences (path);
+			var work = Guid.NewGuid ();
+			var home = Guid.NewGuid ();
+			using var image = new MemoryStream ([137, 80, 78, 71, 13, 10, 26, 10]);
+
+			settings.InitializeSignatures (work, image);
+			image.Position = 0;
+			settings.InitializeSignatures (home, image);
+
+			var signature = settings.GetSignatures (work).Single ();
+			var picture = signature.Pictures.Single ();
+
+			Assert.That (signature.DefaultForNewMessages, Is.True);
+			Assert.That (signature.DefaultForResponses, Is.False);
+			Assert.That (signature.Html, Does.Contain ($"cid:{picture.ContentId}").And.Contain ("The Dood"));
+			Assert.That (signature.Html, Does.Contain ("Sent by <a href=\"https://doodlemail.app\">Doodle Mail</a>"));
+			Assert.That (picture.Bytes, Is.EqualTo (image.ToArray ()));
+
+			settings.SetSignatures (work, [signature with { Name = "Office", DefaultForNewMessages = false, DefaultForResponses = true }]);
+			settings.SetSignatures (home, []);
+			settings.InitializeSignatures (home, image);
+
+			var reopened = new Preferences (path);
+
+			Assert.That (reopened.GetSignatures (home), Is.Empty);
+			Assert.That (reopened.GetSignatures (work).Single (s => s.DefaultForResponses).Name, Is.EqualTo ("Office"));
+			Assert.That (reopened.GetSignatures (work).Any (s => s.DefaultForNewMessages), Is.False);
+		}
+
+		/// <summary>
+		/// Existing accounts keep their shared defaults until edited, including an explicit choice to remove them all.
+		/// </summary>
+		[Test]
+		public void AccountSignatureChangesDoNotOverwriteLegacyDefaults ()
+		{
+			var settings = new Preferences (path);
+			var first = Guid.NewGuid ();
+			var second = Guid.NewGuid ();
+
+			settings.Signatures = [new MailSignature ("Personal", "Regards") { DefaultForNewMessages = true }];
+			Assert.That (settings.GetSignatures (first).Single ().Name, Is.EqualTo ("Personal"));
+			settings.SetSignatures (first, []);
+			Assert.That (settings.GetSignatures (first), Is.Empty);
+			Assert.That (settings.GetSignatures (second).Single ().DefaultForNewMessages, Is.True);
+		}
+
 		[Test]
 		public void SavedSignatureRequiresHtml ()
 		{

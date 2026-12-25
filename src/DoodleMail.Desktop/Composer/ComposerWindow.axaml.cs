@@ -44,6 +44,8 @@ namespace DoodleMail.Desktop {
 		MessageImportance importance;
 		DraftRevision? revision;
 		string? plainSnapshot;
+		string plainSignature = "";
+		bool signatureFormatChanged;
 		bool requestDeliveryReceipt;
 		bool requestReadReceipt;
 		string? sensitivity;
@@ -109,6 +111,11 @@ namespace DoodleMail.Desktop {
 		SendingIdentity? SelectedSender {
 			get { return AccountList.SelectedItem as SendingIdentity; }
 		}
+
+		/// <summary>
+		/// Gets the account whose signatures apply to the selected From address, including aliases.
+		/// </summary>
+		internal Guid? SendingAccountId => SelectedSender?.Account.Id;
 
 		/// <summary>
 		/// Gets the callback that opens Mail settings with this composer as the owner, optionally focusing signatures.
@@ -270,6 +277,8 @@ namespace DoodleMail.Desktop {
 			if (draftHtml != null && !LoadDraftHtml (draftHtml, ComposerMessage.ReadDraftPictures (initial!)))
 				Status.Text += " Editing the body may simplify imported HTML formatting.";
 
+			var signatureAccount = SendingAccountId;
+
 			if (!editingDraft)
 				InsertDefaultSignature (response);
 
@@ -283,6 +292,11 @@ namespace DoodleMail.Desktop {
 
 			AccountList.SelectionChanged += (_, _) => {
 				CloseRecipientSuggestions ();
+
+				if (!editingDraft && !signatureFormatChanged && SendingAccountId is { } account && account != signatureAccount) {
+					signatureAccount = account;
+					InsertDefaultSignature (response);
+				}
 
 				foreach (var field in new[] { ToField, CcField, BccField }) {
 					if (field.IsFocused)
@@ -436,6 +450,8 @@ namespace DoodleMail.Desktop {
 
 		async void OnFormatChanged ()
 		{
+			// A converted body no longer has the original automatic signature boundaries.
+			signatureFormatChanged = true;
 			bodyEdited = true;
 			await UpdateBodyEditorAsync ();
 			editVersion++;
@@ -626,7 +642,7 @@ namespace DoodleMail.Desktop {
 			menu.Items.Clear ();
 
 			try {
-				foreach (var signature in Preferences.User.Signatures) {
+				foreach (var signature in Preferences.User.GetSignatures (SendingAccountId)) {
 					var item = new MenuItem { Header = new TextBlock { Text = signature.Name }, Tag = signature };
 					item.Click += OnInsertSignature;
 					menu.Items.Add (item);
@@ -645,45 +661,48 @@ namespace DoodleMail.Desktop {
 
 		void OnInsertSignature (object? sender, RoutedEventArgs e)
 		{
-			if (sender is MenuItem { Tag: MailSignature signature })
-				InsertSignature (signature, false);
+			if (sender is not MenuItem { Tag: MailSignature signature })
+				return;
+
+			try {
+				if (FormatList.SelectedIndex == 0) {
+					HtmlField.InsertHtml (signature.Html, signature.Pictures);
+					HtmlField.FocusEditor ();
+				} else {
+					BodyField.SelectedText = SignatureText (signature.Html);
+					BodyField.Focus ();
+				}
+			} catch (Exception ex) when (ex is ArgumentException or IOException or FormatException or NotSupportedException) {
+				Status.Text = "Cannot insert signature: " + ex.Message;
+			}
 		}
 
 		void InsertDefaultSignature (bool response)
 		{
 			try {
-				if (Preferences.User.Signatures.FirstOrDefault (s => response ? s.DefaultForResponses : s.DefaultForNewMessages) is { } signature)
-					InsertSignature (signature, true);
-			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				Status.Text = "Cannot load the default signature: " + ex.Message;
-			}
-		}
-
-		void InsertSignature (MailSignature signature, bool belowMessage)
-		{
-			try {
-				var html = signature.Html;
+				var signatures = Preferences.User.GetSignatures (SendingAccountId);
+				var signature = signatures.FirstOrDefault (s => response ? s.DefaultForResponses : s.DefaultForNewMessages);
 
 				if (FormatList.SelectedIndex == 0) {
-					if (belowMessage) {
-						HtmlField.InsertAtStart (html, signature.Pictures);
-					} else {
-						HtmlField.InsertHtml (html, signature.Pictures);
-						HtmlField.FocusEditor ();
-					}
-				} else {
-					var text = SignatureText (html);
-
-					if (belowMessage) {
-						BodyField.Text = Environment.NewLine + text + BodyField.Text;
-						BodyField.CaretIndex = 0;
-					} else {
-						BodyField.SelectedText = text;
-						BodyField.Focus ();
-					}
+					HtmlField.SetDefaultSignature (signature, response);
+					return;
 				}
-			} catch (Exception ex) when (ex is ArgumentException or IOException or FormatException or NotSupportedException) {
-				Status.Text = "Cannot insert signature: " + ex.Message;
+
+				var body = BodyField.Text ?? "";
+				var quote = response ? initial?.TextBody ?? "" : "";
+				var suffix = plainSignature + quote;
+
+				// Only replace an intact automatic signature, never text the sender has edited.
+				if (!body.EndsWith (suffix, StringComparison.Ordinal))
+					return;
+
+				int caret = BodyField.CaretIndex;
+
+				plainSignature = signature == null ? "" : Environment.NewLine + SignatureText (signature.Html);
+				BodyField.Text = body[..^suffix.Length] + plainSignature + quote;
+				BodyField.CaretIndex = Math.Min (caret, body.Length - suffix.Length);
+			} catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or FormatException or NotSupportedException) {
+				Status.Text = "Cannot load the default signature: " + ex.Message;
 			}
 		}
 

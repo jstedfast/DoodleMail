@@ -40,7 +40,7 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
-		/// Converts a signature fragment to plain text, with <c>[Picture]</c> in place of its pictures.
+		/// Converts a signature fragment to plain text, omitting decorative images with empty alternative text.
 		/// </summary>
 		/// <param name="html">The signature markup to use in a plain-text message.</param>
 		/// <returns>The converted body text without trailing line breaks.</returns>
@@ -49,7 +49,7 @@ namespace DoodleMail.Desktop
 			using var parsed = new HtmlParser ().ParseDocument (html);
 
 			foreach (var image in parsed.QuerySelectorAll ("img").ToArray ())
-				image.Replace (parsed.CreateTextNode ("[Picture]"));
+				image.Replace (parsed.CreateTextNode (image.GetAttribute ("alt") == "" ? "" : "[Picture]"));
 
 			return new HtmlToText ().Convert (parsed.Body?.InnerHtml ?? "").TrimEnd ('\r', '\n');
 		}

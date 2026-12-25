@@ -16,6 +16,8 @@
 	let suggestionsVisible = false;
 	let busy = false;
 	let composer = false;
+	let signature = null;
+	let signatureHtml = "";
 
 	function post (message) {
 		window.doodleMail.postMessage (message);
@@ -527,13 +529,20 @@
 	document.addEventListener ("scroll", closeEmoji, true);
 	document.addEventListener ("selectionchange", scheduleState);
 
-	// Plain text with editor pictures shown as [Picture] and other images as their alternative text.
+	// An explicitly empty alt marks a decorative picture, such as the signature mascot.
 	function plainText (excludeQuotes) {
 		const clone = root.cloneNode (true);
 		clone.removeAttribute ("id");
 		clone.removeAttribute ("contenteditable");
 		for (const image of clone.querySelectorAll ("img")) {
-			image.replaceWith (document.createTextNode (image.hasAttribute ("data-doodle-cid") ? "[Picture]" : image.getAttribute ("alt") || ""));
+			const alt = image.getAttribute ("alt");
+			const cell = image.parentElement;
+			// An empty first cell would leave a leading tab before the signature text.
+			if (alt === "" && cell.matches ("td:first-child") && cell.childNodes.length === 1 && cell.nextElementSibling) {
+				cell.remove ();
+				continue;
+			}
+			image.replaceWith (document.createTextNode (image.hasAttribute ("data-doodle-cid") && alt !== "" ? "[Picture]" : alt || ""));
 		}
 		if (excludeQuotes) {
 			for (const quote of clone.querySelectorAll ("blockquote"))
@@ -584,6 +593,8 @@
 			suggestionsVisible = visible;
 		},
 		setHtml (html) {
+			signature = null;
+			signatureHtml = "";
 			root.innerHTML = html && html.trim () ? html : "<div><br></div>";
 			pendingSize = null;
 			placeCaretAtStart ();
@@ -651,11 +662,25 @@
 			focusEditor ();
 			exec ("insertText", text);
 		},
-		insertAtStart (html) {
-			const holder = document.createElement ("div");
-			holder.innerHTML = "<div><br></div><div>" + html + "</div>";
-			root.prepend (...holder.childNodes);
-			placeCaretAtStart ();
+		setDefaultSignature (html, response) {
+			if (signature) {
+				if (signature.parentNode !== root || signature.innerHTML !== signatureHtml)
+					return;
+			} else {
+				if (!html)
+					return;
+				signature = document.createElement ("div");
+				if (response) {
+					const line = document.createElement ("div");
+					line.append (document.createElement ("br"));
+					root.prepend (line, signature);
+					placeCaretAtStart ();
+				} else {
+					root.append (signature);
+				}
+			}
+			signature.innerHTML = html;
+			signatureHtml = signature.innerHTML;
 		},
 		insertImage (src, cid, width) {
 			focusEditor ();

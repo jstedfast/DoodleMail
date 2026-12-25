@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using DoodleMail.Storage;
@@ -583,6 +584,17 @@ namespace DoodleMail.Desktop {
 				return null;
 			}
 
+			if (account == null && dialog.Connected is { } added) {
+				try {
+					using var image = AssetLoader.Open (new Uri ("avares://DoodleMail.Desktop/Assets/Icons/doodle-mail-64.png"));
+
+					Preferences.User.InitializeSignatures (added.Id, image);
+				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or NotSupportedException) {
+					await MessageBox.ShowAsync (owner, $"The account was added, but its signature could not be saved.\n\n{ex.Message}",
+						"Signatures", MessageBoxButton.OK, MessageBoxImage.Warning);
+				}
+			}
+
 			List<MailAccount>? profiles = null;
 
 			try {
@@ -745,7 +757,7 @@ namespace DoodleMail.Desktop {
 
 		void ShowSettings (Window owner, bool signatures)
 		{
-			ShowSettings (owner, owner is ComposerWindow ? settings => settings.ShowComposerMailSettings (signatures) : null);
+			ShowSettings (owner, owner is ComposerWindow composer ? settings => settings.ShowComposerMailSettings (signatures, composer.SendingAccountId) : null);
 		}
 
 		async void ShowSettings (Window owner, Action<SettingsWindow>? selectPage)
@@ -867,6 +879,13 @@ namespace DoodleMail.Desktop {
 						Directory.Move (staged, path);
 
 					throw;
+				}
+
+				try {
+					Preferences.User.SetSignatures (account.Id, null);
+				} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+					await MessageBox.ShowAsync (owner, $"The account was removed, but its signatures could not be deleted.\n\n{ex.Message}",
+						"Signatures", MessageBoxButton.OK, MessageBoxImage.Warning);
 				}
 
 				if (staged != null) {

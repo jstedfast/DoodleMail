@@ -417,13 +417,15 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Inserts sanitized HTML and an empty line at the start of the document, leaving the caret above it.
+		/// Sets the automatic signature, leaving a manually edited or deleted signature alone.
 		/// </summary>
-		/// <param name="html">The fragment to prepend, such as the sender's signature.</param>
-		/// <param name="pictures">The inline pictures referenced by <c>cid:</c> URLs in the fragment, if any.</param>
-		internal void InsertAtStart (string html, IEnumerable<ComposerPicture>? pictures = null)
+		/// <param name="signature">The sending account's default, or null to remove the previous default.</param>
+		/// <param name="response">Whether to place the signature above the quoted message.</param>
+		internal void SetDefaultSignature (MailSignature? signature, bool response)
 		{
-			Run ("editor.insertAtStart(" + ScriptJson.Quote (Import (html, pictures, false, false)) + ");");
+			var html = signature == null ? "" : Import (signature.Html, signature.Pictures, false, false);
+
+			Run ("editor.setDefaultSignature(" + ScriptJson.Quote (html) + "," + ScriptJson.Value (response) + ");");
 		}
 
 		/// <summary>

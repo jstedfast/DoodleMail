@@ -100,6 +100,17 @@ and embedded agents are represented separately. It reads legacy 2.1 transfer enc
 converting a 2.1 card. Both APIs leave the stream open. This is a content-line codec, not a validator
 for every registered vCard property or extension.
 
+## Email signatures
+
+In **Settings → Accounts → Signatures**, choose an account to edit its
+signatures and set separate defaults for new messages and for replies and
+forwards. Select **(No signature)** to turn off automatic insertion.
+
+New accounts start with **The Dood** for new messages only. The little
+goldendoodle travels with HTML mail as an inline picture, not a web request.
+Plain text keeps the words without the picture. Existing accounts keep their
+previous signatures until you edit them for that account.
+
 ## Mailing list unsubscribe
 
 Choose **Unsubscribe** next to **Junk** on the Home toolbar to leave existing mail alone. Opening a

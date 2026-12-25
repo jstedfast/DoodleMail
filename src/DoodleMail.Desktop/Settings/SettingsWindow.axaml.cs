@@ -91,7 +91,7 @@ namespace DoodleMail.Desktop {
 		readonly Action<bool> setLayout;
 		readonly AccountBook book;
 
-		MailSignature[] savedSignatures = [];
+		readonly Dictionary<Guid, (MailSignature[] Saved, MailSignature[] Current)> accountSignatures = [];
 		string[] savedImageHosts = [];
 		bool showingTypography;
 		bool smtpPrefilled;
@@ -315,7 +315,6 @@ namespace DoodleMail.Desktop {
 			AutoEncryptOpenPgp.IsChecked = Preferences.User.AutoEncryptOpenPgp;
 			AutoReadDelay.SelectionChanged += OnAutoReadDelay;
 			ShowComposeFormat ();
-			LoadSignatures ();
 			ReadingFamily.ItemsSource = ComposeFamily.ItemsSource = MailFontChoices.Families;
 			ReadingPoints.ItemsSource = ComposePoints.ItemsSource = MailFont.Sizes;
 			ShowTypography ();
@@ -1156,8 +1155,12 @@ namespace DoodleMail.Desktop {
 		/// Call before showing the window. The signature list receives focus after the window opens and layout completes.
 		/// </remarks>
 		/// <param name="signatures">True to focus the signatures list; false to select composing preferences.</param>
-		internal void ShowComposerMailSettings (bool signatures)
+		/// <param name="account">The sending account selected in the composer, if any.</param>
+		internal void ShowComposerMailSettings (bool signatures, Guid? account)
 		{
+			if (SignatureAccount.Items.OfType<AccountRow> ().FirstOrDefault (row => row.Account.Id == account) is { } sender)
+				SignatureAccount.SelectedItem = sender;
+
 			YourAccounts.IsEnabled = false;
 			SignaturesNav.IsChecked = true;
 			(signatures ? AccountsTab : MailTab).IsSelected = true;
@@ -1211,14 +1214,33 @@ namespace DoodleMail.Desktop {
 			AboutNav.IsChecked = true;
 		}
 
-		void LoadSignatures ()
+		Guid? SignatureAccountId => (SignatureAccount.SelectedItem as AccountRow)?.Account.Id;
+
+		void OnSignatureAccountChanged (object? sender, SelectionChangedEventArgs e)
 		{
+			LoadSignatures ();
+		}
+
+		async void LoadSignatures ()
+		{
+			var account = SignatureAccountId;
+			var key = account ?? Guid.Empty;
+
 			try {
-				savedSignatures = Preferences.User.Signatures;
-				ShowSignatures (savedSignatures);
+				if (!accountSignatures.TryGetValue (key, out var list)) {
+					var signatures = Preferences.User.GetSignatures (account);
+
+					accountSignatures[key] = list = (signatures, signatures);
+				}
+
+				ShowSignatures (list.Current);
 			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-				// The window is not shown yet while the constructor runs; report the error once it opens.
-				Opened += async (_, _) => await MessageBox.ShowAsync (this, ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
+				ShowSignatures ([]);
+				SignatureList.ItemsSource = null;
+				if (IsVisible)
+					await MessageBox.ShowAsync (this, ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
+				else
+					Opened += async (_, _) => await MessageBox.ShowAsync (this, ex.Message, "Signatures", MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
 
@@ -1227,7 +1249,11 @@ namespace DoodleMail.Desktop {
 			var original = (sender as Button)?.DataContext as MailSignature;
 
 			try {
-				var signatures = SignatureList.ItemsSource as MailSignature[] ?? Preferences.User.Signatures;
+				if (SignatureList.ItemsSource is not MailSignature[] signatures) {
+					LoadSignatures ();
+					return;
+				}
+
 				var others = signatures.Where (s => s.Name != original?.Name).ToList ();
 				var editor = new SignatureWindow (original, others.Select (s => s.Name));
 
@@ -1282,10 +1308,19 @@ namespace DoodleMail.Desktop {
 
 		void EditSignatures (MailSignature[] signatures)
 		{
-			if (signatures.SequenceEqual (savedSignatures))
-				signatures = savedSignatures;
+			var account = SignatureAccountId;
+			var key = account ?? Guid.Empty;
+			var saved = accountSignatures[key].Saved;
 
-			Edit (savedSignatures, signatures, (p, v) => p.Signatures = v, ShowSignatures, v => savedSignatures = v);
+			if (signatures.SequenceEqual (saved))
+				signatures = saved;
+
+			accountSignatures[key] = (saved, signatures);
+			Edit (saved, signatures, (p, v) => p.SetSignatures (account, v), v => {
+				accountSignatures[key] = (v, v);
+				if (SignatureAccountId == account)
+					ShowSignatures (v);
+			}, v => accountSignatures[key] = (v, v), $"signatures:{key:N}");
 			ShowSignatures (signatures);
 		}
 
@@ -1319,8 +1354,17 @@ namespace DoodleMail.Desktop {
 
 		void SetAccounts (IReadOnlyList<MailAccount> accounts)
 		{
-			AccountsList.ItemsSource = accounts.Select (account => Row (account, accounts.Count > 1)).ToArray ();
+			var selected = SignatureAccountId;
+			var rows = accounts.Select (account => Row (account, accounts.Count > 1)).ToArray ();
+
+			AccountsList.ItemsSource = rows;
 			EmptyNotice.IsVisible = accounts.Count == 0;
+			SignatureAccount.SelectionChanged -= OnSignatureAccountChanged;
+			SignatureAccount.ItemsSource = rows;
+			SignatureAccount.SelectedItem = rows.FirstOrDefault (row => row.Account.Id == selected) ?? rows.FirstOrDefault ();
+			SignatureAccount.IsEnabled = rows.Length > 1;
+			SignatureAccount.SelectionChanged += OnSignatureAccountChanged;
+			LoadSignatures ();
 		}
 
 		async void OnAddAccount (object? sender, RoutedEventArgs e)

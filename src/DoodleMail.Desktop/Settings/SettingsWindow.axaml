@@ -483,7 +483,9 @@
                     <AccessText Text="_Add signature" VerticalAlignment="Center"/>
                   </StackPanel>
                 </Button>
-                <TextBlock Text="These signatures are shared across your accounts." TextWrapping="Wrap" VerticalAlignment="Center"/>
+                <ComboBox x:Name="SignatureAccount" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                          AutomationProperties.Name="Signature account" PlaceholderText="Local drafts"
+                          DisplayMemberBinding="{Binding Title, DataType=local:SettingsWindow+AccountRow}"/>
               </DockPanel>
               <Grid Margin="0,8,0,14" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
                 <Label Target="{Binding #NewSignatureDefault}" Padding="0" VerticalAlignment="Center">
