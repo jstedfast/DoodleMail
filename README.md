@@ -122,6 +122,18 @@ before confirming. The count includes messages hidden by a search or filter.
 Doodle Mail uses the normal Delete action only after the list accepts the request,
 and only for the messages counted, not later arrivals.
 
+## Unified Inbox
+
+Select **Unified Inbox** above Favorites to see the local Inbox and every
+IMAP Inbox together, newest received first. POP accounts share the local
+Inbox, so their messages and unread counts appear only once.
+
+The list loads summaries as you scroll through the full history. It shows
+cached mail first and indicates when an account could not be refreshed.
+Each row shows its source. Read and flag changes, Archive and Delete apply
+to the original mailbox, even when you select messages from several accounts.
+**Current folder** searches just these Inboxes.
+
 ## Folder search
 
 See the [Doodle Mail search syntax guide](docs/search.md) for supported

@@ -1171,6 +1171,45 @@ namespace DoodleMail.Storage {
 			return -1;
 		}
 
+		/// <summary>
+		/// Reads folder membership UIDs and a single sort column for merging mailboxes.
+		/// </summary>
+		/// <remarks>
+		/// The caller orders these keys across sources and reads only visible summaries.
+		/// Dates are UTC ticks. The returned UIDs are valid only in this local folder.
+		/// </remarks>
+		public List<(long Uid, long Number, string? Text)> GetFolderSortKeys (long mailbox, MailSortField field, FolderFilter filter, CancellationToken cancellationToken)
+		{
+			using var db = OpenDatabase ();
+			using var cmd = db.CreateCommand ();
+			var keys = new List<(long, long, string?)> ();
+			var column = field switch {
+				MailSortField.Date => "internal_ticks",
+				MailSortField.Size => "size",
+				MailSortField.Importance => "importance",
+				MailSortField.From => "sender",
+				MailSortField.To => "COALESCE(recipients,archive_to(email))",
+				MailSortField.Subject => "subject",
+				MailSortField.Index => "uid",
+				_ => throw new ArgumentOutOfRangeException (nameof (field))
+			};
+			bool text = field is MailSortField.From or MailSortField.To or MailSortField.Subject;
+
+			cmd.CommandText = $"SELECT uid,{column} FROM memberships JOIN emails ON email=id WHERE mailbox=$mailbox" + MembershipPredicate (filter);
+			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				cancellationToken.ThrowIfCancellationRequested ();
+				keys.Add ((reader.GetInt64 (0), text ? 0 : reader.GetInt64 (1), text ? reader.GetString (1) : null));
+			}
+
+			return keys;
+		}
+
 		static string OrderBy (SqliteConnection db, long mailbox, MailSortField field, bool descending)
 		{
 			if (field == MailSortField.Index)

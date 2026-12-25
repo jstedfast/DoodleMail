@@ -388,6 +388,11 @@ namespace DoodleMail.Desktop {
 		internal sealed record SavedSort (string Field, bool Descending);
 
 		/// <summary>
+		/// Gets the cross-account sort preference. Independent mailbox indexes cannot be compared.
+		/// </summary>
+		internal static FolderSortPreference UnifiedInbox { get; } = new FolderSortPreference ("folderSort/unifiedInbox", MailSortField.Date);
+
+		/// <summary>
 		/// Identifies sort preferences for a local archive folder.
 		/// </summary>
 		/// <remarks>

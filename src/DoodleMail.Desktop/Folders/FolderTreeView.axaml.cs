@@ -43,7 +43,12 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// A local folder addressed by its store identifier.
 		/// </summary>
-		Local
+		Local,
+
+		/// <summary>
+		/// A view over the local Inbox and each IMAP Inbox, never a filing destination.
+		/// </summary>
+		UnifiedInbox
 	}
 
 	/// <summary>
@@ -56,7 +61,14 @@ namespace DoodleMail.Desktop {
 	/// <param name="Account">Owning account for an account mailbox; otherwise null.</param>
 	/// <param name="Folder">Account mailbox path (default INBOX) or the local folder name.</param>
 	/// <param name="LocalId">Store identifier for a local folder.</param>
-	internal sealed record Location (Destination Kind, MailAccount? Account = null, string Folder = "INBOX", long LocalId = LocalMailbox.Inbox);
+	internal sealed record Location (Destination Kind, MailAccount? Account = null, string Folder = "INBOX", long LocalId = LocalMailbox.Inbox)
+	{
+		/// <summary>
+		/// Gets whether this row contributes a distinct Inbox. POP downloads share the local Inbox.
+		/// </summary>
+		internal bool IsInboxSource => Kind == Destination.Inbox ||
+			Kind == Destination.Account && Account is { Provider: not MailHost.Pop3 } && Folder == "INBOX";
+	}
 
 	/// <summary>
 	/// Displays accounts and folders and tracks the selected destination.
@@ -234,6 +246,9 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal string SearchAnchor (Location target, SearchArea area)
 		{
+			if (target.Kind == Destination.UnifiedInbox && area.Scope != SearchScope.AllAccounts)
+				return "unifiedInbox";
+
 			return area.Anchor (target.Account, target.Folder, RowKey (nodes[target]));
 		}
 
@@ -333,12 +348,16 @@ namespace DoodleMail.Desktop {
 		internal void SetUnread (Location target, int count)
 		{
 			if (nodes.TryGetValue (target, out var node) && Unread (node) != count) {
-				ShowUnread (node, TextSearch.GetText (node) ?? "", count);
+				ShowUnread (node, TextSearch.GetText (node) ?? string.Empty, count);
+
+				if (target.IsInboxSource)
+					UpdateUnifiedUnread ();
+
 				MailboxUnreadChanged?.Invoke ();
 			}
 
 			if (aliases.TryGetValue (target, out var alias))
-				ShowUnread (alias, TextSearch.GetText (alias) ?? "", count);
+				ShowUnread (alias, TextSearch.GetText (alias) ?? string.Empty, count);
 		}
 
 		static IEnumerable<Location> VisibleImapFolders (TreeViewItem parent)
@@ -375,7 +394,15 @@ namespace DoodleMail.Desktop {
 
 		readonly Dictionary<Location, TreeViewItem> nodes = new Dictionary<Location, TreeViewItem> ();
 		readonly Dictionary<long, TreeViewItem> localNodes = new Dictionary<long, TreeViewItem> ();
+		TreeViewItem unifiedInbox = null!;
 		bool rebuilding;
+
+		void UpdateUnifiedUnread ()
+		{
+			var inboxes = nodes.Where (pair => pair.Key.IsInboxSource);
+
+			ShowUnread (unifiedInbox, "Unified Inbox", inboxes.Sum (pair => Unread (pair.Value)));
+		}
 
 		static string FolderIcon (FolderAttributes attributes)
 		{
@@ -527,6 +554,13 @@ namespace DoodleMail.Desktop {
 			localNodes.Clear ();
 			roots.Clear ();
 			snapshots.Clear ();
+			var unified = new Location (Destination.UnifiedInbox);
+
+			unifiedInbox = FolderNode ("Unified Inbox", "Inbox", boldLabel: true);
+			unifiedInbox.Tag = unified;
+			AddRowActions (unifiedInbox, 0).IsVisible = false;
+			nodes.Add (unified, unifiedInbox);
+			Folders.Items.Add (unifiedInbox);
 			favoritesRoot = FolderNode ("Favorites", "Star", boldLabel: true);
 			favoritesRoot.IsVisible = preferences.ShowFavorites;
 			RememberExpansion (favoritesRoot, "favorites", true);
@@ -550,6 +584,8 @@ namespace DoodleMail.Desktop {
 
 			foreach (var folder in FolderActions.ParentsFirst (localFolders))
 				AddLocalFolder (folder, unreadCounts?.GetValueOrDefault (folder.Id) ?? 0);
+
+			UpdateUnifiedUnread ();
 
 			foreach (var account in accounts) {
 				var group = FolderNode (AccountName (account), "Person", boldLabel: true);
@@ -738,9 +774,12 @@ namespace DoodleMail.Desktop {
 					}
 				}
 
-				if (stamp.Length == 0)
-					AddNode (root, "Inbox", new Location (Destination.Account, account), "", "Inbox", FolderAttributes.Inbox,
+				if (stamp.Length == 0) {
+					AddNode (root, "Inbox", new Location (Destination.Account, account), string.Empty, "Inbox", FolderAttributes.Inbox,
 						counts.GetValueOrDefault ("INBOX"), '\0');
+				}
+
+				UpdateUnifiedUnread ();
 
 				if (location?.Account?.Id == account.Id) {
 					var rows = wasAlias ? aliases : nodes;

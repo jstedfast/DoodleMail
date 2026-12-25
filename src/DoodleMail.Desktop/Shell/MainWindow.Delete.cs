@@ -16,7 +16,7 @@ namespace DoodleMail.Desktop {
 				return false;
 
 			if (search is { Combined: true })
-				return SearchHitsReady && (singleRow || SelectedHits ().Any (hit => CanMoveHit (hit.Folder, role)));
+				return SearchHitsReady && (singleRow || SelectedHitFolders ().Any (folder => CanMoveHit (folder, role)));
 
 			if (!IsRemote)
 				return (role == SpecialFolder.Trash ? trashTarget : archiveTarget) is { } local && GetLocalFolder (location).Id != local.Id;
@@ -135,7 +135,7 @@ namespace DoodleMail.Desktop {
 			var state = search;
 
 			if (state is { Combined: true }) {
-				SearchHit[] hits = clicked is SearchHit hit ? [hit] : SelectedHits ();
+				var hits = SelectedHits (clicked is SearchHit hit ? [hit] : null);
 				var movable = hits.Where (item => CanMoveHit (item.Folder, role)).ToArray ();
 
 				if (movable.Length == 0) {
@@ -143,7 +143,7 @@ namespace DoodleMail.Desktop {
 					return;
 				}
 
-				if (clicked == null && result != null && await MessageBox.ShowAsync (this, $"{verb} {movable.Length:N0} messages across folders?",
+				if (clicked == null && result != null && await MessageBox.ShowAsync (this, $"{verb} {movable.Sum (group => group.Count):N0} messages across folders?",
 					$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
 					return;
 

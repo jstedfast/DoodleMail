@@ -31,6 +31,20 @@ namespace DoodleMail.Desktop {
 		internal event EventHandler? AreaChanged;
 
 		/// <summary>
+		/// Restricts a virtual Inbox to its own mailboxes or all accounts.
+		/// </summary>
+		internal void SetUnifiedInbox (bool unified)
+		{
+			foreach (var item in ((MenuFlyout) Flyout!).Items.OfType<MenuItem> ()) {
+				if (item.CommandParameter is SearchScope.Subfolders or SearchScope.CurrentAccount)
+					item.IsVisible = !unified;
+			}
+
+			if (unified && Area.Scope is SearchScope.Subfolders or SearchScope.CurrentAccount)
+				Area = Area with { Scope = SearchScope.CurrentFolder };
+		}
+
+		/// <summary>
 		/// Gets or sets the displayed scope and the Junk and Trash preference for broader searches.
 		/// </summary>
 		internal SearchArea Area {

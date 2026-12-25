@@ -183,6 +183,59 @@ namespace DoodleMail.Desktop {
 			return ids;
 		}
 
+		/// <summary>
+		/// Captures the cached Inbox generation and sort values without borrowing the IMAP connection.
+		/// </summary>
+		/// <remarks>
+		/// This is a provisional view, not evidence of server coverage. Use only cached envelopes
+		/// and keep their UIDs paired with this folder key and UIDVALIDITY for later page reads.
+		/// </remarks>
+		internal static (Guid Folder, uint Validity, List<(long Uid, long Number, string? Text)> Keys) CachedInboxKeys (
+			MailAccount account, FolderQuery query, bool hideDeleted, CancellationToken token)
+		{
+			var keys = new List<(long, long, string?)> ();
+
+			if (!File.Exists (Path.Combine (DirectoryFor (account), "account.db")))
+				return (Guid.Empty, 0, keys);
+
+			using var lease = Open (account, cancellationToken: token);
+			var cache = lease.Account;
+			var folder = Find (cache, "INBOX");
+
+			if (folder == null || folder.UidValidity == 0)
+				return (Guid.Empty, 0, keys);
+
+			if (query.Field == MailSortField.Date && !query.IsFiltered && !hideDeleted) {
+				int count = cache.GetCachedEnvelopeCount (folder.Key);
+				var dates = cache.GetIndexedInternalDates (folder.Key, folder.UidValidity, token);
+
+				// Mailboxes previously viewed only in index order may not have an arrival index yet.
+				if (count > 0 && dates.Count == 0) {
+					cache.GetCachedArrivalKeys (folder.Key, SortOrder.Ascending, false, token);
+					dates = cache.GetIndexedInternalDates (folder.Key, folder.UidValidity, token);
+				}
+
+				if (dates.Count == count) {
+					foreach (var (uid, date) in dates) {
+						token.ThrowIfCancellationRequested ();
+						keys.Add ((uid, date.UtcTicks, null));
+					}
+
+					return (folder.Key, folder.UidValidity, keys);
+				}
+			}
+
+			query.Criteria (hideDeleted).SearchCached (cache, folder.Key, null, (_, matches) => {
+				foreach (var summary in ResolveCachedMatches (cache, folder, matches, token)) {
+					var value = ImapSortCache.Value (summary, query.Field);
+
+					keys.Add ((summary.UniqueId.Id, value.Number, value.Text));
+				}
+			}, token);
+
+			return (folder.Key, folder.UidValidity, keys);
+		}
+
 		static OrderBy? NativeSort (MailSortField field, bool descending)
 		{
 			switch (field) {
@@ -681,6 +734,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="attachments">Lookup for matching attachment names scoped to the returned snapshot.</param>
 		/// <param name="unknown">Reports each live candidate that could not be classified without downloading content.</param>
 		/// <param name="progress">Reports completed and total undecided UIDs for each server text check.</param>
+		/// <param name="mergeKeys">When supplied, collect sort values for a cross-mailbox merge instead of ordering this snapshot.</param>
 		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is unknown or its UID generation cannot be verified.
@@ -696,13 +750,13 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client,
 			string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken, ImapAttachmentMatches? attachments,
-			Action<UniqueId> unknown, Action<int, int>? progress)
+			Action<UniqueId>? unknown, Action<int, int>? progress, List<(long Uid, long Number, string? Text)>? mergeKeys = null)
 		{
 			var field = query.Field;
 			var descending = query.Descending;
 			var order = NativeSort (field, descending);
 			var criteria = query.Criteria (hideDeleted, client.Capabilities);
-			bool native = order != null && (field == MailSortField.Index || client.Capabilities.Contains (ImapCapability.Sort));
+			bool native = mergeKeys == null && order != null && (field == MailSortField.Index || client.Capabilities.Contains (ImapCapability.Sort));
 			IMailFolder folder;
 			Func<bool> current;
 			Guid folderKey;
@@ -848,8 +902,18 @@ namespace DoodleMail.Desktop {
 
 			UniqueId[] sorted;
 
-			using (ActionTiming.Measure ("sort.local")) {
-				sorted = SortedKeys (hits, descending, cancellationToken);
+			if (mergeKeys != null) {
+				// A server SORT returns only the order, not the values needed to interleave Inboxes.
+				if (hits.Count != matches.Length || !current ())
+					throw new MailboxPositionsChangedException ();
+
+				foreach (var hit in hits)
+					mergeKeys.Add ((hit.Uid, hit.Number, hit.Text));
+
+				sorted = matches;
+			} else {
+				using (ActionTiming.Measure ("sort.local"))
+					sorted = SortedKeys (hits, descending, cancellationToken);
 			}
 
 			return await FinishSnapshotAsync (account, client, name, folderKey, validity, sorted, current, requireCurrent, cancellationToken).ConfigureAwait (false);

@@ -12,6 +12,32 @@ namespace DoodleMail.Storage.Tests {
 	public class LocalArchiveTests
 	{
 		[Test]
+		public void UnifiedInboxUsesFilteredMembershipsAndReceiptTimesWithoutMessageFiles ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var inbox = store.GetFolder (LocalMailbox.Inbox);
+				var first = Import (store, "Read");
+				var second = Import (store, "Unread");
+
+				inbox.SetUnread (first.Uid, false);
+				inbox.SetUnread (second.Uid, true);
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+
+				var keys = store.GetFolderSortKeys (inbox.Id, MailSortField.Date, FolderFilter.Unread, default);
+				var index = new UnifiedInboxIndex ([keys, [(second.Uid, second.Received.UtcTicks + 1, null)]], true, default);
+
+				Assert.That (keys.Single ().Number, Is.EqualTo (second.Received.UtcTicks));
+				Assert.That (index[0], Is.EqualTo ((1, second.Uid)));
+				Assert.That (inbox.ReadRows ([index[1].Uid]).Single ().Subject, Is.EqualTo ("Unread"));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
 		public void RefinementUsesIndexedMetadataInResultOrderWithoutOpeningMessages ()
 		{
 			var root = Directory.CreateTempSubdirectory ();

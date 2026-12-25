@@ -824,7 +824,7 @@ namespace DoodleMail.Desktop {
 			try {
 				var viewportWork = Task.CompletedTask;
 
-				if (IsRemote || target != location) {
+				if (CanSearchImap || target != location) {
 					// Detach the list before draining its queue: a live viewport can enqueue
 					// more page reads, and canceling the watcher does not cancel a server sort.
 					var viewport = Messages.ViewportWork;

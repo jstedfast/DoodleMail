@@ -49,13 +49,13 @@ namespace DoodleMail.Desktop {
 		}
 
 		bool CanMoveFromView {
-			get { return location.Kind != Destination.Outbox || SearchHitsReady; }
+			get { return location.Kind is not (Destination.Outbox or Destination.UnifiedInbox) || SearchHitsReady; }
 		}
 
 		HashSet<Location> FilingSources ()
 		{
 			if (SearchHitsReady)
-				return SelectedHits ().Select (hit => hit.Folder).ToHashSet ();
+				return SelectedHitFolders ().ToHashSet ();
 
 			return [location.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : location];
 		}
@@ -250,13 +250,30 @@ namespace DoodleMail.Desktop {
 		}
 
 		sealed record FilingSelection (Location Source, FolderResult? View, FolderResult? Result, (int Start, int End)[] Ranges,
-			IFolderEntry[] Rows, bool WholeResult, InboxRow[] Preview);
+			IFolderEntry[] Rows, bool WholeResult, InboxRow[] Preview)
+		{
+			/// <summary>
+			/// Gets the source groups captured before a cross-folder drag or confirmation.
+			/// </summary>
+			internal HitGroup[]? Groups { get; init; }
+
+			/// <summary>
+			/// Gets the captured folder-local UIDs for a logical selection in one Unified Inbox source.
+			/// </summary>
+			internal UniqueId[]? Uids { get; init; }
+
+			/// <summary>
+			/// Gets the full selection size without reading unloaded rows.
+			/// </summary>
+			internal int Count => Groups?.Sum (group => group.Count) ?? (Result == null ? Rows.Length : Ranges.Sum (range => range.End - range.Start));
+		}
 
 		FilingSelection CaptureFilingSelection (IFolderEntry? clicked)
 		{
 			if (SearchHitsReady) {
-				return new FilingSelection (location, Messages.SelectableResult, null, [], clicked == null ? SelectedHits () : [clicked],
-					clicked == null && Messages.SelectedResult != null, []);
+				return new FilingSelection (location, Messages.SelectableResult, null, [], [], clicked == null && Messages.SelectedResult != null, []) {
+					Groups = SelectedHits (clicked is SearchHit hit ? [hit] : null)
+				};
 			}
 
 			var result = clicked == null ? Messages.SelectedResult : null;
@@ -280,7 +297,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var selection = CaptureFilingSelection (null);
-			int count = selection.Result == null ? selection.Rows.Length : selection.Ranges.Sum (range => range.End - range.Start);
+			int count = selection.Count;
 
 			if (count == 0)
 				return;
@@ -311,13 +328,13 @@ namespace DoodleMail.Desktop {
 			var state = search;
 			var verb = move ? "Move" : "Copy";
 
-			if (whole && (await MessageBox.ShowAsync (this, $"{verb} all {result?.Count ?? rows.Length:N0} messages to {choice.Path}?",
+			if (whole && (await MessageBox.ShowAsync (this, $"{verb} all {selection.Count:N0} messages to {choice.Path}?",
 				$"{verb} messages", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes ||
 				target != location || !ReferenceEquals (view, Messages.SelectableResult) || !CanTransferSelection))
 				return;
 
-			if (state is { Combined: true }) {
-				FileSearchHits (state, rows.Cast<SearchHit> ().ToArray (), verb, choice.Target, move, choice.Key);
+			if (state is { Combined: true } && selection.Groups is { } groups) {
+				FileSearchHits (state, groups, verb, choice.Target, move, choice.Key);
 				return;
 			}
 
@@ -427,7 +444,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void FileSearchHits (FolderSearch state, SearchHit[] hits, string verb, Location? destination, bool move,
+		void FileSearchHits (FolderSearch state, HitGroup[] hits, string verb, Location? destination, bool move,
 			string? recent = null, SpecialFolder? role = null)
 		{
 			if (hits.Length == 0)
@@ -446,7 +463,7 @@ namespace DoodleMail.Desktop {
 			CancelAutoRead ();
 			movingSelection = true;
 			UpdateFilingButtons ();
-			Status.Text = $"{verb}: {hits.Length:N0} messages...";
+			Status.Text = $"{verb}: {hits.Sum (group => group.Count):N0} messages...";
 
 			QueueFolderWork (async previous => {
 				var changed = new HashSet<Location> ();
@@ -455,14 +472,14 @@ namespace DoodleMail.Desktop {
 				try {
 					await previous;
 
-					foreach (var group in hits.GroupBy (hit => hit.Folder, hit => hit.Entry)) {
+					foreach (var group in hits) {
 						stop.ThrowIfCancellationRequested ();
 
-						var target = group.Key;
-						var rows = group.ToArray ();
+						var target = group.Folder;
+						var rows = group.Hits.Select (hit => hit.Entry).ToArray ();
 
 						if (destination != null) {
-							var selection = new FilingSelection (target, null, null, [], rows, false, []);
+							var selection = new FilingSelection (target, null, null, [], rows, false, []) { Uids = group.Uids };
 
 							await TransferSelectionAsync (selection, destination, move, () => {
 								changed.Add (destination);
@@ -472,10 +489,10 @@ namespace DoodleMail.Desktop {
 							}, stop);
 						} else if (role is { } special) {
 							changed.Add (target);
-							await MoveSearchGroupAsync (target, rows, special, changed, stop);
+							await MoveSearchGroupAsync (target, rows, group.Uids, special, changed, stop);
 						}
 
-						completed += rows.Length;
+						completed += group.Count;
 					}
 
 					if (recent != null)
@@ -509,12 +526,12 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
-		async Task MoveSearchGroupAsync (Location target, IFolderEntry[] rows, SpecialFolder role, HashSet<Location> changed, CancellationToken stop)
+		async Task MoveSearchGroupAsync (Location target, IFolderEntry[] rows, UniqueId[]? uids, SpecialFolder role, HashSet<Location> changed, CancellationToken stop)
 		{
 			if (target.Account == null) {
 				var source = GetLocalFolder (target);
 				var local = (role == SpecialFolder.Archive ? archiveTarget : trashTarget) ?? throw new InvalidOperationException ($"No local {role} folder was found.");
-				var ids = await ResolveMoveUidsAsync (source, null, [], rows, stop);
+				var ids = uids?.ToList () ?? await ResolveMoveUidsAsync (source, null, [], rows, stop);
 
 				changed.Add (new Location (Destination.Local, Folder: local.Name, LocalId: local.Id));
 				await FolderActions.MoveSelectionAsync (source, local, ids, stop);
@@ -525,7 +542,7 @@ namespace DoodleMail.Desktop {
 
 				var source = await client.GetFolderAsync (target.Folder, stop);
 				var folder = await FolderActions.ResolveMoveDestinationAsync (client, role, stop, target.Account.Archive);
-				var ids = await ResolveMoveUidsAsync (source, null, [], rows, stop);
+				var ids = uids?.ToList () ?? await ResolveMoveUidsAsync (source, null, [], rows, stop);
 
 				if (folder != null)
 					changed.Add (target with { Folder = folder.FullName });
@@ -553,7 +570,7 @@ namespace DoodleMail.Desktop {
 
 			var receiver = other ?? client;
 			IMailFolder folder = destination.Account == null ? GetLocalFolder (destination) : await receiver!.GetFolderAsync (destination.Folder, stop);
-			var ids = await ResolveMoveUidsAsync (source, selection.Result, selection.Ranges, selection.Rows, stop);
+			var ids = selection.Uids?.ToList () ?? await ResolveMoveUidsAsync (source, selection.Result, selection.Ranges, selection.Rows, stop);
 
 			if (move && client != null && (separate ? !client.Capabilities.Contains (ImapCapability.UidPlus) :
 				!client.Capabilities.Contains (ImapCapability.Move) && (FolderActions.MarksDeletedInPlace (client) || client.Capabilities.Contains (ImapCapability.GMailExt1))))

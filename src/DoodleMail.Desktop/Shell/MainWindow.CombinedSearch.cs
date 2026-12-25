@@ -17,18 +17,71 @@ namespace DoodleMail.Desktop {
 			return row is SearchHit hit ? hit.Entry : row;
 		}
 
-		SearchHit[] SelectedHits ()
+		sealed record HitGroup (Location Folder, SearchHit[] Hits, UniqueId[]? Uids = null)
 		{
-			if (Messages.ItemsSource is not SearchHit[] hits)
-				return [];
+			/// <summary>
+			/// Gets the number of selected memberships, including unloaded Unified Inbox positions.
+			/// </summary>
+			internal int Count => Uids?.Length ?? Hits.Length;
+		}
 
-			if (Messages.SelectedResult != null)
-				return hits;
+		IEnumerable<SearchHit> ResidentHits ()
+		{
+			return Messages.ItemsSource is VirtualMessageList list ? list.ResidentRows.OfType<SearchHit> () :
+				Messages.ItemsSource as SearchHit[] ?? [];
+		}
 
-			if (Messages.SelectedRanges is { Length: > 0 } ranges)
-				return ranges.SelectMany (range => hits[range.Start..range.End]).ToArray ();
+		(int Start, int End)[] SelectedHitRanges ()
+		{
+			return Messages.SelectedResult is { } all ? [(0, all.Count)] : Messages.SelectedRanges;
+		}
 
-			return Messages.CaptureSelectedMessages ().Cast<SearchHit> ().ToArray ();
+		IEnumerable<Location> SelectedHitFolders ()
+		{
+			if (search?.Unified is { } view && SelectedHitRanges () is { Length: > 0 } ranges) {
+				var seen = new HashSet<int> ();
+
+				foreach (var (start, end) in ranges) {
+					for (int i = start; i < end; i++) {
+						int source = view.Index[i].Source;
+
+						if (seen.Add (source))
+							yield return view.Sources[source].Target;
+
+						if (seen.Count == view.Sources.Length)
+							yield break;
+					}
+				}
+			} else {
+				foreach (var group in SelectedHits ())
+					yield return group.Folder;
+			}
+		}
+
+		HitGroup[] SelectedHits (SearchHit[]? explicitHits = null)
+		{
+			IEnumerable<SearchHit> selected;
+
+			if (explicitHits != null) {
+				selected = explicitHits;
+			} else if (search?.Unified is { } view && SelectedHitRanges () is { Length: > 0 } ranges) {
+				var groups = new List<HitGroup> ();
+
+				foreach (var (index, uids) in view.Index.SelectedUids (ranges)) {
+					var source = view.Sources[index];
+					var ids = uids.Select (uid => new UniqueId (source.Validity, checked ((uint) uid))).ToArray ();
+
+					groups.Add (new HitGroup (source.Target, [], ids));
+				}
+
+				return groups.ToArray ();
+			} else if (Messages.ItemsSource is SearchHit[] hits && SelectedHitRanges () is { Length: > 0 } selectedRanges) {
+				selected = selectedRanges.SelectMany (range => hits[range.Start..range.End]);
+			} else {
+				selected = Messages.CaptureSelectedMessages ().OfType<SearchHit> ();
+			}
+
+			return selected.GroupBy (hit => hit.Folder).Select (group => new HitGroup (group.Key, group.ToArray ())).ToArray ();
 		}
 
 		// Exhaust each snapshot before borrowing the reader connection for a different account.

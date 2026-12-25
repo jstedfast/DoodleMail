@@ -46,8 +46,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="seed">Suggested sender or mailing list from the selected messages.</param>
 		/// <param name="lookup">Provides cached address and mailing list suggestions for the chosen scope.</param>
 		/// <param name="searches">Saved definitions for choosing and validating query: references.</param>
+		/// <param name="unified">Whether the selected folder spans Inboxes rather than a single account.</param>
 		internal SearchOptionsWindow (string text, SearchSyntax syntax, bool remoteFolder, SearchArea area, FolderSearchOptions? seed = null,
-			SearchValueLookup? lookup = null, IReadOnlyList<SavedSearch>? searches = null)
+			SearchValueLookup? lookup = null, IReadOnlyList<SavedSearch>? searches = null, bool unified = false)
 		{
 			this.syntax = syntax;
 			this.remoteFolder = remoteFolder;
@@ -55,6 +56,13 @@ namespace DoodleMail.Desktop {
 			this.searches = searches ?? [];
 
 			InitializeComponent ();
+
+			if (unified) {
+				foreach (var item in ScopePicker.Items.OfType<ComboBoxItem> ()) {
+					if (item.Tag is SearchScope.Subfolders or SearchScope.CurrentAccount)
+						item.IsEnabled = false;
+				}
+			}
 
 			Area = area;
 			ScopePicker.SelectedValue = area.Scope;

@@ -78,7 +78,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches);
+				FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (CanSearchImap), savedSearches);
 			} catch (FormatException ex) {
 				await MessageBox.ShowAsync (owner, ex.Message, "Cannot save search", MessageBoxButton.OK, MessageBoxImage.Warning);
 				return;
@@ -90,6 +90,7 @@ namespace DoodleMail.Desktop {
 			var folder = target.Account == null ? FolderTree.FolderLabel (target) : target.Folder;
 			var scope = area.Scope switch {
 				SearchScope.AllAccounts => "All accounts",
+				_ when target.Kind == Destination.UnifiedInbox => "Unified Inbox",
 				SearchScope.CurrentAccount => anchor == "local" ? "Local Folders" : account,
 				SearchScope.Subfolders => $"{account} / {folder} and subfolders",
 				_ => $"{account} / {folder}"
@@ -175,7 +176,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				bool remote = target.Account is { Provider: not MailHost.Pop3 };
+				bool remote = target.Kind == Destination.UnifiedInbox || target.Account is { Provider: not MailHost.Pop3 };
 
 				FolderQuery.Parse (saved.Text, saved.Field, saved.Descending, saved.Filter, saved.Syntax, saved.Area.CanSearchRemote (remote), savedSearches);
 			} catch (FormatException ex) {

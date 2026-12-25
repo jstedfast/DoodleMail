@@ -116,12 +116,12 @@ namespace DoodleMail.Desktop {
 		{
 			var target = (Location) row.Tag!;
 
-			return nodes.GetValueOrDefault (target) == row || aliases.GetValueOrDefault (target) == row;
+			return target.Kind != Destination.UnifiedInbox && (nodes.GetValueOrDefault (target) == row || aliases.GetValueOrDefault (target) == row);
 		}
 
 		static bool IsOrdinary (TreeViewItem node)
 		{
-			if (node.Tag is not Location target || target.Kind is Destination.Inbox or Destination.Outbox)
+			if (node.Tag is not Location target || target.Kind is Destination.Inbox or Destination.Outbox or Destination.UnifiedInbox)
 				return false;
 
 			return target.Account?.Provider != MailHost.Pop3 &&
@@ -254,6 +254,13 @@ namespace DoodleMail.Desktop {
 		/// <returns>Captured mailbox locations and display paths.</returns>
 		internal IEnumerable<(Location Target, string Path)> SearchFolders (Location selected, SearchArea area)
 		{
+			if (selected.Kind == Destination.UnifiedInbox && area.Scope != SearchScope.AllAccounts) {
+				foreach (var inbox in nodes.Keys.Where (target => target.IsInboxSource))
+					yield return (inbox, AccountName (inbox.Account) + DisplaySeparator + "Inbox");
+
+				yield break;
+			}
+
 			if (area.Scope == SearchScope.CurrentFolder) {
 				yield return (selected, SearchFolderName (selected).Path);
 				yield break;
@@ -320,7 +327,7 @@ namespace DoodleMail.Desktop {
 		internal IEnumerable<(Location Target, string Key, string Name, string Path)> FilingDestinations ()
 		{
 			foreach (var (target, row) in nodes) {
-				if (target.Kind == Destination.Outbox || target.Account?.Provider == MailHost.Pop3 ||
+				if (target.Kind is Destination.Outbox or Destination.UnifiedInbox || target.Account?.Provider == MailHost.Pop3 ||
 					(Details (row).Attributes & (FolderAttributes.NoSelect | FolderAttributes.NonExistent)) != 0)
 					continue;
 

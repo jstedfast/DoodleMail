@@ -162,7 +162,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		void UpdateFolderHeader ()
 		{
-			bool smart = FolderTree.SelectedSmartFolder != null;
+			bool smart = FolderTree.SelectedSmartFolder != null || FolderTree.SelectedLocation?.Kind == Destination.UnifiedInbox;
 			bool outbox = FolderTree.SelectedLocation?.Kind == Destination.Outbox;
 
 			SendEml.IsVisible = !smart && outbox;
@@ -195,7 +195,7 @@ namespace DoodleMail.Desktop {
 
 		void UpdateLocalCounts ()
 		{
-			var folder = !IsRemote && FolderTree.SelectedLocation == location ? GetLocalFolder (location) : null;
+			var folder = !IsRemote && location.Kind != Destination.UnifiedInbox && FolderTree.SelectedLocation == location ? GetLocalFolder (location) : null;
 
 			if (folder != null) {
 				folder.Status (StatusItems.Count | StatusItems.Unread);
@@ -228,6 +228,9 @@ namespace DoodleMail.Desktop {
 
 		LocalFolder GetLocalFolder (Location target)
 		{
+			if (target.Kind == Destination.UnifiedInbox)
+				throw new InvalidOperationException ("Select a source mailbox in the Unified Inbox.");
+
 			return archive!.GetFolder (target.Kind == Destination.Outbox ? LocalMailbox.Outbox : target.LocalId);
 		}
 
@@ -277,7 +280,7 @@ namespace DoodleMail.Desktop {
 		bool CanFileSelected (LocalFolder? target)
 		{
 			if (search is { Combined: true })
-				return target != null && CanTransferSelection && SelectedHits ().All (hit => hit.Entry is ArchiveRow && hit.Folder.LocalId != target.Id);
+				return target != null && CanTransferSelection && SelectedHitFolders ().All (folder => folder.Account == null && folder.LocalId != target.Id);
 
 			return target != null && FolderTree.SelectedLocation == location && !IsRemote &&
 				location.Kind != Destination.Outbox && Messages.SelectedItem is ArchiveRow && location.LocalId != target.Id;
@@ -297,10 +300,19 @@ namespace DoodleMail.Desktop {
 			DeleteButton.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
 		}
 
-		void OnFileSelected (object sender, RoutedEventArgs e)
+		async void OnFileSelected (object sender, RoutedEventArgs e)
 		{
 			if (search is { Combined: true } state && junkTarget != null && CanFileSelected (junkTarget)) {
-				FileSearchHits (state, SelectedHits (), "Move to Junk", new Location (Destination.Local, Folder: junkTarget.Name, LocalId: junkTarget.Id), true);
+				var target = junkTarget;
+				var groups = SelectedHits ();
+
+				if (Messages.SelectedResult is { } all && await MessageBox.ShowAsync (this, $"Move all {all.Count:N0} messages to Junk?",
+					"Move to Junk", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				if (search == state && target == junkTarget && CanFileSelected (target))
+					FileSearchHits (state, groups, "Move to Junk", new Location (Destination.Local, Folder: target.Name, LocalId: target.Id), true);
+
 				return;
 			}
 
@@ -368,6 +380,8 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
+		bool CanSearchImap => IsRemote || location.Kind == Destination.UnifiedInbox;
+
 		void OnFolderSelected (Location? selected)
 		{
 			if (FolderTree.SelectedSmartFolder != null)
@@ -418,6 +432,9 @@ namespace DoodleMail.Desktop {
 
 			ResetSearch ();
 			location = selected;
+			bool unified = selected.Kind == Destination.UnifiedInbox;
+
+			ScopePicker.SetUnifiedInbox (unified);
 			AcknowledgeTaskbarEnvelope (selected);
 			UpdateDeletedVisibilityOption ();
 			UpdateEmptyButton ();
@@ -427,7 +444,8 @@ namespace DoodleMail.Desktop {
 				selected is { Kind: Destination.Account, Account: { } owner } && (selected.Folder == owner.Sent ||
 					(FolderTree.AccountFolderAttributes (selected) & (FolderAttributes.Sent | FolderAttributes.Drafts)) != 0);
 
-			Messages.SetSortFolder (selected is { Kind: Destination.Account, Account: { } account }
+			Messages.SetSortFolder (unified ? FolderSortPreference.UnifiedInbox :
+				selected is { Kind: Destination.Account, Account: { } account }
 				? FolderSortPreference.Account (account, selected.Folder)
 				: FolderSortPreference.Local (selected.Kind == Destination.Outbox ? LocalMailbox.Outbox : selected.LocalId), showRecipients);
 
@@ -444,10 +462,13 @@ namespace DoodleMail.Desktop {
 				Messages.ApplySavedSearch (saved);
 			}
 
-			if (IsRemote) {
+			if (unified || IsRemote) {
 				Import.IsEnabled = false;
 
 				StartSortedList (saved?.Text ?? string.Empty, timing, submittedSyntax: saved?.Syntax, preserveViewport: refreshing);
+
+				if (unified)
+					return;
 
 				try {
 					if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))

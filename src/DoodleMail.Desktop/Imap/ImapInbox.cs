@@ -1381,6 +1381,26 @@ namespace DoodleMail.Desktop {
 				}
 			}
 
+			var reader = await GetReaderAsync (book, account, connection, cancellationToken).ConfigureAwait (false);
+
+			await DownloadAsync (account, reader, folder, key, cancellationToken, progress).ConfigureAwait (false);
+			timing.Mark ("downloaded-after-connect");
+
+			return ReadCached (account, key, cancellationToken, timing, progress);
+		}
+
+		/// <summary>
+		/// Borrows an authenticated client for a known mailbox without rediscovering folders or loading a first page.
+		/// </summary>
+		/// <remarks>
+		/// The caller serializes use of the connection. Switching accounts closes the old session;
+		/// the connection owns the returned client until it is replaced or disposed.
+		/// </remarks>
+		internal static async Task<ImapClient> GetReaderAsync (AccountBook book, MailAccount account, ReaderConnection connection, CancellationToken cancellationToken)
+		{
+			if (connection.For (account.Id) is { } client)
+				return client;
+
 			connection.Dispose ();
 
 			var reader = ImapDiagnostics.CreateClient ();
@@ -1393,10 +1413,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			connection.Keep (account.Id, reader);
-			await DownloadAsync (account, reader, folder, key, cancellationToken, progress).ConfigureAwait (false);
-			timing.Mark ("downloaded-after-connect");
-
-			return ReadCached (account, key, cancellationToken, timing, progress);
+			return reader;
 		}
 
 		/// <summary>

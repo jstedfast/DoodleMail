@@ -118,8 +118,8 @@ namespace DoodleMail.Desktop {
 			if (deliveryStop.IsCancellationRequested || location != FolderTree.SelectedLocation)
 				return;
 
-			if (Messages.ItemsSource is SearchHit[] hits) {
-				foreach (var hit in hits) {
+			if (search is { Combined: true }) {
+				foreach (var hit in ResidentHits ()) {
 					if (CaptureReplyTarget (hit.Folder, hit.Entry) == target)
 						hit.UpdateFlags (answered: true);
 				}

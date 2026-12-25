@@ -833,7 +833,7 @@ namespace DoodleMail.Desktop {
 		{
 			var selected = CaptureSelectedMessages ();
 
-			filterHits = source is SearchHit[] ? selected.OfType<SearchHit> ().Select (hit => hit.Identity).ToHashSet () : null;
+			filterHits = selected.OfType<SearchHit> ().Select (hit => hit.Identity).ToHashSet ();
 			filterSelection = selected.Where (item => item is not SearchHit and not InboxRow { Uid.Validity: not 0 }).Select (ConversationRow.Key).ToHashSet ();
 			filterUids = selected.OfType<InboxRow> ().Where (row => row.Uid.Validity != 0)
 				.Select (row => (row.Uid.Validity, row.Uid.Id)).ToHashSet ();
@@ -1548,6 +1548,9 @@ namespace DoodleMail.Desktop {
 			menu.Items.Add (new MenuItem { Header = "Sort by", IsEnabled = false });
 
 			foreach (var field in Enum.GetValues<MailSortField> ()) {
+				if (field == MailSortField.Index && sortFolder == FolderSortPreference.UnifiedInbox)
+					continue;
+
 				if (field == (ShowRecipients ? MailSortField.From : MailSortField.To))
 					continue;
 
@@ -1691,6 +1694,9 @@ namespace DoodleMail.Desktop {
 
 		void ApplySort (MailSortField field, bool descending)
 		{
+			if (field == MailSortField.Index && sortFolder == FolderSortPreference.UnifiedInbox)
+				field = MailSortField.Date;
+
 			if (field != SortField || descending != Descending)
 				ForgetFilterViewport ();
 
@@ -2070,8 +2076,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="firstPage">Signals that the initial result is ready.</param>
 		/// <param name="initialRows">Optional rows already available by absolute index.</param>
 		/// <param name="readCached">Optional cache lookup used before loading gaps.</param>
+		/// <param name="combined">Keep cross-mailbox rows flat even when conversation grouping is enabled.</param>
 		/// <exception cref="InvalidOperationException">
-		/// Conversation mode is enabled.
+		/// Conversation mode is enabled for a single mailbox.
 		/// </exception>
 		/// <exception cref="ArgumentOutOfRangeException">
 		/// The result count is negative.
@@ -2081,9 +2088,9 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal void SetVirtualSource (int count, Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> loadRange, Action<Exception> reportError, Action firstPage,
 			IReadOnlyDictionary<int, object>? initialRows = null,
-			Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>>? readCached = null)
+			Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>>? readCached = null, bool combined = false)
 		{
-			if (threaded)
+			if (threaded && !combined)
 				throw new InvalidOperationException ("A threaded list requires an incremental source.");
 
 			bool ready = count == 0 || initialRows is { Count: > 0 };

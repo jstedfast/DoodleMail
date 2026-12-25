@@ -52,7 +52,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			if (clicked is SearchHit || clicked == null && search is { Combined: true }) {
-				MarkSearchHits (clicked is SearchHit hit ? [hit] : SelectedHits (), MessageFlags.Flagged, flagged, clicked != null);
+				MarkSearchHits (SelectedHits (clicked is SearchHit hit ? [hit] : null), MessageFlags.Flagged, flagged, clicked != null);
 				return;
 			}
 
@@ -361,7 +361,7 @@ namespace DoodleMail.Desktop {
 		void MarkSelection (bool read, bool automatic, IFolderEntry[]? explicitRows = null)
 		{
 			if (explicitRows is [SearchHit, ..] || explicitRows == null && search is { Combined: true }) {
-				MarkSearchHits (explicitRows?.Cast<SearchHit> ().ToArray () ?? SelectedHits (), MessageFlags.Seen, read, automatic || explicitRows != null, automatic);
+				MarkSearchHits (SelectedHits (explicitRows?.Cast<SearchHit> ().ToArray ()), MessageFlags.Seen, read, automatic || explicitRows != null, automatic);
 				return;
 			}
 
@@ -467,13 +467,14 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
-		void MarkSearchHits (SearchHit[] hits, MessageFlags flag, bool set, bool background, bool automatic = false)
+		void MarkSearchHits (HitGroup[] hits, MessageFlags flag, bool set, bool background, bool automatic = false)
 		{
 			if (hits.Length == 0)
 				return;
 
 			var state = search;
 			bool provisional = state is { Combined: true, Busy: true };
+			int total = hits.Sum (group => group.Count);
 			var request = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var stop = request.Token;
 
@@ -482,7 +483,7 @@ namespace DoodleMail.Desktop {
 				marking = request;
 				MarkPanel.IsVisible = StopMark.IsEnabled = true;
 				StopMark.Content = "Cancel";
-				MarkProgress.Text = $"Waiting to update {hits.Length:N0} messages...";
+				MarkProgress.Text = $"Waiting to update {total:N0} messages...";
 				UpdateFilingButtons ();
 			}
 
@@ -494,61 +495,72 @@ namespace DoodleMail.Desktop {
 				try {
 					await previous;
 
-					// Server results may have replaced the clicked cache rows while the edit waited in the queue.
 					if (provisional && search == state && Messages.ItemsSource is SearchHit[] current) {
 						var displayed = current.ToDictionary (hit => hit.Identity);
 
-						hits = Array.ConvertAll (hits, hit => displayed.GetValueOrDefault (hit.Identity, hit));
+						hits = Array.ConvertAll (hits, group => group with {
+							Hits = Array.ConvertAll (group.Hits, hit => displayed.GetValueOrDefault (hit.Identity, hit))
+						});
 					}
 
-					foreach (var group in hits.GroupBy (hit => hit.Folder)) {
-						var target = group.Key;
+					foreach (var group in hits) {
+						var target = group.Folder;
 						var local = target.Account == null ? GetLocalFolder (target) : null;
 						using var lease = target.Account == null ? null : await Task.Run (() => ImapInbox.OpenFlagJournal (target.Account, stop), stop);
 
-						foreach (var batch in group.Chunk (OfflineImapAccount.SummaryFetchBatchSize)) {
+						foreach (var (start, length) in SelectionBatches ([(0, group.Count)], OfflineImapAccount.SummaryFetchBatchSize)) {
 							stop.ThrowIfCancellationRequested ();
 
-							if (local != null) {
-								var ids = batch.Select (hit => new UniqueId (local.UidValidity, checked ((uint) ((ArchiveRow) hit.Entry).Uid))).ToArray ();
+							var selected = group.Uids == null ? group.Hits[start..(start + length)] : [];
+							var batch = group.Uids?[start..(start + length)] ?? Array.ConvertAll (selected, hit => hit.Entry is InboxRow row ? row.Uid :
+								new UniqueId (local!.UidValidity, checked ((uint) ((ArchiveRow) hit.Entry).Uid)));
 
+							if (local != null) {
 								if (flag == MessageFlags.Seen) {
-									await Task.Run (() => archive!.SetSelectionUnread (local.Id, ids, !set), stop);
+									await Task.Run (() => archive!.SetSelectionUnread (local.Id, batch, !set), stop);
 								} else {
 									if (local.Access != FolderAccess.ReadWrite)
 										await local.OpenAsync (FolderAccess.ReadWrite, stop);
 
 									if (set)
-										await local.AddFlagsAsync (ids, flag, true, stop);
+										await local.AddFlagsAsync (batch, flag, true, stop);
 									else
-										await local.RemoveFlagsAsync (ids, flag, true, stop);
+										await local.RemoveFlagsAsync (batch, flag, true, stop);
 								}
 							} else {
 								await Task.Run (() => {
 									var cache = lease!.Account;
 									var folder = ImapInbox.FlagFolder (cache, target.Folder);
-									var rows = batch.Select (hit => (InboxRow) hit.Entry).ToArray ();
-									var ids = rows.Select (row => row.Uid).ToArray ();
+									var rows = group.Uids == null ? Array.ConvertAll (selected, hit => (InboxRow) hit.Entry) : null;
 
-									QueueMembershipFlags (cache, folder, ids, rows, set, flag, stop);
+									QueueMembershipFlags (cache, folder, batch, rows, set, flag, stop);
 								}, stop);
+
 								accounts[target.Account!.Id] = target;
 							}
 
-							foreach (var hit in batch)
+							if (search == state && Messages.ItemsSource is VirtualMessageList) {
+								var changed = batch.Select (id => id.Id).ToHashSet ();
+
+								selected = ResidentHits ().Where (hit => hit.Folder == target && (hit.Entry is InboxRow remote ?
+									remote.Uid.Validity == batch[0].Validity && changed.Contains (remote.Uid.Id) :
+									changed.Contains (checked ((uint) ((ArchiveRow) hit.Entry).Uid)))).ToArray ();
+							}
+
+							foreach (var hit in selected)
 								hit.UpdateFlags (unread: flag == MessageFlags.Seen ? !set : null, flagged: flag == MessageFlags.Flagged ? set : null);
 
 							saved += batch.Length;
 
 							if (marking == request)
-								MarkProgress.Text = $"{saved:N0} of {hits.Length:N0} saved.";
+								MarkProgress.Text = $"{saved:N0} of {total:N0} saved.";
 						}
 
 						if (local != null)
 							ShowFolderUnread (target, local.UnreadCount);
 					}
 
-					if (flag == MessageFlags.Seen && hits.Any (hit => hit.Entry is ArchiveRow))
+					if (flag == MessageFlags.Seen && hits.Any (hit => hit.Folder.Account == null))
 						UpdateLocalCounts ();
 
 					foreach (var target in accounts.Values) {
@@ -717,38 +729,42 @@ namespace DoodleMail.Desktop {
 		/// Call on the folder queue before resolving folders. Replay can lend the connection to the
 		/// reader and return with a different authenticated client. Before a move, leave acknowledged
 		/// folders for the watcher to count once the source and destination have settled.
+		/// Parallel Inbox checks reserve their clients exclusively and never service shared reader work.
 		/// </remarks>
-		async Task<ImapClient> SynchronizeFlagChangesAsync (Location target, ImapClient client, CancellationToken cancellationToken, bool deferCounts = false)
+		async Task<ImapClient> SynchronizeFlagChangesAsync (Location target, ImapClient client, CancellationToken cancellationToken,
+			bool deferCounts = false, bool dedicated = false)
 		{
 			if (!await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), cancellationToken))
 				return client;
 
-			var pending = await ReplayFlagChangesAsync (target, client, cancellationToken, deferCounts);
+			var pending = await ReplayFlagChangesAsync (target, client, cancellationToken, deferCounts, dedicated);
 
 			if (pending != null && await Task.Run (() => ImapInbox.HasPendingChanges (target.Account!), cancellationToken))
 				throw new InvalidOperationException (pending);
 
-			return connection.For (target.Account!.Id) ?? client;
+			return dedicated ? client : connection.For (target.Account!.Id) ?? client;
 		}
 
 		/// <summary>
 		/// Sends journaled flag edits on the borrowed IMAP connection and optionally refreshes counts for confirmed batches.
 		/// </summary>
 		/// <returns>A status message if edits were rejected or remain pending; otherwise null.</returns>
-		async Task<string?> ReplayFlagChangesAsync (Location target, ImapClient client, CancellationToken cancellationToken, bool deferCounts = false)
+		async Task<string?> ReplayFlagChangesAsync (Location target, ImapClient client, CancellationToken cancellationToken,
+			bool deferCounts = false, bool dedicated = false)
 		{
-			await ServicePendingReadAsync (target);
+			if (!dedicated) {
+				await ServicePendingReadAsync (target);
+				client = connection.For (target.Account!.Id) ?? client;
+			}
 
 			cancellationToken.ThrowIfCancellationRequested ();
-
-			client = connection.For (target.Account!.Id) ?? client;
 
 			using var lease = await Task.Run (() => ImapInbox.OpenFlagJournal (target.Account!, cancellationToken), cancellationToken);
 			var cache = lease.Account;
 
 			if (!cache.HasJournalEntries) {
 				if (!deferCounts)
-					await RefreshFolderUnreadCountsAsync (target, client, cancellationToken);
+					await RefreshFolderUnreadCountsAsync (target, client, cancellationToken, dedicated);
 
 				return null;
 			}
@@ -763,7 +779,7 @@ namespace DoodleMail.Desktop {
 					yielded = false;
 					totalRejected += await Task.Run (() => cache.ReplayFlagChangesAsync (client,
 						folder => Dispatcher.UIThread.InvokeAsync (() => acknowledgedFolders.Add (target with { Folder = folder.FullName })).GetTask (),
-						() => yielded = Volatile.Read (ref pendingRead) != null, cancellationToken), cancellationToken);
+						() => yielded = !dedicated && Volatile.Read (ref pendingRead) != null, cancellationToken), cancellationToken);
 
 					// DownloadMessageAsync needs the same cache gate that replay holds inside its callbacks.
 					if (yielded) {
@@ -777,13 +793,13 @@ namespace DoodleMail.Desktop {
 			} finally {
 				// A foreground selection also interrupts the watcher. Lend the released connection
 				// to that reader before reconciling visible flags or querying mailbox-wide counts.
-				if (!deliveryStop.IsCancellationRequested)
+				if (!dedicated && !deliveryStop.IsCancellationRequested)
 					await ServicePendingReadAsync (target);
 
 				// Successful replay confirms the state already projected by the journal. Only
 				// rejected, interrupted or blocked edits may require a correction on screen.
-				if ((rejected != 0 || cache.HasJournalEntries) && !deliveryStop.IsCancellationRequested && Messages.ItemsSource is SearchHit[] hits) {
-					var affected = hits.Where (hit => hit.Folder.Account?.Id == target.Account!.Id && hit.Entry is InboxRow).ToArray ();
+				if ((rejected != 0 || cache.HasJournalEntries) && !deliveryStop.IsCancellationRequested && search is { Combined: true }) {
+					var affected = ResidentHits ().Where (hit => hit.Folder.Account?.Id == target.Account!.Id && hit.Entry is InboxRow).ToArray ();
 					var states = await Task.Run (() => affected.Select (hit => cache.GetCachedMembership (((InboxRow) hit.Entry).Key)).ToArray ());
 
 					for (int i = 0; i < affected.Length; i++) {
@@ -825,7 +841,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (!deferCounts && client.IsConnected && !cancellationToken.IsCancellationRequested)
-				await RefreshFolderUnreadCountsAsync (target, client, cancellationToken);
+				await RefreshFolderUnreadCountsAsync (target, client, cancellationToken, dedicated);
 
 			if (rejected > 0 && search is { Query.Filter: FolderFilter.Flagged } filtered && filtered.Target.Account?.Id == target.Account?.Id)
 				RefreshMembershipFilter (filtered.Target, FolderFilter.Flagged);
@@ -838,15 +854,16 @@ namespace DoodleMail.Desktop {
 			};
 		}
 
-		async Task RefreshFolderUnreadCountsAsync (Location target, ImapClient client, CancellationToken cancellationToken)
+		async Task RefreshFolderUnreadCountsAsync (Location target, ImapClient client, CancellationToken cancellationToken, bool dedicated = false)
 		{
 			foreach (var changed in acknowledgedFolders.Where (entry => entry.Account!.Id == target.Account!.Id).ToArray ()) {
 				try {
-					await ServicePendingReadAsync (target);
+					if (!dedicated) {
+						await ServicePendingReadAsync (target);
+						client = connection.For (target.Account!.Id) ?? client;
+					}
 
 					cancellationToken.ThrowIfCancellationRequested ();
-
-					client = connection.For (target.Account!.Id) ?? client;
 
 					var folder = await client.GetFolderAsync (changed.Folder, cancellationToken);
 					int count = await FolderActions.ReadUnreadCountAsync (folder, cancellationToken, client);

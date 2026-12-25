@@ -33,7 +33,9 @@ namespace DoodleMail.Desktop {
 			/// <summary>
 			/// Provides cached and current results for the selected folder.
 			/// </summary>
-			public readonly IFolderSource Folder;
+			public IFolderSource Folder => source ?? throw new InvalidOperationException ("A unified view has no single source mailbox.");
+
+			readonly IFolderSource? source;
 
 			/// <summary>
 			/// Search text and sort order shared by the cache and server requests.
@@ -49,7 +51,7 @@ namespace DoodleMail.Desktop {
 			/// Gets whether result positions span multiple possible source mailboxes.
 			/// </summary>
 			public bool Combined {
-				get { return Area.Scope != SearchScope.CurrentFolder; }
+				get { return Target.Kind == Destination.UnifiedInbox || Area.Scope != SearchScope.CurrentFolder; }
 			}
 
 			/// <summary>
@@ -85,6 +87,11 @@ namespace DoodleMail.Desktop {
 			/// Holds all combined hits in display order, including those excluded by refinements.
 			/// </summary>
 			public SearchHit[]? AllHits;
+
+			/// <summary>
+			/// Captures the mailbox generations and merged positions backing the paged Unified Inbox.
+			/// </summary>
+			public InboxView? Unified;
 
 			/// <summary>
 			/// Stores compact refinement fields in the same order as the full result, never a filtered subset.
@@ -256,13 +263,13 @@ namespace DoodleMail.Desktop {
 			/// A descending index sort enables backfill for newest-first mailbox positions.
 			/// </remarks>
 			/// <param name="target">The destination selected in the folder tree.</param>
-			/// <param name="folder">The data source for that destination.</param>
+			/// <param name="folder">The data source, or null for the Unified Inbox.</param>
 			/// <param name="query">The search text, sort field, and direction to apply.</param>
 			/// <param name="timing">The timing context for the initial query.</param>
-			public FolderSearch (Location target, IFolderSource folder, FolderQuery query, ActionTiming timing)
+			public FolderSearch (Location target, IFolderSource? folder, FolderQuery query, ActionTiming timing)
 			{
 				Target = target;
-				Folder = folder;
+				source = folder;
 				Query = query;
 				Timing = timing;
 				Backfill = new SummaryBackfill (query.Field == MailSortField.Index && query.Descending);
@@ -361,7 +368,8 @@ namespace DoodleMail.Desktop {
 		{
 			var target = location;
 			var syntax = searchSyntax;
-			var dialog = new SearchOptionsWindow (text, syntax, IsRemote, ScopePicker.Area, seed, CreateSearchLookup (), savedSearches);
+			var dialog = new SearchOptionsWindow (text, syntax, CanSearchImap, ScopePicker.Area, seed, CreateSearchLookup (), savedSearches,
+				location.Kind == Destination.UnifiedInbox);
 
 			dialog.SaveRequested += (query, area) => SaveSearch (dialog, target, query, area, syntax);
 
@@ -444,12 +452,13 @@ namespace DoodleMail.Desktop {
 
 			var syntax = submittedSyntax ?? (search?.Text == text ? search.Query.Syntax : Preferences.User.SearchSyntax);
 			var area = text.Length == 0 ? default : ScopePicker.Area;
+			bool unified = location.Kind == Destination.UnifiedInbox;
 			FolderQuery query;
 
 			try {
-				query = WithSearchIdentities (FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (IsRemote), savedSearches));
+				query = WithSearchIdentities (FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (CanSearchImap), savedSearches));
 
-				if (area.Scope == SearchScope.CurrentFolder)
+				if (!unified && area.Scope == SearchScope.CurrentFolder)
 					query = FolderTree.QueryForFolder (location, query);
 			} catch (Exception ex) when (IsMailError (ex)) {
 				Status.Text = $"Search not applied. {ex.Message}";
@@ -482,7 +491,7 @@ namespace DoodleMail.Desktop {
 				search.Query.Filter == query.Filter && search.Query.Field == query.Field && search.Query.Descending == query.Descending && Messages.ItemsSource != null;
 
 			Messages.BeginFilterQuery (text);
-			Messages.SetSearchHighlights (location.Account, area.Scope == SearchScope.CurrentFolder && text.Length != 0 &&
+			Messages.SetSearchHighlights (location.Account, !unified && area.Scope == SearchScope.CurrentFolder && text.Length != 0 &&
 				query.Plan != null ? new MailSearchHighlights (query.Plan) : null);
 			Messages.SetSearchFeedback (query.IsFiltered ? "Searching this folder..." : null, query.IsFiltered);
 			CoveragePanel.IsVisible = false;
@@ -504,7 +513,7 @@ namespace DoodleMail.Desktop {
 			BeginRefinements (text.Length != 0 && query.CanMatch, search?.Text == text && search.Area == area &&
 				search.Target == location && search.Query.Syntax == syntax);
 
-			var state = search = new FolderSearch (location, GetFolderSource (location), query, timing) {
+			var state = search = new FolderSearch (location, unified ? null : GetFolderSource (location), query, timing) {
 				Area = area,
 				FolderPreview = query.IsFiltered ? preview : null,
 				RetriedMailboxWindow = retryingMailboxWindow,
@@ -523,6 +532,11 @@ namespace DoodleMail.Desktop {
 				UpdateFilingButtons ();
 				timing.Mark ("query-complete", returned: 0);
 				timing.Dispose ();
+				return;
+			}
+
+			if (unified && text.Length == 0) {
+				QueueUnifiedInbox (state);
 				return;
 			}
 
@@ -915,17 +929,18 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		async Task<ImapClient> SearchClientAsync (Location target, CancellationToken cancellationToken)
+		async Task<ImapClient> SearchClientAsync (Location target, CancellationToken cancellationToken, ReaderConnection? reader = null)
 		{
 			var account = target.Account!;
+			var owner = reader ?? connection;
 
-			if (connection.For (account.Id) is { } client)
+			if (owner.For (account.Id) is { } client)
 				return client;
 
 			await AccountSignIn.ConnectAsync (book, account, null, true, null, null, cancellationToken,
-				interactive: false, folderName: target.Folder, connection: connection).ConfigureAwait (false);
+				interactive: false, folderName: target.Folder, connection: owner).ConfigureAwait (false);
 
-			return connection.For (account.Id) ?? throw new InvalidOperationException ("Cannot connect to IMAP.");
+			return owner.For (account.Id) ?? throw new InvalidOperationException ("Cannot connect to IMAP.");
 		}
 
 		async Task ShowCachedFolderAsync (FolderSearch state, CancellationToken cancellationToken)
@@ -1252,7 +1267,7 @@ namespace DoodleMail.Desktop {
 			var snapshot = state.Server;
 			var result = state.Result;
 
-			if (snapshot == null) {
+			if (snapshot == null && state.Unified == null) {
 				if (Messages.IsThreaded) {
 					Messages.SetConversationSource (result, seed, ReportRangeError, SchedulePreviews);
 					state.Timing.Mark ("cached-page-shown");
@@ -1294,7 +1309,7 @@ namespace DoodleMail.Desktop {
 				var rows = await loaded.Task;
 
 				// Re-arm only after paging past the seed; reseeding alone could loop.
-				if (snapshot != null && !cancellationToken.IsCancellationRequested)
+				if (!cancellationToken.IsCancellationRequested)
 					state.RetriedMailboxWindow = false;
 
 				return rows;
@@ -1310,14 +1325,15 @@ namespace DoodleMail.Desktop {
 					ReportRangeError (error);
 			};
 
-			if (Messages.IsThreaded) {
+			if (Messages.IsThreaded && state.Unified == null) {
 				Messages.SetConversationSource (result with { ReadRangeAsync = read }, seed, report, SchedulePreviews,
 					state.FillingNewFolder ? state.CoreReady.Task : null);
 				state.Timing.Mark ("server-page-shown");
 				return;
 			}
 
-			Messages.SetVirtualSource (state.Count, read, report, () => state.Timing.Mark ("server-page-shown"), seed, result.ReadCachedRangeAsync);
+			Messages.SetVirtualSource (state.Count, read, report, () => state.Timing.Mark ("server-page-shown"), seed, result.ReadCachedRangeAsync,
+				combined: state.Unified != null);
 
 			if (Messages.ItemsSource is VirtualMessageList list)
 				list.RowsShown = SchedulePreviews;
@@ -1499,6 +1515,10 @@ namespace DoodleMail.Desktop {
 		{
 			if (state.Combined) {
 				bool partial = state.CompletedFolders < state.ListedFolders || state.MissingAccounts;
+
+				if (state.Unified != null)
+					return $"{state.Count:N0} messages in Unified Inbox{(partial ? " (partial)" : string.Empty)}.";
+
 				var matches = partial && state.Count == 0 ? "No confirmed matches" : $"{state.Count:N0} matches";
 
 				return $"{matches} · {state.FolderCoverage}{(partial ? " (partial)" : string.Empty)}.";

@@ -35,6 +35,9 @@ namespace DoodleMail.Desktop {
 
 		static bool IsDisplayedInbox (Location? selected, MailAccount account)
 		{
+			if (selected?.Kind == Destination.UnifiedInbox)
+				return true;
+
 			if (account.Provider == MailHost.Pop3)
 				return selected?.Kind == Destination.Inbox || selected?.Account?.Provider == MailHost.Pop3;
 
@@ -105,9 +108,12 @@ namespace DoodleMail.Desktop {
 			IEnumerable<Location> targets = changedFolder == null ? FolderTree.VisibleFolders : [changedFolder];
 
 			var tracker = changedFolder == null ? arrivalTracker : null;
+			var unified = changedFolder == null && search is { Busy: false } state ? state.Unified : null;
 
 			if (tracker != null)
 				targets = targets.Concat (notificationAccounts.Select (account => new Location (Destination.Account, account)));
+			else if (unified != null)
+				targets = targets.Concat (unified.Sources.Where (source => source.Target.Account != null).Select (source => source.Target));
 
 			var groups = targets.GroupBy (l => l.Account!.Id)
 				.Select (group => (Account: group.First ().Account!, Names: group.Select (l => l.Folder).Distinct ().ToArray ())).ToArray ();
@@ -118,6 +124,8 @@ namespace DoodleMail.Desktop {
 			var request = new CancellationTokenSource ();
 
 			QueueFolderWork (async previous => {
+				bool inboxChanged = false;
+
 				try {
 					await previous;
 
@@ -126,11 +134,12 @@ namespace DoodleMail.Desktop {
 							break;
 
 						try {
+							var source = unified?.Sources.FirstOrDefault (item => item.Target.Account?.Id == account.Id);
 							(uint Validity, uint Next)? mailbox = null;
 							IList<string>? popIds = null;
 
 							await Task.Run (() => AccountSignIn.ConnectAsync (book, account, null, true, null, null, request.Token,
-								interactive: false, statusFolders: names, checkInbox: tracker == null ? null : async client => {
+								interactive: false, statusFolders: names, checkInbox: tracker == null && source == null ? null : async client => {
 									if (client is Pop3Client pop) {
 										popIds = await pop.GetMessageUidsAsync (request.Token);
 									} else if (client is ImapClient imap) {
@@ -144,6 +153,10 @@ namespace DoodleMail.Desktop {
 								}), request.Token);
 
 							request.Token.ThrowIfCancellationRequested ();
+
+							if (source != null && mailbox is { } current && (!source.Online || current.Validity != source.Validity ||
+								source.Next.HasValue && source.Next != current.Next))
+								inboxChanged = true;
 
 							if (tracker != null && tracker == arrivalTracker &&
 								(mailbox is { } sample && tracker.ObserveImap (account.Id, sample.Validity, sample.Next) ||
@@ -180,6 +193,13 @@ namespace DoodleMail.Desktop {
 							pollFailure = (account.Id, message);
 							Status.Text = message;
 						}
+					}
+
+					if (inboxChanged && !request.IsCancellationRequested && search?.Unified == unified && FolderTree.SelectedLocation == location) {
+						if (Messages.SelectedCount == 0 && Messages.SelectedResult == null)
+							StartSortedList (string.Empty, preserveViewport: true);
+						else
+							Status.Text = "Unified Inbox has changed. Refresh to see the latest messages.";
 					}
 				} finally {
 					if (statusPoll == request)

@@ -110,7 +110,7 @@ namespace DoodleMail.Desktop {
 
 		IEnumerable<(string Value, string Description)> AccountSuggestions (Location target, SearchArea area)
 		{
-			bool all = area.Scope == SearchScope.AllAccounts;
+			bool all = area.Scope == SearchScope.AllAccounts || target.Kind == Destination.UnifiedInbox;
 
 			if (all || target.Account == null || target.Account.Provider == MailHost.Pop3)
 				yield return ("Local Folders", "Local archive and POP mail");
@@ -161,7 +161,7 @@ namespace DoodleMail.Desktop {
 					return request.ScopeValues (FolderSuggestions (target, area));
 
 				var rows = CaptureSearchSummaries (area);
-				var others = area.Scope == SearchScope.AllAccounts && request.Kind == SearchValueKind.Address
+				var others = (area.Scope == SearchScope.AllAccounts || target.Kind == Destination.UnifiedInbox) && request.Kind == SearchValueKind.Address
 					? notificationAccounts.Select (account => account.Id).Where (id => id != accountId).ToArray () : [];
 				var matches = await Task.Run (() => FindSearchValues (request, rows, accountId, others, stop), stop);
 
@@ -183,7 +183,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			var area = ScopePicker.Area;
-			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, area.CanSearchRemote (IsRemote), out var request);
+			var matches = SearchSuggestion.Find (text, SearchBox.CaretIndex, searchSyntax, area.CanSearchRemote (CanSearchImap), out var request);
 
 			if (request != null)
 				await SearchPopup.SuggestValuesAsync (SearchBox, area, request, CreateSearchLookup ());
