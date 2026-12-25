@@ -15,6 +15,7 @@ namespace DoodleMail.Desktop {
 		readonly HashSet<Guid> badgedAccounts = new HashSet<Guid> ();
 		IReadOnlyList<MailAccount> notificationAccounts = [];
 		CancellationTokenSource? statusPoll;
+		(Guid AccountId, string Message)? pollFailure;
 		InboxArrivalTracker? arrivalTracker;
 		bool notificationShown;
 
@@ -164,10 +165,20 @@ namespace DoodleMail.Desktop {
 									ShowFolderUnread (target, count);
 								}
 							}
+
+							if (pollFailure is { } failure && failure.AccountId == account.Id) {
+								if (Status.Text == failure.Message)
+									Status.Text = search is { } state && state.Target == location ? FolderListStatus (state) : string.Empty;
+
+								pollFailure = null;
+							}
 						} catch (OperationCanceledException) when (request.IsCancellationRequested) {
 							break;
 						} catch (Exception ex) when (IsConnectionError (ex)) {
-							Status.Text = $"Cannot refresh unread counts for {account.Login}: {ex.Message}";
+							var message = $"Cannot refresh unread counts for {account.Login}: {ex.Message}";
+
+							pollFailure = (account.Id, message);
+							Status.Text = message;
 						}
 					}
 				} finally {
