@@ -21,6 +21,12 @@ namespace DoodleMail.Desktop {
 	internal sealed record SenderPhotoKey (Guid? AccountId, string Address, string? ContactId = null, Guid? MessageKey = null);
 
 	/// <summary>
+	/// Identifies a domain filter, never a mailbox or an individual message. Only cached
+	/// artwork for the exact normalized host can replace the label's initial.
+	/// </summary>
+	internal sealed record DomainBadge (string Label, string Host);
+
+	/// <summary>
 	/// Formats a sender address as a display name, initials, or badge color.
 	/// </summary>
 	/// <remarks>
@@ -221,7 +227,12 @@ namespace DoodleMail.Desktop {
 
 			Display display;
 
-			if (value is Recipient recipient) {
+			if (value is DomainBadge domain) {
+				if (Equals (parameter, "address"))
+					return domain;
+
+				display = new Display (domain.Label, null);
+			} else if (value is Recipient recipient) {
 				if (parameter == null)
 					return recipient.Label;
 

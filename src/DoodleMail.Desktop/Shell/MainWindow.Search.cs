@@ -99,6 +99,22 @@ namespace DoodleMail.Desktop {
 			public SearchRefinement.Row[]? Details;
 
 			/// <summary>
+			/// Shares the address book and identity snapshots between folders and progressive
+			/// results. Only the serialized refinement worker accesses this dictionary.
+			/// </summary>
+			public readonly Dictionary<Guid, SearchRefinement.People> RefinementPeople = [];
+
+			/// <summary>
+			/// Sending aliases shared by the refinement worker across all accounts.
+			/// </summary>
+			public IReadOnlyList<SendingIdentity>? RefinementIdentities;
+
+			/// <summary>
+			/// Device contacts shared by all accounts for the duration of the search.
+			/// </summary>
+			public IReadOnlySet<string>? RefinementLocalContacts;
+
+			/// <summary>
 			/// Selected mailbox and last removal revision covered by the displayed server query.
 			/// </summary>
 			public (MailboxPositions.Epoch? Epoch, long Revision) Removals;
@@ -802,6 +818,7 @@ namespace DoodleMail.Desktop {
 
 			if (state.Text.Length > 0) {
 				state.FullResult = state.Server ?? state.Cached;
+				state.Details = null;
 				RefreshRefinements (state);
 			}
 		}

@@ -273,6 +273,11 @@ namespace DoodleMail.Storage.Tests {
 
 			Assert.That (reopened.AutoShowRefinements, Is.False);
 			Assert.That (reopened.SearchSyntax, Is.EqualTo (SearchSyntax.Outlook));
+			Assert.That (reopened.ExpandedRefinements, Is.Null);
+			reopened.ExpandedRefinements = ["Dates", "Contacts"];
+			Assert.That (new Preferences (path).ExpandedRefinements, Is.EqualTo (new[] { "Dates", "Contacts" }));
+			reopened.ExpandedRefinements = [];
+			Assert.That (new Preferences (path).ExpandedRefinements, Is.Empty);
 		}
 
 		[Test]

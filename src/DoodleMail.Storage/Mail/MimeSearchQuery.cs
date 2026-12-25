@@ -110,6 +110,22 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Gets the declared protection of a message and, for a detached signature, its signed content.
+		/// </summary>
+		/// <remarks>
+		/// Only inspect the first child of multipart/signed. Protected attachments do not protect
+		/// the message. This neither verifies signatures nor examines encrypted content.
+		/// </remarks>
+		/// <returns>Empty, "signed", "encrypted" or "signed+encrypted".</returns>
+		public static string DeclaredProtection (ContentType? outer, ContentType? firstChild)
+		{
+			if (outer?.IsMimeType ("multipart", "signed") == true && GetProtection (firstChild) == "encrypted")
+				return "signed+encrypted";
+
+			return GetProtection (outer);
+		}
+
+		/// <summary>
 		/// Checks a single indexed value, never joining values from different parts.
 		/// </summary>
 		/// <param name="candidate">A decoded filename, media type without parameters or outer protection label.</param>

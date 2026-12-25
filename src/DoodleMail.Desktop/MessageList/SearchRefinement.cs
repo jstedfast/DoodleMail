@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Globalization;
+using System.Runtime.InteropServices;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap.Offline;
+using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -14,7 +16,11 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Identifies one group of alternative choices in the refinement pane.
 		/// </summary>
-		internal enum Field { Accounts, Senders, Attachments, Folders, Dates }
+		internal enum Field
+		{
+			Accounts, Senders, Attachments, Folders, Dates, Status, Domains, AddressedTo,
+			Recipients, Size, Lists, Categories, Importance, Security, Contacts
+		}
 
 		/// <summary>
 		/// Identifies a refinement. Account and folder labels need not be unique across accounts.
@@ -29,12 +35,26 @@ namespace DoodleMail.Desktop {
 		/// <summary>
 		/// Holds the metadata shared by hits from one mailbox.
 		/// </summary>
-		internal sealed record Source (Choice Account, Choice Folder);
+		internal sealed record Source (Choice Account, Choice Folder, People? People = null);
+
+		/// <summary>
+		/// Captures the owning account's sending aliases and cached address books for one search.
+		/// </summary>
+		internal sealed record People (IReadOnlySet<string> Identities, IReadOnlySet<string> Local, IReadOnlySet<string>? Contacts);
+
+		/// <summary>
+		/// Describes the roles of the account's addresses in a message. A sender can also be a recipient.
+		/// </summary>
+		[Flags]
+		internal enum Role { None = 0, OnlyMe = 1, MeAndOthers = 2, Cc = 4, Sender = 8 }
 
 		/// <summary>
 		/// Describes a result without retaining the summary, body structure or attachment names.
 		/// </summary>
-		internal sealed record Row (Source Source, string? Sender, string[] Types, DateOnly? Received = null);
+		internal sealed record Row (Source Source, string? Sender, string[] Types, DateOnly? Received = null,
+			bool? Seen = null, bool? Flagged = null, bool? Answered = null, long? Size = null, int? Importance = null,
+			string? ListId = null, string? Protection = null, string[]? Domains = null, bool? Known = null,
+			string[]? Recipients = null, Role? Roles = null);
 
 		/// <summary>
 		/// Holds matching positions in original snapshot order and the counts for the next choice.
@@ -47,8 +67,28 @@ namespace DoodleMail.Desktop {
 		internal sealed record Result (List<int>? Positions, Dictionary<Field, KeyValuePair<Choice, int>[]> Groups,
 			Dictionary<string, Guid?> SenderAccounts, bool Partial);
 
-		static readonly string[] Unknown = ["Not cached"];
+		const string Missing = "Not cached";
+		static readonly string[] Unknown = [Missing];
 		static readonly string[] None = ["No attachments"];
+
+		/// <summary>
+		/// Maps an extension to its drill-down group without treating missing structure as an attachment.
+		/// </summary>
+		internal static string Category (string type)
+		{
+			return type switch {
+				Missing or "No attachments" => type,
+				"PDF" or "DOC" or "DOCX" or "DOCM" or "ODT" or "RTF" or "TXT" or "MD" or "PAGES" or
+					"PPT" or "PPTX" or "ODP" or "KEY" or "EPUB" => "Documents",
+				"JPG" or "JPEG" or "PNG" or "WEBP" or "GIF" or "TIFF" or "TIF" or "BMP" or "SVG" or
+					"HEIC" or "HEIF" or "AVIF" => "Images",
+				"XLS" or "XLSX" or "XLSM" or "ODS" or "CSV" or "TSV" or "NUMBERS" => "Spreadsheets",
+				"ZIP" or "GZ" or "TGZ" or "TAR" or "7Z" or "RAR" or "XZ" or "BZ2" or "ZST" => "Archives",
+				"MP3" or "M4A" or "FLAC" or "OGG" or "WAV" or "AAC" or "WMA" or "OPUS" => "Audio",
+				"MP4" or "MOV" or "MKV" or "AVI" or "M4V" or "WEBM" or "WMV" or "MPG" or "MPEG" => "Video",
+				_ => "Other files"
+			};
+		}
 
 		/// <summary>
 		/// Classifies each distinct final extension once per message. A missing structure is not
@@ -81,6 +121,129 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Reads visible MIME protection declarations, never decrypting content or verifying a signature.
+		/// </summary>
+		internal static string? CachedProtection (IMessageSummary summary)
+		{
+			if (summary.Body == null)
+				return null;
+
+			var child = summary.Body is BodyPartMultipart { BodyParts.Count: > 0 } parts ? parts.BodyParts[0].ContentType : null;
+
+			return MimeSearchQuery.DeclaredProtection (summary.Body.ContentType, child);
+		}
+
+		static string? ListId (string? header)
+		{
+			return header switch {
+				null => null,
+				"" => "Not a mailing list",
+				_ => MailingListId.FromHeader (header)?.ToLowerInvariant () ?? "Invalid List-Id"
+			};
+		}
+
+		static InternetAddressList? Addresses (string? header, Dictionary<string, InternetAddressList?> parsed)
+		{
+			if (header == null)
+				return null;
+
+			if (!parsed.TryGetValue (header, out var addresses)) {
+				// The local index separates repeated address headers with a newline.
+				if (header.Length == 0)
+					addresses = new InternetAddressList ();
+				else if (!InternetAddressList.TryParse (header.Replace ('\n', ','), out addresses))
+					addresses = null;
+
+				parsed.Add (header, addresses);
+			}
+
+			return addresses;
+		}
+
+		static Row WithParticipants (Row row, InternetAddressList? from, InternetAddressList? to,
+			InternetAddressList? cc, InternetAddressList? bcc)
+		{
+			var people = row.Source.People;
+			var roles = Role.None;
+			bool? known = null;
+			string[]? domains = null;
+			string[]? recipients = null;
+
+			if (from != null) {
+				var authors = from.Mailboxes.Where (mailbox => mailbox.Domain.Length > 0);
+
+				domains = authors.Select (mailbox => mailbox.Domain.ToLowerInvariant ()).Distinct ().ToArray ();
+
+				if (people != null && domains.Length > 0) {
+					known = authors.Any (mailbox => people.Local.Contains (mailbox.Address) || people.Contacts?.Contains (mailbox.Address) == true);
+					if (authors.Any (mailbox => people.Identities.Contains (mailbox.Address)))
+						roles |= Role.Sender;
+				}
+			}
+
+			if (to != null && cc != null && bcc != null) {
+				recipients = to.Mailboxes.Concat (cc.Mailboxes).Concat (bcc.Mailboxes)
+					.Select (mailbox => mailbox.Address.ToLowerInvariant ()).Distinct ().ToArray ();
+
+				if (people != null) {
+					if (to.Mailboxes.Any (mailbox => people.Identities.Contains (mailbox.Address)))
+						roles |= recipients.All (people.Identities.Contains) ? Role.OnlyMe : Role.MeAndOthers;
+					if (cc.Mailboxes.Any (mailbox => people.Identities.Contains (mailbox.Address)))
+						roles |= Role.Cc;
+				}
+			}
+
+			return row with {
+				Domains = domains, Known = known, Recipients = recipients,
+				Roles = people == null || people.Identities.Count == 0 || recipients == null || from == null ? null : roles
+			};
+		}
+
+		/// <summary>
+		/// Projects a cached IMAP membership, preserving the difference between absent and unfetched headers.
+		/// </summary>
+		internal static Row FromSummary (Source source, IMessageSummary summary, bool? seen, bool flagsKnown, HeaderSet fetched)
+		{
+			var envelope = summary.Envelope;
+			var flags = summary.Flags.GetValueOrDefault ();
+			var list = fetched.Contains ("List-Id") ? summary.Headers?["List-Id"] ?? "" : null;
+			int? importance = ImapSortCache.ImportanceHeaders.All (fetched.Contains) ? MailImportance.Parse (summary.Headers) : null;
+			var row = new Row (source, envelope?.From.ToString (), CachedTypes (summary), ReceivedDay (summary.InternalDate),
+				seen, (flags & MessageFlags.Flagged) != 0 ? true : flagsKnown ? false : null,
+				(flags & MessageFlags.Answered) != 0 ? true : flagsKnown ? false : null,
+				summary.Size, importance, ListId (list), CachedProtection (summary));
+
+			return WithParticipants (row, envelope?.From, envelope?.To, envelope?.Cc, envelope?.Bcc);
+		}
+
+		/// <summary>
+		/// Projects a provisional membership that cannot be read through a UID snapshot.
+		/// </summary>
+		internal static Row FromMembership (Source source, OfflineImapMessage item)
+		{
+			var summary = new MessageSummary (0) {
+				Flags = item.Flags, Size = item.Size, InternalDate = item.InternalDate
+			};
+			var fetched = new HeaderSet ();
+
+			if (item.Envelope != null && Envelope.TryParse (item.Envelope, out var envelope))
+				summary.Envelope = envelope;
+			if (item.BodyStructure != null && BodyPart.TryParse (item.BodyStructure, out var body))
+				summary.Body = body;
+
+			if (item.HeaderValues != null) {
+				summary.Headers = new HeaderList ();
+				foreach (var (name, values) in item.HeaderValues) {
+					fetched.Add (name);
+					foreach (var value in values)
+						summary.Headers.Add (name, value);
+				}
+			}
+
+			return FromSummary (source, summary, item.IsSeen, (item.Fields & MessageSummaryItems.Flags) != 0, fetched);
+		}
+
+		/// <summary>
 		/// Reads only indexed fields for the matching local UIDs. Each membership keeps its own
 		/// receipt day even when the sender and attachment types are shared.
 		/// </summary>
@@ -92,18 +255,18 @@ namespace DoodleMail.Desktop {
 				token.ThrowIfCancellationRequested ();
 
 				var batch = new long[Math.Min (2048, rows.Length - start)];
+				var parsed = new Dictionary<string, InternetAddressList?> ();
 
 				for (int i = 0; i < batch.Length; i++)
 					batch[i] = uids[start + i];
 
-				foreach (var (positions, sender, names, ticks) in store.ReadDatedSearchDetails (mailbox, batch, token)) {
-					var types = AttachmentTypes (names);
+				foreach (var item in store.ReadRefinementDetails (mailbox, batch, token)) {
+					var row = new Row (source, item.Sender, AttachmentTypes (item.Names), ReceivedDay (item.Received),
+						(item.Flags & MessageFlags.Seen) != 0, (item.Flags & MessageFlags.Flagged) != 0, (item.Flags & MessageFlags.Answered) != 0,
+						item.Size, item.Importance, ListId (item.ListIds), item.Protection);
 
-					for (int i = 0; i < positions.Length; i++) {
-						var received = new DateTimeOffset (ticks[i], TimeSpan.Zero);
-
-						rows[start + positions[i]] = new Row (source, sender, types, ReceivedDay (received));
-					}
+					rows[start + item.Position] = WithParticipants (row, Addresses (item.Sender, parsed), Addresses (item.To, parsed),
+						Addresses (item.Cc, parsed), Addresses (item.Bcc, parsed));
 				}
 			}
 
@@ -131,8 +294,13 @@ namespace DoodleMail.Desktop {
 
 				var page = snapshot.GetCachedPage (cache, start, Math.Min (rows.Length - start, OfflineImapAccount.SummaryFetchBatchSize), token);
 
-				foreach (var hit in page.Rows)
-					rows[hit.ResultIndex] = new Row (source, hit.Summary.Envelope?.From.ToString (), CachedTypes (hit.Summary), ReceivedDay (hit.Summary.InternalDate));
+				foreach (var hit in page.Rows) {
+					var summary = hit.Summary;
+
+					bool flagsKnown = summary.IsSeen.HasValue && (summary.Fields & MessageSummaryItems.Flags) != 0;
+
+					rows[hit.ResultIndex] = FromSummary (source, summary, summary.IsSeen, flagsKnown, summary.FetchedHeaders);
+				}
 			}
 
 			return rows;
@@ -219,13 +387,107 @@ namespace DoodleMail.Desktop {
 				yield return new KeyValuePair<Choice, int> (new Choice (Field.Dates, "Not cached"), unknown);
 		}
 
+		static readonly string[] Sizes = ["Under 100 KB", "100 KB to < 1 MB", "1 to < 5 MB", "5 to < 10 MB", "10 MB or more", Missing];
+
+		static string SizeGroup (long? size)
+		{
+			return size switch {
+				null => Missing,
+				< 100 * 1024 => Sizes[0],
+				< 1024 * 1024 => Sizes[1],
+				< 5 * 1024 * 1024 => Sizes[2],
+				< 10 * 1024 * 1024 => Sizes[3],
+				_ => Sizes[4]
+			};
+		}
+
+		static void Choices (Row row, List<Choice> choices, string? category)
+		{
+			choices.Clear ();
+			choices.Add (row.Source.Account);
+			choices.Add (row.Source.Folder);
+			choices.Add (new Choice (Field.Senders, row.Sender == null ? Missing : row.Sender.Length == 0 ? "No sender" : row.Sender));
+			choices.Add (new Choice (Field.Size, SizeGroup (row.Size)));
+			choices.Add (new Choice (Field.Lists, row.ListId ?? Missing));
+			choices.Add (new Choice (Field.Importance, row.Importance switch { null => Missing, > 0 => "High", < 0 => "Low", _ => "Normal" }));
+			choices.Add (new Choice (Field.Contacts, row.Known switch {
+				true => "In contacts", false => "Not in contacts", _ => row.Sender == null ? Missing : "No sender address"
+			}));
+
+			if (row.Seen.HasValue)
+				choices.Add (new Choice (Field.Status, row.Seen.Value ? "Read" : "Unread"));
+			if (row.Flagged == true)
+				choices.Add (new Choice (Field.Status, "Flagged"));
+			if (row.Answered.HasValue)
+				choices.Add (new Choice (Field.Status, row.Answered.Value ? "Replied" : "Unanswered"));
+			if (row.Seen == null || row.Flagged == null || row.Answered == null)
+				choices.Add (new Choice (Field.Status, Missing));
+
+			if (row.Protection is "signed" or "signed+encrypted")
+				choices.Add (new Choice (Field.Security, "Digitally signed"));
+			if (row.Protection is "encrypted" or "signed+encrypted")
+				choices.Add (new Choice (Field.Security, "Encrypted"));
+			if (string.IsNullOrEmpty (row.Protection))
+				choices.Add (new Choice (Field.Security, row.Protection == null ? Missing : "Neither"));
+
+			if (row.Roles is { } roles) {
+				if ((roles & Role.OnlyMe) != 0)
+					choices.Add (new Choice (Field.AddressedTo, "Only me"));
+				if ((roles & Role.MeAndOthers) != 0)
+					choices.Add (new Choice (Field.AddressedTo, "Me and others"));
+				if ((roles & Role.Cc) != 0)
+					choices.Add (new Choice (Field.AddressedTo, "CC'd me"));
+				if ((roles & Role.Sender) != 0)
+					choices.Add (new Choice (Field.AddressedTo, "Sent by me"));
+			}
+
+			if (row.Domains is { Length: > 0 }) {
+				foreach (var domain in row.Domains)
+					choices.Add (new Choice (Field.Domains, domain));
+			} else {
+				choices.Add (new Choice (Field.Domains, row.Sender == null ? Missing : "No sender domain"));
+			}
+
+			if (row.Recipients is { Length: > 0 }) {
+				foreach (var recipient in row.Recipients)
+					choices.Add (new Choice (Field.Recipients, recipient));
+			} else {
+				choices.Add (new Choice (Field.Recipients, row.Recipients == null ? Missing : "No recipients"));
+			}
+
+			int start = choices.Count;
+
+			foreach (var type in row.Types) {
+				var group = new Choice (Field.Categories, Category (type));
+
+				if (choices.IndexOf (group, start) < 0)
+					choices.Add (group);
+			}
+
+			foreach (var type in row.Types) {
+				if (category == null || Category (type) == category)
+					choices.Add (new Choice (Field.Attachments, type));
+			}
+		}
+
+		/// <summary>
+		/// Keeps active filters removable, including when another field leaves them with no matches.
+		/// Multi-valued groups can have several choices that all match every message.
+		/// </summary>
+		internal static bool CanNarrow (KeyValuePair<Choice, int>[] choices, int shown, HashSet<Choice> selected)
+		{
+			return choices.Any (pair => selected.Contains (pair.Key) || pair.Value > 0 && pair.Value < shown);
+		}
+
 		/// <summary>
 		/// Applies OR within a checkbox group and AND between groups. Checkbox counts ignore
 		/// that group's selections; date choices subdivide the one active receipt range.
 		/// </summary>
 		internal static Result Apply (Row[] rows, HashSet<Choice> selected, bool count, CancellationToken token)
 		{
-			var fields = selected.Select (choice => choice.Field).ToHashSet ();
+			int fields = 0;
+			var choices = new List<Choice> (24);
+			var category = selected.SingleOrDefault (choice => choice.Field == Field.Categories).Label;
 			var date = selected.SingleOrDefault (choice => choice.Field == Field.Dates);
 			var days = new Dictionary<DateOnly, int> ();
 			int unknownDates = 0;
@@ -235,32 +497,37 @@ namespace DoodleMail.Desktop {
 			bool partial = false;
 
 			foreach (var choice in selected) {
-				if (choice.Field != Field.Dates)
+				if (choice.Field != Field.Dates) {
+					fields |= 1 << (int) choice.Field;
 					counts.TryAdd (choice, 0);
+				}
 			}
 
 			for (int i = 0; i < rows.Length; i++) {
 				token.ThrowIfCancellationRequested ();
 
 				var row = rows[i];
-				var sender = new Choice (Field.Senders, row.Sender == null ? "Not cached" : row.Sender.Length == 0 ? "No sender" : row.Sender);
 				bool received = date.Field != Field.Dates || (date.Range is { } range ?
 					row.Received >= range.Start && row.Received <= range.End : row.Received == null);
-				bool account = !fields.Contains (Field.Accounts) || selected.Contains (row.Source.Account);
-				bool folder = !fields.Contains (Field.Folders) || selected.Contains (row.Source.Folder);
-				bool from = !fields.Contains (Field.Senders) || selected.Contains (sender);
-				bool attachment = !fields.Contains (Field.Attachments);
+				int unmatched = fields;
 
-				if (!attachment) {
-					foreach (var type in row.Types) {
-						if (selected.Contains (new Choice (Field.Attachments, type))) {
-							attachment = true;
-							break;
+				Choices (row, choices, category);
+
+				// One bit per selected group. A row missing just one group still contributes
+				// to that group's alternatives, but not to any other group's counts.
+				if (unmatched != 0) {
+					foreach (var choice in choices) {
+						int bit = 1 << (int) choice.Field;
+
+						if ((unmatched & bit) != 0 && selected.Contains (choice)) {
+							unmatched &= ~bit;
+							if (unmatched == 0)
+								break;
 						}
 					}
 				}
 
-				if (received && account && folder && from && attachment) {
+				if (received && unmatched == 0) {
 					positions?.Add (i);
 
 					if (count) {
@@ -274,12 +541,18 @@ namespace DoodleMail.Desktop {
 				if (!count)
 					continue;
 
-				partial |= row.Sender == null || row.Types == Unknown || row.Received == null;
-				Add (counts, row.Source.Account, received && folder && from && attachment);
-				Add (counts, row.Source.Folder, received && account && from && attachment);
-				Add (counts, sender, received && account && folder && attachment);
+				partial |= row.Received == null || row.Sender == null || row.Types == Unknown || row.Recipients == null ||
+					row.Seen == null || row.Flagged == null || row.Answered == null || row.Size == null || row.ListId == null ||
+					row.Protection == null || row.Importance == null;
 
-				if (received && account && folder && attachment && row.Sender is { Length: > 0 } header) {
+				foreach (var choice in choices) {
+					ref int value = ref CollectionsMarshal.GetValueRefOrAddDefault (counts, choice, out _);
+
+					if (received && (unmatched & ~(1 << (int) choice.Field)) == 0)
+						value++;
+				}
+
+				if (received && (unmatched & ~(1 << (int) Field.Senders)) == 0 && row.Sender is { Length: > 0 } header) {
 					var id = row.Source.Account.Account;
 
 					if (!senderAccounts.TryGetValue (header, out var previous))
@@ -287,16 +560,14 @@ namespace DoodleMail.Desktop {
 					else if (previous.HasValue && previous != id)
 						senderAccounts[header] = null;
 				}
-
-				foreach (var type in row.Types)
-					Add (counts, new Choice (Field.Attachments, type), received && account && folder && from);
 			}
 
 			token.ThrowIfCancellationRequested ();
 
 			// Keep selected choices on the first page, even when their count drops to zero.
 			var groups = counts.GroupBy (pair => pair.Key.Field).ToDictionary (group => group.Key,
-				group => group.OrderByDescending (pair => selected.Contains (pair.Key)).ThenByDescending (pair => pair.Value)
+				group => group.OrderByDescending (pair => selected.Contains (pair.Key))
+					.ThenBy (pair => group.Key == Field.Size ? Array.IndexOf (Sizes, pair.Key.Label) : -pair.Value)
 					.ThenBy (pair => pair.Key.Label, StringComparer.CurrentCultureIgnoreCase).ToArray ());
 
 			if (count)
@@ -305,12 +576,5 @@ namespace DoodleMail.Desktop {
 			return new Result (positions, groups, senderAccounts, partial);
 		}
 
-		static void Add (Dictionary<Choice, int> counts, Choice choice, bool matches)
-		{
-			if (matches)
-				counts[choice] = counts.GetValueOrDefault (choice) + 1;
-			else
-				counts.TryAdd (choice, 0);
-		}
 	}
 }

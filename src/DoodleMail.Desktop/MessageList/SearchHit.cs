@@ -106,6 +106,12 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal void UpdateFlags (bool? unread = null, bool? flagged = null, bool? answered = null)
 		{
+			if (Refinement is { } row) {
+				Refinement = row with {
+					Seen = !unread ?? row.Seen, Flagged = flagged ?? row.Flagged, Answered = answered ?? row.Answered
+				};
+			}
+
 			if (Entry is ArchiveRow local) {
 				Entry = local with { Unread = unread ?? local.Unread, Flagged = flagged ?? local.Flagged, Answered = answered ?? local.Answered };
 			} else if (Entry is InboxRow remote) {

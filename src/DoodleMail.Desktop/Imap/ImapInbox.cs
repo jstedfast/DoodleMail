@@ -148,6 +148,11 @@ namespace DoodleMail.Desktop {
 		internal string[]? FetchedTypes { get; init; }
 
 		/// <summary>
+		/// Gets the declared protection learned alongside directly fetched attachment types.
+		/// </summary>
+		internal string? FetchedProtection { get; init; }
+
+		/// <summary>
 		/// Indicates whether this row's supplemental summary data has been loaded.
 		/// </summary>
 		/// <remarks>
@@ -367,13 +372,7 @@ namespace DoodleMail.Desktop {
 				if (cache.GetCachedMembership (keys[i]) is not { } item || item.FolderKey != folder.Key)
 					throw new MailboxPositionsChangedException ();
 
-				string? sender = item.Envelope != null && Envelope.TryParse (item.Envelope, out var envelope) ? envelope?.From.ToString () : null;
-				var summary = new MessageSummary (0);
-
-				if (item.BodyStructure != null && BodyPart.TryParse (item.BodyStructure, out var body))
-					summary.Body = body;
-
-				rows[i] = new SearchRefinement.Row (source, sender, SearchRefinement.CachedTypes (summary), SearchRefinement.ReceivedDay (item.InternalDate));
+				rows[i] = SearchRefinement.FromMembership (source, item);
 			}
 
 			return rows;
@@ -522,6 +521,7 @@ namespace DoodleMail.Desktop {
 				ExtrasLoaded = HasExtras (summary),
 				MatchingAttachment = attachments?.Find (summary),
 				FetchedTypes = attachments?.FetchedTypes (summary.UniqueId),
+				FetchedProtection = attachments?.FetchedProtection (summary.UniqueId),
 				ListIdHeader = CachedListIdHeader (summary),
 				Size = summary.Size, Importance = MailImportance.Parse (summary.Headers), MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
 				ThreadReferences = References (summary.References, summary.Envelope)

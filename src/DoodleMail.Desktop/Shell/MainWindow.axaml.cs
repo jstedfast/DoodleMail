@@ -56,6 +56,7 @@ namespace DoodleMail.Desktop {
 		public MainWindow ()
 		{
 			InitializeComponent ();
+			InitializeRefinements ();
 
 			PeopleWorkspace.ComposeRequested += ComposeToContact;
 			PeopleWorkspace.ShareRequested += ShareContact;

@@ -602,7 +602,7 @@ namespace DoodleMail.Desktop {
 					if (attachments != null) {
 						for (int i = 0; i < rows.Length; i++) {
 							if (attachments.FetchedTypes (uids[i]) is { } types)
-								rows[i] = rows[i] with { Types = types };
+								rows[i] = rows[i] with { Types = types, Protection = attachments.FetchedProtection (uids[i]) };
 						}
 					}
 

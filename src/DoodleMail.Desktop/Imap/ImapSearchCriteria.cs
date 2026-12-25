@@ -12,12 +12,12 @@ namespace DoodleMail.Desktop {
 	/// </summary>
 	/// <remarks>
 	/// A direct BODYSTRUCTURE fetch during refinement does not populate the offline summary.
-	/// Keep the matching name and distinct extensions for those UIDs, not the MIME tree.
+	/// Keep the matching name, distinct extensions and declared protection for those UIDs, not the MIME tree.
 	/// Cached rows use their own structure at page time.
 	/// </remarks>
 	internal sealed class ImapAttachmentMatches
 	{
-		readonly Dictionary<UniqueId, (string? Name, string[] Types)> fetched = [];
+		readonly Dictionary<UniqueId, (string? Name, string[] Types, string? Protection)> fetched = [];
 		readonly MailSearchHighlights highlights;
 
 		ImapAttachmentMatches (MailSearchHighlights highlights)
@@ -48,7 +48,7 @@ namespace DoodleMail.Desktop {
 		internal void Remember (IMessageSummary summary)
 		{
 			if (summary.Body != null)
-				fetched[summary.UniqueId] = (Match (summary), SearchRefinement.CachedTypes (summary));
+				fetched[summary.UniqueId] = (Match (summary), SearchRefinement.CachedTypes (summary), SearchRefinement.CachedProtection (summary));
 		}
 
 		/// <summary>
@@ -57,6 +57,14 @@ namespace DoodleMail.Desktop {
 		internal string[]? FetchedTypes (UniqueId uid)
 		{
 			return fetched.GetValueOrDefault (uid).Types;
+		}
+
+		/// <summary>
+		/// Gets the declared protection from a direct structure fetch, or null to consult the cache.
+		/// </summary>
+		internal string? FetchedProtection (UniqueId uid)
+		{
+			return fetched.GetValueOrDefault (uid).Protection;
 		}
 
 		/// <summary>

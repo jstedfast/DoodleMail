@@ -24,9 +24,10 @@ namespace DoodleMail.Desktop {
 			AvaloniaProperty.Register<SenderPhoto, object?> (nameof (Address));
 
 		/// <summary>
-		/// Gets or sets the <see cref="SenderPhotoKey"/> to look up, or an empty value when the sender has no address.
+		/// Gets or sets the <see cref="SenderPhotoKey"/> to look up, a cache-only <see cref="DomainBadge"/>,
+		/// or an empty value when the sender has no address.
 		/// </summary>
-		/// <value>The avatar binding result. Values other than a photo key leave the initials visible.</value>
+		/// <value>The avatar binding result. Missing images leave the initials visible.</value>
 		public object? Address {
 			get => GetValue (AddressProperty);
 			set => SetValue (AddressProperty, value);

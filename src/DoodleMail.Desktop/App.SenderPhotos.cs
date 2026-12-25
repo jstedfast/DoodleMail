@@ -109,6 +109,21 @@ namespace DoodleMail.Desktop
 			}
 
 			/// <summary>
+			/// Finds already loaded artwork without starting or waiting for a lookup.
+			/// </summary>
+			internal Bitmap? FindImage (Func<TKey, bool> matches)
+			{
+				var now = DateTime.UtcNow;
+
+				foreach (var (key, entry) in entries) {
+					if (entry.Expires > now && entry.Photo.IsCompletedSuccessfully && matches (key) && entry.Photo.Result.Source is { } image)
+						return image;
+				}
+
+				return null;
+			}
+
+			/// <summary>
 			/// Forgets results and pending requests when permissions change.
 			/// </summary>
 			internal void Clear ()
@@ -119,7 +134,7 @@ namespace DoodleMail.Desktop
 
 		readonly SemaphoreSlim photoSlots = new SemaphoreSlim (4);
 		readonly PhotoCache<SenderPhotoKey> photos = new PhotoCache<SenderPhotoKey> ();
-		readonly PhotoCache<SenderPhotoKey> bimi = new PhotoCache<SenderPhotoKey> ();
+		readonly PhotoCache<(SenderPhotoKey Message, string Domain)> bimi = new PhotoCache<(SenderPhotoKey, string)> ();
 		readonly PhotoCache<string> gravatars = new PhotoCache<string> ();
 		readonly PhotoCache<(bool Bimi, string Url)> logos = new PhotoCache<(bool, string)> ();
 		readonly Lazy<DkimDnsResolver> logoDns = new Lazy<DkimDnsResolver> ();
@@ -228,6 +243,12 @@ namespace DoodleMail.Desktop
 		{
 			var request = ++image.LookupVersion;
 
+			if (image.Address is DomainBadge domain) {
+				image.Source = photoOptions.Bimi ? bimi.FindImage (key => key.Domain == domain.Host) : null;
+				ToolTip.SetTip (image, "Domain artwork does not verify individual messages.");
+				return;
+			}
+
 			image.Source = null;
 			ToolTip.SetTip (image, "No sender address to look up.");
 
@@ -294,7 +315,7 @@ namespace DoodleMail.Desktop
 			if (photoOptions.Bimi && domain != null && key.MessageKey is { } id && MainWindow is MailWindow window &&
 				window.CachedSenderSource (key.AccountId, id) is { } open) {
 				try {
-					result = await bimi.GetAsync (key, () => LookupBimiAsync (open, domain, stop));
+					result = await bimi.GetAsync ((key, domain), () => LookupBimiAsync (open, domain, stop));
 				} catch (FileNotFoundException) {
 					// The reader can retry this message once its original MIME bytes are available.
 					result = new PhotoResult (null, "BIMI needs a locally available message.");
@@ -341,10 +362,21 @@ namespace DoodleMail.Desktop
 
 				stop.ThrowIfCancellationRequested ();
 
-				if (uri != null)
-					return await LoadLogoAsync (uri, true, stop);
+				if (uri == null)
+					return new PhotoResult (null, "No eligible BIMI logo for this message.");
 
-				return new PhotoResult (null, "No eligible BIMI logo for this message.");
+				var result = await LoadLogoAsync (uri, true, stop);
+
+				stop.ThrowIfCancellationRequested ();
+
+				if (result.Source != null) {
+					foreach (var image in badges) {
+						if (image.Address is DomainBadge badge && badge.Host == domain)
+							image.Source = result.Source;
+					}
+				}
+
+				return result;
 			} catch (Exception ex) when (ex is not FileNotFoundException && (MailWindow.IsConnectionError (ex) || ex is ArgumentException)) {
 				stop.ThrowIfCancellationRequested ();
 				Trace.TraceWarning ("BIMI lookup failed ({0}).", ex.GetType ().Name);

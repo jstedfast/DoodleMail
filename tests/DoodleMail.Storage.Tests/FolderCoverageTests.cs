@@ -13,6 +13,8 @@ using MailKit.Security;
 using Microsoft.Data.Sqlite;
 using MimeKit;
 using NUnit.Framework;
+using Choice = DoodleMail.Desktop.SearchRefinement.Choice;
+using Field = DoodleMail.Desktop.SearchRefinement.Field;
 
 namespace DoodleMail.Storage.Tests
 {
@@ -288,6 +290,88 @@ namespace DoodleMail.Storage.Tests
 			Assert.Throws<OperationCanceledException> (() => SearchRefinement.Apply (rows, [pdf], true, new CancellationToken (true)));
 		}
 
+		[Test]
+		public void RefinementUsesTheOwningAccountsAddressesAndDistinguishesMissingImapHeaders ()
+		{
+			var local = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+			var aliases = new HashSet<string> (StringComparer.OrdinalIgnoreCase) { "alias@example.org" };
+			var contacts = new HashSet<string> (StringComparer.OrdinalIgnoreCase) { "person@example.net" };
+			var work = new SearchRefinement.Source (new Choice (Field.Accounts, "Work"), new Choice (Field.Folders, "Inbox"),
+				new SearchRefinement.People (aliases, local, contacts));
+			var home = work with { Account = new Choice (Field.Accounts, "Home"), People = new SearchRefinement.People (contacts, local, null) };
+			var envelope = new Envelope ();
+			var headers = new HeaderSet ([.. ImapSortCache.ImportanceHeaders, "List-Id"]);
+			var summary = new MessageSummary (0) { Envelope = envelope, Headers = new HeaderList (), Flags = MessageFlags.Flagged };
+
+			envelope.From.Add (new MailboxAddress ("Display @ example.org", "Person@Example.NET"));
+			envelope.To.Add (new MailboxAddress ("Me", "ALIAS@example.org"));
+			envelope.Cc.Add (new MailboxAddress ("Me again", "alias@example.org"));
+			envelope.Bcc.Add (new MailboxAddress ("Someone else", "other@example.org"));
+
+			var first = SearchRefinement.FromSummary (work, summary, false, true, headers);
+			var second = SearchRefinement.FromSummary (home, summary, null, false, new HeaderSet ());
+			var result = SearchRefinement.Apply ([first, second], [new Choice (Field.Contacts, "In contacts")], true, default);
+			var counts = result.Groups.Values.SelectMany (group => group).ToDictionary ();
+
+			Assert.That (result.Positions, Is.EqualTo (new[] { 0 }));
+			Assert.That (counts[new Choice (Field.Domains, "example.net")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.Recipients, "alias@example.org")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.Recipients, "other@example.org")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.AddressedTo, "Me and others")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.AddressedTo, "CC'd me")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.AddressedTo, "Sent by me")], Is.Zero);
+			Assert.That (counts[new Choice (Field.Status, "Flagged")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.Status, "Unread")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.Status, "Unanswered")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.Importance, "Normal")], Is.EqualTo (1));
+			Assert.That (counts[new Choice (Field.Lists, "Not a mailing list")], Is.EqualTo (1));
+			Assert.That (second.ListId, Is.Null);
+			Assert.That (second.Answered, Is.Null);
+			Assert.That (second.Flagged, Is.True);
+			Assert.That (second.Importance, Is.Null);
+			Assert.That (second.Protection, Is.Null);
+			Assert.That (SearchRefinement.Apply ([first, second], [new Choice (Field.Lists, "Not cached")], false, default).Positions,
+				Is.EqualTo (new[] { 1 }));
+		}
+
+		[Test]
+		public void RefinementDrillsIntoDistinctAttachmentCategoriesAndKeepsSelectedZeroCounts ()
+		{
+			var source = new SearchRefinement.Source (new Choice (Field.Accounts, "Work"), new Choice (Field.Folders, "Inbox"));
+			var documents = new Choice (Field.Categories, "Documents");
+			var pdf = new Choice (Field.Attachments, "PDF");
+			var alice = new Choice (Field.Senders, "Alice");
+			SearchRefinement.Row[] rows = [
+				new SearchRefinement.Row (source, "Alice", ["DOCX", "ODT", "JPG"]),
+				new SearchRefinement.Row (source, "Bob", ["PDF", "PNG"]),
+				new SearchRefinement.Row (source, "Alice", ["ZIP"])
+			];
+			var all = SearchRefinement.Apply (rows, [], true, default);
+			var group = SearchRefinement.Apply (rows, [documents], true, default);
+			var empty = SearchRefinement.Apply (rows, [documents, pdf, alice], true, default);
+
+			Assert.That (all.Groups[Field.Categories].ToDictionary ()[documents], Is.EqualTo (2));
+			Assert.That (group.Positions, Is.EqualTo (new[] { 0, 1 }));
+			Assert.That (group.Groups[Field.Attachments].Select (pair => pair.Key.Label), Is.EquivalentTo (new[] { "DOCX", "ODT", "PDF" }));
+			Assert.That (empty.Positions, Is.Empty);
+			Assert.That (empty.Groups[Field.Attachments].First (), Is.EqualTo (KeyValuePair.Create (pdf, 0)));
+			Assert.That (SearchRefinement.CanNarrow (empty.Groups[Field.Attachments], 0, [pdf]), Is.True);
+			Assert.That (SearchRefinement.CanNarrow (all.Groups[Field.Accounts], 3, []), Is.False);
+			Assert.That (SearchRefinement.CanNarrow (all.Groups[Field.Categories], 3, []), Is.True);
+		}
+
+		[Test]
+		public void RefinementSizeRangesAreDisjointAndOrderedAtEachBoundary ()
+		{
+			var source = new SearchRefinement.Source (new Choice (Field.Accounts, "Work"), new Choice (Field.Folders, "Inbox"));
+			long?[] sizes = [null, 0, 102399, 102400, 1048575, 1048576, 5242879, 5242880, 10485759, 10485760];
+			var rows = sizes.Select (size => new SearchRefinement.Row (source, "Alice", [], Size: size)).ToArray ();
+			var groups = SearchRefinement.Apply (rows, [], true, default).Groups[Field.Size];
+
+			Assert.That (groups.Select (pair => pair.Value), Is.EqualTo (new[] { 2, 2, 2, 2, 1, 1 }));
+			Assert.That (SearchRefinement.Apply (rows, [groups[1].Key, groups[4].Key], false, default).Positions, Is.EqualTo (new[] { 3, 4, 9 }));
+		}
+
 		[TestCase ("has:attachment", new uint[] { 1 })]
 		[TestCase ("-has:attachment", new uint[] { 2 })]
 		[TestCase ("subject:known OR has:attachment", new uint[] { 2, 1 })]
@@ -370,6 +454,8 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (attachments?.Find (rows.Single (r => r.Summary.UniqueId.Id == 2).Summary), Is.Null);
 				if (text == "has:attachment")
 					Assert.That (attachments?.FetchedTypes (new UniqueId (17, 1)), Is.EqualTo (new[] { "PDF" }));
+				if (text == "is:signed")
+					Assert.That (attachments?.FetchedProtection (new UniqueId (17, 1)), Is.EqualTo ("signed"));
 
 				var fetch = wire.Skip (before).Where (s => s.StartsWith ("UID FETCH ")).Single ();
 				Assert.That (fetch, Does.Contain ("BODYSTRUCTURE").And.Not.Contain ("BODY["));

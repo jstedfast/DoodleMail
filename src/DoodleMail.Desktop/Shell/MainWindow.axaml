@@ -405,8 +405,9 @@
                   <Setter Property="MinHeight" Value="30"/>
                 </Style>
               </StackPanel.Styles>
-              <Expander x:Name="RefinementAccountSection" Header="Accounts" IsExpanded="True"><StackPanel x:Name="RefinementAccounts"/></Expander>
-              <Expander Header="Date range" IsExpanded="True">
+              <Expander x:Name="RefinementAccountSection" Header="Accounts" IsExpanded="True"><StackPanel/></Expander>
+              <Expander x:Name="RefinementStatusSection" Header="Message status" IsExpanded="True"><StackPanel/></Expander>
+              <Expander x:Name="RefinementDateSection" Header="Date range" IsExpanded="True">
                 <StackPanel Spacing="3">
                   <HyperlinkButton x:Name="RefinementDateBack" IsVisible="False" Padding="0" MinHeight="30"
                                    HorizontalAlignment="Left" Click="OnRefinementDateBack">
@@ -427,9 +428,27 @@
                   <StackPanel x:Name="RefinementDates"/>
                 </StackPanel>
               </Expander>
-              <Expander Header="Senders" IsExpanded="True"><StackPanel x:Name="RefinementSenders"/></Expander>
-              <Expander Header="Attachments" IsExpanded="True"><StackPanel x:Name="RefinementAttachments"/></Expander>
-              <Expander x:Name="RefinementFolderSection" Header="Folders" IsExpanded="True"><StackPanel x:Name="RefinementFolders"/></Expander>
+              <Expander x:Name="RefinementDomainSection" Header="Sender domains"><StackPanel/></Expander>
+              <Expander x:Name="RefinementSenderSection" Header="Senders" IsExpanded="True"><StackPanel/></Expander>
+              <Expander x:Name="RefinementContactSection" Header="Contacts"><StackPanel/></Expander>
+              <Expander x:Name="RefinementAddressSection" Header="Addressed to"><StackPanel/></Expander>
+              <Expander x:Name="RefinementRecipientSection" Header="Recipients"><StackPanel/></Expander>
+              <Expander x:Name="RefinementListSection" Header="Mailing lists"><StackPanel/></Expander>
+              <Expander x:Name="RefinementAttachmentSection" Header="Attachments" IsExpanded="True">
+                <StackPanel>
+                  <HyperlinkButton x:Name="RefinementAttachmentBack" IsVisible="False" Padding="0" MinHeight="30"
+                                   HorizontalAlignment="Left" Click="OnAttachmentBack">
+                    <TextBlock Text="&#x2039; All attachment types" Foreground="{DynamicResource AccentForeground}"
+                               TextDecorations="Underline" TextTrimming="CharacterEllipsis"/>
+                  </HyperlinkButton>
+                  <StackPanel x:Name="RefinementAttachments"/>
+                </StackPanel>
+              </Expander>
+              <Expander x:Name="RefinementSizeSection" Header="Message size"><StackPanel/></Expander>
+              <Expander x:Name="RefinementImportanceSection" Header="Importance"><StackPanel/></Expander>
+              <Expander x:Name="RefinementSecuritySection" Header="Security"
+                        ToolTip.Tip="Declared MIME protection only. Signatures are not verified and encrypted content is not inspected."><StackPanel/></Expander>
+              <Expander x:Name="RefinementFolderSection" Header="Folders" IsExpanded="True"><StackPanel/></Expander>
             </StackPanel>
           </ScrollViewer>
         </Grid>

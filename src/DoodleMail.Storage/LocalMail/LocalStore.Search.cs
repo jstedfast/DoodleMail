@@ -100,9 +100,10 @@ namespace DoodleMail.Storage {
 			if (type == null && headers[HeaderId.ContentType] is { } contentType)
 				ContentType.TryParse (contentType, out type);
 
+			var firstChild = message?.Body is Multipart { Count: > 0 } multipart ? multipart[0].ContentType : null;
 			var metadata = new SearchMetadata (SearchHeaders (headers, HeaderId.ListId), SearchHeaders (headers, HeaderId.To),
 				SearchHeaders (headers, HeaderId.Cc), SearchHeaders (headers, HeaderId.Bcc), SearchHeaders (headers, HeaderId.Sender),
-				SearchHeaders (headers, HeaderId.ReplyTo), SearchHeaders (headers, HeaderId.InReplyTo), MimeSearchQuery.GetProtection (type),
+				SearchHeaders (headers, HeaderId.ReplyTo), SearchHeaders (headers, HeaderId.InReplyTo), MimeSearchQuery.DeclaredProtection (type, firstChild),
 				sent, null, null, null);
 
 			if (message == null)
@@ -179,19 +180,74 @@ namespace DoodleMail.Storage {
 
 				var positions = JsonSerializer.Deserialize (reader.GetString (0), StorageJson.Default.Int32Array)!;
 				var received = JsonSerializer.Deserialize (reader.GetString (4), StorageJson.Default.Int64Array)!;
-				string[]? names = null;
 
-				if (!reader.IsDBNull (2)) {
-					if (!reader.GetBoolean (2))
-						names = [];
-					else if (!reader.IsDBNull (3)) {
-						names = JsonSerializer.Deserialize (reader.GetString (3), StorageJson.Default.StringArray)!;
-						if (names.Length == 0)
-							names = [string.Empty];
-					}
-				}
+				yield return (positions, reader.GetString (1), ReadAttachmentNames (reader), received);
+			}
+		}
 
-				yield return (positions, reader.GetString (1), names, received);
+		static string[]? ReadAttachmentNames (SqliteDataReader reader)
+		{
+			if (reader.IsDBNull (2))
+				return null;
+			if (!reader.GetBoolean (2))
+				return [];
+			if (reader.IsDBNull (3))
+				return null;
+
+			var names = JsonSerializer.Deserialize (reader.GetString (3), StorageJson.Default.StringArray)!;
+
+			return names.Length == 0 ? [string.Empty] : names;
+		}
+
+		/// <summary>
+		/// Indexed search details for one folder membership. Position indexes the requested UID
+		/// list, not the mailbox. Flags belong to this copy; the other fields describe the archived message.
+		/// </summary>
+		/// <remarks>
+		/// Null fields are not indexed. Empty fields were checked and absent. Repeated header
+		/// values are separated by newlines. Protection describes MIME wrappers, not verification.
+		/// </remarks>
+		public readonly record struct SearchDetails (int Position, string Sender, string[]? Names, DateTimeOffset Received,
+			MessageFlags Flags, long Size, int Importance, string? To, string? Cc, string? Bcc, string? ListIds, string? Protection);
+
+		/// <summary>
+		/// Reads the indexed details of matching folder UIDs without opening the original messages.
+		/// </summary>
+		/// <remarks>
+		/// Missing memberships are omitted. Enumeration owns the database reader until disposed.
+		/// </remarks>
+		public IEnumerable<SearchDetails> ReadRefinementDetails (long mailbox, long[] uids, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var db = OpenDatabase ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = """
+				SELECT h.key,sender,has_attachments,attachment_names,internal_ticks,unread,flagged,answered,
+					size,importance,to_headers,cc_headers,bcc_headers,list_id_headers,mime_protection
+				FROM json_each($uids) AS h
+				CROSS JOIN memberships AS m ON m.mailbox=$mailbox AND m.uid=h.value
+				JOIN emails AS e ON e.id=m.email
+				""";
+			cmd.Parameters.AddWithValue ("$mailbox", mailbox);
+			cmd.Parameters.AddWithValue ("$uids", JsonSerializer.Serialize (uids, StorageJson.Default.Int64Array));
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				var flags = reader.GetBoolean (5) ? MessageFlags.None : MessageFlags.Seen;
+
+				if (reader.GetBoolean (6))
+					flags |= MessageFlags.Flagged;
+				if (reader.GetBoolean (7))
+					flags |= MessageFlags.Answered;
+
+				yield return new SearchDetails (reader.GetInt32 (0), reader.GetString (1), ReadAttachmentNames (reader),
+					new DateTimeOffset (reader.GetInt64 (4), TimeSpan.Zero), flags, reader.GetInt64 (8), reader.GetInt32 (9),
+					reader[10] as string, reader[11] as string, reader[12] as string, reader[13] as string, reader[14] as string);
 			}
 		}
 
@@ -277,8 +333,15 @@ namespace DoodleMail.Storage {
 			/// </summary>
 			public bool? MatchesMime (MimeSearchQuery query)
 			{
-				if (query.IsProtection)
-					return NeedsProtectionIndex ? null : query.Matches (Metadata?.Protection ?? Reader.GetString (MimeColumn + 2));
+				if (query.IsProtection) {
+					if (NeedsProtectionIndex)
+						return null;
+
+					// Search operators test only the outer wrapper, even when the index also knows the signed content.
+					var protection = Metadata?.Protection ?? Reader.GetString (MimeColumn + 2);
+
+					return query.Matches (protection == "signed+encrypted" ? "signed" : protection);
+				}
 
 				int column = query.IsMimeType ? MimeColumn + 1 : MimeColumn;
 				var json = query.IsMimeType ? Metadata?.MimeTypes : Metadata?.AttachmentNames;

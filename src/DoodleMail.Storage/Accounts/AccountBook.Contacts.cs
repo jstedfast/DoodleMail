@@ -987,6 +987,37 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Reads distinct mailbox addresses without loading contact cards or contacting a provider.
+		/// </summary>
+		/// <param name="id">The account whose cached addresses to read, or an empty ID for local contacts.</param>
+		/// <param name="cancellationToken">Cancels the address scan.</param>
+		/// <returns>A case-insensitive snapshot of the addresses in that book.</returns>
+		public IReadOnlySet<string> ReadContactAddresses (Guid id, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var db = id == Guid.Empty ? OpenLocalContacts () : OpenWithContacts ();
+			using var cmd = db.CreateCommand ();
+			var addresses = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
+
+			if (id == Guid.Empty) {
+				cmd.CommandText = "SELECT address FROM addresses";
+			} else {
+				cmd.CommandText = "SELECT address FROM contacts.addresses WHERE id=$id";
+				cmd.Parameters.AddWithValue ("$id", id);
+			}
+
+			using var reader = cmd.ExecuteReader ();
+
+			while (reader.Read ()) {
+				cancellationToken.ThrowIfCancellationRequested ();
+				addresses.Add (reader.GetString (0).Trim ());
+			}
+
+			return addresses;
+		}
+
+		/// <summary>
 		/// Finds the full contact for an exact mailbox address, ignoring case.
 		/// </summary>
 		/// <remarks>

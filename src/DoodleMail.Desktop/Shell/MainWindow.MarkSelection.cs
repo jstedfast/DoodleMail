@@ -269,11 +269,15 @@ namespace DoodleMail.Desktop {
 			return true;
 		}
 
-		void RefreshMembershipFilter (Location target, FolderFilter filter)
+		void RefreshMembershipFilter (Location target, FolderFilter filter, bool automatic = false)
 		{
-			if (!deliveryStop.IsCancellationRequested && location == target && FolderTree.SelectedLocation == target &&
-				search is { } current && current.Query.Filter == filter)
+			if (deliveryStop.IsCancellationRequested || location != target || FolderTree.SelectedLocation != target || search is not { } current)
+				return;
+
+			if (!automatic && current.Query.Filter == filter)
 				StartSortedList (current.Text);
+			else
+				RefreshRefinementStatus (automatic);
 		}
 
 		void ShowJournalUnread (InboxRow row, bool unread)
@@ -462,8 +466,8 @@ namespace DoodleMail.Desktop {
 				FolderTree.SetUnread (target, GetLocalFolder (target).UnreadCount);
 				UpdateLocalCounts ();
 
-				if (changed > 0 && !automatic)
-					RefreshMembershipFilter (target, FolderFilter.Unread);
+				if (changed > 0)
+					RefreshMembershipFilter (target, FolderFilter.Unread, automatic);
 			});
 		}
 
@@ -583,10 +587,13 @@ namespace DoodleMail.Desktop {
 				} finally {
 					EndMark (request);
 
-					if (saved > 0 && state?.Combined == true && search == state && !deliveryStop.IsCancellationRequested &&
-						(flag == MessageFlags.Flagged && !set && state.Query.Filter == FolderFilter.Flagged ||
-						flag == MessageFlags.Seen && set && !automatic && state.Query.Filter == FolderFilter.Unread))
-						StartSortedList (state.Text);
+					if (saved > 0 && state?.Combined == true && search == state && !deliveryStop.IsCancellationRequested) {
+						if (flag == MessageFlags.Flagged && !set && state.Query.Filter == FolderFilter.Flagged ||
+							flag == MessageFlags.Seen && set && !automatic && state.Query.Filter == FolderFilter.Unread)
+							StartSortedList (state.Text);
+						else
+							RefreshRefinementStatus (automatic);
+					}
 				}
 			});
 		}
@@ -718,8 +725,8 @@ namespace DoodleMail.Desktop {
 			if (!deliveryStop.IsCancellationRequested)
 				FinishMark ($"{saved:N0} saved locally. {outcome}" + (unknown != 0 ? $" Skipped {unknown:N0} without known UIDs." : ""), background, savedAll);
 
-			if (saved > 0 && !automatic)
-				RefreshMembershipFilter (target, FolderFilter.Unread);
+			if (saved > 0)
+				RefreshMembershipFilter (target, FolderFilter.Unread, automatic);
 		}
 
 		/// <summary>

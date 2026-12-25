@@ -818,6 +818,15 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets or sets the expanded search sections by stable field name. Null uses the initial
+		/// layout; an empty array keeps every section collapsed.
+		/// </summary>
+		internal string[]? ExpandedRefinements {
+			get => Get<string[]> ("expandedRefinements");
+			set => Set ("expandedRefinements", value);
+		}
+
+		/// <summary>
 		/// Gets or sets whether background sync downloads small IMAP messages for offline search.
 		/// </summary>
 		/// <remarks>

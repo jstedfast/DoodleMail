@@ -32,11 +32,13 @@ tree visible instead, turn off **Switch to Refine results when a search
 starts** in **Settings → Mail → Search**. You can still choose **Refine**
 above the message list or **Refine results** next to **Folders**.
 
-Select several senders to see mail from **any** of them. Add
-**PDF** under **Attachments** to keep only messages from those senders
-with a PDF. Counts include the other groups' filters, so you can see how
+Select several senders to see mail from **any** of them. Under
+**Attachments**, choose **Documents**, then **PDF** to keep only messages
+from those senders with a PDF. Counts include the other groups' filters, so you can see how
 many messages another sender would contribute. Choose **Show more** to
-see more than the first 15 choices.
+see more than the first 15 choices. Sections that can't narrow the results
+disappear unless they have an active filter. Doodle Mail remembers which
+sections you expand or collapse across searches and restarts.
 
 **Date range** groups messages by the day you received them in your local
 time zone. Choose a year, month, week or day to narrow the results. The
@@ -51,17 +53,39 @@ subfolders or the current account offers **Folders** only. Searching the
 **Unified Inbox** offers **Accounts** instead, since each account contributes
 one Inbox. **All accounts** offers both.
 
-**Senders** shows the sender's photo or initials and uses the email address
+Choose a domain under **Sender domains** to narrow the list of **Senders**.
+With BIMI enabled, a domain's initial gives way to its logo if Doodle Mail
+has already loaded it for a message. The pane doesn't request logos, and
+a domain logo doesn't authenticate other messages in the group. **Senders**
+shows the sender's photo or initials and uses the email address
 when there's no display name. **Folders** groups folders by account using
 the names in the folder tree. Hover over a sender or folder to see the
 full address or path.
 
+**Contacts** checks the sender against device contacts and the receiving
+account's cached contacts. **Addressed to** recognizes the account's own
+addresses and sending aliases. Local Folders uses all accounts' identities
+and device contacts. **Only me** means you're in To and all visible recipients
+are your own addresses. **Recipients** counts each address once per message
+across To, Cc and any available Bcc. **Mailing lists** uses the `List-Id`
+header, not the list's display name.
+
+**Message status** includes read, unread, flagged, replied and unanswered.
+**Message size** uses the whole message, not just attachments. **Importance**
+uses priority headers. **Security** reports declared MIME protection, not
+signature verification. A visible signature around encrypted content can
+count in both groups. Doodle Mail doesn't decrypt messages to find hidden
+signatures.
+
 Each folder copy counts separately. A message with two PDFs counts once
-under **PDF**. Types come from the final filename extension; **Other**
-includes attachments with no extension. **Not cached** means the received
-date, sender or attachment details are unknown. Messages with unknown dates
-are not included in a specific date range.
-Opening the pane doesn't download missing IMAP data.
+under **PDF**. Attachment categories use the final filename extension.
+When the category can't narrow the results, the pane shows extensions
+directly. **Other** includes attachments with no extension.
+
+**Not cached** means the information isn't available. For example, a message
+whose `List-Id` hasn't been checked doesn't count as ordinary correspondence.
+Unknown dates aren't included in a specific date range. Opening the pane
+doesn't download missing IMAP data.
 
 Switching to **Folders** keeps the filters active. Remove a filter above the
 results or choose **Clear all** in the pane. Filters apply to the current

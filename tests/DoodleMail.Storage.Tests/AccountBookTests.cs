@@ -387,6 +387,9 @@ namespace DoodleMail.Storage.Tests {
 				book.ApplyContactSync (account.Id, null, [], new ContactSyncBatch (true, [change], "cursor"), default);
 
 				var person = book.FindRecipientContact (account.Id, " ALIAS@EXAMPLE.ORG ")!;
+				Assert.That (book.ReadContactAddresses (account.Id, default).Contains ("ALIAS@EXAMPLE.ORG"), Is.True);
+				Assert.That (book.ReadContactAddresses (other.Id, default), Is.Empty);
+				Assert.That (book.ReadContactAddresses (Guid.Empty, default), Is.EquivalentTo (new[] { address.Address, alias.Address }));
 				Assert.That ((person.Id, person.AccountId, person.Company), Is.EqualTo ((change.Id, account.Id, change.Company)));
 				Assert.That (person.Addresses, Is.EquivalentTo (new[] { address.Address, alias.Address }));
 				Assert.That (book.FindRecipientContact (account.Id, "ada"), Is.Null);

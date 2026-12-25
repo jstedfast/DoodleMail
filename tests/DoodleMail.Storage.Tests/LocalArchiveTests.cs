@@ -68,6 +68,47 @@ namespace DoodleMail.Storage.Tests {
 			}
 		}
 
+		[Test]
+		public void RefinementKeepsIndexedRecipientsFlagsAndVisibleProtectionPerMembership ()
+		{
+			var root = Directory.CreateTempSubdirectory ();
+
+			try {
+				using var store = new LocalStore (root.FullName);
+				var folder = store.GetFolder (LocalMailbox.Inbox);
+				var raw = "From: Ada <ada@example.org>\r\nTo: Alias <alias@example.com>\r\nImportance: high\r\n" +
+					"List-Id: Announcements <News.Example.org>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/signed; boundary=x\r\n\r\n" +
+					"--x\r\nContent-Type: application/pkcs7-mime; smime-type=enveloped-data\r\n\r\nbody\r\n" +
+					"--x\r\nContent-Type: application/pgp-signature\r\n\r\nsig\r\n--x--\r\n";
+				using var stream = new MemoryStream (Encoding.ASCII.GetBytes (raw));
+				using var message = MimeMessage.Load (stream);
+
+				store.Connect ("localhost");
+
+				var first = folder.Append (message, MessageFlags.Seen | MessageFlags.Answered)!.Value;
+				var second = folder.Append (message, MessageFlags.Flagged)!.Value;
+				var local = new HashSet<string> (StringComparer.OrdinalIgnoreCase) { "ADA@example.org" };
+				var identities = new HashSet<string> (StringComparer.OrdinalIgnoreCase) { "alias@example.com" };
+				var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Local"),
+					new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"), new SearchRefinement.People (identities, local, null));
+
+				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+
+				var details = SearchRefinement.ReadLocal (store, folder.Id, source, [second.Id, first.Id], default);
+				var choices = SearchRefinement.Apply (details, [], true, default).Groups.Values.SelectMany (group => group).ToDictionary ();
+				var selected = choices.Keys.Where (choice => choice.Label is "Only me" or "In contacts" or "High" or "Replied" or "news.example.org").ToHashSet ();
+
+				Assert.That (selected, Has.Count.EqualTo (5));
+				Assert.That (SearchRefinement.Apply (details, selected, false, default).Positions, Is.EqualTo (new[] { 1 }));
+				Assert.That (choices[new SearchRefinement.Choice (SearchRefinement.Field.Security, "Digitally signed")], Is.EqualTo (2));
+				Assert.That (choices[new SearchRefinement.Choice (SearchRefinement.Field.Security, "Encrypted")], Is.EqualTo (2));
+				Assert.That (StructuredQuery (folder, "is:signed", SearchSyntax.Gmail), Has.Length.EqualTo (2));
+				Assert.That (StructuredQuery (folder, "is:encrypted", SearchSyntax.Gmail), Is.Empty);
+			} finally {
+				root.Delete (true);
+			}
+		}
+
 		static ConversationFolder ConversationEvidence (LocalFolder folder, MailSearchPlan.ConversationFilter filter)
 		{
 			var (rows, matches) = folder.QueryConversation (filter.Conditions, null, default);

@@ -174,8 +174,9 @@ includes the selected day and the specified number of days on either side. Choos
 **Search** to apply the query and scope to the search bar, or **Cancel** to
 leave both unchanged.
 
-Searches open **Refine results** by default. Narrow the results by received
-date, sender, attachment type and, when the scope allows, account or folder.
+Searches open **Refine results** by default. Narrow the results by date,
+message status, sender, recipient, mailing list, attachment type, size,
+importance or security, and by account or folder when the scope allows.
 Counts update as you select filters. Switch
 back to **Folders** without losing your selections, remove individual filters
 above the list or choose **Clear all** to return to the original results.
