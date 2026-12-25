@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using MailKit;
 using MailKit.Net.Imap;
+using MailKit.Security;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
@@ -15,6 +16,40 @@ namespace DoodleMail.Desktop {
 	/// </remarks>
 	internal static class ImapWatchRecovery
 	{
+		/// <summary>
+		/// Connects silently, renewing a cached access token once if IMAP rejects it.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the client. Start a new connection after rejection because the server
+		/// may have closed the first one. No mailbox commands are replayed.
+		/// </remarks>
+		/// <param name="client">The disconnected incoming mail client.</param>
+		/// <param name="acquire">Obtains the login and token, bypassing the access token cache when requested.</param>
+		/// <param name="connect">Connects and authenticates the client with the supplied login and token.</param>
+		/// <param name="cancellationToken">Cancels recovery when the connection is no longer needed.</param>
+		/// <returns>The login that authenticated the client.</returns>
+		internal static async Task<string> ConnectWithOAuthAsync (MailService client, Func<bool, Task<(string Login, string Token, bool FromCache)>> acquire,
+			Func<string, string, Task> connect, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+			var access = await acquire (false).ConfigureAwait (false);
+
+			try {
+				await connect (access.Login, access.Token).ConfigureAwait (false);
+			} catch (AuthenticationException) when (access.FromCache) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (client.IsConnected)
+					await client.DisconnectAsync (false, cancellationToken).ConfigureAwait (false);
+
+				access = await acquire (true).ConfigureAwait (false);
+				cancellationToken.ThrowIfCancellationRequested ();
+				await connect (access.Login, access.Token).ConfigureAwait (false);
+			}
+
+			return access.Login;
+		}
+
 		/// <summary>
 		/// Ends the queue tail's watch gracefully and interrupts active commands only for non-optional work.
 		/// </summary>

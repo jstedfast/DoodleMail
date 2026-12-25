@@ -201,10 +201,11 @@ namespace DoodleMail.Desktop {
 		/// <param name="directory">True to request directory photo access.</param>
 		/// <param name="categories">True to include Outlook mailbox settings access for categories.</param>
 		/// <param name="mailSettings">True to read sending identities using Gmail mail access or Microsoft Graph profile access.</param>
-		/// <returns>The authenticated login, access token, reusable credential and token expiration.</returns>
-		static async Task<(string Login, string Token, byte[] Cache, DateTimeOffset Expires)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
+		/// <param name="forceRefresh">True to bypass a Microsoft access token rejected by IMAP.</param>
+		/// <returns>The login, access token, reusable credential, expiration and whether MSAL reused a cached access token.</returns>
+		static async Task<(string Login, string Token, byte[] Cache, DateTimeOffset Expires, bool FromCache)> AcquireOAuthAsync (MailAccount account, byte[]? saved,
 			bool interactive, bool submission, CancellationToken cancellationToken, bool contacts = false, bool directory = false, bool categories = false,
-			bool mailSettings = false)
+			bool mailSettings = false, bool forceRefresh = false)
 		{
 			string login = account.Login;
 			byte[]? next = null;
@@ -265,7 +266,7 @@ namespace DoodleMail.Desktop {
 
 					return (login, tokens.AccessToken, Encoding.UTF8.GetBytes (tokens.RefreshToken ??
 						throw new InvalidOperationException ("Google did not grant offline access. Revoke the old Doodle Mail grant and sign in again.")),
-						DateTimeOffset.UtcNow.AddSeconds (tokens.ExpiresInSeconds ?? 0));
+						DateTimeOffset.UtcNow.AddSeconds (tokens.ExpiresInSeconds ?? 0), false);
 				case MailHost.Microsoft365:
 					var app = PublicClientApplicationBuilder.Create (Setting ("MICROSOFT_CLIENT_ID"))
 						.WithAuthority (AzureCloudInstance.AzurePublic, RegistrationSetting ("MICROSOFT_TENANT") ?? "common")
@@ -288,7 +289,7 @@ namespace DoodleMail.Desktop {
 						if (exchangeSignIn)
 							await app.AcquireTokenSilent (GraphSignInScopes, login).ExecuteAsync (cancellationToken);
 
-						result = await app.AcquireTokenSilent (scopes, login).ExecuteAsync (cancellationToken);
+						result = await app.AcquireTokenSilent (scopes, login).WithForceRefresh (forceRefresh).ExecuteAsync (cancellationToken);
 					} catch (MsalUiRequiredException) when (interactive) {
 						var request = app.AcquireTokenInteractive (scopes).WithLoginHint (login).WithUseEmbeddedWebView (false);
 
@@ -303,7 +304,8 @@ namespace DoodleMail.Desktop {
 					if (saved != null && !StringComparer.OrdinalIgnoreCase.Equals (login, result.Account.Username))
 						throw new InvalidOperationException ("Choose the identity belonging to this saved account.");
 
-					return (result.Account.Username, result.AccessToken, next ?? throw new InvalidOperationException ("Microsoft did not return a reusable token cache."), result.ExpiresOn);
+					return (result.Account.Username, result.AccessToken, next ?? throw new InvalidOperationException ("Microsoft did not return a reusable token cache."),
+						result.ExpiresOn, result.AuthenticationResultMetadata.TokenSource == TokenSource.Cache);
 				default: throw new NotSupportedException ("Unknown OAuth provider.");
 				}
 			} catch {
@@ -501,36 +503,31 @@ namespace DoodleMail.Desktop {
 		{
 			var previous = existing ? book.ReadCredential (account.Id) : null;
 			var saved = previous != null ? CredentialProtection.Unprotect (previous, account.Id.ToByteArray ()) : null;
-			bool saveProfile = true;
 			MailService? client = null;
 			string login = account.Login;
-			string? accessToken = null;
 			byte[]? next = null;
 
 			try {
-				switch (account.Provider) {
-				case MailHost.Gmail:
-				case MailHost.Microsoft365:
-					(login, accessToken, next, _) = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken);
-
-					if (!interactive && previous != null && saved != null) {
-						SaveRenewedCredential (book, account.Id, previous, saved, next);
-						saveProfile = false;
-					}
-					break;
-				case MailHost.Other:
-				case MailHost.Pop3:
-					next = saved ?? Encoding.UTF8.GetBytes (password ?? throw new InvalidOperationException ("Enter the IMAP password."));
-					break;
-				default: throw new NotSupportedException ("Unknown mail provider.");
-				}
-
 				string host = IncomingHost (account);
 				bool generic = account.Provider is MailHost.Other or MailHost.Pop3;
 				var port = existing || generic ? account.Port : 993;
 
 				client = account.Provider == MailHost.Pop3 ? new Pop3Client () : ImapDiagnostics.CreateClient ();
-				await ConnectIncomingAsync (client, account, host, port, login, next, accessToken, cancellationToken);
+
+				if (!interactive && !generic && previous != null && saved != null) {
+					login = await ConnectSavedOAuthAsync (book, account, client, previous, saved, cancellationToken);
+				} else {
+					string? accessToken = null;
+
+					if (account.Provider is MailHost.Gmail or MailHost.Microsoft365)
+						(login, accessToken, next, _, _) = await AcquireOAuthAsync (account, saved, interactive, false, cancellationToken);
+					else if (generic)
+						next = saved ?? Encoding.UTF8.GetBytes (password ?? throw new InvalidOperationException ("Enter the IMAP password."));
+					else
+						throw new NotSupportedException ("Unknown mail provider.");
+
+					await ConnectIncomingAsync (client, account, host, port, login, next, accessToken, cancellationToken);
+				}
 
 				Dictionary<string, int>? unread = null;
 				FolderChoices? folders = null;
@@ -573,7 +570,7 @@ namespace DoodleMail.Desktop {
 				if (folders != null && chooseFolders != null)
 					account = await chooseFolders (account, folders) ?? throw new OperationCanceledException ();
 
-				if (saveProfile) {
+				if (next != null) {
 					book.Save (account, CredentialProtection.Protect (next, account.Id.ToByteArray ()), unread,
 						string.IsNullOrEmpty (smtpPassword) ? null : ProtectPassword (smtpPassword, account.Id));
 				} else if (unread != null) {
@@ -640,6 +637,36 @@ namespace DoodleMail.Desktop {
 				MailHost.Microsoft365 => "outlook.office365.com",
 				_ => account.Host
 			};
+		}
+
+		static async Task<(string Login, string Token, bool FromCache)> AcquireImapAccessAsync (AccountBook book, MailAccount account,
+			byte[] previous, byte[] saved, bool forceRefresh, CancellationToken cancellationToken)
+		{
+			byte[]? cache = null;
+
+			try {
+				var result = await AcquireOAuthAsync (account, saved, false, false, cancellationToken, forceRefresh: forceRefresh).ConfigureAwait (false);
+
+				cache = result.Cache;
+				if (!result.FromCache)
+					SaveRenewedCredential (book, account.Id, previous, saved, cache);
+
+				return (result.Login, result.Token, result.FromCache);
+			} catch (MsalUiRequiredException ex) {
+				throw new InvalidOperationException ("Reconnect this account to renew IMAP access.", ex);
+			} finally {
+				if (cache != null && cache != saved)
+					CryptographicOperations.ZeroMemory (cache);
+			}
+		}
+
+		static Task<string> ConnectSavedOAuthAsync (AccountBook book, MailAccount account, MailService client, byte[] previous,
+			byte[] saved, CancellationToken cancellationToken)
+		{
+			return ImapWatchRecovery.ConnectWithOAuthAsync (client,
+				forceRefresh => AcquireImapAccessAsync (book, account, previous, saved, forceRefresh, cancellationToken),
+				(login, token) => ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, cancellationToken),
+				cancellationToken);
 		}
 
 		static async Task ConnectIncomingAsync (MailService client, MailAccount account, string host, int port,
@@ -774,27 +801,18 @@ namespace DoodleMail.Desktop {
 				throw new InvalidOperationException ("The incoming account settings changed. Retry with the updated account.");
 
 			var saved = CredentialProtection.Unprotect (encrypted, account.Id.ToByteArray ());
-			byte[]? cache = null;
 
 			try {
-				string login = account.Login;
-				string? token = null;
-
-				if (account.Provider != MailHost.Other) {
-					(login, token, cache, _) = await AcquireOAuthAsync (account, saved, false, false, cancellationToken).ConfigureAwait (false);
-					SaveRenewedCredential (book, account.Id, encrypted, saved, cache);
-				}
-
-				await ConnectIncomingAsync (client, account, IncomingHost (account), account.Port, login, saved, token, cancellationToken).ConfigureAwait (false);
-			} catch (Exception ex) when (ex is MsalUiRequiredException or GoogleTokenException) {
+				if (account.Provider == MailHost.Other)
+					await ConnectIncomingAsync (client, account, account.Host, account.Port, account.Login, saved, null, cancellationToken).ConfigureAwait (false);
+				else
+					await ConnectSavedOAuthAsync (book, account, client, encrypted, saved, cancellationToken).ConfigureAwait (false);
+			} catch (GoogleTokenException) {
 				throw new InvalidOperationException ("Reconnect this account to renew IMAP access.");
 			} catch (Exception ex) when (ex is AuthenticationException or SaslException or MsalException) {
 				throw new InvalidOperationException ("IMAP authentication failed. Check the incoming credentials and provider settings.");
 			} finally {
 				CryptographicOperations.ZeroMemory (saved);
-
-				if (cache != null && cache != saved)
-					CryptographicOperations.ZeroMemory (cache);
 			}
 		}
 
@@ -867,7 +885,7 @@ namespace DoodleMail.Desktop {
 				if (oauth) {
 					string token;
 
-					(_, token, cache, _) = await AcquireOAuthAsync (account, saved, false, true, cancellationToken).ConfigureAwait (false);
+					(_, token, cache, _, _) = await AcquireOAuthAsync (account, saved, false, true, cancellationToken).ConfigureAwait (false);
 					SaveRenewedCredential (book, account.Id, encrypted, saved, cache);
 
 					SaslMechanism mechanism = account.Provider == MailHost.Gmail && client.AuthenticationMechanisms.Contains ("OAUTHBEARER")

@@ -3,11 +3,63 @@
 using DoodleMail.Desktop;
 using MailKit;
 using MailKit.Net.Imap;
+using MailKit.Security;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests {
 	public class ImapWatchRecoveryTests
 	{
+		[Test]
+		public async Task RejectedCachedTokenIsReplacedBeforeRetryingImap ()
+		{
+			using var client = new ImapClient ();
+			var attempts = new List<string> ();
+
+			await ImapWatchRecovery.ConnectWithOAuthAsync (client,
+				refresh => Task.FromResult (("user", refresh ? "renewed" : "cached", !refresh)),
+				(_, token) => {
+					attempts.Add (token);
+					return token == "cached" ? Task.FromException (new AuthenticationException ()) : Task.CompletedTask;
+				}, default);
+
+			Assert.That (attempts, Is.EqualTo (new[] { "cached", "renewed" }));
+		}
+
+		[TestCase (false, 1)]
+		[TestCase (true, 2)]
+		public void RejectedFreshTokenIsNotRetried (bool cached, int expected)
+		{
+			using var client = new ImapClient ();
+			var rejected = new AuthenticationException ();
+			int requests = 0;
+
+			var error = Assert.ThrowsAsync<AuthenticationException> (() => ImapWatchRecovery.ConnectWithOAuthAsync (client, refresh => {
+				requests++;
+				return Task.FromResult (("user", "token", cached && !refresh));
+			}, (_, _) => Task.FromException (rejected), default));
+
+			Assert.That (error, Is.SameAs (rejected));
+			Assert.That (requests, Is.EqualTo (expected));
+		}
+
+		[Test]
+		public void CanceledPollDoesNotRenewARejectedToken ()
+		{
+			using var client = new ImapClient ();
+			using var stop = new CancellationTokenSource ();
+			int requests = 0;
+
+			Assert.CatchAsync<OperationCanceledException> (() => ImapWatchRecovery.ConnectWithOAuthAsync (client, refresh => {
+				requests++;
+				return Task.FromResult (("user", "cached", true));
+			}, (_, _) => {
+				stop.Cancel ();
+				throw new AuthenticationException ();
+			}, stop.Token));
+
+			Assert.That (requests, Is.EqualTo (1));
+		}
+
 		[Test]
 		public void ForegroundHandoffCanFinishTheWatchSynchronously ()
 		{
