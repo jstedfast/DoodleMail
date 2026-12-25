@@ -663,6 +663,24 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (fallback, Is.True);
 				Assert.That (preview, Has.Count.EqualTo (2));
 
+				var source = new SearchRefinement.Source (new Choice (Field.Accounts, "Work"), new Choice (Field.Folders, "Inbox"));
+				var first = SearchRefinement.ReadMemberships (cache, key, source, [preview[0]], null, stop.Token);
+				var selectedType = new Choice (Field.Attachments, "Not cached");
+				var uid = cache.GetCachedMembership (preview[0])!.Uid;
+				var ordered = cache.CreateQuerySnapshot (key, 17, [new UniqueId (17, 2), new UniqueId (17, uid)]);
+				var second = ordered.GetCachedPage (cache, 0, 1, stop.Token).Rows.Single ().Summary.Key;
+				var extended = SearchRefinement.ReadMemberships (cache, key, source, [preview[0], second], first, stop.Token);
+				var sorted = SearchRefinement.ReadSnapshot (cache, ordered, source, stop.Token);
+
+				Assert.That (extended[0], Is.SameAs (first[0]));
+				Assert.That (SearchRefinement.Apply (extended, [selectedType], true, stop.Token).Positions, Is.EqualTo (new[] { 0 }));
+				Assert.That (SearchRefinement.Apply (sorted, [selectedType], true, stop.Token).Positions, Is.EqualTo (new[] { 1 }));
+				Assert.Throws<OperationCanceledException> (() => SearchRefinement.ReadMemberships (cache, key, source,
+					[preview[0], second], first, new CancellationToken (true)));
+				Assert.Throws<InvalidOperationException> (() => SearchRefinement.ReadMemberships (cache, key, source,
+					[preview[0], Guid.NewGuid ()], first, stop.Token));
+				Assert.That (wire.Count, Is.EqualTo (before));
+
 				map.SaveSnapshot ([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
 				map.SaveSeedProgress (3);
 

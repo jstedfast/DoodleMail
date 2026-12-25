@@ -32,6 +32,10 @@ tree visible instead, turn off **Switch to Refine results when a search
 starts** in **Settings → Mail → Search**. You can still choose **Refine**
 above the message list or **Refine results** next to **Folders**.
 
+You can choose filters while a search is still running. Counts update as
+more matches arrive. If IMAP replaces the cached preview, Doodle Mail
+applies your choices to the new results, even if their order changes.
+
 Select several senders to see mail from **any** of them. Under
 **Attachments**, choose **Documents**, then **PDF** to keep only messages
 from those senders with a PDF. Counts include the other groups' filters, so you can see how

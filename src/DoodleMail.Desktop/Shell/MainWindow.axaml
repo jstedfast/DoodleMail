@@ -378,15 +378,20 @@
           </Grid>
         </StackPanel>
         <local:FolderTreeView x:Name="FolderTree" Grid.Row="1" Padding="8,0,0,0"/>
-        <Grid x:Name="RefinementPane" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,Auto,*" Margin="10,0,4,0">
-          <DockPanel Margin="6,0,0,4">
+        <Grid x:Name="RefinementPane" Grid.Row="1" IsVisible="False" RowDefinitions="Auto,*" Margin="10,0,4,0">
+          <DockPanel Margin="6,0,0,4" MinHeight="30">
             <Button x:Name="ClearRefinements" DockPanel.Dock="Right" Theme="{StaticResource EditorToolbarButton}"
                     Content="Clear all" Click="OnClearRefinements" IsVisible="False"/>
-            <TextBlock Text="Filters" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <TextBlock Text="Filters" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Border x:Name="PartialRefinementCounts" IsVisible="False" Background="Transparent"
+                      ToolTip.Tip="Counts may be incomplete because some messages or their details aren't available yet."
+                      AutomationProperties.Name="Partial filter counts" AutomationProperties.HelpText="{Binding $self.(ToolTip.Tip)}">
+                <PathIcon Data="{StaticResource Info}" Width="16" Height="16" Foreground="{DynamicResource SystemFillColorAttentionBrush}"/>
+              </Border>
+            </StackPanel>
           </DockPanel>
-          <TextBlock x:Name="RefinementStatus" Grid.Row="1" Margin="6,0,6,6" TextWrapping="Wrap"
-                     AutomationProperties.LiveSetting="Polite"/>
-          <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Spacing="4" Margin="0,0,6,6">
               <StackPanel.Styles>
                 <Style Selector="Expander">
@@ -405,6 +410,8 @@
                   <Setter Property="MinHeight" Value="30"/>
                 </Style>
               </StackPanel.Styles>
+              <TextBlock x:Name="NoRefinements" IsVisible="False" Margin="6,0" TextWrapping="Wrap"
+                         Foreground="{DynamicResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite"/>
               <Expander x:Name="RefinementAccountSection" Header="Accounts" IsExpanded="True"><StackPanel/></Expander>
               <Expander x:Name="RefinementStatusSection" Header="Message status" IsExpanded="True"><StackPanel/></Expander>
               <Expander x:Name="RefinementDateSection" Header="Date range" IsExpanded="True">

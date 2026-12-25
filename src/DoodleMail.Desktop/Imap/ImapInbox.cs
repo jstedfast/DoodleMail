@@ -349,7 +349,7 @@ namespace DoodleMail.Desktop {
 		/// Neither path borrows the reader connection or requests missing structures.
 		/// </remarks>
 		internal static SearchRefinement.Row[] ReadRefinement (MailAccount account, string name, SearchRefinement.Source source,
-			IReadOnlyList<UniqueId>? uids, IReadOnlyList<Guid>? keys, CancellationToken token)
+			IReadOnlyList<UniqueId>? uids, IReadOnlyList<Guid>? keys, CancellationToken token, SearchRefinement.Row[]? prefix = null)
 		{
 			using var lease = Open (account, cancellationToken: token);
 			var cache = lease.Account;
@@ -364,18 +364,7 @@ namespace DoodleMail.Desktop {
 			if (keys == null)
 				throw new MailboxPositionsChangedException ();
 
-			var rows = new SearchRefinement.Row[keys.Count];
-
-			for (int i = 0; i < keys.Count; i++) {
-				token.ThrowIfCancellationRequested ();
-
-				if (cache.GetCachedMembership (keys[i]) is not { } item || item.FolderKey != folder.Key)
-					throw new MailboxPositionsChangedException ();
-
-				rows[i] = SearchRefinement.FromMembership (source, item);
-			}
-
-			return rows;
+			return SearchRefinement.ReadMemberships (cache, folder.Key, source, keys, prefix, token);
 		}
 
 		/// <summary>

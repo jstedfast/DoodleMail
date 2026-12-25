@@ -84,6 +84,11 @@ namespace DoodleMail.Desktop {
 			public FolderResult? FullResult;
 
 			/// <summary>
+			/// Defers bulk selection until the preview's filters have been applied to the sorted snapshot.
+			/// </summary>
+			public bool AwaitingRefinedSelection;
+
+			/// <summary>
 			/// Holds all combined hits in display order, including those excluded by refinements.
 			/// </summary>
 			public SearchHit[]? AllHits;
@@ -97,6 +102,16 @@ namespace DoodleMail.Desktop {
 			/// Stores compact refinement fields in the same order as the full result, never a filtered subset.
 			/// </summary>
 			public SearchRefinement.Row[]? Details;
+
+			/// <summary>
+			/// Indicates whether the displayed counts lack cached fields, or null before the first count.
+			/// </summary>
+			public bool? PartialDetails;
+
+			/// <summary>
+			/// Indicates whether the latest batch can narrow results, independently of any retained preview.
+			/// </summary>
+			public bool HasRefinementChoices;
 
 			/// <summary>
 			/// Shares the address book and identity snapshots between folders and progressive
@@ -817,8 +832,14 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (state.Text.Length > 0) {
-				state.FullResult = state.Server ?? state.Cached;
-				state.Details = null;
+				// A failed IMAP search leaves the append-only cache preview in discovery
+				// order. Its displayed subset must not replace the unfiltered keys.
+				if (state.Server != null || state.Folder is LocalFolderSource) {
+					state.FullResult = state.Result;
+					state.Details = null;
+					appliedRefinements.Clear ();
+				}
+
 				RefreshRefinements (state);
 			}
 		}
@@ -866,6 +887,7 @@ namespace DoodleMail.Desktop {
 						state.CachedKeys.AddRange (batch);
 						Messages.SetSearchFeedback ($"{status} · {state.CacheStatus}", true);
 						ReadCachedSearchPage (state);
+						RefreshCachedRefinements (state);
 					}), DispatcherPriority.Normal, cancellationToken).GetTask ();
 				}, incomplete, cancellationToken);
 
@@ -874,6 +896,7 @@ namespace DoodleMail.Desktop {
 				if (search == state && !cancellationToken.IsCancellationRequested) {
 					state.CacheProgress = latest;
 					state.CachedKeys.AddRange (pending);
+					RefreshCachedRefinements (state);
 
 					if (result != null) {
 						decision?.TrySetResult (result);
@@ -1120,6 +1143,14 @@ namespace DoodleMail.Desktop {
 			bool partiallyCached = !state.Query.IsFiltered && state.Cached is { } cached && cached.Count < hits.Count;
 			IReadOnlyDictionary<int, object>? seed;
 
+			// A preview position cannot be applied to the incoming sorted UID snapshot,
+			// even when both searches returned the same number of messages.
+			if (search == state && state.Text.Length > 0) {
+				refining?.Cancel ();
+				state.FullResult = null;
+				state.Details = null;
+			}
+
 			state.Server = hits;
 			state.Offset = 0;
 
@@ -1184,7 +1215,8 @@ namespace DoodleMail.Desktop {
 			if (!state.Query.IsFiltered && !hideDeleted)
 				SetFolderTotals (target, total: hits.Count);
 
-			Messages.SetSelectableResult (hits);
+			state.AwaitingRefinedSelection = refinements.Count > 0;
+			Messages.SetSelectableResult (state.AwaitingRefinedSelection ? null : hits);
 			UpdateFilingButtons ();
 			UpdateBranches (target.Account!);
 

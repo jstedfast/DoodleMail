@@ -105,11 +105,14 @@ namespace DoodleMail.Desktop {
 			return hits;
 		}
 
-		async Task ShowCombinedAsync (FolderSearch state, IEnumerable<IReadOnlyList<SearchHit>> folders, CancellationToken token)
+		bool CanPreviewCombined => refinements.Count == 0 || refining == null;
+
+		async Task ShowCombinedAsync (FolderSearch state, IEnumerable<IReadOnlyList<SearchHit>> folders, CancellationToken token, bool replacing = false)
 		{
 			var matches = await Task.Run (() => SearchHit.Sort (folders.SelectMany (batch => batch), state.Query), token);
 
 			token.ThrowIfCancellationRequested ();
+
 			if (search != state)
 				return;
 
@@ -120,7 +123,13 @@ namespace DoodleMail.Desktop {
 			state.Details = null;
 			state.Cached = null;
 
-			RefreshRefinements (state);
+			if (!replacing && refinements.Count == 0 && refining is { IsCancellationRequested: false }) {
+				// Keep the list live. The running count will pick up the latest batch when it finishes.
+				BindCombined (state, matches);
+				Messages.RefinedCount.Text = $"{matches.Length:N0} matches";
+			} else {
+				RefreshRefinements (state);
+			}
 		}
 
 		void BindCombined (FolderSearch state, SearchHit[] matches)
@@ -165,7 +174,7 @@ namespace DoodleMail.Desktop {
 					break;
 
 				if (!interval.IsRunning || interval.ElapsedMilliseconds >= 250) {
-					if (results.Values.Sum (rows => rows.Count) > (state.AllHits?.Length ?? 0)) {
+					if (CanPreviewCombined && results.Values.Sum (rows => rows.Count) > (state.AllHits?.Length ?? 0)) {
 						await ShowCombinedAsync (state, results.Values, token);
 						interval.Restart ();
 					}
@@ -294,7 +303,7 @@ namespace DoodleMail.Desktop {
 								failures.Add ($"{first.Account?.Label}: Some conversations depend on uncached message bodies.");
 							}
 
-							if (matches.Length > 0)
+							if (CanPreviewCombined && matches.Length > 0)
 								await ShowCombinedAsync (state, results.Values, token);
 						} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 							state.IncompleteAccounts.Add (group.Key);
@@ -338,7 +347,7 @@ namespace DoodleMail.Desktop {
 								results[target] = await ReadMatchesAsync (target, path, query, result, token);
 								state.CompletedFolders++;
 
-								if (results[target].Count > 0 && (!interval.IsRunning || interval.ElapsedMilliseconds >= 250)) {
+								if (CanPreviewCombined && results[target].Count > 0 && (!interval.IsRunning || interval.ElapsedMilliseconds >= 250)) {
 									await ShowCombinedAsync (state, results.Values, token);
 									interval.Restart ();
 								}
@@ -385,6 +394,7 @@ namespace DoodleMail.Desktop {
 
 							try {
 								var result = await remote.QueryServerAsync (query with { Field = MailSortField.Index }, token);
+								bool hadMatches = results.TryGetValue (target, out var preview) && preview.Count > 0;
 
 								results[target] = await ReadMatchesAsync (target, path, query, result, token);
 
@@ -395,16 +405,22 @@ namespace DoodleMail.Desktop {
 									state.CompletedFolders++;
 								}
 
-								changed = true;
+								changed |= hadMatches || result.Count > 0;
 							} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 								state.IncompleteAccounts.Add (account.Key);
 								failures.Add (IncompleteFolder (path, coverage, ex));
+							}
+
+							if (changed && refining == null && (!interval.IsRunning || interval.ElapsedMilliseconds >= 250)) {
+								await ShowCombinedAsync (state, results.Values, token, replacing: true);
+								interval.Restart ();
+								changed = false;
 							}
 						}
 					}
 
 					if (changed)
-						await ShowCombinedAsync (state, results.Values, token);
+						await ShowCombinedAsync (state, results.Values, token, replacing: true);
 
 					token.ThrowIfCancellationRequested ();
 
@@ -431,8 +447,13 @@ namespace DoodleMail.Desktop {
 				} finally {
 					state.Busy = false;
 
-					if (searchRequest == request)
+					if (searchRequest == request) {
 						searchRequest = null;
+
+						// The last folders may complete without adding any hits to recount.
+						if (refining == null && !token.IsCancellationRequested)
+							UpdateRefinementFeedback (state);
+					}
 
 					request.Dispose ();
 					state.Timing.Dispose ();

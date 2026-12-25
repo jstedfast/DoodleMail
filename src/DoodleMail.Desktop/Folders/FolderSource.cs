@@ -99,9 +99,13 @@ namespace DoodleMail.Desktop {
 		internal Func<List<int>, CancellationToken, FolderResult>? SelectPositions { get; init; }
 
 		/// <summary>
-		/// Reads filter fields directly from the captured IMAP snapshot without a server connection.
+		/// Reads filter fields from the captured IMAP keys without a server connection.
 		/// </summary>
-		internal Func<SearchRefinement.Source, CancellationToken, SearchRefinement.Row[]>? ReadDetails { get; init; }
+		/// <remarks>
+		/// Only an append-only provisional result can reuse rows from a previous batch.
+		/// A sorted UID snapshot always reads its own positions.
+		/// </remarks>
+		internal Func<SearchRefinement.Source, SearchRefinement.Row[]?, CancellationToken, SearchRefinement.Row[]>? ReadDetails { get; init; }
 
 		/// <summary>
 		/// Gets the exclusive UID bound and direction of a complete, unfiltered IMAP mailbox-order snapshot.
@@ -536,6 +540,7 @@ namespace DoodleMail.Desktop {
 
 				return result;
 			}, operationCancellationToken)) {
+				ReadDetails = (source, prefix, token) => ImapInbox.ReadRefinement (account, name, source, null, keys, token, prefix),
 				SelectPositions = (positions, _) => CachedResult (positions.Select (i => keys[i]).ToArray (), attachments)
 			};
 		}
@@ -595,7 +600,7 @@ namespace DoodleMail.Desktop {
 						new ArraySegment<UniqueId> (uids, start, count), current?.Invoke () == true, cancellationToken), cancellationToken)) {
 				OrderedUids = uids,
 				UnknownCount = unknown,
-				ReadDetails = (source, token) => {
+				ReadDetails = (source, _, token) => {
 					using var lease = ImapInbox.OpenFlagJournal (account, token);
 					var rows = SearchRefinement.ReadSnapshot (lease.Account, snapshot, source, token);
 

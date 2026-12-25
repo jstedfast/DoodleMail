@@ -18,6 +18,7 @@ namespace DoodleMail.Desktop {
 		readonly HashSet<Choice> refinements = [];
 		readonly Dictionary<Field, int> refinementLimits = [];
 		readonly Dictionary<Field, Expander> refinementSections = [];
+		readonly Dictionary<Expander, Action> deferredChoices = [];
 		HashSet<Choice> appliedRefinements = [];
 		CancellationTokenSource? refining;
 		Task refinementWork = Task.CompletedTask;
@@ -55,6 +56,9 @@ namespace DoodleMail.Desktop {
 			if (e.Property != Expander.IsExpandedProperty)
 				return;
 
+			if (sender is Expander { IsExpanded: true } section && deferredChoices.Remove (section, out var populate))
+				populate ();
+
 			try {
 				Preferences.User.ExpandedRefinements = refinementSections.Where (pair => pair.Value.IsExpanded)
 					.Select (pair => pair.Key.ToString ()).ToArray ();
@@ -77,26 +81,28 @@ namespace DoodleMail.Desktop {
 			refining = null;
 			appliedRefinements = [];
 
-			if (!enabled || !sameQuery) {
-				bool show = enabled && Preferences.User.AutoShowRefinements;
-
-				refinements.Clear ();
-				refinementLimits.Clear ();
-				ShowRefinementDates (null);
-				RefinementPane.IsVisible = show;
-				FolderTree.IsVisible = !show;
+			// A refresh needs fresh membership positions, not a blank pane while it counts.
+			if (enabled && sameQuery && Messages.RefinementBar.IsVisible) {
+				NoRefinements.IsVisible = false;
+				return;
 			}
 
+			bool show = enabled && Preferences.User.AutoShowRefinements;
+
+			refinements.Clear ();
+			refinementLimits.Clear ();
+			ShowRefinementDates (null);
+			RefinementPane.IsVisible = show;
+			FolderTree.IsVisible = !show;
 			RefinementTabs.IsVisible = Messages.RefinementBar.IsVisible = enabled;
 			Messages.RefinedCount.Text = "Search results";
-			RefinementStatus.Text = "Waiting for results...";
+			PartialRefinementCounts.IsVisible = false;
+			NoRefinements.IsVisible = false;
 			allowAccountRefinement = scope == SearchScope.AllAccounts || location.Kind == Destination.UnifiedInbox;
 			allowFolderRefinement = scope != SearchScope.CurrentFolder;
 
-			foreach (var section in refinementSections.Values) {
-				section.IsVisible = false;
-				ChoicePanel (section).Children.Clear ();
-			}
+			foreach (var section in refinementSections.Values)
+				HideRefinementSection (section);
 
 			ShowRefinementChips ();
 		}
@@ -287,12 +293,11 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void AddRefinementChoice (StackPanel panel, Choice choice, int count, Guid? senderAccount = null)
+		sealed record ChoiceDisplay (Choice Choice, Guid? SenderAccount, TextBlock Number);
+
+		Button CreateRefinementChoice (Choice choice, Guid? senderAccount, TextBlock number)
 		{
-			bool selected = refinements.Contains (choice);
-			var content = new DockPanel ();
-			var number = RefinementLabel ($"{count:N0}");
-			var description = RefinementDescription (choice);
+			var content = new DockPanel { Tag = new ChoiceDisplay (choice, senderAccount, number) };
 			var label = choice.Label;
 			object? avatar = null;
 
@@ -322,24 +327,58 @@ namespace DoodleMail.Desktop {
 				};
 
 				content.Children.Add (new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
-				AutomationProperties.SetName (button, $"{(choice.Field == Field.Dates ? "Received" : "Attachments")}: {description}, {count:N0}");
-				ToolTip.SetTip (button, description);
 				if (choice.Field == Field.Dates)
 					button.Click += (_, _) => SelectRefinementDate (choice);
 				else
 					button.Click += (_, _) => SelectAttachmentCategory (choice);
 
-				panel.Children.Add (button);
-				return;
+				return button;
 			}
 
-			var check = new CheckBox { Tag = choice, Content = content, IsChecked = selected, IsEnabled = selected || count > 0 };
+			var check = new CheckBox { Tag = choice, Content = content };
 
 			content.Children.Add (RefinementLabel (label));
-			AutomationProperties.SetName (check, $"{description}, {count:N0}");
-			ToolTip.SetTip (check, description);
 			check.Click += OnRefinementClick;
-			panel.Children.Add (check);
+
+			return check;
+		}
+
+		static void SetRefinementItem (StackPanel panel, int index, Control item)
+		{
+			if (index == panel.Children.Count)
+				panel.Children.Add (item);
+			else
+				panel.Children[index] = item;
+		}
+
+		void ShowRefinementChoice (StackPanel panel, int index, Choice choice, int count, Guid? senderAccount = null)
+		{
+			var description = RefinementDescription (choice);
+			var text = $"{count:N0}";
+			Button button;
+
+			// Keep the realized row and its avatar when only the count changed. A different
+			// contributing account must get a new avatar with that account's photo permissions.
+			if (index < panel.Children.Count && panel.Children[index] is Button { Content: DockPanel { Tag: ChoiceDisplay row } } existing &&
+				row.Choice == choice && row.SenderAccount == senderAccount) {
+				row.Number.Text = text;
+				button = existing;
+			} else {
+				button = CreateRefinementChoice (choice, senderAccount, RefinementLabel (text));
+				SetRefinementItem (panel, index, button);
+			}
+
+			ToolTip.SetTip (button, description);
+			if (button is CheckBox check) {
+				bool selected = refinements.Contains (choice);
+
+				check.IsChecked = selected;
+				check.IsEnabled = selected || count > 0;
+			} else {
+				description = $"{(choice.Field == Field.Dates ? "Received" : "Attachments")}: {description}";
+			}
+
+			AutomationProperties.SetName (button, $"{description}, {text}");
 		}
 
 		void ShowChoices (StackPanel panel, Field field, KeyValuePair<Choice, int>[] counts, Dictionary<string, Guid?>? senderAccounts = null)
@@ -347,28 +386,34 @@ namespace DoodleMail.Desktop {
 			int limit = Math.Max (refinementLimits.GetValueOrDefault (field, RefinementPage), refinements.Count (choice => choice.Field == field));
 			var page = counts.Where (pair => pair.Value > 0 || refinements.Contains (pair.Key)).Take (limit + 1).ToArray ();
 			var visible = page.Take (limit);
-
-			panel.Children.Clear ();
+			int index = 0;
 
 			if (field == Field.Folders) {
 				// Group only the visible page so a selected folder never moves behind Show more.
 				foreach (var group in visible.GroupBy (pair => (pair.Key.Account, pair.Key.Group))) {
 					if (group.Key.Group is { } name) {
-						var heading = RefinementLabel (name);
+						if (index >= panel.Children.Count || panel.Children[index] is not TextBlock label || label.Text != name) {
+							var heading = RefinementLabel (name);
 
-						heading.FontWeight = FontWeight.SemiBold;
-						heading.Margin = new Thickness (0, 6, 0, 2);
-						ToolTip.SetTip (heading, name);
-						panel.Children.Add (heading);
+							heading.FontWeight = FontWeight.SemiBold;
+							heading.Margin = new Thickness (0, 6, 0, 2);
+							ToolTip.SetTip (heading, name);
+							SetRefinementItem (panel, index, heading);
+						}
+
+						index++;
 					}
 
 					foreach (var (choice, count) in group)
-						AddRefinementChoice (panel, choice, count);
+						ShowRefinementChoice (panel, index++, choice, count);
 				}
 			} else {
 				foreach (var (choice, count) in visible)
-					AddRefinementChoice (panel, choice, count, senderAccounts?.GetValueOrDefault (choice.Label));
+					ShowRefinementChoice (panel, index++, choice, count, senderAccounts?.GetValueOrDefault (choice.Label));
 			}
+
+			if (index < panel.Children.Count)
+				panel.Children.RemoveRange (index, panel.Children.Count - index);
 
 			if (page.Length > limit) {
 				var more = new Button { Content = "Show more", Margin = new Thickness (0, 4) };
@@ -382,37 +427,82 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void ShowSections (Result result, int shown)
+		void HideRefinementSection (Expander section)
 		{
+			section.IsVisible = false;
+			deferredChoices.Remove (section);
+			ChoicePanel (section).Children.Clear ();
+		}
+
+		void PopulateSection (Expander section, Field field, KeyValuePair<Choice, int>[] counts, Dictionary<string, Guid?>? senderAccounts = null)
+		{
+			var panel = ChoicePanel (section);
+
+			section.IsVisible = true;
+			if (section.IsExpanded) {
+				ShowChoices (panel, field, counts, senderAccounts);
+			} else {
+				panel.Children.Clear ();
+				deferredChoices[section] = () => ShowChoices (panel, field, counts, senderAccounts);
+			}
+		}
+
+		void ShowSections (FolderSearch state, Result result, int shown)
+		{
+			var hidden = new List<Expander> ();
+
 			foreach (var (field, section) in refinementSections) {
-				var panel = ChoicePanel (section);
 				var counts = result.Groups.GetValueOrDefault (field) ?? [];
 				bool active = refinements.Any (choice => choice.Field == field);
 				bool allowed = (field != Field.Accounts || allowAccountRefinement) && (field != Field.Folders || allowFolderRefinement);
-
-				section.IsVisible = active || allowed && CanNarrow (counts, shown, refinements);
 
 				if (field == Field.Attachments) {
 					var categories = result.Groups.GetValueOrDefault (Field.Categories) ?? [];
 					var category = refinements.SingleOrDefault (choice => choice.Field == Field.Categories);
 
 					if (category.Field == Field.Categories) {
-						section.IsVisible = true;
+						active = true;
 						if (category.Label is "No attachments" or "Not cached")
 							counts = [];
 					} else if (!active && CanNarrow (categories, shown, refinements)) {
-						section.IsVisible = true;
-						ShowChoices (panel, Field.Categories, categories);
+						PopulateSection (section, Field.Categories, categories);
 						continue;
 					}
 				}
 
-				if (!section.IsVisible) {
-					panel.Children.Clear ();
-					continue;
-				}
+				if (active || allowed && CanNarrow (counts, shown, refinements))
+					PopulateSection (section, field, counts, field == Field.Senders ? result.SenderAccounts : null);
+				else
+					hidden.Add (section);
+			}
 
-				ShowChoices (panel, field, counts, field == Field.Senders ? result.SenderAccounts : null);
+			// An early batch may have too few matches to offer any choices. Keep the
+			// previous pane until a useful batch arrives or the search confirms that result.
+			state.HasRefinementChoices = hidden.Count < refinementSections.Count;
+			if (state.HasRefinementChoices) {
+				foreach (var section in hidden)
+					HideRefinementSection (section);
+			}
+
+			state.PartialDetails = result.Partial;
+			NoRefinements.Text = shown == 0 ? "No matches." : "No filters can narrow these results.";
+			UpdateRefinementFeedback (state);
+		}
+
+		void UpdateRefinementFeedback (FolderSearch state)
+		{
+			if (state != search || state.PartialDetails == null)
+				return;
+
+			bool incomplete = state.Combined ? state.MissingAccounts || state.CompletedFolders < state.ListedFolders :
+				state.Folder is ImapFolderSource && (state.Server == null || state.Server.UnknownCount > 0);
+
+			PartialRefinementCounts.IsVisible = incomplete || state.PartialDetails.Value;
+			NoRefinements.IsVisible = searchRequest == null && !state.HasRefinementChoices;
+
+			if (NoRefinements.IsVisible) {
+				foreach (var section in refinementSections.Values)
+					HideRefinementSection (section);
 			}
 		}
 
@@ -492,7 +582,7 @@ namespace DoodleMail.Desktop {
 			return Array.ConvertAll (hits, hit => hit.Refinement!);
 		}
 
-		Row[] ReadDetails (LocalStore store, FolderSearch state, string path, FolderResult? result, IReadOnlyList<Guid> keys,
+		Row[] ReadDetails (LocalStore store, FolderSearch state, string path, FolderResult? result, Row[]? prefix,
 			SearchHit[]? hits, CancellationToken token)
 		{
 			if (hits != null)
@@ -508,9 +598,9 @@ namespace DoodleMail.Desktop {
 				return ReadLocal (store, target.Kind == Destination.Outbox ? LocalMailbox.Outbox : target.LocalId, source, local, token);
 
 			if (result.ReadDetails != null)
-				return result.ReadDetails (source, token);
+				return result.ReadDetails (source, prefix, token);
 
-			return ImapInbox.ReadRefinement (target.Account!, target.Folder, source, null, keys, token);
+			throw new InvalidOperationException ("This search does not have a stable membership list.");
 		}
 
 		void RefreshRefinementStatus (bool automatic)
@@ -526,6 +616,16 @@ namespace DoodleMail.Desktop {
 				RefreshRefinements (state);
 		}
 
+		void RefreshCachedRefinements (FolderSearch state)
+		{
+			// While a pass runs, let the dispatcher accumulate more keys for the next one.
+			if (state.Text.Length == 0 || state.Server != null || refining != null ||
+				state.CachedKeys.Count <= (state.FullResult?.Count ?? 0))
+				return;
+
+			RefreshRefinements (state);
+		}
+
 		void RefreshRefinements (FolderSearch state)
 		{
 			if (state != search || deliveryStop.IsCancellationRequested || !Messages.RefinementBar.IsVisible || archive is not { } store)
@@ -534,13 +634,29 @@ namespace DoodleMail.Desktop {
 			refining?.Cancel ();
 			ShowRefinementChips ();
 
+			var remote = !state.Combined && state.Server == null ? state.Folder as ImapFolderSource : null;
+
+			if (remote != null && state.CachedKeys.Count > (state.FullResult?.Count ?? 0)) {
+				if (!RefinementPane.IsVisible && refinements.Count == 0 && state.Cached == null) {
+					Messages.RefinedCount.Text = $"{state.CachedKeys.Count:N0} matches";
+					return;
+				}
+
+				// Bound the first preview even if a fast index scan returned thousands of keys at once.
+				var keys = state.FullResult == null && searchRequest != null && refinements.Count == 0 && state.CachedKeys.Count > PageSize ?
+					state.CachedKeys.GetRange (0, PageSize).ToArray () : state.CachedKeys.ToArray ();
+
+				state.FullResult = remote.CachedResult (keys, ImapAttachmentMatches.Create (state.Query.Plan));
+			}
+
 			if (state.AllHits == null && state.FullResult == null && (state.Busy || searchRequest != null))
 				return;
 
 			if (refinements.Count == 0) {
 				if (state.AllHits != null && (state.Cached == null || appliedRefinements.Count > 0)) {
 					BindCombined (state, state.AllHits);
-				} else if (state.FullResult != null && appliedRefinements.Count > 0) {
+				} else if (state.FullResult != null && (appliedRefinements.Count > 0 ||
+					remote != null && state.Cached != null && !ReferenceEquals (state.Cached, state.FullResult))) {
 					BindRefinedFolder (state, state.FullResult);
 				}
 
@@ -550,16 +666,17 @@ namespace DoodleMail.Desktop {
 					appliedRefinements.Clear ();
 					Status.Text = FolderListStatus (state);
 					UpdateFilingButtons ();
+				} else if (state.AwaitingRefinedSelection) {
+					EnableRefinedSelection (state);
 				}
 
-				Messages.RefinedCount.Text = $"{state.AllHits?.Length ?? state.FullResult?.Count ?? state.CachedKeys.Count:N0} matches";
+				int total = remote != null ? state.CachedKeys.Count : state.AllHits?.Length ?? state.FullResult?.Count ?? 0;
+
+				Messages.RefinedCount.Text = $"{total:N0} matches";
 
 				if (!RefinementPane.IsVisible)
 					return;
 			}
-
-			if (state.FullResult == null && !state.Combined && state.Folder is ImapFolderSource remote && state.CachedKeys.Count != 0)
-				state.FullResult = remote.CachedResult (state.CachedKeys.ToArray (), ImapAttachmentMatches.Create (state.Query.Plan));
 
 			refinementWork = RefreshRefinementsAsync (state, store, refinementWork);
 		}
@@ -575,20 +692,23 @@ namespace DoodleMail.Desktop {
 			int total = hits?.Length ?? original?.Count ?? 0;
 			var details = state.Details;
 			var path = hits == null ? FolderTree.SearchFolderName (state.Target).Path : string.Empty;
+			bool provisional = !state.Combined && state.Server == null && state.Folder is ImapFolderSource;
 			bool bind = !selected.SetEquals (appliedRefinements) || hits != null && state.Cached == null ||
-				details == null && selected.Any (choice => choice.Field == Field.Status);
-
-			RefinementStatus.Text = "Updating filters...";
+				details == null && selected.Any (choice => choice.Field == Field.Status) ||
+				selected.Count > 0 && provisional && details?.Length != total;
 
 			try {
 				// Do not let overlapping publications read the same cache or populate the same hit twice.
 				await previous;
+
 				token.ThrowIfCancellationRequested ();
 
 				var result = await Task.Run (() => {
 					using var timing = ActionTiming.Begin ("search.refine");
 
-					details ??= ReadDetails (store, state, path, original, state.CachedKeys, hits, token);
+					if (details == null || details.Length != total)
+						details = ReadDetails (store, state, path, original, details, hits, token);
+
 					var filtered = Apply (details, selected, count, token);
 					var subset = original;
 					var visible = hits;
@@ -605,8 +725,16 @@ namespace DoodleMail.Desktop {
 					return (filtered, subset, visible);
 				}, token);
 
-				if (token.IsCancellationRequested || search != state || hits != state.AllHits || !ReferenceEquals (original, state.FullResult))
+				if (token.IsCancellationRequested || search != state || !ReferenceEquals (original, state.FullResult))
 					return;
+
+				if (hits != state.AllHits) {
+					// Only an unfiltered, append-only publication can overtake this pass.
+					if (count && !bind && RefinementPane.IsVisible)
+						ShowSections (state, result.filtered, total);
+
+					return;
+				}
 
 				state.Details = details;
 
@@ -627,23 +755,21 @@ namespace DoodleMail.Desktop {
 
 				int shown = result.filtered.Positions?.Count ?? total;
 
-				Messages.RefinedCount.Text = selected.Count == 0 ? $"{total:N0} matches" : $"{shown:N0} of {total:N0} matches";
+				if (selected.Count > 0)
+					Messages.RefinedCount.Text = $"{shown:N0} of {total:N0} matches";
 
-				if (count && RefinementPane.IsVisible) {
-					ShowSections (result.filtered, shown);
-
-					RefinementStatus.Text = shown == 0 ? "No matches." : result.filtered.Partial ?
-						"Partial counts. Some details aren't cached." : refinementSections.Values.Any (section => section.IsVisible) ?
-						null : "No filters can narrow these results.";
-				}
+				if (count && RefinementPane.IsVisible)
+					ShowSections (state, result.filtered, shown);
 			} catch (OperationCanceledException) when (token.IsCancellationRequested) {
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is System.Text.Json.JsonException) {
-				if (!token.IsCancellationRequested && search == state) {
+				if (!token.IsCancellationRequested && search == state && hits == state.AllHits) {
 					if (hits != null && state.Cached == null) {
 						// A failed filter must not leave a superseded cache preview selectable.
 						appliedRefinements.Clear ();
 						BindCombined (state, hits);
 						UpdateFilingButtons ();
+					} else if (state.AwaitingRefinedSelection) {
+						EnableRefinedSelection (state);
 					}
 
 					refinements.Clear ();
@@ -651,12 +777,27 @@ namespace DoodleMail.Desktop {
 					ShowRefinementDates (refinements.SingleOrDefault (choice => choice.Field == Field.Dates).Range);
 					ShowRefinementChips ();
 					Messages.RefinedCount.Text = $"{state.Count:N0} matches";
-					Status.Text = RefinementStatus.Text = $"Cannot update filters: {ex.Message}";
+					Status.Text = $"Cannot update filters: {ex.Message}";
 				}
 			} finally {
-				if (refining == request)
+				if (refining == request) {
 					refining = null;
+
+					if (!token.IsCancellationRequested && search == state) {
+						if (hits != state.AllHits)
+							RefreshRefinements (state);
+						else if (!state.Combined)
+							RefreshCachedRefinements (state);
+					}
+				}
 			}
+		}
+
+		void EnableRefinedSelection (FolderSearch state)
+		{
+			state.AwaitingRefinedSelection = false;
+			Messages.SetSelectableResult (state.Server);
+			UpdateFilingButtons ();
 		}
 
 		void BindRefinedFolder (FolderSearch state, FolderResult subset)
@@ -673,6 +814,7 @@ namespace DoodleMail.Desktop {
 
 			state.Offset = subset.Count;
 			state.AheadOfPage.Clear ();
+			state.AwaitingRefinedSelection = false;
 			ShowVirtualResults (state, new Dictionary<int, object> ());
 			Messages.SetSelectableResult (partial ? null : subset);
 		}

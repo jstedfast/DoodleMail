@@ -244,6 +244,33 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Extends the filter rows for an append-only scan in membership discovery order.
+		/// </summary>
+		/// <remarks>
+		/// Only reuse a prefix from the same scan, never from a sorted UID snapshot. The caller
+		/// owns the cache and retains the previous rows if reading the new batch is canceled.
+		/// </remarks>
+		internal static Row[] ReadMemberships (OfflineImapAccount cache, Guid folder, Source source,
+			IReadOnlyList<Guid> keys, Row[]? prefix, CancellationToken token)
+		{
+			var rows = new Row[keys.Count];
+			int start = prefix?.Length ?? 0;
+
+			prefix?.CopyTo (rows, 0);
+
+			for (int i = start; i < keys.Count; i++) {
+				token.ThrowIfCancellationRequested ();
+
+				if (cache.GetCachedMembership (keys[i]) is not { } item || item.FolderKey != folder)
+					throw new InvalidOperationException ("The folder changed. Refresh the search to update the filters.");
+
+				rows[i] = FromMembership (source, item);
+			}
+
+			return rows;
+		}
+
+		/// <summary>
 		/// Reads only indexed fields for the matching local UIDs. Each membership keeps its own
 		/// receipt day even when the sender and attachment types are shared.
 		/// </summary>
