@@ -590,6 +590,29 @@ namespace DoodleMail.Desktop {
 			return true;
 		}
 
+		void RefreshWatchedFolder (FolderSearch state, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			if (search == state && location == state.Target)
+				StartSortedList (state.Text, retainDraftRows: IsDraftFolder (state.Target), preserveViewport: true);
+		}
+
+		async Task<bool> RefreshAfterArrivalAsync (FolderSearch state, IMailFolder folder, CancellationToken cancellationToken)
+		{
+			// A foreground FETCH or backfill can consume EXISTS outside IDLE. Only
+			// compare the server count with a snapshot of the entire mailbox.
+			if (!Messages.IsVirtual || state.Server is not { } result || folder.Count <= result.Count ||
+				(result.MailboxOrder == null && result.AppendAsync == null))
+				return false;
+
+			if (await ShowInboxArrivalsAsync (state, folder, cancellationToken))
+				return false;
+
+			RefreshWatchedFolder (state, cancellationToken);
+			return true;
+		}
+
 		/// <summary>
 		/// Reconciles the cache when the selected mailbox has seen removals not covered by the displayed query.
 		/// </summary>
@@ -613,9 +636,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (IsDraftFolder (state.Target)) {
-				cancellationToken.ThrowIfCancellationRequested ();
-
-				StartSortedList (state.Text, retainDraftRows: true, preserveViewport: true);
+				RefreshWatchedFolder (state, cancellationToken);
 				return true;
 			}
 
@@ -671,15 +692,13 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			// Foreground work may have consumed EXISTS while IDLE was suspended.
 			if (await RefreshAfterRemovalAsync (state, client, folder, cancellationToken))
 				return;
 
 			int checkedCount = folder.Count;
 
-			if (Messages.IsVirtual && state.Server.AppendAsync != null && folder.Count > state.Server.Count &&
-				!await ShowInboxArrivalsAsync (state, folder, cancellationToken))
-				Status.Text = $"{target.Folder} has changed. Refresh the folder to update this snapshot.";
+			if (await RefreshAfterArrivalAsync (state, folder, cancellationToken))
+				return;
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -710,9 +729,8 @@ namespace DoodleMail.Desktop {
 
 					await UpdateCoverageAsync (state, folder, null, cancellationToken);
 
-					if (Messages.IsVirtual && state.Server?.AppendAsync != null && checkedCount > state.Server.Count &&
-						!await ShowInboxArrivalsAsync (state, folder, cancellationToken))
-						Status.Text = $"{target.Folder} has changed. Refresh the folder to update this snapshot.";
+					if (await RefreshAfterArrivalAsync (state, folder, cancellationToken))
+						return;
 
 					cancellationToken.ThrowIfCancellationRequested ();
 				}
@@ -799,9 +817,7 @@ namespace DoodleMail.Desktop {
 
 				if ((hideDeleted && (flags.DeletionChanged || flags.RefreshList)) ||
 					(state.Query.Filter != FolderFilter.All && (flags.RefreshList || (flags.ChangedFilterFlags & filterFlag) != 0))) {
-					cancellationToken.ThrowIfCancellationRequested ();
-
-					StartSortedList (state.Text, retainDraftRows: IsDraftFolder (target), preserveViewport: true);
+					RefreshWatchedFolder (state, cancellationToken);
 					return;
 				}
 
@@ -824,8 +840,8 @@ namespace DoodleMail.Desktop {
 							continue;
 					}
 
-					Status.Text = $"{target.Folder} has changed. Refresh the folder to update this snapshot.";
-					continue;
+					RefreshWatchedFolder (state, cancellationToken);
+					return;
 				}
 
 				if (Messages.ItemsSource is not ObservableCollection<InboxRow> rows)

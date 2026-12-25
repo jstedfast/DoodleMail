@@ -941,9 +941,9 @@ namespace DoodleMail.Desktop {
 
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			// A partial cache page cannot tell us whether the open message left the folder.
-			// Keep the existing selection until the server can reconcile its membership.
-			if (state.PreserveViewport && state.Folder is ImapFolderSource && Body.IsDocumentVisible && Messages.SelectedItem is InboxRow)
+			// A partial cache page can truncate a deep viewport or omit the selected
+			// message. Keep the current view until the server can reconcile both.
+			if (state.PreserveViewport && state.Folder is ImapFolderSource && (Messages.IsVirtual || Messages.SelectedItem is InboxRow))
 				return;
 
 			if (Messages.IsThreaded && state.Count <= PageSize) {
@@ -1177,9 +1177,9 @@ namespace DoodleMail.Desktop {
 
 			Messages.SetSelectableResult (null);
 
-			// A fresh positional list starts at row zero. Don't discard the user's
-			// selected message when the old positions genuinely cannot be reused.
-			if (state.RetriedMailboxWindow || Messages.SelectedItem != null) {
+			// ResolveRefreshAnchorAsync verifies the selected UID in the replacement
+			// window. Don't loop if the mailbox changes again during the retry.
+			if (state.RetriedMailboxWindow) {
 				ReportRangeError (error);
 				return;
 			}
