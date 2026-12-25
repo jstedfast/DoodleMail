@@ -680,6 +680,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="cancellationToken">Cancellation token for selection, search, and fetch.</param>
 		/// <param name="attachments">Lookup for matching attachment names scoped to the returned snapshot.</param>
 		/// <param name="unknown">Reports each live candidate that could not be classified without downloading content.</param>
+		/// <param name="progress">Reports completed and total undecided UIDs for each server text check.</param>
 		/// <returns>The paging snapshot, its ordered UIDs, and a check for whether that captured mailbox window is still current.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is unknown or its UID generation cannot be verified.
@@ -695,7 +696,7 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		public static async Task<(OfflineImapQuerySnapshot Snapshot, UniqueId[] Uids, Func<bool> Current)> OpenSnapshotAsync (MailAccount account, ImapClient client,
 			string name, FolderQuery query, bool hideDeleted, Func<Task> serviceRead, CancellationToken cancellationToken, ImapAttachmentMatches? attachments,
-			Action<UniqueId> unknown)
+			Action<UniqueId> unknown, Action<int, int>? progress)
 		{
 			var field = query.Field;
 			var descending = query.Descending;
@@ -780,7 +781,7 @@ namespace DoodleMail.Desktop {
 
 					snapshot ??= lease.Account.CreateQuerySnapshot (folderKey, validity, matches);
 					return snapshot.GetCachedPage (lease.Account, offset, count, cancellationToken);
-				}, serviceRead, cancellationToken, attachments, threads, unknown).ConfigureAwait (false);
+				}, serviceRead, cancellationToken, attachments, threads, unknown, progress).ConfigureAwait (false);
 			}
 
 			bool requireCurrent = criteria.HasCachedText || criteria.ThreadFilters != null;

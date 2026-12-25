@@ -552,6 +552,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="cancellationToken">Cancellation token for preparing the view.</param>
 		/// <param name="refreshFirstPage">Whether a mailbox-order view needs a fresh leading page.</param>
 		/// <param name="removed">Verified source removals that may account for the entire change in mailbox order.</param>
+		/// <param name="progress">Reports completed and total undecided UIDs on the worker thread for each server text check.</param>
 		/// <returns>The result size and both online and cache-only page readers.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The search requires a server capability that the session does not advertise.
@@ -563,7 +564,7 @@ namespace DoodleMail.Desktop {
 		/// The query was canceled.
 		/// </exception>
 		public Task<FolderResult> QueryServerAsync (FolderQuery query, CancellationToken cancellationToken, bool refreshFirstPage = false,
-			IReadOnlyList<UniqueId>? removed = null)
+			IReadOnlyList<UniqueId>? removed = null, Action<int, int>? progress = null)
 		{
 			return Task.Run (async () => {
 				var client = await getClient (cancellationToken);
@@ -573,7 +574,8 @@ namespace DoodleMail.Desktop {
 
 				var attachments = ImapAttachmentMatches.Create (query.Plan);
 				int unknown = 0;
-				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead, cancellationToken, attachments, _ => unknown++);
+				var (snapshot, uids, current) = await ImapInbox.OpenSnapshotAsync (account, client, name, query, HideDeleted, serviceRead,
+					cancellationToken, attachments, _ => unknown++, progress);
 
 				return SnapshotResult (snapshot, uids, current, query.Filter == FolderFilter.Flagged, attachments, unknown);
 			}, cancellationToken);

@@ -172,11 +172,19 @@ namespace DoodleMail.Desktop {
 			public CachedSearchProgress? CacheProgress;
 
 			/// <summary>
-			/// Gets the provisional result count and what the cache could decide.
+			/// Describes the current server text check once IMAP starts resolving undecided messages.
+			/// </summary>
+			public string? ServerProgress;
+
+			/// <summary>
+			/// Gets the provisional result count and the latest server or cache progress.
 			/// </summary>
 			public string CacheStatus {
 				get {
 					var matches = CachedKeys.Count == 0 ? "No confirmed matches" : $"{CachedKeys.Count:N0} cached matches";
+
+					if (ServerProgress != null && ServerError == null)
+						return $"{matches} · {ServerProgress}";
 
 					return CacheProgress is { } progress ? $"{matches} · {progress.Summary}" : matches;
 				}
@@ -1040,7 +1048,24 @@ namespace DoodleMail.Desktop {
 				Status.Text = $"Showing recent messages while sorting {target.Folder}...";
 			}
 
-			var hits = await remote.QueryServerAsync (state.Query, cancellationToken, refreshFirstPage, removed);
+			var hits = await remote.QueryServerAsync (state.Query, cancellationToken, refreshFirstPage, removed, (completed, total) => {
+				Dispatcher.UIThread.Post (() => {
+					if (search != state || cancellationToken.IsCancellationRequested || !state.Busy || state.Server != null || state.ServerError != null)
+						return;
+
+					if (completed == 0) {
+						state.Timing.Mark ("imap.text-check", requested: total);
+						state.ServerProgress = $"Waiting for the server to check {total:N0} {(total == 1 ? "message" : "messages")}...";
+					} else if (completed == total) {
+						state.Timing.Mark ("imap.text-checked", returned: completed);
+						state.ServerProgress = "Preparing results...";
+					} else {
+						state.ServerProgress = $"{completed:N0} of {total:N0} checked by server";
+					}
+
+					Messages.SetSearchFeedback ($"Searching IMAP · {state.CacheStatus}", true);
+				});
+			});
 			state.Timing.Mark ("server-results", returned: hits.Count);
 
 			cancellationToken.ThrowIfCancellationRequested ();

@@ -863,15 +863,17 @@ namespace DoodleMail.Storage.Tests
 				var unknown = Enumerable.Range (2, 150).Select (i => new UniqueId (17, (uint) i * 2)).ToArray ();
 				UniqueId[] candidates = [.. unknown.Reverse (), new UniqueId (17, 1)];
 				var serviced = new List<int> ();
+				var progress = new List<(int, int)> ();
 				int before = wire.Count;
 
 				var result = await criteria.RefineAsync (folder, 17, candidates, (_, _) => throw new AssertionException ("Unexpected metadata lookup."), () => {
 					serviced.Add (wire.Count - before);
 					return Task.CompletedTask;
-				}, stop.Token);
+				}, stop.Token, progress: (completed, total) => progress.Add ((completed, total)));
 
 				Assert.That (result.Select (uid => uid.Id), Is.EqualTo (new uint[] { 4, 1 }));
 				Assert.That (wire.Skip (before), Has.Count.EqualTo (2));
+				Assert.That (progress, Is.EqualTo (new[] { (0, 150), (128, 150), (150, 150) }));
 				Assert.That (serviced, Does.Contain (1), "The reader must get a turn between IMAP commands.");
 				var searched = new List<UniqueId> ();
 
@@ -882,6 +884,53 @@ namespace DoodleMail.Storage.Tests
 				}
 
 				Assert.That (searched, Is.EqualTo (unknown));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A new account can have gaps throughout the live UID inventory but only a few cached decisions.
+		/// The server disagrees about UIDs 1 and 2; only its match for undecided UID 4 should count.
+		/// </summary>
+		[Test]
+		public async Task MostlyUncachedSparseFolderUsesOneTextSearchAndPreservesLocalDecisions ()
+		{
+			var directory = Directory.CreateTempSubdirectory ();
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (15));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			var wire = new List<string> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, stop.Token, wire: wire, movingToTrash: true, textSearch: true);
+
+			try {
+				using var client = new ImapClient ();
+				using var cache = new OfflineImapAccount (directory.FullName, "search", true);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
+				await cache.DiscoverFoldersAsync (client, stop.Token);
+				var key = cache.GetFolders ().Single (f => f.FullName == "INBOX").Key;
+				var page = await cache.RefreshFirstPageAsync (client, key, [OrderBy.Index], 3, stop.Token);
+
+				foreach (var row in page)
+					await cache.DownloadMessageAsync (client, row.Key, stop.Token);
+
+				var folder = await cache.OpenReadOnlyFolderAsync (client, key, stop.Token);
+				var term = SearchQuery.BodyContains ("invoice");
+				var criteria = new ImapSearchCriteria (term, term).WithCachedText (cache, key, 17, stop.Token);
+				var missing = Enumerable.Range (2, 214433).Select (i => new UniqueId (17, (uint) i * 2));
+				UniqueId[] candidates = [.. missing.Reverse (), new UniqueId (17, 2), new UniqueId (17, 1)];
+				var progress = new List<(int, int)> ();
+				int before = wire.Count;
+
+				var result = await criteria.RefineAsync (folder, 17, candidates, (_, _) => throw new AssertionException ("Unexpected metadata lookup."),
+					() => Task.CompletedTask, stop.Token, progress: (completed, total) => progress.Add ((completed, total)));
+
+				Assert.That (wire.Skip (before), Is.EqualTo (new[] { "UID SEARCH BODY invoice" }));
+				Assert.That (result.Select (uid => uid.Id), Is.EqualTo (new uint[] { 4, 1 }));
+				Assert.That (progress, Is.EqualTo (new[] { (0, 214433), (214433, 214433) }));
 			} finally {
 				await peer;
 				directory.Delete (true);

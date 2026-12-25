@@ -590,9 +590,9 @@ namespace DoodleMail.Desktop {
 				(IsProven (both.Left, branch) || IsProven (both.Right, branch)));
 		}
 
-		// Bound the number of ranges in a command, not the number of messages. A contiguous
-		// stretch of uncached mail can be searched with a single UID range.
-		static IEnumerable<UniqueIdSet> SearchBatches (List<UniqueId> unknown, uint validity, CancellationToken token)
+		// A null scope asks the server to search once instead of repeatedly searching
+		// a mostly uncached folder whose UID gaps don't fit in one command.
+		static IEnumerable<UniqueIdSet?> SearchBatches (List<UniqueId> unknown, uint validity, int folderCount, CancellationToken token)
 		{
 			var batch = new UniqueIdSet (validity, SortOrder.Ascending);
 			int ranges = 0;
@@ -605,6 +605,11 @@ namespace DoodleMail.Desktop {
 
 				if (previous == 0 || uid.Id != previous + 1) {
 					if (ranges == 128) {
+						if (unknown.Count > BatchSize && unknown.Count > folderCount / 2) {
+							yield return null;
+							yield break;
+						}
+
 						yield return batch;
 
 						batch = new UniqueIdSet (validity, SortOrder.Ascending);
@@ -623,7 +628,8 @@ namespace DoodleMail.Desktop {
 		}
 
 		static async Task<Dictionary<SearchQuery, HashSet<UniqueId>>> ResolveTextAsync (IMailFolder folder, uint validity,
-			UniqueId[] candidates, Dictionary<SearchQuery, TextDecisions> decisions, Func<Task> serviceRead, CancellationToken token)
+			UniqueId[] candidates, Dictionary<SearchQuery, TextDecisions> decisions, Func<Task> serviceRead, CancellationToken token,
+			Action<int, int>? progress)
 		{
 			var resolved = new Dictionary<SearchQuery, HashSet<UniqueId>> ();
 
@@ -646,20 +652,30 @@ namespace DoodleMail.Desktop {
 						unknown.Add (uid);
 				}
 
-				foreach (var batch in SearchBatches (unknown, validity, token)) {
+				int completed = 0;
+
+				foreach (var batch in SearchBatches (unknown, validity, folder.Count, token)) {
 					await serviceRead ().ConfigureAwait (false);
 
 					EnsureGeneration (folder, validity);
+					progress?.Invoke (completed, unknown.Count);
 
-					var found = await folder.SearchAsync (batch, term, token).ConfigureAwait (false);
+					var found = batch == null ? await folder.SearchAsync (term, token).ConfigureAwait (false) :
+						await folder.SearchAsync (batch, term, token).ConfigureAwait (false);
 
 					EnsureGeneration (folder, validity);
 
 					foreach (var uid in found) {
-						if (batch.Contains (uid))
+						token.ThrowIfCancellationRequested ();
+						if (batch?.Contains (uid) ?? (unknown.BinarySearch (uid) >= 0))
 							hits.Add (uid);
 					}
+
+					completed += batch?.Count ?? unknown.Count;
 				}
+
+				if (completed > 0)
+					progress?.Invoke (completed, unknown.Count);
 
 				resolved.Add (term, hits);
 			}
@@ -780,8 +796,8 @@ namespace DoodleMail.Desktop {
 		/// Refines an ordered UID snapshot using cached text decisions, conversation matches, internal dates and MIME structures.
 		/// </summary>
 		/// <remarks>
-		/// The caller owns the serialized IMAP connection. Only undecided live UIDs are sent for text
-		/// matching when a local decision set exists. No message bodies are downloaded. A UID omitted
+		/// The caller owns the serialized IMAP connection. Server text matches are used only for
+		/// undecided live UIDs, even after a folder-wide search. No bodies are downloaded. A UID omitted
 		/// from a requested metadata FETCH is treated as expunged. Cancellation, unusable metadata or a new
 		/// UIDVALIDITY aborts the operation rather than publishing a partial result.
 		/// </remarks>
@@ -794,6 +810,7 @@ namespace DoodleMail.Desktop {
 		/// <param name="attachments">Optional destination for names from newly fetched structures in this snapshot.</param>
 		/// <param name="threads">Expanded conversation memberships for the selected mailbox generation.</param>
 		/// <param name="unknown">Receives undecided UIDs. Without a receiver, incomplete results cannot be published.</param>
+		/// <param name="progress">Reports completed and total undecided UIDs for each server text check.</param>
 		/// <returns>The matching UIDs, in their original order.</returns>
 		/// <exception cref="InvalidOperationException">
 		/// The folder is no longer open or its UIDVALIDITY is zero or differs from the snapshot's.
@@ -807,12 +824,12 @@ namespace DoodleMail.Desktop {
 		internal async Task<UniqueId[]> RefineAsync (IMailFolder folder, uint validity, UniqueId[] candidates,
 			Func<int, int, OfflineImapQueryPage> readCache, Func<Task> serviceRead, CancellationToken cancellationToken,
 			ImapAttachmentMatches? attachments = null, IReadOnlyDictionary<MailSearchPlan.ThreadQuery, HashSet<UniqueId>>? threads = null,
-			Action<UniqueId>? unknown = null)
+			Action<UniqueId>? unknown = null, Action<int, int>? progress = null)
 		{
 			EnsureGeneration (folder, validity);
 
 			Func<UniqueId, IMessageSummary?, bool?>? predicate = null;
-			var text = CachedText == null ? null : await ResolveTextAsync (folder, validity, candidates, CachedText, serviceRead, cancellationToken).ConfigureAwait (false);
+			var text = CachedText == null ? null : await ResolveTextAsync (folder, validity, candidates, CachedText, serviceRead, cancellationToken, progress).ConfigureAwait (false);
 			var result = new List<UniqueId> ();
 			var metadata = Patterns.Where (term => term.HeaderName != null).Distinct ().ToArray ();
 			long[] cutoffs = [];
