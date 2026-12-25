@@ -669,6 +669,12 @@ in People to sync the selected account now, or to reload **Local Contacts** from
 without a network request. If a refresh fails, previously
 downloaded contacts remain available.
 
+Click a sender or recipient in the reading pane to see their contact details.
+For an unknown address, choose **Create new contact** or **Add to existing contact**.
+The picker searches **Local Contacts** and the message account's available contacts
+by name or email. Matching names appear first, but you choose the card. Review the
+new address and its label (where supported) before choosing **Save**.
+
 Choose **People** on the left navigation rail to browse these contacts offline.
 Choose **Local Contacts → Your contacts** to create and manage contacts on this
 device without a mail account. This address book supports Google-style fields,

@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ContactPickerWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="using:DoodleMail.Desktop"
+        Title="Add to existing contact" Width="520" Height="500" MinWidth="340" MinHeight="320"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico"
+        Background="{DynamicResource ApplicationBackgroundBrush}">
+  <Grid Margin="20" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
+    <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="18" TextWrapping="Wrap"/>
+    <TextBox Grid.Row="1" x:Name="Search" PlaceholderText="Search by name or email" AutomationProperties.Name="Search contacts"/>
+    <ListBox Grid.Row="2" x:Name="Contacts" AutomationProperties.Name="Contacts" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="local:ContactChoice">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12" Margin="0,4">
+            <ContentControl Width="40" Height="40" VerticalAlignment="Center"
+                            Content="{Binding Contact}" ContentTemplate="{StaticResource SenderAvatar}"/>
+            <StackPanel Grid.Column="1">
+              <TextBlock Text="{Binding Contact.Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Contact.Name}"/>
+              <TextBlock Text="{Binding Details}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Details}"
+                         IsVisible="{Binding Details, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+              <TextBlock Text="{Binding Source}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding Source}"/>
+            </StackPanel>
+          </Grid>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Grid.Row="2" x:Name="Status" Text="Loading contacts..." TextWrapping="Wrap" Margin="12"
+               HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+      <Button x:Name="Cancel" Content="Cancel" IsCancel="True"/>
+      <Button x:Name="ContinueButton" Content="Continue" IsEnabled="False" IsDefault="True" Theme="{StaticResource AccentActionButton}"/>
+    </StackPanel>
+  </Grid>
+</Window>

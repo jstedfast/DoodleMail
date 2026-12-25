@@ -194,6 +194,52 @@ namespace DoodleMail.Storage.Tests {
 		}
 
 		[Test]
+		public void RecipientPickerSuggestsNamesWithoutChoosingBetweenAddressBooks ()
+		{
+			var root = Directory.CreateTempSubdirectory ("doodlemail-recipient-picker-");
+
+			try {
+				var book = new AccountBook (root.FullName);
+				var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "one", "imap.example", 993);
+				var other = account with { Id = Guid.NewGuid (), Login = "two" };
+				var mailbox = new MailboxAddress ("ZOE", "new@example.test");
+				var saved = new ContactChange ("provider", [new ContactAddress ("Zoe", "old@example.test"),
+					new ContactAddress ("Zoe", "second@example.test")]);
+				var local = book.SaveLocalContact (new ContactChange ("", []) { IsDeleted = false, DisplayName = "Zoe" }, null);
+
+				book.SaveLocalContact (new ContactChange ("", [new ContactAddress ("Ada", "ada@example.test")]), null);
+				book.Save (account, []);
+				book.Save (other, []);
+				book.ApplyContactSync (account.Id, null, [], new ContactSyncBatch (true, [saved], "cursor"), default);
+				book.ApplyContactSync (other.Id, null, [], new ContactSyncBatch (true, [saved], "other"), default);
+
+				var recipient = RecipientContact.Find (book, account.Id, mailbox);
+				var choices = recipient.ListChoices (book);
+
+				Assert.That (recipient.Contact, Is.Null);
+				Assert.That (choices.Select (choice => choice.Contact.Name), Is.EqualTo (new[] { "Zoe", "Zoe", "Ada" }));
+				Assert.That (choices.Single (choice => choice.Contact.Id == local).Account, Is.Null);
+				Assert.That (choices.Single (choice => choice.Matches ("SECOND@")).Account?.Id, Is.EqualTo (account.Id));
+				Assert.That (choices.Count (choice => choice.Matches ("zo")), Is.EqualTo (2));
+				Assert.That (RecipientContact.Find (book, null, mailbox).ListChoices (book).Select (choice => choice.Contact.Name),
+					Is.EqualTo (new[] { "Zoe", "Ada" }));
+			} finally {
+				root.Delete (true);
+			}
+		}
+
+		[Test]
+		public void RecipientAddressIsAppendedOnceWithoutReorderingTheOpenedCard ()
+		{
+			string[] saved = ["work@example.test", "home@example.test"];
+			var updated = RecipientContact.WithAddress (saved, "new@example.test");
+
+			Assert.That (updated, Is.EqualTo (new[] { "work@example.test", "home@example.test", "new@example.test" }));
+			Assert.That (RecipientContact.WithAddress (updated, "NEW@example.test"), Is.EqualTo (updated));
+			Assert.That (RecipientContact.WithAddress ([], "new@example.test"), Is.EqualTo (new[] { "new@example.test" }));
+		}
+
+		[Test]
 		public void ExpandedHeaderRoutesFromToAndCcByMailboxNotDisplayName ()
 		{
 			var ada = new MailboxAddress ("Lovelace, Ada <Research>", "ada@example.test");

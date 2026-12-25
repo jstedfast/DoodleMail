@@ -5,7 +5,7 @@ using DoodleMail.Storage;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
-	/// Shows a recipient's saved details, or the unsaved mailbox and a choice to create a contact.
+	/// Shows a recipient's saved details or offers to add an unsaved mailbox to a new or existing contact.
 	/// </summary>
 	/// <remarks>
 	/// Existing cards are edited in their owning address book. For an unsaved recipient, Local
@@ -44,23 +44,32 @@ namespace DoodleMail.Desktop {
 			Card.EditContact.IsVisible = person != null;
 			Card.EditContact.Click += async (_, _) => await OpenEditorAsync (account);
 
-			SourceLabel.Text = person == null ? "Save to: " + source : source;
-			AddWithChoice.IsVisible = person == null && account != null;
-			AddLocalOnly.IsVisible = person == null && account == null;
+			SourceLabel.Text = person == null ? "New contact in: " + source : source;
+			AddActions.IsVisible = person == null;
+			AddWithChoice.IsVisible = account != null;
+			AddLocalOnly.IsVisible = account == null;
 			AddToAccount.Header = source;
 			ToolTip.SetTip (AddWithChoice, "Add to " + source);
 			AddWithChoice.Click += async (_, _) => await OpenEditorAsync (account);
 			AddToAccount.Click += async (_, _) => await OpenEditorAsync (account);
 			AddLocalOnly.Click += async (_, _) => await OpenEditorAsync (null);
 			AddToLocal.Click += async (_, _) => await OpenEditorAsync (null);
+			AddToExisting.Click += async (_, _) => {
+				var picker = new ContactPickerWindow (book, recipient);
+
+				if (await picker.ShowDialog<ContactChoice?> (this) is { } choice)
+					await OpenEditorAsync (choice.Account, choice.Contact);
+			};
 			Dismiss.Click += (_, _) => Close ();
 		}
 
-		async Task OpenEditorAsync (MailAccount? destination)
+		async Task OpenEditorAsync (MailAccount? destination, CachedContact? selected = null)
 		{
-			var person = recipient.Contact;
-			var initial = person == null ? recipient.Mailbox : null;
-			var editor = new ContactEditorWindow (book, destination, person) { InitialRecipient = initial };
+			var person = selected ?? recipient.Contact;
+			var editor = new ContactEditorWindow (book, destination, person) {
+				InitialRecipient = person == null ? recipient.Mailbox : null,
+				AddressToAdd = selected != null ? recipient.Mailbox.Address : null
+			};
 
 			if (await editor.ShowDialog<bool> (this))
 				Close ();

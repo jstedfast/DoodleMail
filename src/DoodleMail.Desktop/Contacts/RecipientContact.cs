@@ -5,6 +5,36 @@ using MimeKit;
 
 namespace DoodleMail.Desktop {
 	/// <summary>
+	/// A saved card and its owning address book in the message recipient picker.
+	/// </summary>
+	/// <param name="Contact">The card to edit, including its original address order.</param>
+	/// <param name="Account">The owning account, or <see langword="null"/> for Local Contacts.</param>
+	internal sealed record ContactChoice (CachedContact Contact, MailAccount? Account)
+	{
+		/// <summary>
+		/// Gets the address book in which the selected card will be edited.
+		/// </summary>
+		public string Source => Account?.Login ?? "Local Contacts";
+
+		/// <summary>
+		/// Gets identifying details to distinguish contacts with the same name.
+		/// </summary>
+		public string Details => string.Join (" | ", new[] { Contact.Company, string.Join (", ", Contact.Addresses),
+			Contact.HasEmailAddress ? null : Contact.Phones.FirstOrDefault ()?.Value }.Where (text => !string.IsNullOrWhiteSpace (text)));
+
+		/// <summary>
+		/// Matches the saved name or any email address, including secondary addresses.
+		/// </summary>
+		/// <param name="query">The trimmed search text.</param>
+		/// <returns>True if the card matches or the search is empty.</returns>
+		internal bool Matches (string query)
+		{
+			return Contact.Name.Contains (query, StringComparison.CurrentCultureIgnoreCase) ||
+				Contact.Addresses.Any (address => address.Contains (query, StringComparison.OrdinalIgnoreCase));
+		}
+	}
+
+	/// <summary>
 	/// The clicked mailbox, its optional saved contact, and the account that owns the contact or can create it.
 	/// A null account denotes the device-local address book.
 	/// </summary>
@@ -36,6 +66,38 @@ namespace DoodleMail.Desktop {
 			var account = book.List ().FirstOrDefault (a => a.Id == id && a.Provider is MailHost.Gmail or MailHost.Microsoft365);
 
 			return new RecipientContact (mailbox, contact, account);
+		}
+
+		/// <summary>
+		/// Lists local cards and cached cards from the enabled message account, including cards without email.
+		/// </summary>
+		/// <remarks>
+		/// A matching display name affects ordering only. The user must choose the card to edit.
+		/// </remarks>
+		/// <param name="book">The account book containing both contact caches.</param>
+		/// <returns>All available cards, with matching names first and each group ordered by name.</returns>
+		internal ContactChoice[] ListChoices (AccountBook book)
+		{
+			var choices = book.ListLocalContacts ().Select (person => new ContactChoice (person, null));
+			var name = Mailbox.Name?.Trim ();
+
+			if (Account != null)
+				choices = choices.Concat (book.ListContacts (Account.Id).Select (person => new ContactChoice (person, Account)));
+
+			return choices.OrderByDescending (choice => choice.Contact.Name.Equals (name, StringComparison.CurrentCultureIgnoreCase))
+				.ThenBy (choice => choice.Contact.Name, StringComparer.CurrentCultureIgnoreCase).ToArray ();
+		}
+
+		/// <summary>
+		/// Appends the message address for review unless the current card already includes it.
+		/// </summary>
+		/// <param name="addresses">Email slots from the opened card, in editor order.</param>
+		/// <param name="address">The mailbox selected in the message.</param>
+		/// <returns>The original slots in order, followed by the new address if absent.</returns>
+		internal static IReadOnlyList<string> WithAddress (IReadOnlyList<string> addresses, string address)
+		{
+			return addresses.Any (value => value.Trim ().Equals (address, StringComparison.OrdinalIgnoreCase))
+				? addresses : [.. addresses, address];
 		}
 	}
 }

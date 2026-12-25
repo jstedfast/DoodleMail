@@ -128,6 +128,12 @@ namespace DoodleMail.Desktop {
 		internal MailboxAddress? InitialRecipient { get; init; }
 
 		/// <summary>
+		/// Supplies an email address to review on an existing card without changing its saved name.
+		/// </summary>
+		/// <value>The message address to append after loading the card, or <see langword="null"/> for an ordinary edit.</value>
+		internal string? AddressToAdd { get; init; }
+
+		/// <summary>
 		/// Gets the list and standalone mailbox to replace when creating a contact from a list.
 		/// </summary>
 		/// <remarks>
@@ -308,6 +314,11 @@ namespace DoodleMail.Desktop {
 				BusinessWebsite.Text = baseline.Websites.SingleOrDefault ()?.Value;
 			}
 
+			int savedCount = addresses.Count;
+
+			if (AddressToAdd != null)
+				addresses = RecipientContact.WithAddress (addresses, AddressToAdd);
+
 			if (addresses.Count == 0) {
 				AddEmail (InitialListMember?.Member.Address ?? InitialRecipient?.Address ?? string.Empty);
 			} else {
@@ -316,9 +327,13 @@ namespace DoodleMail.Desktop {
 			}
 
 			Fields.IsVisible = true;
-			Status.Text = string.Empty;
+			Status.Text = AddressToAdd != null && addresses.Count == savedCount ? "This contact already has this email address." : string.Empty;
 			UpdateSave ();
-			Given.Focus ();
+
+			if (addresses.Count > savedCount)
+				slots[^1].Focus ();
+			else
+				Given.Focus ();
 		}
 
 		void OnChanged (object? sender, TextChangedEventArgs e)
