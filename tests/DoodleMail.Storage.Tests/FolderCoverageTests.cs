@@ -161,6 +161,72 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		[Test]
+		[SetCulture ("en-US")]
+		public void RefinementDrillsIntoPopulatedYearsMonthsWeeksAndDays ()
+		{
+			var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Work"),
+				new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"));
+			var field = SearchRefinement.Field.Dates;
+			var leapDay = new DateOnly (2024, 2, 29);
+			SearchRefinement.Row[] rows = [
+				new SearchRefinement.Row (source, "Alice", [], leapDay),
+				new SearchRefinement.Row (source, "Bob", [], new DateOnly (2025, 1, 1)),
+				new SearchRefinement.Row (source, "Alice", [], new DateOnly (2024, 2, 1)),
+				new SearchRefinement.Row (source, "Alice", [], new DateOnly (2024, 1, 31)),
+				new SearchRefinement.Row (source, "Bob", [], leapDay.AddDays (-1)),
+				new SearchRefinement.Row (source, "Bob", [], leapDay)
+			];
+			var years = SearchRefinement.Apply (rows, [], true, default).Groups[field];
+			var months = SearchRefinement.Apply (rows, [years[1].Key], true, default).Groups[field];
+			var weeks = SearchRefinement.Apply (rows, [months[0].Key], true, default).Groups[field];
+			var days = SearchRefinement.Apply (rows, [weeks[0].Key], true, default).Groups[field];
+			var result = SearchRefinement.Apply (rows, [days[0].Key], true, default);
+
+			Assert.That (years.Select (pair => (pair.Key.Label, pair.Value)), Is.EqualTo (new[] { ("2025", 1), ("2024", 5) }));
+			Assert.That (months.Select (pair => pair.Value), Is.EqualTo (new[] { 4, 1 }));
+			Assert.That (weeks.Select (pair => pair.Value), Is.EqualTo (new[] { 3, 1 }));
+			Assert.That (weeks[0].Key.Range, Is.EqualTo (new SearchRefinement.ReceivedRange (new DateOnly (2024, 2, 25), leapDay, months[0].Key)));
+			Assert.That (weeks[1].Key.Range!.Start, Is.EqualTo (new DateOnly (2024, 2, 1)));
+			Assert.That (days[0].Key.Range, Is.EqualTo (new SearchRefinement.ReceivedRange (leapDay, leapDay, weeks[0].Key)));
+			Assert.That (result.Positions, Is.EqualTo (new[] { 0, 5 }));
+			Assert.That (result.Groups[field], Is.Empty);
+		}
+
+		[Test]
+		public void RefinementClipsCustomDateRangesAndCountsOnlyMatchingSenders ()
+		{
+			var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Work"),
+				new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"));
+			var field = SearchRefinement.Field.Dates;
+			var alice = new SearchRefinement.Choice (SearchRefinement.Field.Senders, "Alice");
+			var start = new DateOnly (2025, 3, 31);
+			var end = new DateOnly (2025, 4, 2);
+			var range = SearchRefinement.DateChoice (start, end);
+			SearchRefinement.Row[] rows = [
+				new SearchRefinement.Row (source, "Alice", [], end),
+				new SearchRefinement.Row (source, "Bob", [], end),
+				new SearchRefinement.Row (source, "Alice", [], start.AddDays (-1)),
+				new SearchRefinement.Row (source, "Alice", [], start),
+				new SearchRefinement.Row (source, "Alice", [], end.AddDays (1)),
+				new SearchRefinement.Row (source, "Alice", [], null)
+			];
+			var all = SearchRefinement.Apply (rows, [], true, default);
+			var result = SearchRefinement.Apply (rows, [range, alice], true, default);
+			var choices = result.Groups[field];
+
+			Assert.That (all.Partial, Is.True);
+			Assert.That (all.Groups[field].Last ().Key.Label, Is.EqualTo ("Not cached"));
+			Assert.That (SearchRefinement.Apply (rows, [all.Groups[field].Last ().Key], false, default).Positions, Is.EqualTo (new[] { 5 }));
+			Assert.That (result.Positions, Is.EqualTo (new[] { 0, 3 }));
+			Assert.That (result.Groups[alice.Field].ToDictionary ()[alice with { Label = "Bob" }], Is.EqualTo (1));
+			Assert.That (choices.Select (pair => pair.Value), Is.EqualTo (new[] { 1, 1 }));
+			Assert.That (choices[0].Key.Range!.End, Is.EqualTo (end));
+			Assert.That (choices[1].Key.Range!.Start, Is.EqualTo (start));
+			Assert.That (SearchRefinement.Apply (rows, [range, alice], false, default).Positions, Is.EqualTo (result.Positions));
+			Assert.Throws<ArgumentOutOfRangeException> (() => SearchRefinement.DateChoice (end, start));
+		}
+
+		[Test]
 		public void RefinementScopesSenderPhotosToTheContributingAccountWithoutMergingNames ()
 		{
 			var work = new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Mail", Guid.NewGuid ());
@@ -969,6 +1035,14 @@ namespace DoodleMail.Storage.Tests
 				var criteria = query.Criteria (false, client.Capabilities);
 				int before = wire.Count;
 
+				var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Work"),
+					new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"));
+				var preview = cache.CreateQuerySnapshot (key, 17, [new UniqueId (17, 2), new UniqueId (17, 1)]);
+				var details = SearchRefinement.ReadSnapshot (cache, preview, source, stop.Token);
+				var received = new DateTimeOffset (2025, 2, 1, 0, 0, 1, TimeSpan.Zero);
+
+				Assert.That (details[0].Received, Is.EqualTo (DateOnly.FromDateTime (received.LocalDateTime)));
+				Assert.That (details[1].Received, Is.Null);
 				Assert.That (criteria.AgeReference, Is.EqualTo (query.Plan!.ReferenceTime));
 				criteria = criteria with { AgeReference = new DateTimeOffset (2025, 2, 2, 0, 0, 0, 500, TimeSpan.Zero) };
 				var cached = new List<Guid> ();

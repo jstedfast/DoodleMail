@@ -174,8 +174,9 @@ includes the selected day and the specified number of days on either side. Choos
 **Search** to apply the query and scope to the search bar, or **Cancel** to
 leave both unchanged.
 
-Searches open **Refine results** by default. Narrow the results by account,
-sender, attachment type or folder. Counts update as you select filters. Switch
+Searches open **Refine results** by default. Narrow the results by received
+date, sender, attachment type and, when the scope allows, account or folder.
+Counts update as you select filters. Switch
 back to **Folders** without losing your selections, remove individual filters
 above the list or choose **Clear all** to return to the original results.
 See [Refining results](docs/search.md#refining-results) for how counts work

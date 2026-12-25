@@ -38,6 +38,19 @@ with a PDF. Counts include the other groups' filters, so you can see how
 many messages another sender would contribute. Choose **Show more** to
 see more than the first 15 choices.
 
+**Date range** groups messages by the day you received them in your local
+time zone. Choose a year, month, week or day to narrow the results. The
+pane skips levels when the results already fit in one period. Weeks follow
+your regional settings and stop at the month boundary. Use the back link
+to widen the range one step, or enter **From** and **To** dates directly
+and choose **Apply**. Both days are included. Removing the date filter leaves
+your other filters in place.
+
+**Current folder** hides both **Accounts** and **Folders**. Searching
+subfolders or the current account offers **Folders** only. Searching the
+**Unified Inbox** offers **Accounts** instead, since each account contributes
+one Inbox. **All accounts** offers both.
+
 **Senders** shows the sender's photo or initials and uses the email address
 when there's no display name. **Folders** groups folders by account using
 the names in the folder tree. Hover over a sender or folder to see the
@@ -45,8 +58,9 @@ full address or path.
 
 Each folder copy counts separately. A message with two PDFs counts once
 under **PDF**. Types come from the final filename extension; **Other**
-includes attachments with no extension. **Not cached** means the sender
-or attachment details are unknown, not that a message has no attachments.
+includes attachments with no extension. **Not cached** means the received
+date, sender or attachment details are unknown. Messages with unknown dates
+are not included in a specific date range.
 Opening the pane doesn't download missing IMAP data.
 
 Switching to **Folders** keeps the filters active. Remove a filter above the

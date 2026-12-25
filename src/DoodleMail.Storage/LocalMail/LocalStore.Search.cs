@@ -143,13 +143,27 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		public IEnumerable<(int[] Positions, string Sender, string[]? Names)> ReadSearchDetails (long mailbox, long[] uids, CancellationToken cancellationToken)
 		{
+			return ReadDatedSearchDetails (mailbox, uids, cancellationToken).Select (group => (group.Positions, group.Sender, group.Names));
+		}
+
+		/// <summary>
+		/// Reads indexed senders, attachment names and receipt times for a batch of folder UIDs.
+		/// </summary>
+		/// <remarks>
+		/// Each UTC tick value corresponds to the same index in the group's positions array.
+		/// Positions index the supplied UIDs, not the mailbox. Missing memberships are omitted.
+		/// A null names array means the attachment structure is unknown.
+		/// </remarks>
+		public IEnumerable<(int[] Positions, string Sender, string[]? Names, long[] ReceivedTicks)> ReadDatedSearchDetails (
+			long mailbox, long[] uids, CancellationToken cancellationToken)
+		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			using var db = OpenDatabase ();
 			using var cmd = db.CreateCommand ();
 
 			cmd.CommandText = """
-				SELECT json_group_array(h.key),sender,has_attachments,attachment_names
+				SELECT json_group_array(h.key),sender,has_attachments,attachment_names,json_group_array(internal_ticks)
 				FROM json_each($uids) AS h
 				CROSS JOIN memberships AS m ON m.mailbox=$mailbox AND m.uid=h.value
 				JOIN emails AS e ON e.id=m.email
@@ -164,6 +178,7 @@ namespace DoodleMail.Storage {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				var positions = JsonSerializer.Deserialize (reader.GetString (0), StorageJson.Default.Int32Array)!;
+				var received = JsonSerializer.Deserialize (reader.GetString (4), StorageJson.Default.Int64Array)!;
 				string[]? names = null;
 
 				if (!reader.IsDBNull (2)) {
@@ -176,7 +191,7 @@ namespace DoodleMail.Storage {
 					}
 				}
 
-				yield return (positions, reader.GetString (1), names);
+				yield return (positions, reader.GetString (1), names, received);
 			}
 		}
 

@@ -373,7 +373,7 @@ namespace DoodleMail.Desktop {
 				if (item.BodyStructure != null && BodyPart.TryParse (item.BodyStructure, out var body))
 					summary.Body = body;
 
-				rows[i] = new SearchRefinement.Row (source, sender, SearchRefinement.CachedTypes (summary));
+				rows[i] = new SearchRefinement.Row (source, sender, SearchRefinement.CachedTypes (summary), SearchRefinement.ReceivedDay (item.InternalDate));
 			}
 
 			return rows;

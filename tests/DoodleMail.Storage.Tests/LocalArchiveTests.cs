@@ -876,6 +876,13 @@ namespace DoodleMail.Storage.Tests {
 				long second = folder.Append (message, MessageFlags.None, received.AddDays (1))!.Value.Id;
 
 				Directory.Move (Path.Combine (root.FullName, "messages"), Path.Combine (root.FullName, "offline"));
+				var source = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Local"),
+					new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"));
+				var group = store.ReadSearchDetails (folder.Id, [second, first], default).Single ();
+				var details = SearchRefinement.ReadLocal (store, folder.Id, source, [second, first], default);
+
+				Assert.That (group.Positions, Is.EquivalentTo (new[] { 0, 1 }));
+				Assert.That (details.Select (row => row.Received), Is.EqualTo (new[] { new DateOnly (2021, 4, 18), new DateOnly (2021, 4, 17) }));
 				Assert.That (StructuredQuery (folder, "sent:2020-03-01", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "sent:2020-02-29..2020-03-01", SearchSyntax.Outlook), Is.EqualTo (new[] { first }));
 				Assert.That (StructuredQuery (folder, "sent:2020-03-02..2020-03-03", SearchSyntax.Outlook), Is.EqualTo (new[] { second }));

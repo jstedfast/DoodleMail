@@ -511,7 +511,7 @@ namespace DoodleMail.Desktop {
 				.Where (row => row.Flagged && row.PendingMove != true && (!hideDeleted || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
 
 			BeginRefinements (text.Length != 0 && query.CanMatch, search?.Text == text && search.Area == area &&
-				search.Target == location && search.Query.Syntax == syntax);
+				search.Target == location && search.Query.Syntax == syntax, area.Scope);
 
 			var state = search = new FolderSearch (location, unified ? null : GetFolderSource (location), query, timing) {
 				Area = area,

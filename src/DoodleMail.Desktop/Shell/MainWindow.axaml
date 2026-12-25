@@ -405,10 +405,31 @@
                   <Setter Property="MinHeight" Value="30"/>
                 </Style>
               </StackPanel.Styles>
-              <Expander Header="Accounts" IsExpanded="True"><StackPanel x:Name="RefinementAccounts"/></Expander>
+              <Expander x:Name="RefinementAccountSection" Header="Accounts" IsExpanded="True"><StackPanel x:Name="RefinementAccounts"/></Expander>
+              <Expander Header="Date range" IsExpanded="True">
+                <StackPanel Spacing="3">
+                  <HyperlinkButton x:Name="RefinementDateBack" IsVisible="False" Padding="0" MinHeight="30"
+                                   HorizontalAlignment="Left" Click="OnRefinementDateBack">
+                    <TextBlock x:Name="RefinementDateBackLabel" Foreground="{DynamicResource AccentForeground}"
+                               TextDecorations="Underline" TextTrimming="CharacterEllipsis"/>
+                  </HyperlinkButton>
+                  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" ColumnSpacing="6" RowSpacing="4">
+                    <Label Content="_From" Target="{Binding #RefinementStart}" VerticalAlignment="Center" Padding="0"/>
+                    <CalendarDatePicker x:Name="RefinementStart" Grid.Column="1" Classes="search-dates" HorizontalAlignment="Stretch"
+                                        MinWidth="0" DateValidationError="OnInvalidRefinementDate"/>
+                    <Label Grid.Row="1" Content="_To" Target="{Binding #RefinementEnd}" VerticalAlignment="Center" Padding="0"/>
+                    <CalendarDatePicker x:Name="RefinementEnd" Grid.Row="1" Grid.Column="1" Classes="search-dates" HorizontalAlignment="Stretch"
+                                        MinWidth="0" DateValidationError="OnInvalidRefinementDate"/>
+                  </Grid>
+                  <TextBlock x:Name="DateRangeError" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                             IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                  <Button Content="_Apply" Theme="{StaticResource AccentActionButton}" HorizontalAlignment="Right" Click="OnApplyDateRange"/>
+                  <StackPanel x:Name="RefinementDates"/>
+                </StackPanel>
+              </Expander>
               <Expander Header="Senders" IsExpanded="True"><StackPanel x:Name="RefinementSenders"/></Expander>
               <Expander Header="Attachments" IsExpanded="True"><StackPanel x:Name="RefinementAttachments"/></Expander>
-              <Expander Header="Folders" IsExpanded="True"><StackPanel x:Name="RefinementFolders"/></Expander>
+              <Expander x:Name="RefinementFolderSection" Header="Folders" IsExpanded="True"><StackPanel x:Name="RefinementFolders"/></Expander>
             </StackPanel>
           </ScrollViewer>
         </Grid>

@@ -7,6 +7,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using DoodleMail.Storage;
 using static DoodleMail.Desktop.SearchRefinement;
 
@@ -20,7 +21,7 @@ namespace DoodleMail.Desktop {
 		CancellationTokenSource? refining;
 		Task refinementWork = Task.CompletedTask;
 
-		void BeginRefinements (bool enabled, bool sameQuery)
+		void BeginRefinements (bool enabled, bool sameQuery, SearchScope scope = SearchScope.CurrentFolder)
 		{
 			refining?.Cancel ();
 			refining = null;
@@ -31,6 +32,7 @@ namespace DoodleMail.Desktop {
 
 				refinements.Clear ();
 				refinementLimits.Clear ();
+				ShowRefinementDates (null);
 				RefinementPane.IsVisible = show;
 				FolderTree.IsVisible = !show;
 			}
@@ -38,7 +40,10 @@ namespace DoodleMail.Desktop {
 			RefinementTabs.IsVisible = Messages.RefinementBar.IsVisible = enabled;
 			Messages.RefinedCount.Text = "Search results";
 			RefinementStatus.Text = "Waiting for results...";
+			RefinementAccountSection.IsVisible = scope == SearchScope.AllAccounts || location.Kind == Destination.UnifiedInbox;
+			RefinementFolderSection.IsVisible = scope != SearchScope.CurrentFolder;
 			RefinementAccounts.Children.Clear ();
+			RefinementDates.Children.Clear ();
 			RefinementSenders.Children.Clear ();
 			RefinementAttachments.Children.Clear ();
 			RefinementFolders.Children.Clear ();
@@ -73,6 +78,7 @@ namespace DoodleMail.Desktop {
 		{
 			if (search is { } state) {
 				refinements.Clear ();
+				ShowRefinementDates (null);
 				RefreshRefinements (state);
 			}
 		}
@@ -82,12 +88,73 @@ namespace DoodleMail.Desktop {
 			if (sender is not Control { Tag: Choice choice } || search == null)
 				return;
 
+			if (choice.Field == Field.Dates) {
+				SelectRefinementDate (null);
+				return;
+			}
+
 			if (sender is CheckBox { IsChecked: true })
 				refinements.Add (choice);
 			else
 				refinements.Remove (choice);
 
 			RefreshRefinements (search);
+		}
+
+		void SelectRefinementDate (Choice? date)
+		{
+			if (search is not { } state)
+				return;
+
+			refinements.RemoveWhere (choice => choice.Field == Field.Dates);
+
+			if (date.HasValue)
+				refinements.Add (date.Value);
+
+			ShowRefinementDates (date?.Range);
+			RefreshRefinements (state);
+		}
+
+		void OnRefinementDateBack (object? sender, RoutedEventArgs e)
+		{
+			SelectRefinementDate (RefinementDateBack.Tag as Choice?);
+		}
+
+		void ShowRefinementDates (ReceivedRange? range)
+		{
+			RefinementStart.SelectedDate = range?.Start.ToDateTime (TimeOnly.MinValue);
+			RefinementEnd.SelectedDate = range?.End.ToDateTime (TimeOnly.MinValue);
+			DateRangeError.Text = null;
+		}
+
+		void OnInvalidRefinementDate (object? sender, CalendarDatePickerDateValidationErrorEventArgs e)
+		{
+			if (sender is CalendarDatePicker picker)
+				picker.SelectedDate = null;
+
+			DateRangeError.Text = "Enter a valid date or choose one from the calendar.";
+		}
+
+		void OnApplyDateRange (object? sender, RoutedEventArgs e)
+		{
+			if (RefinementStart.SelectedDate is not DateTime start || RefinementEnd.SelectedDate is not DateTime end) {
+				DateRangeError.Text = "Choose a start and end date.";
+				return;
+			}
+
+			if (end.Date < start.Date) {
+				DateRangeError.Text = "The end date must be on or after the start date.";
+				return;
+			}
+
+			var current = refinements.SingleOrDefault (choice => choice.Field == Field.Dates).Range;
+			var from = DateOnly.FromDateTime (start);
+			var to = DateOnly.FromDateTime (end);
+
+			DateRangeError.Text = null;
+
+			if (current == null || current.Start != from || current.End != to)
+				SelectRefinementDate (DateChoice (from, to));
 		}
 
 		static TextBlock RefinementLabel (string text)
@@ -112,9 +179,20 @@ namespace DoodleMail.Desktop {
 		void ShowRefinementChips ()
 		{
 			ClearRefinements.IsVisible = refinements.Count > 0;
+			RefinementDateBack.IsVisible = false;
 			Messages.RefinementChips.Children.Clear ();
 
 			foreach (var choice in refinements) {
+				if (choice.Field == Field.Dates) {
+					var parent = choice.Range?.Parent;
+					var name = parent?.Label ?? "All dates";
+
+					RefinementDateBackLabel.Text = $"\u2039 {name}";
+					RefinementDateBack.Tag = parent;
+					AutomationProperties.SetName (RefinementDateBack, $"Back to {name}");
+					RefinementDateBack.IsVisible = true;
+				}
+
 				var label = RefinementLabel (choice.Field == Field.Senders ? SenderBadge.ForSender (choice.Label, null).Label : choice.Label);
 				var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
 				var chip = new Button {
@@ -138,7 +216,6 @@ namespace DoodleMail.Desktop {
 			bool selected = refinements.Contains (choice);
 			var content = new DockPanel ();
 			var number = RefinementLabel ($"{count:N0}");
-			var check = new CheckBox { Tag = choice, Content = content, IsChecked = selected, IsEnabled = selected || count > 0 };
 			var description = RefinementDescription (choice);
 			var label = choice.Label;
 
@@ -160,6 +237,23 @@ namespace DoodleMail.Desktop {
 					});
 				}
 			}
+
+			if (choice.Field == Field.Dates) {
+				var button = new Button {
+					Content = content, Theme = (ControlTheme?) App.Current.Resource ("EditorToolbarButton"),
+					HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+					Padding = new Thickness (5, 3)
+				};
+
+				content.Children.Add (new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
+				AutomationProperties.SetName (button, $"Received: {description}, {count:N0}");
+				ToolTip.SetTip (button, description);
+				button.Click += (_, _) => SelectRefinementDate (choice);
+				panel.Children.Add (button);
+				return;
+			}
+
+			var check = new CheckBox { Tag = choice, Content = content, IsChecked = selected, IsEnabled = selected || count > 0 };
 
 			content.Children.Add (RefinementLabel (label));
 			AutomationProperties.SetName (check, $"{description}, {count:N0}");
@@ -244,7 +338,7 @@ namespace DoodleMail.Desktop {
 
 				for (int i = 0; i < batch.Length; i++) {
 					if (batch[i].Entry is InboxRow entry)
-						batch[i].Refinement = new Row (source, entry.Sender, entry.FetchedTypes ?? rows[i].Types);
+						batch[i].Refinement = new Row (source, entry.Sender, entry.FetchedTypes ?? rows[i].Types, ReceivedDay (entry.Received) ?? rows[i].Received);
 					else
 						batch[i].Refinement = rows[i];
 				}
@@ -378,10 +472,15 @@ namespace DoodleMail.Desktop {
 				if (count && RefinementPane.IsVisible) {
 					var groups = result.filtered.Groups;
 
-					ShowChoices (RefinementAccounts, Field.Accounts, groups.GetValueOrDefault (Field.Accounts) ?? []);
+					if (RefinementAccountSection.IsVisible)
+						ShowChoices (RefinementAccounts, Field.Accounts, groups.GetValueOrDefault (Field.Accounts) ?? []);
+
+					ShowChoices (RefinementDates, Field.Dates, groups[Field.Dates]);
 					ShowChoices (RefinementSenders, Field.Senders, groups.GetValueOrDefault (Field.Senders) ?? [], result.filtered.SenderAccounts);
 					ShowChoices (RefinementAttachments, Field.Attachments, groups.GetValueOrDefault (Field.Attachments) ?? []);
-					ShowChoices (RefinementFolders, Field.Folders, groups.GetValueOrDefault (Field.Folders) ?? []);
+
+					if (RefinementFolderSection.IsVisible)
+						ShowChoices (RefinementFolders, Field.Folders, groups.GetValueOrDefault (Field.Folders) ?? []);
 
 					RefinementStatus.Text = result.filtered.Partial ?
 						"Partial counts. Some details aren't cached." : shown == 0 ? "No matches." : null;
@@ -398,6 +497,7 @@ namespace DoodleMail.Desktop {
 
 					refinements.Clear ();
 					refinements.UnionWith (appliedRefinements);
+					ShowRefinementDates (refinements.SingleOrDefault (choice => choice.Field == Field.Dates).Range);
 					ShowRefinementChips ();
 					Messages.RefinedCount.Text = $"{state.Count:N0} matches";
 					Status.Text = RefinementStatus.Text = $"Cannot update filters: {ex.Message}";
