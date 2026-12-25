@@ -6,7 +6,7 @@
   <StackPanel Margin="16">
     <local:FilingFoldersForm x:Name="FilingFolders"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0" Spacing="6">
-      <Button Content="_Save" IsDefault="True" Padding="12,4" Click="OnSave"/>
+      <Button Content="_Save" IsDefault="True" Padding="12,4" Click="OnSave" Theme="{StaticResource AccentActionButton}"/>
       <Button Content="_Cancel" IsCancel="True" Padding="12,4" Click="OnCancel"/>
     </StackPanel>
   </StackPanel>

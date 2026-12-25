@@ -140,8 +140,10 @@
     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
       <Button Margin="4" Padding="10,4" x:Name="Back" IsVisible="False" Content="_Back" Click="OnBack"/>
       <Button Margin="4" Padding="10,4" IsCancel="True" Content="_Cancel" Click="OnCancel"/>
-      <Button Margin="4" Padding="10,4" IsDefault="True" x:Name="Connect" Content="_Connect" Click="OnConnect"/>
-      <Button Margin="4" Padding="12,4" IsDefault="True" x:Name="Continue" IsEnabled="False" Content="C_ontinue" Click="OnContinue"/>
+      <Button Margin="4" Padding="10,4" IsDefault="True" x:Name="Connect" Content="_Connect" Click="OnConnect"
+              Theme="{StaticResource AccentActionButton}"/>
+      <Button Margin="4" Padding="12,4" IsDefault="True" x:Name="Continue" IsEnabled="False" Content="C_ontinue" Click="OnContinue"
+              Theme="{StaticResource AccentActionButton}"/>
     </StackPanel>
   </Grid>
 </Window>
