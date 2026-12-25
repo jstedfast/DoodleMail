@@ -57,6 +57,7 @@ namespace DoodleMail.Desktop {
 		bool wizardBusy;
 		Border? invalid;
 		SetupPage page;
+		SetupPage identitySource;
 
 		static bool ValidAddress (string input)
 		{
@@ -81,7 +82,7 @@ namespace DoodleMail.Desktop {
 
 		void OnWizardChanged (object? sender, RoutedEventArgs e)
 		{
-			if (invalid?.Child == sender || MicrosoftImapHelp?.IsVisible == true || GmailImapHelp?.IsVisible == true)
+			if (invalid?.Child == sender || MicrosoftImapHelp?.IsVisible == true || GmailImapHelp?.IsVisible == true || GmailSetupHelp?.IsVisible == true)
 				ClearError ();
 
 			UpdateContinue ();
@@ -93,6 +94,7 @@ namespace DoodleMail.Desktop {
 			invalid = null;
 			MicrosoftImapHelp.IsVisible = false;
 			GmailImapHelp.IsVisible = false;
+			GmailSetupHelp.IsVisible = false;
 			Info.ClearValue (TextBlock.ForegroundProperty);
 			Info.Text = "";
 		}
@@ -130,7 +132,7 @@ namespace DoodleMail.Desktop {
 			ShowPage (page switch {
 				SetupPage.Outgoing => SetupPage.Incoming,
 				SetupPage.Incoming => SetupPage.Identity,
-				SetupPage.Identity when discoveredProfile == null => SetupPage.Provider,
+				SetupPage.Identity => identitySource,
 				_ => SetupPage.Address
 			});
 
@@ -152,8 +154,25 @@ namespace DoodleMail.Desktop {
 
 		async Task<bool> TryBrowserSignInAsync (string address, MailHost? provider)
 		{
-			if (provider is not { } host || !AccountSignIn.HasRegistration (host))
+			if (provider is not { } host)
 				return false;
+
+			try {
+				if (!AccountSignIn.HasRegistration (host)) {
+					if (host == MailHost.Gmail) {
+						Info.Text = "To sign in with Google, save gmail_secret.json in your Doodle Mail profile, then choose Gmail.";
+						GmailSetupHelp.IsVisible = true;
+					} else if (page == SetupPage.Provider) {
+						SetErrorText ("Browser sign-in is not configured for this provider. Check the desktop app registration or choose Other mail provider.");
+					}
+
+					return false;
+				}
+			} catch (InvalidOperationException ex) when (host == MailHost.Gmail) {
+				SetErrorText (ex.Message);
+				GmailSetupHelp.IsVisible = true;
+				return false;
+			}
 
 			var account = new MailAccount (Guid.NewGuid (), host, address, host == MailHost.Gmail ? "imap.gmail.com" : "outlook.office365.com", 993) {
 				EmailAddress = address
@@ -171,7 +190,7 @@ namespace DoodleMail.Desktop {
 			var address = (Email.Text ?? string.Empty).Trim ();
 
 			if (preparedAddress == address) {
-				ShowPage (discoveredProfile == null ? SetupPage.Provider : SetupPage.Identity);
+				ShowPage (identitySource == SetupPage.Provider ? SetupPage.Provider : SetupPage.Identity);
 				return;
 			}
 
@@ -189,15 +208,21 @@ namespace DoodleMail.Desktop {
 
 			stop.Token.ThrowIfCancellationRequested ();
 
-			if (profile == null) {
-				ProviderAddress.Text = address;
-				Info.Text = string.Empty;
-				ShowPage (SetupPage.Provider);
+			var provider = IspDatabase.OAuthProvider (profile?.Imap);
+
+			Info.Text = string.Empty;
+
+			if (await TryBrowserSignInAsync (address, provider))
+				return;
+
+			if (profile != null && provider != MailHost.Gmail) {
+				await PrepareServersAsync (address, profile);
 				return;
 			}
 
-			if (!await TryBrowserSignInAsync (address, IspDatabase.OAuthProvider (profile.Imap)))
-				await PrepareServersAsync (address, profile);
+			discoveredProfile = profile;
+			ProviderAddress.Text = address;
+			ShowPage (SetupPage.Provider);
 		}
 
 		async Task ChooseProviderAsync (object? sender)
@@ -208,13 +233,11 @@ namespace DoodleMail.Desktop {
 				if (preparedAddress == address)
 					ShowPage (SetupPage.Identity);
 				else
-					await PrepareServersAsync (address, null);
+					await PrepareServersAsync (address, discoveredProfile);
 			} else if (sender == GoogleProvider || sender == MicrosoftProvider) {
 				var provider = sender == GoogleProvider ? MailHost.Gmail : MailHost.Microsoft365;
 
-				if (!await TryBrowserSignInAsync (address, provider))
-					SetErrorText (provider == MailHost.Gmail ? GoogleOAuth.MissingRegistration :
-						"Browser sign-in is not configured for this provider. Check the desktop app registration or choose Other mail provider.");
+				await TryBrowserSignInAsync (address, provider);
 			}
 		}
 
@@ -241,6 +264,7 @@ namespace DoodleMail.Desktop {
 			discoveredProfile = profile;
 			discoveredImap = incoming;
 			preparedAddress = address;
+			identitySource = page;
 
 			Servers.SmtpHost.Text = profile?.Smtp?.Host ?? outgoing?.Host ?? "";
 			Servers.SmtpPort.Text = (profile?.Smtp?.Port ?? outgoing?.Port ?? 587).ToString ();

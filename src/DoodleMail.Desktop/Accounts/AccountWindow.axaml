@@ -123,6 +123,8 @@
     </ScrollViewer>
     <StackPanel Grid.Row="1" Margin="0,8">
       <TextBlock x:Name="Info" TextWrapping="Wrap"/>
+      <HyperlinkButton x:Name="GmailSetupHelp" IsVisible="False" HorizontalAlignment="Left" Padding="0" Margin="0,6,0,0"
+                       Tag="https://doodlemail.app/docs/gmail.html" Click="OnOpenImapHelp">How to set up Gmail in Doodle Mail</HyperlinkButton>
       <StackPanel x:Name="MicrosoftImapHelp" IsVisible="False">
         <TextBlock TextWrapping="Wrap" Margin="0,6,0,0"><Bold>Personal Outlook.com account:</Bold> Open
           <InlineUIContainer><HyperlinkButton Classes="InlineLink" Tag="https://go.microsoft.com/fwlink/?linkid=875424" Click="OnOpenImapHelp">Forwarding and IMAP settings</HyperlinkButton></InlineUIContainer>,
