@@ -414,6 +414,56 @@ namespace DoodleMail.Desktop {
 				yield return new KeyValuePair<Choice, int> (new Choice (Field.Dates, "Not cached"), unknown);
 		}
 
+		/// <summary>
+		/// Lays out the newest-first date choices in calendar order, leaving space for empty periods.
+		/// </summary>
+		/// <remarks>
+		/// Undated messages belong only in the list. Group long year spans so even an outlying
+		/// receipt date cannot create thousands of columns in the narrow filter pane.
+		/// </remarks>
+		internal static (Choice Choice, int Count, string Label)[] DateBars (KeyValuePair<Choice, int>[] dates)
+		{
+			int index = dates.Length - 1;
+
+			if (index >= 0 && dates[index].Key.Range == null)
+				index--;
+
+			if (index < 1 || dates[index].Key.Range is not { } oldest || dates[0].Key.Range is not { } newest)
+				return [];
+
+			var bars = new List<(Choice, int, string)> ();
+			var first = oldest.Start;
+			var last = newest.End;
+			var weekStart = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+			int years = (last.Year - first.Year) / 20 + 1;
+
+			for (var start = first; ; ) {
+				var end = years > 1 ? new DateOnly (Math.Min (start.Year + years - 1, last.Year), 12, 31) :
+					DateBucket (start, first, last, weekStart).End;
+				int count = 0;
+				string label;
+
+				if (end > last)
+					end = last;
+
+				if (first.Year != last.Year)
+					label = start.Year.ToString (CultureInfo.CurrentCulture);
+				else if (first.Month != last.Month)
+					label = StringInfo.GetNextTextElement (start.ToString ("MMM"));
+				else
+					label = start == end ? $"{start.Day}" : $"{start.Day}\u2013{end.Day}";
+
+				while (index >= 0 && dates[index].Key.Range is { } range && range.Start <= end)
+					count += dates[index--].Value;
+
+				bars.Add ((DateChoice (start, end, oldest.Parent), count, label));
+				if (end == last)
+					return bars.ToArray ();
+
+				start = end.AddDays (1);
+			}
+		}
+
 		static readonly string[] Sizes = ["Under 100 KB", "100 KB to < 1 MB", "1 to < 5 MB", "5 to < 10 MB", "10 MB or more", Missing];
 
 		static string SizeGroup (long? size)

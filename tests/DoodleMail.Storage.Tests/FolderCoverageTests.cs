@@ -194,6 +194,47 @@ namespace DoodleMail.Storage.Tests
 			Assert.That (result.Groups[field], Is.Empty);
 		}
 
+		/// <summary>
+		/// Checks that empty months occupy a slot without widening the first or last selectable month.
+		/// </summary>
+		[Test]
+		[SetCulture ("en-US")]
+		public void RefinementDateBarsKeepEmptyMonthsAndClipToTheSelectedRange ()
+		{
+			var start = new DateOnly (2025, 1, 28);
+			var end = new DateOnly (2025, 3, 5);
+			var parent = SearchRefinement.DateChoice (start, end);
+			var january = SearchRefinement.DateChoice (start, new DateOnly (2025, 1, 31), parent);
+			var march = SearchRefinement.DateChoice (new DateOnly (2025, 3, 1), end, parent);
+			var bars = SearchRefinement.DateBars ([KeyValuePair.Create (march, 2), KeyValuePair.Create (january, 5)]);
+
+			Assert.That (bars.Select (bar => (bar.Label, bar.Count)), Is.EqualTo (new[] { ("J", 5), ("F", 0), ("M", 2) }));
+			Assert.That (bars[0].Choice, Is.EqualTo (january));
+			Assert.That (bars[2].Choice, Is.EqualTo (march));
+		}
+
+		/// <summary>
+		/// Checks that grouped years retain every dated match without plotting undated messages.
+		/// </summary>
+		[Test]
+		public void RefinementDateBarsBoundLongSpansAndExcludeUnknownDates ()
+		{
+			var oldest = SearchRefinement.DateChoice (DateOnly.MinValue, new DateOnly (1, 12, 31));
+			var next = SearchRefinement.DateChoice (new DateOnly (2, 1, 1), new DateOnly (2, 12, 31));
+			var newest = SearchRefinement.DateChoice (new DateOnly (9999, 1, 1), DateOnly.MaxValue);
+			var unknown = KeyValuePair.Create (new Choice (Field.Dates, "Not cached"), 5);
+			var bars = SearchRefinement.DateBars ([
+				KeyValuePair.Create (newest, 2), KeyValuePair.Create (next, 3), KeyValuePair.Create (oldest, 4), unknown
+			]);
+
+			Assert.That (bars, Has.Length.LessThanOrEqualTo (20));
+			Assert.That (bars[0].Count, Is.EqualTo (7));
+			Assert.That (bars[^1].Count, Is.EqualTo (2));
+			Assert.That (bars[^1].Choice.Range!.End, Is.EqualTo (DateOnly.MaxValue));
+			Assert.That (bars.Sum (bar => bar.Count), Is.EqualTo (9));
+			Assert.That (SearchRefinement.DateBars ([KeyValuePair.Create (newest, 2), unknown]), Is.Empty);
+		}
+
 		[Test]
 		public void RefinementClipsCustomDateRangesAndCountsOnlyMatchingSenders ()
 		{

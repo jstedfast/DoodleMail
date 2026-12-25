@@ -432,7 +432,38 @@
                   <TextBlock x:Name="DateRangeError" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
                              IsVisible="{Binding $self.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                   <Button Content="_Apply" Theme="{StaticResource AccentActionButton}" HorizontalAlignment="Right" Click="OnApplyDateRange"/>
-                  <StackPanel x:Name="RefinementDates"/>
+                  <Grid x:Name="DateHistogram" IsVisible="False" Margin="5,8,5,3" RowDefinitions="32,32,22">
+                    <Border Grid.RowSpan="2" BorderThickness="0,1" BorderBrush="{DynamicResource MailRowDivider}"/>
+                    <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource MailRowDivider}"/>
+                    <UniformGrid x:Name="DateColumns" Grid.RowSpan="3" Rows="1" Background="Transparent" UseLayoutRounding="False"
+                                 PointerPressed="OnDateBarPressed" PointerMoved="OnDateBarMoved" PointerReleased="OnDateBarReleased"
+                                 PointerExited="OnDateBarExited" PointerCaptureLost="OnDateBarCaptureLost">
+                      <UniformGrid.Styles>
+                        <Style Selector="Grid">
+                          <Setter Property="ToolTip.Placement" Value="Top"/>
+                          <Setter Property="ToolTip.ShowDelay" Value="150"/>
+                        </Style>
+                        <Style Selector="Grid.populated"><Setter Property="Cursor" Value="Hand"/></Style>
+                        <Style Selector="Border">
+                          <Setter Property="Background" Value="{DynamicResource Accent}"/>
+                          <Setter Property="Opacity" Value="0.5"/>
+                        </Style>
+                        <Style Selector="TextBlock">
+                          <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        </Style>
+                        <Style Selector="Grid.preview Border"><Setter Property="Opacity" Value="1"/></Style>
+                        <Style Selector="Grid.preview TextBlock"><Setter Property="Foreground" Value="{DynamicResource AccentForeground}"/></Style>
+                      </UniformGrid.Styles>
+                    </UniformGrid>
+                  </Grid>
+                  <StackPanel x:Name="RefinementDates">
+                    <StackPanel.Styles>
+                      <Style Selector="Button.preview">
+                        <Setter Property="Background" Value="{DynamicResource MouseOverRowBackground}"/>
+                        <Setter Property="Foreground" Value="{DynamicResource AccentForeground}"/>
+                      </Style>
+                    </StackPanel.Styles>
+                  </StackPanel>
                 </StackPanel>
               </Expander>
               <Expander x:Name="RefinementDomainSection" Header="Sender domains"><StackPanel/></Expander>

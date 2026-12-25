@@ -415,6 +415,9 @@ namespace DoodleMail.Desktop {
 			if (index < panel.Children.Count)
 				panel.Children.RemoveRange (index, panel.Children.Count - index);
 
+			if (field == Field.Dates)
+				ShowDateHistogram (counts);
+
 			if (page.Length > limit) {
 				var more = new Button { Content = "Show more", Margin = new Thickness (0, 4) };
 
@@ -432,6 +435,9 @@ namespace DoodleMail.Desktop {
 			section.IsVisible = false;
 			deferredChoices.Remove (section);
 			ChoicePanel (section).Children.Clear ();
+
+			if (section == RefinementDateSection)
+				ShowDateHistogram ([]);
 		}
 
 		void PopulateSection (Expander section, Field field, KeyValuePair<Choice, int>[] counts, Dictionary<string, Guid?>? senderAccounts = null)

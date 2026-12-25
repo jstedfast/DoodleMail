@@ -45,9 +45,11 @@ disappear unless they have an active filter. Doodle Mail remembers which
 sections you expand or collapse across searches and restarts.
 
 **Date range** groups messages by the day you received them in your local
-time zone. Choose a year, month, week or day to narrow the results. The
-pane skips levels when the results already fit in one period. Weeks follow
-your regional settings and stop at the month boundary. Use the back link
+time zone. The chart runs from oldest to newest. Hover over a bar to see
+the message count, click it to narrow the results, or drag across bars to
+select a range. You can also choose a year, month, week or day from the
+list. The pane skips levels when the results already fit in one period.
+Weeks follow your regional settings and stop at the month boundary. Use the back link
 to widen the range one step, or enter **From** and **To** dates directly
 and choose **Apply**. Both days are included. Removing the date filter leaves
 your other filters in place.
