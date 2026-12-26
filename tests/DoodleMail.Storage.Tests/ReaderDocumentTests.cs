@@ -50,6 +50,25 @@ namespace DoodleMail.Storage.Tests {
 
 		[TestCase (false)]
 		[TestCase (true)]
+		public void OnlyPlainTextFramesFollowReaderThemeChanges (bool plainText)
+		{
+			var parser = new HtmlParser ();
+			var html = plainText ? ReaderDocument.Body ("Message", true) : "<meta name=\"color-scheme\" content=\"light\"><p>Message</p>";
+			var document = ReaderDocument.BuildWithFrame (html, new Dictionary<string, ReaderImage> (), plainText, true, true, out var retained, true);
+
+			foreach (var markup in new[] { document, retained }) {
+				using var shell = parser.ParseDocument (markup);
+				var frame = shell.QuerySelector ("iframe")!;
+				using var body = parser.ParseDocument (frame.GetAttribute ("srcdoc")!);
+
+				Assert.That (frame.HasAttribute ("data-plain-text"), Is.EqualTo (plainText));
+				Assert.That (body.DocumentElement.ClassList.Contains ("doodlemail-dark"), Is.EqualTo (plainText));
+				Assert.That (body.QuerySelector ("meta[name=color-scheme]")!.GetAttribute ("content"), Is.EqualTo (plainText ? "dark" : "light"));
+			}
+		}
+
+		[TestCase (false)]
+		[TestCase (true)]
 		public void SenderContentStaysOutsideTheReaderControls (bool conversation)
 		{
 			const string content = "<p class='security-notice'>A notice written by the sender</p>";

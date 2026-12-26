@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -373,7 +374,6 @@ namespace DoodleMail.Desktop {
 
 			string before = FormatCards (PrecedingCards), after = FormatCards (ConversationCards);
 			string active = FormatCard (currentCard, "active", SearchCardLabel.Text, (ReaderAvatar.Content as MessageHeaders)?.Addresses, null);
-			bool dark = Background is ISolidColorBrush { Color.R: < 128 };
 			int top = 0;
 
 			if (focus) {
@@ -383,13 +383,8 @@ namespace DoodleMail.Desktop {
 				expansionAnchor = null;
 			}
 
-			browser!.ExecuteScript ($"document.documentElement.style.setProperty('--reply-icon','{ReaderColor ("ReplyIconBrush")}');" +
-				$"document.documentElement.style.setProperty('--forward-icon','{ReaderColor ("ForwardIconBrush")}');" +
-				$"document.documentElement.style.setProperty('--signature-passed','{ReaderColor ("SystemFillColorSuccessBrush")}');" +
-				$"document.documentElement.style.setProperty('--signature-warning','{ReaderColor ("SystemFillColorCautionBrush")}');" +
-				$"document.documentElement.style.setProperty('--signature-failed','{ReaderColor ("SystemFillColorCriticalBrush")}');" +
-				$"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)},{ScriptJson.Quote (currentDetails?.Markup ?? string.Empty)}," +
-				$"{ScriptJson.Value (dark)},{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation && IsDocumentVisible)},{ScriptJson.Value (top)});" +
+			browser!.ExecuteScript ($"window.setConversation({ScriptJson.Quote (before)},{ScriptJson.Quote (after)},{ScriptJson.Quote (active)},{ScriptJson.Quote (currentDetails?.Markup ?? string.Empty)}," +
+				$"{ScriptJson.Value (focus)},{ScriptJson.Value (!conversation || currentExpanded)},{ScriptJson.Value (conversation && IsDocumentVisible)},{ScriptJson.Value (top)});" +
 				$"window.enableResponses({ScriptJson.Value (IsDocumentVisible && CardResponses.IsEnabled)});");
 
 			foreach (var token in cardEntries.Keys) {
@@ -507,9 +502,13 @@ namespace DoodleMail.Desktop {
 		{
 			InitializeComponent ();
 
-			AttachedToVisualTree += (_, _) => App.Current.PhotoPermissionsChanged += RefreshConversationPhotos;
+			AttachedToVisualTree += (_, _) => {
+				App.Current.PhotoPermissionsChanged += RefreshConversationPhotos;
+				App.Current.PaletteChanged += UpdateReaderAppearance;
+			};
 			DetachedFromVisualTree += (_, _) => {
 				App.Current.PhotoPermissionsChanged -= RefreshConversationPhotos;
+				App.Current.PaletteChanged -= UpdateReaderAppearance;
 				unlocking?.Cancel ();
 			};
 
@@ -722,7 +721,9 @@ namespace DoodleMail.Desktop {
 			if (!visible && browser != null && linkCursor != null)
 				browser.Cursor = null;
 
-			if (!visible)
+			if (visible)
+				UpdateReaderAppearance ();
+			else
 				ShowLinkTip (null);
 
 			if (!retainDisplay) {
@@ -904,7 +905,7 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Gets or sets the reader magnification as a percentage. It applies to each new document without changing its MIME content.
+		/// Gets or sets the magnification of all message bodies without scaling headers or reader controls.
 		/// </summary>
 		/// <value>A positive percentage, with 100 representing the default magnification.</value>
 		internal int ZoomPercent {
@@ -912,8 +913,7 @@ namespace DoodleMail.Desktop {
 			set {
 				zoomPercent = value;
 
-				if (browser != null && PageVisible)
-					browser.ZoomLevel = Math.Log (value / 100d, 1.2);
+				UpdateReaderAppearance ();
 			}
 		}
 
@@ -921,7 +921,33 @@ namespace DoodleMail.Desktop {
 		{
 			var color = ((ISolidColorBrush) App.Current.Resource (key)!).Color;
 
-			return $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+			return $"#{color.R:X2}{color.G:X2}{color.B:X2}{color.A:X2}";
+		}
+
+		void UpdateReaderAppearance ()
+		{
+			if (browser == null || !PageVisible || loadedAddress != address)
+				return;
+
+			var family = FontFamily == FontFamily.Default ? FontManager.Current.DefaultFontFamily : FontFamily;
+			var theme = new JsonObject {
+				["ui-font"] = MailFont.CssFamily (family.Name),
+				["ui-size"] = FontSize.ToString (CultureInfo.InvariantCulture) + "px",
+				["surface"] = ReaderColor ("MailSurfaceBackground"),
+				["ink"] = ReaderColor ("TextFillColorPrimaryBrush"),
+				["header-surface"] = ReaderColor ("ControlAltFillColorTertiaryBrush"),
+				["header-rule"] = ReaderColor ("ControlStrokeColorDefaultBrush"),
+				["hover"] = ReaderColor ("NeutralHoverBackground"),
+				["accent"] = ReaderColor ("Accent"),
+				["reply-icon"] = ReaderColor ("ReplyIconBrush"),
+				["forward-icon"] = ReaderColor ("ForwardIconBrush"),
+				["encrypted"] = ReaderColor ("EncryptionBlueBrush"),
+				["signature-passed"] = ReaderColor ("SystemFillColorSuccessBrush"),
+				["signature-warning"] = ReaderColor ("SystemFillColorCautionBrush"),
+				["signature-failed"] = ReaderColor ("SystemFillColorCriticalBrush")
+			};
+
+			browser.ExecuteScript ($"window.setReaderAppearance({theme.ToJsonString ()},{ScriptJson.Value (IsDark ())},{ScriptJson.Value (zoomPercent / 100d)});");
 		}
 
 		static string ReaderIconData (string key)
@@ -976,7 +1002,6 @@ namespace DoodleMail.Desktop {
 
 			loadedAddress = url;
 			sharedDocument = conversation;
-			browser!.ZoomLevel = Math.Log (zoomPercent / 100d, 1.2);
 			ShowDocument ();
 		}
 
@@ -991,27 +1016,23 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Re-renders a displayed plain-text document when the reading pane's background changes.
+		/// Updates the reader when its background or inherited typeface changes.
 		/// </summary>
 		/// <remarks>
-		/// Plain-text mail follows the reader's light or dark background, so the document is rebuilt with the matching scheme.
+		/// Restyle the existing frames so selections and expanded messages survive a theme change.
 		/// </remarks>
 		/// <param name="change">The Avalonia property change.</param>
 		protected override void OnPropertyChanged (AvaloniaPropertyChangedEventArgs change)
 		{
 			base.OnPropertyChanged (change);
 
-			if (change.Property == BackgroundProperty && address != null && browser != null) {
-				if (plainText)
-					Navigate ();
-				else if (sharedDocument)
-					UpdateConversationSurface (false);
-			}
+			if (change.Property == BackgroundProperty || change.Property == FontFamilyProperty || change.Property == FontSizeProperty)
+				UpdateReaderAppearance ();
 		}
 
 		bool IsDark ()
 		{
-			return plainText && !SystemTheme.HighContrast && Background is ISolidColorBrush { Color.R: < 128 };
+			return !SystemTheme.HighContrast && Background is ISolidColorBrush { Color.R: < 128 };
 		}
 
 		/// <summary>
@@ -1295,9 +1316,7 @@ namespace DoodleMail.Desktop {
 				}
 
 				if (loaded != 0) {
-					bool dark = state.Content.IsPlainText && !SystemTheme.HighContrast && Background is ISolidColorBrush { Color.R: < 128 };
-
-					ReaderDocument.BuildWithFrame (state.Content.Html, state.Images, state.Content.IsPlainText, dark, true, out var updated);
+					ReaderDocument.BuildWithFrame (state.Content.Html, state.Images, state.Content.IsPlainText, IsDark (), true, out var updated);
 
 					if (pictures == state)
 						currentFrame = updated;

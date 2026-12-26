@@ -10,7 +10,7 @@
               Background="{DynamicResource MailSurfaceBackground}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
               BorderThickness="1" CornerRadius="5" Click="OnOpenCard">
         <Grid ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8">
-          <ContentControl Grid.RowSpan="3" Width="32" Height="32" Content="{Binding Entry}" ContentTemplate="{StaticResource SenderAvatar}"/>
+          <ContentControl Grid.RowSpan="3" Width="36" Height="36" VerticalAlignment="Top" Content="{Binding Entry}" ContentTemplate="{StaticResource SenderAvatar}"/>
           <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Entry, Converter={StaticResource Badge}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
           <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Label}" IsVisible="{Binding Label, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" TextTrimming="CharacterEllipsis"/>
           <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Item.Preview}" Opacity=".75" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -84,7 +84,7 @@
       <StackPanel Margin="6,0">
       <TextBlock x:Name="SearchCardLabel" IsVisible="False" TextTrimming="CharacterEllipsis"/>
       <DockPanel>
-        <ContentControl x:Name="ReaderAvatar" Width="44" Height="44" Margin="0,4,10,0" VerticalAlignment="Top"
+        <ContentControl x:Name="ReaderAvatar" Width="36" Height="36" Margin="0,4,8,0" VerticalAlignment="Top"
                         IsVisible="False" ContentTemplate="{StaticResource SenderAvatar}"/>
         <Button x:Name="DetailsButton" DockPanel.Dock="Right" VerticalAlignment="Top" IsVisible="False" Padding="4"
                 Background="Transparent" BorderThickness="0" AutomationProperties.Name="Message details" ToolTip.Tip="Message details" Click="OnMessageDetails">

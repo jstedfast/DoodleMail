@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -115,7 +114,6 @@ namespace DoodleMail.Desktop.Web {
 		readonly DispatcherTimer loadTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds (30) };
 		string? address, document, loadId, bootstrapUri;
 		bool ready, closed;
-		double zoom;
 
 		/// <summary>
 		/// Creates the native host and restricts navigation before any document is loaded.
@@ -302,7 +300,6 @@ namespace DoodleMail.Desktop.Web {
 				loadTimer.Stop ();
 				ready = true;
 				document = null;
-				ApplyZoom ();
 				DocumentLoaded?.Invoke (this, address!);
 			} else if (message.TryGetProperty ("value", out var value)) {
 				bool isString = value.ValueKind == JsonValueKind.String;
@@ -329,27 +326,6 @@ namespace DoodleMail.Desktop.Web {
 			document = loadId = null;
 			ready = false;
 			DocumentFailed?.Invoke (this, reason);
-		}
-
-		/// <summary>
-		/// Gets or sets reader magnification in steps of 1.2, with zero representing 100 percent.
-		/// </summary>
-		/// <remarks>
-		/// The setting is applied to the current document when ready and reapplied after each successful load.
-		/// </remarks>
-		/// <value>The exponent used to calculate the zoom factor as 1.2 raised to this power.</value>
-		internal double ZoomLevel {
-			get => zoom;
-			set {
-				zoom = value;
-				if (ready)
-					ApplyZoom ();
-			}
-		}
-
-		void ApplyZoom ()
-		{
-			ExecuteScript ("document.documentElement.style.zoom = " + Math.Pow (1.2, zoom).ToString (CultureInfo.InvariantCulture));
 		}
 
 		/// <summary>

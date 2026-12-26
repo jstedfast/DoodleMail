@@ -60,6 +60,11 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Raised after the theme and accent brushes are ready for views that cannot bind to dynamic resources.
+		/// </summary>
+		internal event Action? PaletteChanged;
+
+		/// <summary>
 		/// Updates the accent for primary actions, navigation, dropdown selections, checkboxes and radio buttons. High contrast uses the desktop's selection colors.
 		/// </summary>
 		/// <param name="choice">The accent preference to retain across theme changes.</param>
@@ -128,6 +133,8 @@ namespace DoodleMail.Desktop {
 					Resources["CheckBoxCheckBackgroundStroke" + selection + state] = shade;
 				}
 			}
+
+			PaletteChanged?.Invoke ();
 		}
 
 		/// <summary>
