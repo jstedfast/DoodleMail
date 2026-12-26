@@ -28,7 +28,7 @@ namespace DoodleMail.Desktop {
 		/// <returns>A builder configured for platform detection, Wayland with X11 fallback on Linux, and trace logging.</returns>
 		public static AppBuilder BuildAvaloniaApp ()
 		{
-			DesktopLauncher.CaptureSessionEnvironment ();
+			DesktopLauncher.PrepareSessionEnvironment ();
 
 			return AppBuilder.Configure<App> ()
 				.UsePlatformDetect ()

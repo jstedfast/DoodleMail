@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Platform;
@@ -120,23 +121,40 @@ namespace DoodleMail.Desktop {
 	/// Opens files and web links with the desktop's default application.
 	/// </summary>
 	/// <remarks>
-	/// Capture the session before starting Avalonia so Linux applications launched later can connect
-	/// to the original Wayland display even after the web view initializes GTK.
+	/// Prepare the session before starting Avalonia so Linux applications launched later retain
+	/// the original Wayland display and WebKit renderer settings.
 	/// </remarks>
 	internal static class DesktopLauncher
 	{
+		const string WebKitForceShm = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
 		static string? waylandDisplay;
+		static bool addedWebKitForceShm;
 		static bool sessionCaptured;
 
+		[DllImport ("libc", SetLastError = true)]
+		static extern int setenv (string name, string value, int overwrite);
+
 		/// <summary>
-		/// Records the session environment that launched programs should see; call before Avalonia starts.
+		/// Records the desktop session and selects shared memory for offscreen WebKitGTK views on Linux.
 		/// </summary>
-		internal static void CaptureSessionEnvironment ()
+		/// <remarks>
+		/// Call before Avalonia starts. WebKit caches the buffer transport on first use. Shared memory
+		/// avoids GBM allocation failures on some drivers without disabling accelerated compositing.
+		/// An explicit setting from the user's session takes precedence.
+		/// </remarks>
+		internal static void PrepareSessionEnvironment ()
 		{
 			if (sessionCaptured)
 				return;
 
 			waylandDisplay = Environment.GetEnvironmentVariable ("WAYLAND_DISPLAY");
+			if (OperatingSystem.IsLinux () && Environment.GetEnvironmentVariable (WebKitForceShm) == null) {
+				// WebKit reads libc's environment, not the managed copy updated by Environment.SetEnvironmentVariable.
+				addedWebKitForceShm = setenv (WebKitForceShm, "1", 0) == 0;
+				if (!addedWebKitForceShm)
+					Trace.TraceWarning ("Could not select shared memory for WebKitGTK: {0}", Marshal.GetLastPInvokeErrorMessage ());
+			}
+
 			sessionCaptured = true;
 		}
 
@@ -165,6 +183,9 @@ namespace DoodleMail.Desktop {
 
 				if (OperatingSystem.IsLinux ()) {
 					start.Environment.Remove ("LD_LIBRARY_PATH");
+					if (addedWebKitForceShm)
+						start.Environment.Remove (WebKitForceShm);
+
 					if (sessionCaptured) {
 						if (waylandDisplay == null)
 							start.Environment.Remove ("WAYLAND_DISPLAY");
