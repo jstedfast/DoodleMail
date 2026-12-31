@@ -15,6 +15,7 @@ namespace DoodleMail.Storage.Tests
 			const int OriginalSize = 8192;
 			static readonly DateTime first = new DateTime (2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 			readonly int initial;
+			readonly bool objectId;
 			readonly HashSet<uint> seen = new HashSet<uint> ();
 			int last, removed;
 			string selected = "INBOX";
@@ -25,10 +26,11 @@ namespace DoodleMail.Storage.Tests
 			internal bool InterruptStore;
 
 			/// <summary>
-			/// Creates a fixed UID range with an initially unread prefix for bulk edits.
+			/// Creates the same UID range and unread prefix with or without the OBJECTID extension.
 			/// </summary>
-			internal Server (int count)
+			internal Server (int count, bool objectId)
 			{
+				this.objectId = objectId;
 				initial = last = count;
 
 				for (uint uid = (uint) (count / 100 + 1); uid <= count; uid++) {
@@ -84,8 +86,11 @@ namespace DoodleMail.Storage.Tests
 						id % 100 == 0 ? $"Invoice {id}" : $"Project {id % 97} update {thread}";
 
 					response.Append ($"* {(inbox ? id - removed : 1)} FETCH (UID {id}");
-					if (items.Contains ("FLAGS"))
-						response.Append (seen.Contains (id) ? " FLAGS (\\Seen)" : " FLAGS ()");
+					if (items.Contains ("FLAGS")) {
+						bool read = inbox ? seen.Contains (id) : selected == "Projects";
+
+						response.Append (read ? " FLAGS (\\Seen)" : " FLAGS ()");
+					}
 					if (items.Contains ("ENVELOPE")) {
 						var date = first.AddMinutes (id);
 						var sent = date.ToString ("dd MMM yyyy HH:mm:ss +0000", CultureInfo.InvariantCulture);
@@ -93,8 +98,10 @@ namespace DoodleMail.Storage.Tests
 
 						response.Append ($" INTERNALDATE \"{arrival}\" RFC822.SIZE {OriginalSize} ENVELOPE (\"{sent}\" \"{subject}\" " +
 							$"((\"Author {id % 701}\" NIL \"user{id % 701}\" \"example.test\")) NIL NIL " +
-							$"((\"Reader\" NIL \"reader\" \"example.test\")) NIL NIL NIL \"<{message}@example.test>\") " +
-							$"EMAILID ({message}) THREADID (t{thread}) BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 8000 1)");
+							$"((\"Reader\" NIL \"reader\" \"example.test\")) NIL NIL NIL \"<{message}@example.test>\")");
+						if (objectId)
+							response.Append ($" EMAILID ({message}) THREADID (t{thread})");
+						response.Append (" BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 8000 1)");
 					}
 					if (items.Contains ("PREVIEW"))
 						response.Append ($" PREVIEW \"Summary of message {id} in project thread {thread}.\"");
@@ -111,12 +118,15 @@ namespace DoodleMail.Storage.Tests
 
 			bool Respond (StringBuilder response, string command)
 			{
+				if (!objectId && (command.Contains ("MAILBOXID") || command.Contains ("EMAILID") || command.Contains ("THREADID")))
+					throw new InvalidDataException ($"Unexpected OBJECTID request: {command}");
+
 				if (command == "NAMESPACE") {
 					response.Append ("* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n");
 				} else if (command.StartsWith ("LIST ", StringComparison.Ordinal)) {
 					foreach (var name in new[] { "INBOX", "Projects", "Sent" }) {
 						response.Append ($"* LIST (\\HasNoChildren) \"/\" {name}\r\n");
-						if (command.Contains ("STATUS"))
+						if (objectId && command.Contains ("STATUS"))
 							response.Append ($"* STATUS {name} (MAILBOXID (box{name}))\r\n");
 					}
 				} else if (command.StartsWith ("SELECT ", StringComparison.Ordinal) || command.StartsWith ("EXAMINE ", StringComparison.Ordinal)) {
@@ -124,7 +134,9 @@ namespace DoodleMail.Storage.Tests
 					bool inbox = selected == "INBOX";
 
 					response.Append ($"* {(inbox ? last - removed : 1)} EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [PERMANENTFLAGS (\\Seen)] flags\r\n" +
-						$"* OK [UIDVALIDITY {Validity}] valid\r\n* OK [UIDNEXT {(inbox ? last + 1 : 2)}] next\r\n* OK [MAILBOXID (box{selected})] id\r\n");
+						$"* OK [UIDVALIDITY {Validity}] valid\r\n* OK [UIDNEXT {(inbox ? last + 1 : 2)}] next\r\n");
+					if (objectId)
+						response.Append ($"* OK [MAILBOXID (box{selected})] id\r\n");
 				} else if (command == "UID SEARCH ALL" && selected == "INBOX") {
 					response.Append ("* SEARCH");
 					for (int i = removed + 1; i <= last; i++)
@@ -132,7 +144,7 @@ namespace DoodleMail.Storage.Tests
 					response.Append ("\r\n");
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal)) {
 					Fetch (response, command);
-				} else if (command.StartsWith ("UID STORE ", StringComparison.Ordinal) && command.EndsWith ("FLAGS.SILENT (\\Seen)", StringComparison.Ordinal)) {
+				} else if (selected == "INBOX" && command.StartsWith ("UID STORE ", StringComparison.Ordinal) && command.EndsWith ("FLAGS.SILENT (\\Seen)", StringComparison.Ordinal)) {
 					Stores++;
 					foreach (var uid in ParseSet (command.Split (' ')[2])) {
 						if (command.Contains ("+FLAGS"))
@@ -167,9 +179,11 @@ namespace DoodleMail.Storage.Tests
 				using var stream = socket.GetStream ();
 				using var reader = new StreamReader (stream, Encoding.ASCII);
 				var response = new StringBuilder ();
+				string extension = objectId ? " OBJECTID" : string.Empty;
+				string greeting = $"* PREAUTH [CAPABILITY IMAP4rev1 NAMESPACE LIST-EXTENDED LIST-STATUS{extension} PREVIEW] ready\r\n";
 
 				socket.NoDelay = true;
-				await stream.WriteAsync ("* PREAUTH [CAPABILITY IMAP4rev1 NAMESPACE LIST-EXTENDED LIST-STATUS OBJECTID PREVIEW] ready\r\n"u8.ToArray (), token);
+				await stream.WriteAsync (Encoding.ASCII.GetBytes (greeting), token);
 
 				while (await reader.ReadLineAsync (token) is { } line) {
 					var parts = line.Split (' ', 2);

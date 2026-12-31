@@ -26,30 +26,49 @@ namespace DoodleMail.Storage.Tests
 		const string AccountId = "offline-benchmark";
 
 		/// <summary>
-		/// Runs the full 250,000-message comparison workload for issue #67.
+		/// Runs the primary 250,000-message workload without server object or thread identifiers.
+		/// </summary>
+		[Test, Explicit ("Creates a large disposable IMAP cache without OBJECTID.")]
+		public Task Schema1Plain ()
+		{
+			return RunAsync (250000, objectId: false);
+		}
+
+		/// <summary>
+		/// Runs the original 250,000-message OBJECTID workload for issue #67.
 		/// </summary>
 		[Test, Explicit ("Creates a large disposable IMAP cache and measures foreground reads during synchronization.")]
 		public Task Schema1 ()
 		{
-			return RunAsync (250000);
+			return RunAsync (250000, objectId: true);
 		}
 
 		/// <summary>
-		/// Exercises the same phases with a small Inbox to check the harness, not to estimate performance.
+		/// Exercises the plain IMAP workload, including client-side threading, with a small Inbox.
+		/// </summary>
+		[Test, Explicit ("Checks the benchmark without OBJECTID on a small cache.")]
+		public Task SmokePlain ()
+		{
+			return RunAsync (2000, objectId: false);
+		}
+
+		/// <summary>
+		/// Exercises the OBJECTID workload with a small Inbox to check the harness, not to estimate performance.
 		/// </summary>
 		[Test, Explicit ("Checks the benchmark and its synthetic peer on a small cache.")]
 		public Task Smoke ()
 		{
-			return RunAsync (2000);
+			return RunAsync (2000, objectId: true);
 		}
 
-		static async Task RunAsync (int count)
+		static async Task RunAsync (int count, bool objectId)
 		{
 			using var stop = new CancellationTokenSource (TimeSpan.FromHours (2));
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
-			var server = new Server (count);
+			var server = new Server (count, objectId);
 			var directory = Directory.CreateTempSubdirectory ("doodlemail-schema1-");
 
+			TestContext.Progress.WriteLine (objectId ? "IMAP with OBJECTID" : "IMAP without OBJECTID");
 			listener.Start ();
 			try {
 				using var meter = new WalMeter (directory.FullName);
@@ -61,6 +80,7 @@ namespace DoodleMail.Storage.Tests
 					using var client = new ImapClient ();
 
 					await client.ConnectAsync ("127.0.0.1", port, SecureSocketOptions.None, stop.Token);
+					Assert.That (client.Capabilities.Contains (ImapCapability.ObjectID), Is.EqualTo (objectId));
 					var folder = await SynchronizeAsync (directory.FullName, meter, client, count, stop.Token);
 
 					MailboxPositions.ReleasePool (directory.FullName);
@@ -309,7 +329,49 @@ namespace DoodleMail.Storage.Tests
 			return originals[0].Key;
 		}
 
-		static async Task<Guid> MeasureMembershipsAsync (WalMeter meter, OfflineImapAccount cache, ImapClient client, Guid inbox, CancellationToken token)
+		static void MeasureThreads (WalMeter meter, OfflineImapAccount cache, Guid inbox, int count, OfflineImapMessageSummary[] rows, CancellationToken token)
+		{
+			var keys = new List<Guid> (count + 2);
+			var summaries = new List<MessageSummary> (count);
+
+			meter.Start ();
+			while (summaries.Count < count) {
+				token.ThrowIfCancellationRequested ();
+				var page = cache.GetSummaries (inbox, summaries.Count, 256, SortOrder.Ascending);
+
+				if (page.Count == 0)
+					throw new InvalidDataException ("Incomplete Inbox inventory for conversation search.");
+
+				foreach (var row in page) {
+					if (row.UniqueId.Id != summaries.Count + 1 || row.UniqueId.Validity != Validity)
+						throw new InvalidDataException ("Unexpected Inbox UID in the threading inventory.");
+					if (row.Envelope == null || row.References == null)
+						throw new InvalidDataException ("Missing cached threading headers.");
+
+					keys.Add (row.Key);
+					summaries.Add (ImapInbox.ThreadSummary (row, summaries.Count));
+				}
+			}
+			meter.Report ("Read cached Inbox threading headers");
+			Assert.That (summaries, Has.Count.EqualTo (count));
+			Assert.That (keys[0], Is.EqualTo (rows[0].Key));
+
+			// Each folder has UID 1. The account-wide index must preserve all three memberships.
+			var projects = ImapInbox.ThreadSummary (rows[1], count);
+			var sent = ImapInbox.ThreadSummary (rows[2], count + 1);
+
+			keys.Add (rows[1].Key);
+			keys.Add (rows[2].Key);
+			meter.Start ();
+			var threads = ConversationLayout.AccountThreads ([summaries, [projects], [sent]], token);
+			var index = new MailThreadIndex<Guid> (keys, threads, token);
+			var members = index.Expand ([rows[2].Key], token);
+			meter.Report ("Build account thread index + expand Sent reply");
+			Assert.That (members, Is.EquivalentTo (keys.Take (4).Append (rows[1].Key).Append (rows[2].Key)));
+		}
+
+		static async Task<(Guid Folder, Guid Key)> MeasureMembershipsAsync (WalMeter meter, OfflineImapAccount cache, ImapClient client,
+			Guid inbox, int count, CancellationToken token)
 		{
 			var folders = cache.GetFolders ();
 			var projects = folders.Single (f => f.FullName == "Projects").Key;
@@ -324,16 +386,25 @@ namespace DoodleMail.Storage.Tests
 				cache.CreateQuerySnapshot (key, Validity, ids).GetCachedPage (cache, 0, 1, token).Rows.Single ().Summary).ToArray ();
 			meter.Report ("Inbox, second membership + Sent reply");
 			Assert.That (rows.Select (row => row.Key).Distinct ().Count (), Is.EqualTo (3));
-			Assert.That (rows.Select (row => row.EmailId), Is.EqualTo (new[] { "m1", "m1", "reply" }));
-			Assert.That (rows.Select (row => row.ThreadId), Is.All.EqualTo ("t1"));
-			return rows[1].Key;
+			Assert.That (rows.Select (row => row.Envelope?.MessageId), Is.EqualTo (new[] { "m1@example.test", "m1@example.test", "reply@example.test" }));
+			Assert.That (rows.Select (row => row.IsSeen), Is.EqualTo (new[] { false, true, false }));
+			if (client.Capabilities.Contains (ImapCapability.ObjectID)) {
+				Assert.That (rows.Select (row => row.EmailId), Is.EqualTo (new[] { "m1", "m1", "reply" }));
+				Assert.That (rows.Select (row => row.ThreadId), Is.All.EqualTo ("t1"));
+			} else {
+				Assert.That (folders.All (folder => folder.ServerId == null), Is.True);
+				Assert.That (rows.All (row => row.EmailId == null && row.ThreadId == null), Is.True);
+			}
+
+			MeasureThreads (meter, cache, inbox, count, rows, token);
+			return (projects, rows[1].Key);
 		}
 
 		static async Task MeasureChangesAsync (WalMeter meter, OfflineImapAccount cache, ImapClient client, Server server,
 			OfflineImapFolder folder, int count, OfflineImapMessageSummary newest, CancellationToken token)
 		{
 			var key = folder.Key;
-			var shared = await MeasureMembershipsAsync (meter, cache, client, key, token);
+			var copy = await MeasureMembershipsAsync (meter, cache, client, key, count, token);
 			var inbox = await cache.OpenReadOnlyFolderAsync (client, key, token);
 			var arrivals = Enumerable.Range (count + 1, 200).Select (id => new UniqueId (Validity, (uint) id)).ToArray ();
 
@@ -351,7 +422,11 @@ namespace DoodleMail.Storage.Tests
 			meter.Report ("200 expunges + reconciliation");
 			var live = cache.GetCachedServerUids (key, Validity, token);
 			Assert.That ((live.Count, live.First ().Id, live.Last ().Id), Is.EqualTo ((count, 201u, (uint) count + 200)));
-			Assert.That (cache.GetCachedMembership (shared)?.EmailId, Is.EqualTo ("m1"));
+			var survivor = cache.GetCachedMembership (copy.Key);
+			Assert.That ((survivor?.FolderKey, survivor?.Uid, survivor?.MessageId), Is.EqualTo ((copy.Folder, 1u, "m1@example.test")));
+			Assert.That (survivor?.IsSeen, Is.True);
+			if (client.Capabilities.Contains (ImapCapability.ObjectID))
+				Assert.That (survivor?.EmailId, Is.EqualTo ("m1"));
 
 			var partial = cache.GetSummaries (key, 0, 1, SortOrder.Ascending)[0];
 			Assert.That (partial.PreviewText, Is.Not.Empty);
