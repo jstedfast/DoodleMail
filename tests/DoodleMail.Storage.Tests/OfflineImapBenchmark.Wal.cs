@@ -38,6 +38,7 @@ namespace DoodleMail.Storage.Tests
 		sealed class WalMeter : IDisposable
 		{
 			const int CacheWrite = 9; // SQLITE_DBSTATUS_CACHE_WRITE
+			const int CacheMiss = 8; // SQLITE_DBSTATUS_CACHE_MISS
 			const int TraceClose = 8; // SQLITE_TRACE_CLOSE
 			readonly HashSet<nint> connections = new HashSet<nint> ();
 			readonly string path;
@@ -94,14 +95,25 @@ namespace DoodleMail.Storage.Tests
 				return rc;
 			}
 
-			int ReadPages (nint db)
+			int ReadPages (nint db, int counter = CacheWrite)
 			{
-				int rc = sqlite3_db_status (db, CacheWrite, out int count, out _, 0);
+				int rc = sqlite3_db_status (db, counter, out int count, out _, 0);
 
 				if (rc != 0)
 					error = rc;
 
 				return count;
+			}
+
+			/// <summary>
+			/// Counts pager misses on the sole open benchmark connection, not physical disk reads.
+			/// </summary>
+			internal int CacheMisses ()
+			{
+				int misses = ReadPages (connections.Single (), CacheMiss);
+
+				SqliteException.ThrowExceptionForRC (error, null);
+				return misses;
 			}
 
 			int OnClose (uint code, nint context, nint db, nint data)

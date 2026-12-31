@@ -8,6 +8,7 @@ using DoodleMail.Storage;
 using MailKit;
 using Microsoft.Data.Sqlite;
 using MimeKit;
+using MimeKit.Utils;
 using NUnit.Framework;
 
 namespace DoodleMail.Storage.Tests
@@ -19,6 +20,47 @@ namespace DoodleMail.Storage.Tests
 	public class LocalConversationBenchmark
 	{
 		readonly record struct Member (long Folder, long Uid, Guid EmailId, ConversationStatus Status);
+
+		sealed class ArchiveSnapshot : SqliteThreadSnapshot<(long Folder, long Uid, Guid EmailId)>
+		{
+			readonly long folder;
+
+			/// <summary>
+			/// Binds the ordered archive result to its original mailbox generation.
+			/// </summary>
+			internal ArchiveSnapshot (SqliteTransaction transaction, LocalFolder folder, long[] uids)
+				: base (transaction, folder.Id, folder.UidValidity, uids)
+			{
+				this.folder = folder.Id;
+			}
+
+			/// <summary>
+			/// Looks up only thread fields in the captured archive mailbox generation, driven by page UIDs.
+			/// </summary>
+			protected override string Query => """
+				SELECT page.key, e.id, e.subject, e.message_id, e.thread_refs, e.in_reply_to_headers,
+					e.internal_ticks, m.unread, m.flagged, m.answered, e.has_attachments
+				FROM json_each($uids) AS page
+				CROSS JOIN memberships m ON m.mailbox=$folder AND m.uid=page.value
+				JOIN mailboxes f ON f.id=m.mailbox AND f.uid_validity=$validity
+				JOIN emails e ON e.id=m.email ORDER BY page.key
+				""";
+
+			/// <summary>
+			/// Keeps the archive email ID separate from the folder and UID used for actions.
+			/// </summary>
+			protected override ThreadRow<(long Folder, long Uid, Guid EmailId)> Project (SqliteDataReader reader, int position, UniqueId uid)
+			{
+				var key = (folder, (long) uid.Id, Guid.ParseExact (reader.GetString (1), "N"));
+				var subject = reader.GetString (2);
+				var references = reader.IsDBNull (4) ? [] : DecodeChain (reader.GetString (4));
+				var parent = reader.IsDBNull (5) ? null : MimeUtils.EnumerateReferences (reader.GetString (5)).FirstOrDefault ();
+				var status = Status (reader.GetBoolean (7), reader.GetBoolean (8), reader.GetBoolean (9), !reader.IsDBNull (10) && reader.GetBoolean (10));
+
+				return new ThreadRow<(long, long, Guid)> (position, key, uid, status, reader.IsDBNull (3) ? null : reader.GetString (3),
+					subject == "(no subject)" ? null : subject, references, parent, new DateTimeOffset (reader.GetInt64 (6), TimeSpan.Zero), null);
+			}
+		}
 
 		/// <summary>
 		/// Compares full archive rows and a thread-only projection on the same 250,000-message Inbox.
@@ -48,7 +90,9 @@ namespace DoodleMail.Storage.Tests
 				var projects = store.CreateFolder ("Projects");
 				var sent = store.GetFolder (LocalMailbox.Sent);
 				var database = new SqliteConnectionStringBuilder {
-					DataSource = Path.Combine (directory.FullName, "archive.db"), ForeignKeys = true, Pooling = false
+					DataSource = Path.Combine (directory.FullName, "archive.db"),
+					ForeignKeys = true,
+					Pooling = false
 				};
 
 				store.Connect ("localhost");
@@ -69,6 +113,7 @@ namespace DoodleMail.Storage.Tests
 
 				LocalFolder[] folders = [inbox, projects, sent];
 				string projection = database.ToString ();
+				List<Member> expected = [];
 
 				// Reverse the order on the second pair so one reader is not always first.
 				foreach (bool fullFirst in new[] { true, false }) {
@@ -76,20 +121,46 @@ namespace DoodleMail.Storage.Tests
 					var second = MeasureAccount (folders, layout, fullFirst ? projection : null);
 
 					Assert.That (first.SequenceEqual (second), Is.True, "Membership identities and collapsed indicators must agree.");
+					expected = fullFirst ? first : second;
 				}
+
+				MeasureSnapshot (projection, folders, layout, expected);
 			} finally {
 				directory.Delete (true);
 			}
+		}
+
+		static void MeasureSnapshot (string connectionString, LocalFolder[] folders, ConversationLayout expected, List<Member> members)
+		{
+			using var db = new SqliteConnection (connectionString);
+
+			db.Open ();
+			using var transaction = db.BeginTransaction (deferred: true);
+			var timer = Stopwatch.StartNew ();
+			var snapshots = folders.Select (folder => new ArchiveSnapshot (transaction, folder,
+				folder.Query (string.Empty, MailSortField.Index, false, default))).ToArray ();
+
+			Report (timer, "Capture archive snapshot orders");
+			var result = ThreadSnapshotBenchmark.Measure<(long Folder, long Uid, Guid EmailId)> ("Archive snapshot", snapshots, ConversationStatus.All, default);
+
+			Assert.That (result.Rows.Select (r => new Member (r.Key.Folder, r.Key.Uid, r.Key.EmailId, r.Status)).SequenceEqual (members), Is.True);
+			Assert.That (result.Rows[^1].InReplyTo, Is.EqualTo ("m1@example.test"));
+			Assert.That (result.Layout.Nodes.SequenceEqual (expected.Nodes), Is.True);
+			Assert.That (result.Layout.FlatNodes.SequenceEqual (expected.FlatNodes), Is.True);
 		}
 
 		static void Seed (string connectionString, LocalFolder inbox, LocalFolder projects, LocalFolder sent, int count)
 		{
 			var start = new DateTimeOffset (2024, 1, 1, 0, 0, 0, TimeSpan.Zero);
 			using var root = new MimeMessage {
-				MessageId = "m1@example.test", Subject = "Project 1 update 1", Body = new TextPart ("plain") { Text = "Root" }
+				MessageId = "m1@example.test",
+				Subject = "Project 1 update 1",
+				Body = new TextPart ("plain") { Text = "Root" }
 			};
 			using var reply = new MimeMessage {
-				MessageId = "reply@example.test", InReplyTo = root.MessageId, Subject = "Re: Project 1 update 1",
+				MessageId = "reply@example.test",
+				InReplyTo = root.MessageId,
+				Subject = "Re: Project 1 update 1",
 				Body = new TextPart ("plain") { Text = "Reply" }
 			};
 

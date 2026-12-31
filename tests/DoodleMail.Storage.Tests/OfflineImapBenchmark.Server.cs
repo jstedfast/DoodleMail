@@ -24,6 +24,7 @@ namespace DoodleMail.Storage.Tests
 			internal int Expunges;
 			internal int Stores;
 			internal bool InterruptStore;
+			internal bool VarySortFields;
 
 			/// <summary>
 			/// Creates the same UID range and unread prefix with or without the OBJECTID extension.
@@ -94,11 +95,23 @@ namespace DoodleMail.Storage.Tests
 					if (items.Contains ("ENVELOPE")) {
 						var date = first.AddMinutes (id);
 						var sent = date.ToString ("dd MMM yyyy HH:mm:ss +0000", CultureInfo.InvariantCulture);
-						var arrival = date.AddSeconds (30).ToString ("dd-MMM-yyyy HH:mm:ss +0000", CultureInfo.InvariantCulture);
+						var received = date.AddSeconds (30);
+						string to = "((\"Reader\" NIL \"reader\" \"example.test\"))";
+
+						if (VarySortFields && inbox) {
+							// Batches arrive together; some older mail is appended out of order.
+							received = received.AddMinutes (-(int) ((id - 1) % 4)).AddDays (id % 7 == 0 ? -7 : 0);
+							if (id % 101 == 0)
+								to = "NIL";
+							else if (id % 3 != 0)
+								to = $"((\"Team {id % 23}\" NIL \"team{id % 997}\" \"example.test\")(\"Reader\" NIL \"reader\" \"example.test\"))";
+						}
+
+						var arrival = received.ToString ("dd-MMM-yyyy HH:mm:ss +0000", CultureInfo.InvariantCulture);
 
 						response.Append ($" INTERNALDATE \"{arrival}\" RFC822.SIZE {OriginalSize} ENVELOPE (\"{sent}\" \"{subject}\" " +
 							$"((\"Author {id % 701}\" NIL \"user{id % 701}\" \"example.test\")) NIL NIL " +
-							$"((\"Reader\" NIL \"reader\" \"example.test\")) NIL NIL NIL \"<{message}@example.test>\")");
+							$"{to} NIL NIL NIL \"<{message}@example.test>\")");
 						if (objectId)
 							response.Append ($" EMAILID ({message}) THREADID (t{thread})");
 						response.Append (" BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 8000 1)");
