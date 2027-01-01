@@ -56,13 +56,18 @@ namespace DoodleMail.Storage.Tests
 			return new Input (row, JsonSerializer.Serialize (values), ListUnsubscribe.ReadListId (summary.Headers), summary.PreviewText);
 		}
 
+		static FetchRequest CandidateRequest (MessageSummaryItems extra)
+		{
+			return new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.Flags | MessageSummaryItems.Envelope |
+				MessageSummaryItems.InternalDate | MessageSummaryItems.Size | MessageSummaryItems.BodyStructure |
+				MessageSummaryItems.References | MessageSummaryItems.PreviewText | extra, new[] { "List-Id", "List-Unsubscribe" });
+		}
+
 		static async Task<Input[]> CaptureInputsAsync (string directory, int count, CancellationToken token, List<SortRow>? orders = null)
 		{
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
 			var server = new Server (count, objectId: false) { VarySortFields = orders != null };
-			var request = new FetchRequest (MessageSummaryItems.UniqueId | MessageSummaryItems.Flags | MessageSummaryItems.Envelope |
-				MessageSummaryItems.InternalDate | MessageSummaryItems.Size | MessageSummaryItems.BodyStructure |
-				MessageSummaryItems.References | MessageSummaryItems.PreviewText, new[] { "List-Id", "List-Unsubscribe" });
+			var request = CandidateRequest (MessageSummaryItems.None);
 			var inputs = new List<Input> (count + 202);
 
 			listener.Start ();

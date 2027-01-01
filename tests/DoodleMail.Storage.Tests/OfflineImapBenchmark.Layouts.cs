@@ -12,6 +12,16 @@ namespace DoodleMail.Storage.Tests
 		enum Layout { Rewrite, Selective, Split }
 
 		const string SubjectIndex = "CREATE INDEX subjects ON ordering(folder,subject,uid)";
+		const string MessageIndexes = """
+			CREATE INDEX by_message ON members(message);
+			CREATE INDEX arrival ON messages(ticks,id);
+			""";
+		const string IndexNewMessages = """
+			CREATE TRIGGER terms_add AFTER INSERT ON messages BEGIN
+				INSERT INTO terms(rowid,subject,author,recipient) VALUES(new.id,upper(new.subject),upper(new.author),upper(new.recipient));
+			END;
+			""";
+		const string TrackNewMembers = "CREATE TRIGGER new_order AFTER INSERT ON members BEGIN INSERT OR IGNORE INTO dirty VALUES(new.member); END;";
 
 		// All three layouts are disposable, DoodleMail-owned databases. None opens a MailKit database.
 		readonly record struct BaseRow (Guid Key, Guid LogicalId, int Folder, uint Uid, MessageFlags Flags, string Subject, string Author,
@@ -40,11 +50,12 @@ namespace DoodleMail.Storage.Tests
 			}
 		}
 
-		static void CreateCandidate (SqliteConnection db, Layout layout, Guid[] folders)
+		static void CreateCandidate (SqliteConnection db, Layout layout, Guid[] folders, bool sharedState = false, bool deferIndexes = false)
 		{
 			using var tx = db.BeginTransaction ();
 			using var cmd = db.CreateCommand ();
 			bool split = layout == Layout.Split;
+			string placements = sharedState ? "targets" : "members";
 			string memberKey = split ? "id INTEGER PRIMARY KEY, member TEXT NOT NULL UNIQUE" : "member TEXT PRIMARY KEY";
 			string tail = split ? string.Empty : "WITHOUT ROWID";
 			string extra = split ? ",sent INTEGER NOT NULL, size INTEGER NOT NULL, structure TEXT NOT NULL" : string.Empty;
@@ -57,12 +68,9 @@ namespace DoodleMail.Storage.Tests
 					ticks INTEGER NOT NULL, message_id TEXT NOT NULL, refs TEXT, parent TEXT, thread TEXT, attached INTEGER NOT NULL{extra});
 				CREATE TABLE members ({memberKey}, folder INTEGER NOT NULL REFERENCES folders, uid INTEGER NOT NULL,
 					flags INTEGER NOT NULL, message INTEGER NOT NULL REFERENCES messages, UNIQUE(folder,uid)) {tail};
-				CREATE INDEX by_message ON members(message);
-				CREATE INDEX arrival ON messages(ticks,id);
+				{(deferIndexes ? string.Empty : MessageIndexes)}
 				CREATE VIRTUAL TABLE terms USING fts5(subject,author,recipient,tokenize='trigram case_sensitive 1',content='',contentless_delete=1);
-				CREATE TRIGGER terms_add AFTER INSERT ON messages BEGIN
-					INSERT INTO terms(rowid,subject,author,recipient) VALUES(new.id,upper(new.subject),upper(new.author),upper(new.recipient));
-				END;
+				{(deferIndexes ? string.Empty : IndexNewMessages)}
 				CREATE TRIGGER terms_remove AFTER DELETE ON messages BEGIN DELETE FROM terms WHERE rowid=old.id; END;
 				CREATE TRIGGER terms_change AFTER UPDATE OF subject,author,recipient ON messages
 				WHEN old.subject IS NOT new.subject OR old.author IS NOT new.author OR old.recipient IS NOT new.recipient BEGIN
@@ -73,7 +81,7 @@ namespace DoodleMail.Storage.Tests
 				CREATE TABLE ordering (member TEXT PRIMARY KEY, folder INTEGER NOT NULL, subject TEXT NOT NULL COLLATE NOCASE,
 					uid INTEGER NOT NULL) WITHOUT ROWID;
 				{SubjectIndex};
-				CREATE TRIGGER new_order AFTER INSERT ON members BEGIN INSERT OR IGNORE INTO dirty VALUES(new.member); END;
+				{(deferIndexes ? string.Empty : TrackNewMembers)}
 				CREATE TRIGGER lost_order AFTER DELETE ON members BEGIN INSERT OR IGNORE INTO dirty VALUES(old.member); END;
 				CREATE TRIGGER visibility AFTER UPDATE OF flags ON members
 				WHEN (old.flags & {(int) MessageFlags.Deleted}) != (new.flags & {(int) MessageFlags.Deleted}) BEGIN
@@ -87,19 +95,19 @@ namespace DoodleMail.Storage.Tests
 					((p.flags & {(int) MessageFlags.Flagged})!=0)*{(int) ConversationStatus.Flagged} |
 					((p.flags & {(int) MessageFlags.Answered})!=0)*{(int) ConversationStatus.Answered} |
 					m.attached*{(int) ConversationStatus.Attached} AS status, m.message_id,m.subject,m.refs,m.parent,m.ticks,m.thread
-					FROM folders f JOIN members p ON p.folder=f.id JOIN messages m ON m.id=p.message;
+					FROM folders f JOIN {placements} p ON p.folder=f.id JOIN messages m ON m.id=p.message;
 				""";
 			cmd.ExecuteNonQuery ();
 
-			cmd.CommandText = split ? """
+			cmd.CommandText = split ? $"""
 				CREATE TABLE extras (message INTEGER PRIMARY KEY REFERENCES messages ON DELETE CASCADE,
 					headers TEXT, list_id TEXT, preview TEXT);
 				CREATE INDEX by_list ON extras(list_id,message) WHERE list_id IS NOT NULL;
 				CREATE VIEW lists AS SELECT p.folder,p.uid,p.member,e.list_id FROM extras e JOIN members p ON p.message=e.message
 					WHERE e.headers IS NOT NULL;
 				CREATE VIEW display AS SELECT p.folder,p.uid,p.member,p.flags,m.message_id,m.subject,m.author,m.ticks,e.preview
-					FROM members p JOIN messages m ON m.id=p.message LEFT JOIN extras e ON e.message=m.id;
-				""" : JsonLayout (layout);
+					FROM {placements} p JOIN messages m ON m.id=p.message LEFT JOIN extras e ON e.message=m.id;
+				""" : JsonLayout (layout, placements);
 			cmd.ExecuteNonQuery ();
 
 			cmd.CommandText = "INSERT INTO folders VALUES ($id,$stable,$validity)";
@@ -115,7 +123,7 @@ namespace DoodleMail.Storage.Tests
 			tx.Commit ();
 		}
 
-		static string JsonLayout (Layout layout)
+		static string JsonLayout (Layout layout, string placements)
 		{
 			const string insert = """
 				INSERT INTO messages (source,subject,author,recipient,ticks,message_id,refs,parent,thread,attached)
@@ -144,7 +152,7 @@ namespace DoodleMail.Storage.Tests
 				CREATE INDEX by_list ON checked(list_id) WHERE list_id IS NOT NULL;
 				CREATE VIEW lists AS SELECT p.folder,p.uid,p.member,c.list_id FROM checked c JOIN members p ON p.member=c.member;
 				CREATE VIEW display AS SELECT p.folder,p.uid,p.member,p.flags,m.message_id,m.subject,m.author,m.ticks,
-					e.payload->>'Preview' AS preview FROM members p JOIN messages m ON m.id=p.message JOIN entries e ON e.member=p.member;
+					e.payload->>'Preview' AS preview FROM {placements} p JOIN messages m ON m.id=p.message JOIN entries e ON e.member=p.member;
 				""";
 		}
 

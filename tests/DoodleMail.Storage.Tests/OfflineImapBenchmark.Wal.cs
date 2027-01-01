@@ -153,7 +153,10 @@ namespace DoodleMail.Storage.Tests
 				return 0;
 			}
 
-			long Pages ()
+			/// <summary>
+			/// Gets the cumulative SQLite pager writes since the observer was installed, including closed connections.
+			/// </summary>
+			internal long Pages ()
 			{
 				long pages = closedPages;
 

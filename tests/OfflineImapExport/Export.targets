@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Project>
+  <!-- Opt in via CustomAfterMicrosoftCommonTargets and keep the probe out of normal binaries. -->
+  <Target Name="RequireIsolatedExportBuild" BeforeTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'MailKit.Net.Imap.Offline' Or '$(MSBuildProjectName)' == 'DoodleMail.Storage.Tests'">
+    <Error Condition="'$(ArtifactsPath)' == '' Or '$(UseArtifactsOutput)' != 'true'"
+           Text="Run the schema 1 export experiment with --artifacts-path pointing at a separate directory." />
+  </Target>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'MailKit.Net.Imap.Offline'">
+    <Compile Include="$(MSBuildThisFileDirectory)Schema1Export.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'DoodleMail.Storage.Tests'">
+    <Compile Include="$(MSBuildThisFileDirectory)OfflineImapBenchmark.Export.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)OfflineImapBenchmark.Migration.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)OfflineImapBenchmark.Batches.cs" />
+  </ItemGroup>
+</Project>
