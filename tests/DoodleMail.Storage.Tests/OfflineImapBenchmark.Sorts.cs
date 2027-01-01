@@ -15,6 +15,22 @@ namespace DoodleMail.Storage.Tests
 
 		readonly record struct SortRow (Guid Member, int Folder, uint Uid, long Received, string From, string To, string Subject);
 
+		static readonly (MailSortField Field, string Column, bool Descending)[] SortFields = [
+			(MailSortField.Index, "uid", true), (MailSortField.Date, "received", true),
+			(MailSortField.From, "sender", false), (MailSortField.To, "recipient", false),
+			(MailSortField.Subject, "subject", false)
+		];
+
+		static string SortExpression (string column, bool descending)
+		{
+			return column + (descending ? " DESC" : " ASC") + (column == "uid" ? string.Empty : ",uid");
+		}
+
+		static string SortIndex (string column, bool descending)
+		{
+			return $"CREATE INDEX sort_{column} ON sort_rows(folder,{SortExpression (column, descending)},member)";
+		}
+
 		static readonly string SequentialOrderRows = $"""
 			SELECT p.member,p.folder,m.subject,p.uid FROM members p NOT INDEXED
 			CROSS JOIN messages m ON m.id=p.message WHERE (p.flags & {(int) MessageFlags.Deleted})=0
@@ -59,10 +75,11 @@ namespace DoodleMail.Storage.Tests
 			using var stop = new CancellationTokenSource (TimeSpan.FromHours (1));
 			var directory = Directory.CreateTempSubdirectory ("doodlemail-sorts-");
 			Guid[] folders = [Guid.NewGuid (), Guid.NewGuid (), Guid.NewGuid ()];
-			var rows = new List<SortRow> (count + 2);
+			var captured = new List<SortRow> (count + 202);
 
 			try {
-				var inputs = await CaptureInputsAsync (directory.FullName, count, stop.Token, rows);
+				var inputs = await CaptureInputsAsync (directory.FullName, count, stop.Token, captured);
+				var rows = captured.GetRange (0, count + 2);
 				var inbox = rows.Where (row => row.Folder == 0).ToArray ();
 				var expected = ExpectedOrder (inbox, MailSortField.Subject, false);
 				var work = directory.CreateSubdirectory ("work").FullName;
@@ -189,7 +206,7 @@ namespace DoodleMail.Storage.Tests
 			return sorted.ThenBy (row => row.Uid).Select (row => row.Member).ToArray ();
 		}
 
-		static void WriteSortRows (SqliteConnection db, List<SortRow> rows)
+		static void WriteSortRows (SqliteConnection db, IEnumerable<SortRow> rows)
 		{
 			using var tx = db.BeginTransaction ();
 			using var cmd = db.CreateCommand ();
@@ -202,6 +219,15 @@ namespace DoodleMail.Storage.Tests
 					PRIMARY KEY(folder,uid)) WITHOUT ROWID
 				""";
 			cmd.ExecuteNonQuery ();
+			InsertSortRows (tx, rows);
+			tx.Commit ();
+		}
+
+		static void InsertSortRows (SqliteTransaction tx, IEnumerable<SortRow> rows)
+		{
+			using var cmd = tx.Connection!.CreateCommand ();
+
+			cmd.Transaction = tx;
 			cmd.CommandText = "INSERT INTO sort_rows VALUES ($folder,$uid,$member,$received,$sender,$recipient,$subject)";
 			foreach (var name in new[] { "$folder", "$uid", "$member", "$received", "$sender", "$recipient", "$subject" })
 				cmd.Parameters.AddWithValue (name, DBNull.Value);
@@ -216,7 +242,6 @@ namespace DoodleMail.Storage.Tests
 				cmd.Parameters["$subject"].Value = row.Subject;
 				cmd.ExecuteNonQuery ();
 			}
-			tx.Commit ();
 		}
 
 		static void MeasureSortFields (string path, List<SortRow> rows, SortRow[] inbox)
@@ -234,33 +259,7 @@ namespace DoodleMail.Storage.Tests
 				WHERE {visible} ORDER BY m.ticks DESC,p.uid
 				""", ExpectedOrder (inbox, MailSortField.Date, true));
 
-			meter.Start ();
-			WriteSortRows (db, rows);
-			meter.Report ("Write visible sort values");
-
-			(MailSortField Field, string Column, bool Descending)[] fields = [
-				(MailSortField.Index, "uid", true), (MailSortField.Date, "received", true),
-				(MailSortField.From, "sender", false), (MailSortField.To, "recipient", false),
-				(MailSortField.Subject, "subject", false)
-			];
-
-			foreach (var (field, column, descending) in fields) {
-				foreach (bool reverse in new[] { false, true }) {
-					bool desc = descending != reverse;
-					var expected = ExpectedOrder (inbox, field, desc);
-					string order = column + (desc ? " DESC" : " ASC") + (field == MailSortField.Index ? string.Empty : ",uid");
-					string sql = $"SELECT member FROM sort_rows WHERE folder=0 ORDER BY {order}";
-
-					if (field != MailSortField.Index && !reverse) {
-						MeasureOrderRead (db, $"Unindexed {field}", sql, expected);
-						cmd.CommandText = $"CREATE INDEX sort_{column} ON sort_rows(folder,{order},member)";
-						meter.Start ();
-						cmd.ExecuteNonQuery ();
-						meter.Report ($"Index {field}");
-					}
-					MeasureOrderRead (db, $"Indexed {field} {(desc ? "DESC" : "ASC")}", sql, expected, samplePages: true);
-				}
-			}
+			MeasureProjection (db, meter, rows, inbox, SortFields);
 
 			// Compare alternative single-index choices. IMAP REVERSE ARRIVAL keeps mailbox ties ascending;
 			// reversing the entire local list also reverses the UIDs within each group.
@@ -277,6 +276,34 @@ namespace DoodleMail.Storage.Tests
 			MeasureOrderRead (db, "Chronological", chronological + " ASC,uid ASC", oldest, samplePages: true);
 			MeasureOrderRead (db, "Reverse arrival", chronological + " DESC,uid ASC", newest, samplePages: true);
 			MeasureOrderRead (db, "Reverse list", chronological + " DESC,uid DESC", reversed, samplePages: true);
+		}
+
+		static void MeasureProjection (SqliteConnection db, WalMeter meter, IEnumerable<SortRow> rows, SortRow[] inbox,
+			IEnumerable<(MailSortField Field, string Column, bool Descending)> fields)
+		{
+			using var cmd = db.CreateCommand ();
+
+			meter.Start ();
+			WriteSortRows (db, rows);
+			meter.Report ("Write visible sort values");
+
+			foreach (var (field, column, descending) in fields) {
+				foreach (bool reverse in new[] { false, true }) {
+					bool desc = descending != reverse;
+					var expected = ExpectedOrder (inbox, field, desc);
+					string order = SortExpression (column, desc);
+					string sql = $"SELECT member FROM sort_rows WHERE folder=0 ORDER BY {order}";
+
+					if (field != MailSortField.Index && !reverse) {
+						MeasureOrderRead (db, $"Unindexed {field}", sql, expected);
+						cmd.CommandText = SortIndex (column, desc);
+						meter.Start ();
+						cmd.ExecuteNonQuery ();
+						meter.Report ($"Index {field}");
+					}
+					MeasureOrderRead (db, $"Indexed {field} {(desc ? "DESC" : "ASC")}", sql, expected, samplePages: true);
+				}
+			}
 		}
 
 		static void MeasureOrderRead (SqliteConnection db, string label, string sql, Guid[] expected, bool samplePages = false)

@@ -25,6 +25,7 @@ namespace DoodleMail.Storage.Tests
 			internal int Stores;
 			internal bool InterruptStore;
 			internal bool VarySortFields;
+			internal AddressPeer? Addresses;
 
 			/// <summary>
 			/// Creates the same UID range and unread prefix with or without the OBJECTID extension.
@@ -74,6 +75,11 @@ namespace DoodleMail.Storage.Tests
 				int start = items.IndexOf ("HEADER.FIELDS", StringComparison.Ordinal);
 				var fields = start < 0 ? null : items[start..items.IndexOf (']', start)];
 				bool inbox = selected == "INBOX";
+
+				if (Addresses != null) {
+					Addresses.Fetch (response, ParseSet (parts[2]), items);
+					return;
+				}
 
 				foreach (var uid in ParseSet (parts[2])) {
 					uint id = uid.Id;
@@ -157,6 +163,8 @@ namespace DoodleMail.Storage.Tests
 					response.Append ("\r\n");
 				} else if (command.StartsWith ("UID FETCH ", StringComparison.Ordinal)) {
 					Fetch (response, command);
+				} else if (Addresses != null && command.StartsWith ("UID SORT ", StringComparison.Ordinal)) {
+					Addresses.Sort (response, command);
 				} else if (selected == "INBOX" && command.StartsWith ("UID STORE ", StringComparison.Ordinal) && command.EndsWith ("FLAGS.SILENT (\\Seen)", StringComparison.Ordinal)) {
 					Stores++;
 					foreach (var uid in ParseSet (command.Split (' ')[2])) {
@@ -192,7 +200,7 @@ namespace DoodleMail.Storage.Tests
 				using var stream = socket.GetStream ();
 				using var reader = new StreamReader (stream, Encoding.ASCII);
 				var response = new StringBuilder ();
-				string extension = objectId ? " OBJECTID" : string.Empty;
+				string extension = objectId ? " OBJECTID" : Addresses?.Capabilities ?? string.Empty;
 				string greeting = $"* PREAUTH [CAPABILITY IMAP4rev1 NAMESPACE LIST-EXTENDED LIST-STATUS{extension} PREVIEW] ready\r\n";
 
 				socket.NoDelay = true;

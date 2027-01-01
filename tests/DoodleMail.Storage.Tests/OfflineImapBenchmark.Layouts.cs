@@ -151,7 +151,14 @@ namespace DoodleMail.Storage.Tests
 		static void InsertInputs (SqliteConnection db, Layout layout, ArraySegment<Input> batch)
 		{
 			using var tx = db.BeginTransaction ();
-			using var cmd = db.CreateCommand ();
+
+			InsertInputs (tx, layout, batch);
+			tx.Commit ();
+		}
+
+		static void InsertInputs (SqliteTransaction tx, Layout layout, ArraySegment<Input> batch)
+		{
+			using var cmd = tx.Connection!.CreateCommand ();
 
 			cmd.Transaction = tx;
 			// Only a proven copy is assigned an existing logical ID. Never match on MIME Message-Id.
@@ -200,7 +207,6 @@ namespace DoodleMail.Storage.Tests
 				}
 				cmd.ExecuteNonQuery ();
 			}
-			tx.Commit ();
 		}
 
 		enum Patch { Headers, Preview, Flags, Subject, Expunge }

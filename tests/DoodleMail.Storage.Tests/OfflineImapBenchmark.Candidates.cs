@@ -109,7 +109,12 @@ namespace DoodleMail.Storage.Tests
 				var added = await client.Inbox.FetchAsync (arrivals, request, token);
 
 				Assert.That (added.Select (row => row.UniqueId), Is.EqualTo (arrivals));
-				inputs.AddRange (added.Select (row => Capture (row, 0)));
+				foreach (var row in added) {
+					var item = Capture (row, 0);
+
+					inputs.Add (item);
+					orders?.Add (CaptureSortRow (item.Row, row));
+				}
 				await client.DisconnectAsync (true, token);
 				return inputs.ToArray ();
 			} finally {

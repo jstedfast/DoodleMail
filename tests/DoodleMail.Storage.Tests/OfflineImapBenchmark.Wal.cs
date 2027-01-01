@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
@@ -11,26 +12,55 @@ namespace DoodleMail.Storage.Tests
 	{
 		static async Task ReportIndexSizesAsync (string directory)
 		{
+			var sizes = await ReadDbStatAsync (directory, "SELECT name, pgsize FROM dbstat WHERE aggregate=1 ORDER BY pgsize DESC");
+
+			if (sizes != null)
+				TestContext.Progress.WriteLine ($"Final account.db B-tree sizes (bytes):\n{sizes}");
+		}
+
+		static async Task<string?> ReadDbStatAsync (string directory, string sql)
+		{
 			// The bundled SQLite does not ship dbstat. Inspect the closed database only.
 			var sqlite = Environment.GetEnvironmentVariable ("DOODLEMAIL_BENCHMARK_SQLITE");
 
 			if (string.IsNullOrEmpty (sqlite))
-				return;
+				return null;
 
 			var info = new ProcessStartInfo (sqlite) {
 				UseShellExecute = false,
 				RedirectStandardOutput = true,
-				ArgumentList = { "-batch", "-readonly", Path.Combine (directory, "account.db"),
-					"SELECT name, pgsize FROM dbstat WHERE aggregate=1 ORDER BY pgsize DESC" }
+				ArgumentList = { "-batch", "-readonly", Path.Combine (directory, "account.db"), sql }
 			};
 			using var process = Process.Start (info) ?? throw new InvalidOperationException ("Could not run sqlite3.");
-			string sizes = await process.StandardOutput.ReadToEndAsync ();
+			string result = await process.StandardOutput.ReadToEndAsync ();
 
 			await process.WaitForExitAsync ();
-			if (process.ExitCode != 0 || string.IsNullOrWhiteSpace (sizes))
+			if (process.ExitCode != 0 || string.IsNullOrWhiteSpace (result))
 				throw new InvalidOperationException ("The requested sqlite3 must support dbstat.");
 
-			TestContext.Progress.WriteLine ($"Final account.db B-tree sizes (bytes):\n{sizes}");
+			return result;
+		}
+
+		// One committed transaction since a clean reopen, with the sole connection still open.
+		// Frame page numbers identify writes even if an index's final contents are unchanged.
+		static HashSet<int> WrittenPages (SqliteConnection db)
+		{
+			var pages = new HashSet<int> ();
+			long frameSize = Scalar (db, "PRAGMA page_size") + 24;
+			using var wal = new FileStream (db.DataSource + "-wal", FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+			Span<byte> number = stackalloc byte[4];
+
+			if (wal.Length == 0)
+				return pages;
+			if (wal.Length < 32 || (wal.Length - 32) % frameSize != 0)
+				throw new InvalidDataException ("Incomplete SQLite WAL in the index maintenance benchmark.");
+
+			for (long offset = 32; offset < wal.Length; offset += frameSize) {
+				wal.Position = offset;
+				wal.ReadExactly (number);
+				pages.Add (BinaryPrimitives.ReadInt32BigEndian (number));
+			}
+			return pages;
 		}
 
 		// File length misses writes after WAL reuse. Count SQLite pager writes instead,
