@@ -61,6 +61,11 @@ namespace DoodleMail.Desktop {
 		internal Func<Location, bool>? CanConfigureDownloads { get; set; }
 
 		/// <summary>
+		/// Gets or sets the host's eligibility check for emptying an account mailbox.
+		/// </summary>
+		internal Func<Location, bool>? CanEmptyAccountFolder { get; set; }
+
+		/// <summary>
 		/// Requests formatted total and unread counts when a mailbox menu opens.
 		/// </summary>
 		/// <remarks>
@@ -408,8 +413,8 @@ namespace DoodleMail.Desktop {
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, "Move", "move", OutlineIcon ("MenuMoveMail"), relocate);
 			AddCommand (menu, row, "Delete", "delete", FilledIcon ("Delete"), relocate && node.ItemCount == 0);
-			AddCommand (menu, row, "Empty", "empty", FilledIcon ("EmptyFolderIcon"), FolderEmptying.CanEmpty (Details (node).Attributes) &&
-				target.Folder != target.Account?.Sent && target.Folder != target.Account?.Drafts && target.Folder != target.Account?.Archive);
+			AddCommand (menu, row, "Empty", "empty", FilledIcon ("EmptyFolderIcon"), target.Account == null ?
+				FolderEmptying.CanEmpty (Details (node).Attributes) : CanEmptyAccountFolder?.Invoke (target) == true);
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, "Mark all as read", "read", OutlineIcon ("MenuMarkAllRead"), true);
 			if (CanConfigureDownloads?.Invoke (target) == true)

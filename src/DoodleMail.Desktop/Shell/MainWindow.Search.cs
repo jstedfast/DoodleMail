@@ -626,7 +626,7 @@ namespace DoodleMail.Desktop
 			var flagged = flagPreview && search?.Target == location ? Messages.CaptureLoadedPage (PageSize).OfType<InboxRow> ()
 				.Where (row => row.Flagged && row.PendingMove != true && (!hideDeleted || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
 
-			var folder = unified ? null : GetListSource (location, query, area.Scope == SearchScope.CurrentFolder ? replica : null);
+			var folder = unified ? null : GetListSource (location, area.Scope == SearchScope.CurrentFolder ? replica : null);
 			bool wasReplica = search is { Combined: false, Folder: ReplicaFolderSource };
 			bool refresh = changedFolders?.Contains (location) == true;
 			bool sortMatches = semantic && (sortPreview != null || sameSearch && search?.SortMatches == true);
@@ -759,9 +759,9 @@ namespace DoodleMail.Desktop
 				var stop = request.Token;
 
 				try {
-					if (state.ReplicaRefreshPending && !deferDraftCache && state.Folder is ReplicaFolderSource saved) {
+					if (state.ReplicaRefreshPending && state.Query.CanSearchReplica && !deferDraftCache && state.Folder is ReplicaFolderSource saved) {
 						try {
-							await ShowReplicaAsync (state, saved, Localization.Shell.RefreshingFolder, stop);
+							await ShowReplicaAsync (state, saved, Localization.Shell.RefreshingFolder, stop, cacheOnly: true);
 						} finally {
 							await previous;
 						}
@@ -781,7 +781,7 @@ namespace DoodleMail.Desktop
 					timing.Mark ("dequeued");
 
 					if (state.Folder is ReplicaFolderSource replica) {
-						if (!state.ReplicaRefreshPending)
+						if (!state.ReplicaRefreshPending || !state.Query.CanSearchReplica)
 							await ShowReplicaAsync (state, replica, state.ReplicaWarning, stop);
 					} else if (remote != null) {
 						if (decision != null && await decision.Task.WaitAsync (stop) is { } verified) {

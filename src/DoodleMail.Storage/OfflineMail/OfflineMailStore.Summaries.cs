@@ -249,6 +249,88 @@ namespace DoodleMail.Storage
 			return envelope;
 		}
 
+		// Inventories normally use only the two current header sets. Avoid visiting
+		// every occurrence on a folder open unless an older set actually lacks a field.
+		static bool HasListHeaders (SqliteTransaction tx, Guid folderKey)
+		{
+			using var cmd = Command (tx, """
+				WITH missing AS MATERIALIZED (
+					SELECT h.id FROM header_sets h WHERE (SELECT count(DISTINCT n.value COLLATE NOCASE)
+						FROM json_each(h.names) n WHERE n.value COLLATE NOCASE IN ('List-Id','List-Unsubscribe'))<>2)
+				SELECT CASE WHEN EXISTS (SELECT 1 FROM missing) THEN NOT EXISTS (
+					SELECT 1 FROM imap_folders f JOIN imap_members p ON p.folder=f.id AND p.validity=f.validity
+					JOIN message_summaries s ON s.message=p.message
+					WHERE f.stable=$folder AND p.retired=0 AND s.header_set IN (SELECT id FROM missing))
+					ELSE 1 END
+				""");
+
+			cmd.Parameters.AddWithValue ("$folder", folderKey);
+			return (long) cmd.ExecuteScalar ()! != 0;
+		}
+
+		/// <summary>
+		/// Checks whether the complete mailbox at this revision has both list fields
+		/// inventoried, including messages on which the requested fields were absent.
+		/// </summary>
+		public bool HasImapListHeaders (Guid folderKey, long revision)
+		{
+			using var db = Open ();
+			using var tx = db.BeginTransaction (deferred: true);
+			var scope = ReadScope (tx, [folderKey]);
+
+			return scope.Complete && scope.Revision == revision && HasListHeaders (tx, folderKey);
+		}
+
+		/// <summary>
+		/// Captures undeleted occurrences matching one mailing list across the entire mailbox.
+		/// </summary>
+		/// <remarks>
+		/// The indexed identifier only narrows the candidates. The caller checks the original
+		/// fields, including duplicates, before confirmation. A null identifier selects candidates
+		/// for exact URI comparison without storing or transmitting a personalized link.
+		/// Commit the resulting page through the journal, which rechecks its revision.
+		/// </remarks>
+		public ImapReplicaPage CaptureImapList (Guid folderKey, string? listId, Func<HeaderList, bool> matches,
+			CancellationToken cancellationToken = default)
+		{
+			ArgumentNullException.ThrowIfNull (matches);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var db = Open ();
+			using var tx = db.BeginTransaction (deferred: true);
+			var scope = ReadScope (tx, [folderKey]);
+
+			if (!scope.Complete || !HasListHeaders (tx, folderKey))
+				throw new InvalidOperationException ("Mailing list headers are incomplete. Refresh the folder and try again.");
+
+			var members = new List<long> ();
+			using var cmd = Command (tx, $"""
+				SELECT p.id,s.headers FROM imap_folders f JOIN imap_members p ON p.folder=f.id AND p.validity=f.validity
+				JOIN messages m ON m.id=p.message JOIN message_summaries s ON s.message=m.id LEFT JOIN gmail g ON g.message=m.id
+				WHERE f.stable=$folder AND p.retired=0 AND m.list_id {(listId == null ? "IS NULL" : "=$list")}
+					AND ({EffectiveFlags} & {(int) MessageFlags.Deleted})=0
+				ORDER BY p.uid
+				""");
+
+			cmd.Parameters.AddWithValue ("$folder", folderKey);
+
+			if (listId != null)
+				cmd.Parameters.AddWithValue ("$list", listId);
+
+			using (var reader = cmd.ExecuteReader ()) {
+				while (reader.Read ()) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					if (matches (ParseHeaders ((byte[]) reader[1])))
+						members.Add (reader.GetInt64 (0));
+				}
+			}
+
+			cancellationToken.ThrowIfCancellationRequested ();
+			return new ImapReplicaPage (incarnation, scope.Revision, true, ReadSearchHits (tx, members.ToArray ()));
+		}
+
 		static HeaderList ParseHeaders (byte[] bytes)
 		{
 			using var stream = new MemoryStream (bytes, writable: false);

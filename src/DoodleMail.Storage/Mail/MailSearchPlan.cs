@@ -510,6 +510,15 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Binds the resolved attachment branches to the submitted search's clock. The
+		/// resulting predicates are local evidence, never a new native Gmail expression.
+		/// </summary>
+		internal static MailSearchPlan FromImapResults (SearchQuery? with, SearchQuery? without, DateTimeOffset reference)
+		{
+			return new MailSearchPlan (with, without, true) { ReferenceTime = reference };
+		}
+
+		/// <summary>
 		/// Resolves account conditions and uses the configured address for <c>me</c> when no aliases were supplied.
 		/// </summary>
 		/// <remarks>
@@ -709,6 +718,22 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Gets whether IMAP BODY or HEADER can supply missing substring evidence.
+		/// </summary>
+		public bool HasImapTextFallback {
+			get { return ContainsTerm (CanCompleteImapText); }
+		}
+
+		/// <summary>
+		/// Checks whether a live substring search can settle this operand. Exact identifiers
+		/// and local patterns cannot be decided by a server substring match.
+		/// </summary>
+		internal static bool CanCompleteImapText (SearchQuery query)
+		{
+			return query.Term == SearchTerm.BodyContains || query is HeaderSearchQuery and not IdentifierSearchQuery;
+		}
+
+		/// <summary>
 		/// Gets whether a search requires native Gmail evaluation.
 		/// </summary>
 		/// <remarks>
@@ -873,7 +898,7 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		/// <remarks>
 		/// Only the replica understands these local label predicates. Resolve account and folder
-		/// conditions before evaluating them. Never submit the plan as an IMAP search.
+		/// conditions before evaluating them. Never submit a plan using local labels as an IMAP search.
 		/// In a mixed-account scope, never fall back to sending a label to a different account.
 		/// </remarks>
 		/// <returns>A local plan, or null to use the ordinary parser for ranked or server searches.</returns>
@@ -1593,7 +1618,7 @@ namespace DoodleMail.Storage {
 
 				// Gmail's attachment rules and filename tokenization differ from ours.
 				// Only defer attachment checks as part of a native-only expression.
-				bool native = syntax == SearchSyntax.Gmail && references?.GmailReplica != true && !gmailExtension && result.WithAttachments == without &&
+				bool native = syntax == SearchSyntax.Gmail && references?.UsesReplicaLabels != true && !gmailExtension && result.WithAttachments == without &&
 					!MimeSearchQuery.ContainsFilter (result.WithAttachments);
 
 				return new MailSearchPlan (result.WithAttachments, without, true, native && translated == null, native ? translated ?? text : null);

@@ -48,7 +48,8 @@ namespace DoodleMail.Storage
 		Copy = 1,
 
 		/// <summary>
-		/// Mark the source of a verified copy Deleted, or verify a previous attempt.
+		/// Mark the source of a verified copy or a confirmed Junk or Trash occurrence Deleted,
+		/// or verify a previous attempt.
 		/// </summary>
 		MarkDeleted = 2,
 
@@ -89,6 +90,12 @@ namespace DoodleMail.Storage
 		/// Gets the current source removal step. The edit state applies to this step only.
 		/// </summary>
 		public ImapRemovalStep RemovalStep { get; init; }
+
+		/// <summary>
+		/// Gets whether this standalone removal also authorized setting Deleted. Unlike
+		/// selected expunge, it retains that flag intent through both journal steps.
+		/// </summary>
+		internal bool Emptying => Filing == null && RemovalStep != ImapRemovalStep.None && Flag == MessageFlags.Deleted;
 	}
 
 	public sealed partial class OfflineMailStore
@@ -245,6 +252,35 @@ namespace DoodleMail.Storage
 			return QueueEdits (page, membershipKeys, MessageFlags.None, null, false, cancellationToken, ImapRemovalStep.Expunge);
 		}
 
+		const FolderAttributes EmptyRoles = FolderAttributes.Junk | FolderAttributes.Trash;
+		const FolderAttributes ProtectedRoles = FolderAttributes.Inbox | FolderAttributes.All | FolderAttributes.Sent |
+			FolderAttributes.Drafts | FolderAttributes.Archive | FolderAttributes.NoSelect | FolderAttributes.NonExistent;
+
+		/// <summary>
+		/// Commits the confirmed, unfiltered inventory of a Junk or Trash folder for permanent removal.
+		/// </summary>
+		/// <remarks>
+		/// Each occurrence has one durable mark-and-expunge operation. A single transaction
+		/// rejects a partial page, a changed revision or a mailbox without UIDPLUS. Replay
+		/// rechecks the role and exact generation before either mutation, never later arrivals.
+		/// Gmail removals cannot follow the message to a different label.
+		/// </remarks>
+		/// <returns>The journal identifiers of the selected occurrences.</returns>
+		public IReadOnlyList<Guid> QueueImapEmptyFolder (Guid folderKey, ImapReplicaPage page, CancellationToken cancellationToken = default)
+		{
+			ArgumentNullException.ThrowIfNull (page);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			var members = page.Messages.SelectMany (message => message.Memberships).ToArray ();
+
+			if (members.Any (member => member.FolderKey != folderKey))
+				throw new InvalidOperationException ("The selection contains another mailbox.");
+
+			return QueueEdits (page, members.Select (member => member.Key).ToArray (), MessageFlags.Deleted, null, true,
+				cancellationToken, ImapRemovalStep.MarkDeleted);
+		}
+
 		Guid[] QueueEdits (ImapReplicaPage page, IReadOnlyList<Guid> membershipKeys, MessageFlags flag, string? label,
 			bool present, CancellationToken cancellationToken, ImapRemovalStep removal = ImapRemovalStep.None)
 		{
@@ -261,7 +297,7 @@ namespace DoodleMail.Storage
 				WHERE p.stable=$member AND f.stable=$folder AND f.complete=1 AND f.validity=p.validity
 					AND p.validity=$validity AND p.uid=$uid AND p.retired=0 AND ($label IS NULL OR g.message IS NOT NULL)
 					AND (NOT $deletion OR (SELECT identity_model FROM replica)={(int) MessageIdentityModel.ImapMessage})
-					AND ($removal=0 OR coalesce((SELECT present FROM imap_edits WHERE member=p.id
+					AND ($removal<>{(int) ImapRemovalStep.Expunge} OR coalesce((SELECT present FROM imap_edits WHERE member=p.id
 						AND flag={(int) MessageFlags.Deleted} AND state<>{(int) ImapEditState.Conflict} ORDER BY id DESC LIMIT 1),
 						p.flags & {(int) MessageFlags.Deleted})<>0)
 				""");
@@ -273,13 +309,29 @@ namespace DoodleMail.Storage
 			var uid = cmd.Parameters.Add ("$uid", SqliteType.Integer);
 
 			AdvanceRevision (tx, page.Revision, contentRevision: page.ContentRevision);
+			bool emptying = removal == ImapRemovalStep.MarkDeleted;
+
+			if (emptying) {
+				using var check = Command (tx, $"""
+					SELECT f.synchronized_count FROM imap_folders f JOIN imap_filing_support s ON s.folder=f.id
+					LEFT JOIN imap_hierarchy h ON h.folder=f.id
+					WHERE f.stable=$folder AND f.complete AND s.uidplus AND (s.attributes & {(int) EmptyRoles})<>0
+						AND (coalesce(h.attributes,s.attributes) & {(int) EmptyRoles})<>0
+						AND ((s.attributes | coalesce(h.attributes,0)) & {(int) ProtectedRoles})=0
+					""");
+
+				check.Parameters.AddWithValue ("$folder", targets[0].FolderKey);
+				if (check.ExecuteScalar () is not long count || count != targets.Length)
+					throw new InvalidOperationException ("Empty Folder requires a complete Junk or Trash inventory and UIDPLUS.");
+			}
+
 			cmd.Parameters.AddWithValue ("$shared", label != null || (flag & GmailShared) != 0);
 			cmd.Parameters.AddWithValue ("$flag", (int) flag);
 			cmd.Parameters.AddWithValue ("$label", (object?) label ?? DBNull.Value);
 			cmd.Parameters.AddWithValue ("$present", present);
 			cmd.Parameters.AddWithValue ("$queued", (int) ImapEditState.Queued);
 			cmd.Parameters.AddWithValue ("$removal", (int) removal);
-			cmd.Parameters.AddWithValue ("$deletion", flag == MessageFlags.Deleted || removal == ImapRemovalStep.Expunge);
+			cmd.Parameters.AddWithValue ("$deletion", !emptying && (flag == MessageFlags.Deleted || removal == ImapRemovalStep.Expunge));
 
 			for (int i = 0; i < targets.Length; i++) {
 				cancellationToken.ThrowIfCancellationRequested ();

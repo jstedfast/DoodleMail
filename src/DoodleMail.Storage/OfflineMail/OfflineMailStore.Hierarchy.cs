@@ -28,6 +28,12 @@ namespace DoodleMail.Storage
 		/// This can be true before the first inventory and says nothing about cached coverage.
 		/// </summary>
 		public bool DownloadsEnabled { get; init; }
+
+		/// <summary>
+		/// Gets whether the last inventory observed UIDPLUS, or null before its first observation.
+		/// Replay must check the active connection again before selected expunge.
+		/// </summary>
+		public bool? SupportsUidPlus { get; init; }
 	}
 
 	public sealed partial class OfflineMailStore
@@ -66,7 +72,7 @@ namespace DoodleMail.Storage
 						WHERE p.folder=f.id AND p.validity=f.validity AND p.retired=0
 							AND ((p.flags | coalesce(g.flags,0)) & {(int) MessageFlags.Seen})=0
 					) ELSE h.unread END,EXISTS (SELECT 1 FROM imap_listing WHERE incarnation=$incarnation),
-					coalesce(f.download_days,r.download_days)<>{(int) ImapDownloadWindow.OnDemand}
+					coalesce(f.download_days,r.download_days)<>{(int) ImapDownloadWindow.OnDemand},s.uidplus
 				FROM replica r LEFT JOIN imap_folders f ON true
 				LEFT JOIN imap_hierarchy h ON h.folder=f.id LEFT JOIN imap_filing_support s ON s.folder=f.id
 				WHERE r.incarnation=$incarnation ORDER BY f.name
@@ -115,7 +121,8 @@ namespace DoodleMail.Storage
 					attributes, rows.GetInt64 (4) != 0, rows.GetBoolean (5) ? rows.GetInt32 (6) : null,
 					rows.IsDBNull (7) ? null : rows.GetInt32 (7) + adjustments.GetValueOrDefault (key)) {
 					HasListing = rows.GetBoolean (8),
-					DownloadsEnabled = rows.GetBoolean (9)
+					DownloadsEnabled = rows.GetBoolean (9),
+					SupportsUidPlus = rows.IsDBNull (10) ? null : rows.GetBoolean (10)
 				});
 			} while (rows.Read ());
 			return folders;

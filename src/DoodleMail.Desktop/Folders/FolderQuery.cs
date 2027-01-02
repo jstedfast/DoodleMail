@@ -335,6 +335,16 @@ namespace DoodleMail.Desktop {
 			(!Plan.RequiresScope || ThreadFolder != null && SearchesThreads);
 
 		/// <summary>
+		/// Determines whether a foreground search needs live evidence after checking
+		/// the inventory. Descriptions and replica label expressions stay local.
+		/// </summary>
+		internal bool NeedsReplicaServer (ImapCapabilities? capabilities, bool incomplete)
+		{
+			return Natural == null && Plan?.UsesReplicaLabels != true &&
+				(!CanSearchReplica || PrefersServer (capabilities) || incomplete && Plan?.HasImapTextFallback == true);
+		}
+
+		/// <summary>
 		/// Keeps the original text, sort order and filter while applying a source-specific plan.
 		/// </summary>
 		internal FolderQuery WithPlan (MailSearchPlan plan)

@@ -118,7 +118,8 @@ namespace DoodleMail.Storage.Tests
 					}
 					bool flagged = Flagged.TryGetValue (Filing != null ? uid.Id : id, out ulong version);
 					ulong modseq = flagged ? version : id > initial ? HighestModSeq ?? 1 : 1;
-					bool deleted = inbox && Filing != null && Filing.Deleted.ContainsKey (uid.Id);
+					bool deleted = (inbox || selected == "Projects" && Filing?.SpecialUse is "\\Trash" or "\\Junk") &&
+						Filing != null && Filing.Deleted.ContainsKey (uid.Id);
 
 					if (deleted)
 						modseq = Filing!.Deleted[uid.Id];
@@ -382,7 +383,8 @@ namespace DoodleMail.Storage.Tests
 					string command = parts[1];
 
 					response.Clear ();
-					if (Filing != null && selected == "INBOX" && (command.StartsWith ("UID COPY ", StringComparison.Ordinal) ||
+					if (Filing != null && (selected == "INBOX" || selected == "Projects" && Filing.SpecialUse is "\\Trash" or "\\Junk") &&
+						(command.StartsWith ("UID COPY ", StringComparison.Ordinal) ||
 						command.StartsWith ("UID MOVE ", StringComparison.Ordinal) || command.StartsWith ("UID EXPUNGE ", StringComparison.Ordinal))) {
 						Filing.Commands.Add (command);
 						string? reply = Filing.Reply (command);

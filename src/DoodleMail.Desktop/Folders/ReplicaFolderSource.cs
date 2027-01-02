@@ -91,7 +91,21 @@ namespace DoodleMail.Desktop
 			}, cancellationToken);
 		}
 
-		static FolderResult SnapshotResult (Guid accountId, OfflineMailStore.ImapResultSnapshot snapshot, MailSearchHighlights highlights,
+		/// <summary>
+		/// Runs a foreground search after the preceding reader releases the connection.
+		/// The returned list and every subsequent selection use only replica identities.
+		/// </summary>
+		internal async Task<FolderResult> QueryServerAsync (FolderQuery query, CancellationToken cancellationToken)
+		{
+			var owner = Account ?? throw new InvalidOperationException ("This search requires an online IMAP account.");
+			var target = new Location (Destination.Account, owner.Account, Name);
+			var search = await ReplicaSearch.QueryServerAsync (owner, [(target, Name, query)], hideDeleted, cancellationToken).ConfigureAwait (false);
+			var targets = ReplicaFilingTargets.Capture (owner.Account, search.Store, binding.Value.Key);
+
+			return SnapshotResult (search.Store.AccountId, search.Snapshot, query.Plan == null ? null : new MailSearchHighlights (query.Plan), targets);
+		}
+
+		static FolderResult SnapshotResult (Guid accountId, OfflineMailStore.ImapResultSnapshot snapshot, MailSearchHighlights? highlights,
 			ReplicaFilingTargets? targets)
 		{
 			return new FolderResult (snapshot.Count, (start, count, cancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
@@ -185,6 +199,48 @@ namespace DoodleMail.Desktop
 			var (store, page, keys) = await ReadSelectionAsync (result, ranges, rows, cancellationToken).ConfigureAwait (false);
 
 			return store.QueueGmailLabelBatch (page, keys, label, present, cancellationToken);
+		}
+
+		/// <summary>
+		/// Finds the open message and its undeleted list peers, including those hidden by
+		/// the current search. The returned page is the complete selection for confirmation.
+		/// </summary>
+		internal ImapReplicaPage CaptureList (FolderResult view, InboxRow row, ListUnsubscribe command, CancellationToken cancellationToken)
+		{
+			var (store, folder, message) = ContentTarget (row);
+
+			if (command.ListId != null ? MailingListId.Normalize (command.ListId) != command.ListId : command.CleanupUri == null)
+				throw new ArgumentException ("This message does not identify a single mailing list.", nameof (command));
+
+			var page = store.CaptureImapList (folder, command.ListId, headers => ListCleanup.Matches (headers, command), cancellationToken);
+
+			if (view.FilingTargets?.Special (SpecialFolder.Trash) is not { } filing || filing.Source.Key != folder ||
+				filing.Source.Name != Name || view.Replica?.Revision != page.Revision ||
+				!page.Messages.Any (item => item.Key == message && item.Memberships.Any (member =>
+					member.Key == row.Key && member.UniqueId.Validity == row.Uid.Validity && member.UniqueId.Id == row.Uid.Id)))
+				throw new MailboxPositionsChangedException ();
+
+			return page;
+		}
+
+		/// <summary>
+		/// Commits only the previously confirmed list matches to the original Trash action.
+		/// The journal rejects a changed inventory, even after a successful unsubscribe POST.
+		/// </summary>
+		internal Guid? QueueListCleanup (FolderResult view, ImapReplicaPage page, ReplicaFiling filing, CancellationToken cancellationToken)
+		{
+			var (store, folder) = binding.Value;
+
+			if (view.FilingTargets?.Special (SpecialFolder.Trash) != filing || filing.Source.Key != folder ||
+				filing.Source.Name != Name || view.Replica?.Revision != page.Revision ||
+				page.Messages.Any (item => item.Memberships.Any (member => member.FolderKey != folder)))
+				throw new MailboxPositionsChangedException ();
+
+			// Gmail Trash changes one shared label even if several UIDs matched in this folder.
+			var keys = filing.Source.Gmail ? page.Messages.Select (item => item.Memberships[0].Key).ToArray () :
+				page.Messages.SelectMany (item => item.Memberships).Select (member => member.Key).ToArray ();
+
+			return QueueFiling (store, page, keys, filing, cancellationToken);
 		}
 
 		/// <summary>

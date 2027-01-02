@@ -18,7 +18,10 @@ namespace DoodleMail.Desktop {
 		const string Policy = "DoodleMail.ListCleanup.v1";
 		static readonly HeaderSet Fields = new HeaderSet (["List-Id", "List-Unsubscribe"]);
 
-		static bool Matches (HeaderList headers, ListUnsubscribe command)
+		/// <summary>
+		/// Verifies a single list identifier or, only in its absence, the exact HTTPS cleanup URI.
+		/// </summary>
+		internal static bool Matches (HeaderList headers, ListUnsubscribe command)
 		{
 			return command.ListId != null
 				? string.Equals (ListUnsubscribe.ReadListId (headers), command.ListId, StringComparison.OrdinalIgnoreCase)

@@ -483,7 +483,8 @@ namespace DoodleMail.Storage
 			using var remove = Command (tx, "DELETE FROM imap_edits WHERE stable=$id");
 			using var expunge = Command (tx, $"""
 				UPDATE imap_edits SET state={(int) ImapEditState.Queued},problem=NULL,removal={(int) ImapRemovalStep.Expunge},
-					flag=0,present=0,last_attempt=0,expected=(SELECT modseq FROM imap_members WHERE id=imap_edits.member)
+					flag=CASE WHEN filing IS NULL THEN flag ELSE 0 END,present=filing IS NULL,
+					last_attempt=0,expected=(SELECT modseq FROM imap_members WHERE id=imap_edits.member)
 				WHERE stable=$id AND removal={(int) ImapRemovalStep.MarkDeleted}
 				""");
 			using var advance = Command (tx, """

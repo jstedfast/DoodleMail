@@ -46,6 +46,24 @@ namespace DoodleMail.Desktop
 		/// </summary>
 		internal ReplicaSearch (ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
 			bool hideDeleted, CancellationToken cancellationToken, bool trackContent = false)
+			: this (owner, scope, hideDeleted, cancellationToken, trackContent, null)
+		{
+		}
+
+		/// <summary>
+		/// Binds a foreground IMAP search to replica positions, preserving the local
+		/// view filters, sort order and matching Gmail placements.
+		/// </summary>
+		internal static async Task<ReplicaSearch> QueryServerAsync (ReplicaAccount owner,
+			(Location Target, string Path, FolderQuery Query)[] scope, bool hideDeleted, CancellationToken cancellationToken)
+		{
+			var answers = await owner.ResolveSearchAsync (scope, cancellationToken).ConfigureAwait (false);
+
+			return new ReplicaSearch (owner, scope, hideDeleted, cancellationToken, false, answers);
+		}
+
+		ReplicaSearch (ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
+			bool hideDeleted, CancellationToken cancellationToken, bool trackContent, Dictionary<Guid, MailSearchPlan[]>? answers)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -65,7 +83,7 @@ namespace DoodleMail.Desktop
 			foreach (var (target, path, query) in scope) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
-				if (!query.CanSearchReplica || query.Plan == null)
+				if (answers == null && (!query.CanSearchReplica || query.Plan == null))
 					throw new InvalidOperationException (query.Unsupported ?? "Resolve the query before searching the replica.");
 
 				var key = owner.Bind (target.Folder).Key;
@@ -81,12 +99,13 @@ namespace DoodleMail.Desktop
 					continue;
 				}
 
-				var filter = (query.Plan, query.Filter, hide);
+				var predicate = answers == null ? query.Plan! : answers[key].Single ();
+				var filter = (predicate, query.Filter, hide);
 
 				if (!filters.TryGetValue (filter, out var resolved)) {
-					var plan = query.Plan.WithCondition (query.MembershipFlags (hide));
+					var plan = predicate.WithCondition (query.MembershipFlags (hide));
 
-					resolved = (plan, new MailSearchHighlights (plan));
+					resolved = (plan, new MailSearchHighlights (query.Plan ?? plan));
 					filters.Add (filter, resolved);
 				}
 
@@ -94,7 +113,7 @@ namespace DoodleMail.Desktop
 				folders.Add (key, (target, path, resolved.Highlights));
 			}
 
-			Snapshot = conversation != null ? CaptureConversation (Store, evidence, cancellationToken) :
+			Snapshot = conversation != null ? CaptureConversation (Store, evidence, cancellationToken, answers) :
 				Store.CaptureImapSearch (plans, order.Field, order.Descending, trackContent || order.Natural?.Topic.Length > 0, cancellationToken);
 
 			if (Snapshot.Revision != revision)
@@ -293,6 +312,13 @@ namespace DoodleMail.Desktop
 		internal static OfflineMailStore.ImapResultSnapshot CaptureConversation (OfflineMailStore store,
 			IReadOnlyList<(Guid Key, FolderQuery Query, bool HideDeleted)> scope, CancellationToken cancellationToken)
 		{
+			return CaptureConversation (store, scope, cancellationToken, null);
+		}
+
+		static OfflineMailStore.ImapResultSnapshot CaptureConversation (OfflineMailStore store,
+			IReadOnlyList<(Guid Key, FolderQuery Query, bool HideDeleted)> scope, CancellationToken cancellationToken,
+			Dictionary<Guid, MailSearchPlan[]>? answers)
+		{
 			var query = scope[0].Query;
 			var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
 			var filter = new MailSearchPlan.ConversationFilter (plan, query.Filter);
@@ -304,7 +330,7 @@ namespace DoodleMail.Desktop
 				if (folder.Plan != plan || folder.Filter != query.Filter)
 					throw new ArgumentException ("Resolve the same conversation query for every mailbox.", nameof (scope));
 
-				folders.Add (key, (filter.Conditions.Select (folder.ThreadCondition).ToArray (), hide));
+				folders.Add (key, (answers?[key] ?? filter.Conditions.Select (folder.ThreadCondition).ToArray (), hide));
 			}
 
 			return store.CaptureImapConversation (filter, folders, BuildThreadIndex, query.Field, query.Descending, cancellationToken);

@@ -51,7 +51,9 @@ namespace DoodleMail.Desktop
 			if (account.Id != store.AccountId || source == null || source.Gmail && source.Attributes.HasFlag (FolderAttributes.Trash))
 				return null;
 
-			return new ReplicaFilingTargets (account, source, revision, inventory.ToDictionary (folder => folder.Name, StringComparer.Ordinal));
+			return new ReplicaFilingTargets (account, source, revision, inventory.ToDictionary (folder => folder.Name, StringComparer.Ordinal)) {
+				HasListHeaders = store.HasImapListHeaders (key, revision)
+			};
 		}
 
 		/// <summary>
@@ -71,6 +73,11 @@ namespace DoodleMail.Desktop
 		/// Gets the replica revision to match against the selection before enabling filing.
 		/// </summary>
 		internal long Revision { get; }
+
+		/// <summary>
+		/// Gets whether a single-folder result can count list matches outside the current view.
+		/// </summary>
+		internal bool HasListHeaders { get; private init; }
 
 		ReplicaFiling? Archive { get; }
 		ReplicaFiling? Trash { get; }

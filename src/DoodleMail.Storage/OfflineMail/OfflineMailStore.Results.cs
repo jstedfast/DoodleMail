@@ -169,7 +169,7 @@ namespace DoodleMail.Storage
 							candidates = ConversationCandidates (cmd, scope, conversation);
 							Coverage = conversation.Coverage;
 						} else {
-							var search = new ImapSearch (cmd, plan?.ReferenceTime ?? default);
+							var search = new ImapSearch (cmd, plan?.ReferenceTime ?? default, store.incarnation, scope);
 
 							candidates = search.Candidates (plan, scope.Keys, resolved);
 

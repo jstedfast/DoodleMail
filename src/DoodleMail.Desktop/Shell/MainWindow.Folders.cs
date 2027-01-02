@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
+using MailKit.Net.Imap;
 
 namespace DoodleMail.Desktop
 {
@@ -19,9 +20,12 @@ namespace DoodleMail.Desktop
 				return false;
 
 			if (target is { Kind: Destination.Account, Account: { Provider: not MailHost.Pop3 } account }) {
-				return replicaAccount?.Account.Id != account.Id &&
-					target.Folder != account.Sent && target.Folder != account.Drafts && target.Folder != account.Archive &&
-					FolderEmptying.CanEmpty (FolderTree.AccountFolderAttributes (target));
+				if (target.Folder == account.Sent || target.Folder == account.Drafts || target.Folder == account.Archive ||
+					!FolderEmptying.CanEmpty (FolderTree.AccountFolderAttributes (target)))
+					return false;
+
+				return replicaAccount?.Account.Id != account.Id || DownloadFolder (target) is { SupportsUidPlus: not false } &&
+					connection.For (account.Id)?.Capabilities.Contains (ImapCapability.UidPlus) != false;
 			}
 
 			return target.Kind == Destination.Local && FolderEmptying.CanEmpty (GetLocalFolder (target).Attributes);
@@ -46,28 +50,61 @@ namespace DoodleMail.Desktop
 				return;
 
 			var label = target.Account == null ? $"{target.Folder} (Local Folders)" : $"{target.Folder} ({target.Account.Login})";
+			var question = string.Format (Localization.Shell.PermanentlyDeleteAllMessagesInNotJustThose, label);
+			var owner = target.Account != null && target.Account == replicaAccount?.Account ? replicaAccount : null;
+			var binding = DownloadFolder (target);
+			var stop = deliveryStop.Token;
 
-			if (await MessageBox.ShowAsync (this, string.Format (Localization.Shell.PermanentlyDeleteAllMessagesInNotJustThose, label),
-				Localization.Shell.EmptyFolder, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+			if (owner == null && await MessageBox.ShowAsync (this, question, Localization.Shell.EmptyFolder, MessageBoxButton.YesNo,
+				MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
 				return;
 
 			emptyingFolder = target;
 			EmptyFolder.IsEnabled = false;
 
-			if (FolderTree.SelectedLocation == target)
-				ShowEmptyingFolder (target);
-
-			var stop = deliveryStop.Token;
-
 			QueueFolderWork (async previous => {
-				bool refreshRemoteCounts = false;
+				bool refreshRemoteCounts = false, confirmed = false, saved = false;
 
 				try {
 					await previous;
 
 					stop.ThrowIfCancellationRequested ();
 
-					if (target.Account is { } account) {
+					ImapReplicaPage? page = null;
+
+					if (owner != null) {
+						if (binding == null || owner != replicaAccount)
+							throw new MailboxPositionsChangedException ();
+
+						page = await Task.Run (() => owner.CaptureEmptyFolderAsync (target.Folder, binding.Key, stop), stop);
+						if (page.Messages.Count == 0 || await MessageBox.ShowAsync (this, question, Localization.Shell.EmptyFolder,
+							MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+							return;
+					}
+
+					stop.ThrowIfCancellationRequested ();
+
+					confirmed = true;
+
+					if (FolderTree.SelectedLocation == target)
+						ShowEmptyingFolder (target);
+
+					if (owner != null && binding != null && page != null) {
+						if (owner != replicaAccount || DownloadFolder (target)?.Key != binding.Key)
+							throw new MailboxPositionsChangedException ();
+
+						var ids = await Task.Run (() => owner.Store.QueueImapEmptyFolder (binding.Key, page, stop).ToHashSet (), stop);
+
+						saved = true;
+
+						var pending = await Task.Run (async () => {
+							await owner.ReplayAsync (stop);
+							return owner.Store.ReadPendingImapEdits ().FirstOrDefault (edit => ids.Contains (edit.Id));
+						}, stop);
+
+						if (pending != null)
+							await MessageBox.ShowAsync (this, pending.Problem ?? Localization.Shell.ReplicaChangesQueued, Localization.Shell.EmptyFolder);
+					} else if (target.Account is { } account) {
 						var client = await SearchClientAsync (target, stop);
 						await Task.Run (() => ImapInbox.EmptyFolderAsync (account, client, target.Folder, stop), stop);
 						refreshRemoteCounts = true;
@@ -79,15 +116,20 @@ namespace DoodleMail.Desktop
 					}
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException) {
-					await MessageBox.ShowAsync (this, string.Format (Localization.Shell.CouldNotFinishEmptying, label, ex.Message), Localization.Shell.EmptyFolder,
-						MessageBoxButton.OK, MessageBoxImage.Error);
+					var problem = saved ? string.Format (Localization.Shell.ReplicaFilingSyncFailed, ex.Message) :
+						string.Format (Localization.Shell.CouldNotFinishEmptying, label, ex.Message);
+
+					await MessageBox.ShowAsync (this, problem, Localization.Shell.EmptyFolder, MessageBoxButton.OK, MessageBoxImage.Error);
 				} finally {
 					emptyingFolder = null;
 					EmptyFolder.IsEnabled = true;
 
 					UpdateEmptyButton ();
 
-					if (!stop.IsCancellationRequested && FolderTree.SelectedLocation == target)
+					if (owner != null && !stop.IsCancellationRequested)
+						await RefreshReplicaFoldersAsync (owner, stop);
+
+					if (confirmed && !stop.IsCancellationRequested && FolderTree.SelectedLocation == target)
 						OnFolderSelected (target);
 
 					if (refreshRemoteCounts && !stop.IsCancellationRequested)

@@ -505,11 +505,17 @@ namespace DoodleMail.Desktop {
 				if (scope.Length == 0)
 					return;
 
+				if (!refresh && scope.Any (item => !item.Query.CanSearchReplica))
+					return;
+
+				var capabilities = connection.For (owner.Account.Id)?.Capabilities;
+				bool live = refresh && scope.Any (item => item.Query.NeedsReplicaServer (capabilities, state.Replica?.Complete != true));
+
 				// An unlisted mailbox can disprove a negated thread condition in any listed one.
 				if (!refresh && discover && scope[0].Query.SearchesThreads && replicaFolders.FirstOrDefault ()?.HasListing != true)
 					return;
 
-				if (refresh) {
+				if (refresh && !live) {
 					var saved = await Task.Run (() => owner.ReadFolders (cancellationToken), cancellationToken);
 					var complete = saved.Where (folder => folder.Count.HasValue).Select (folder => folder.FullName).ToHashSet (StringComparer.Ordinal);
 
@@ -537,8 +543,9 @@ namespace DoodleMail.Desktop {
 					await RefreshReplicaFoldersAsync (owner, cancellationToken);
 				}
 
-				var (snapshot, hits) = await Task.Run (() => {
-					var captured = new ReplicaSearch (owner, scope, hide, cancellationToken);
+				var (snapshot, hits) = await Task.Run (async () => {
+					var captured = live ? await ReplicaSearch.QueryServerAsync (owner, scope, hide, cancellationToken) :
+						new ReplicaSearch (owner, scope, hide, cancellationToken);
 
 					return (captured, captured.ReadHits (cancellationToken));
 				}, cancellationToken);
@@ -551,8 +558,12 @@ namespace DoodleMail.Desktop {
 				state.Replica = snapshot;
 				results[scope[0].Target] = hits;
 
-				if (!refresh && (discover || !snapshot.Snapshot.IsComplete || scope.Any (item => changedFolders?.Contains (item.Target) == true)))
+				if (!refresh && (discover || !snapshot.Snapshot.IsComplete || scope.Any (item =>
+					item.Query.NeedsReplicaServer (capabilities, !snapshot.Complete) || changedFolders?.Contains (item.Target) == true)))
 					return;
+
+				if (live)
+					await RefreshReplicaFoldersAsync (owner, cancellationToken);
 
 				if (failed != 0)
 					state.IncompleteAccounts.Add (owner.Account.Id);
@@ -598,7 +609,7 @@ namespace DoodleMail.Desktop {
 					if (owner != null && (replica.Length != 0 || discover)) {
 						folders = folders.Where (item => item.Target.Account != owner.Account).ToArray ();
 
-						if (replica.Any (item => !item.Query.CanSearchReplica)) {
+						if (state.Query.Natural != null && replica.Any (item => !item.Query.CanSearchReplica)) {
 							state.IncompleteAccounts.Add (owner.Account.Id);
 							failures.Add ($"{owner.Account.Label}: {Localization.Shell.ReplicaSearchUnsupported}");
 							replica = [];
@@ -712,8 +723,9 @@ namespace DoodleMail.Desktop {
 
 					bool changed = false;
 
-					if (owner != null && (discover || state.Replica is { Snapshot.IsComplete: false } ||
-						replica.Any (item => changedFolders?.Contains (item.Target) == true))) {
+					if (owner != null && (discover || state.Replica is { Snapshot.IsComplete: false } || replica.Any (item =>
+						item.Query.NeedsReplicaServer (connection.For (owner.Account.Id)?.Capabilities, state.Replica?.Complete != true) ||
+						changedFolders?.Contains (item.Target) == true))) {
 						await SearchReplicaAsync (state, owner, replica, results, failures, changedFolders, true, discover, token);
 						await ShowCombinedAsync (state, results.Values, token, replacing: true);
 					}

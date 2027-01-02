@@ -190,9 +190,9 @@ namespace DoodleMail.Desktop.Tests
 		}
 
 		static string Fetch (string fields, int index, int uid, string subject, string flags, int? gmailId = null, bool gmail = true, int? modSeq = null,
-			int? copiedFrom = null, DownloadPeer? content = null)
+			int? copiedFrom = null, DownloadPeer? content = null, string? listHeaders = null)
 		{
-			const string headers = "List-Id: Updates <updates.example.test>\r\n\r\n";
+			string headers = listHeaders ?? "List-Id: Updates <updates.example.test>\r\n\r\n";
 			const string text = "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 18 1)";
 			const string pdf = "(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 64 NIL (\"ATTACHMENT\" (\"FILENAME\" \"report.pdf\")))";
 			string structure = content?.Structure ?? ((copiedFrom ?? uid) == 7 ? $"({text}{pdf} \"MIXED\")" : text);
@@ -208,7 +208,7 @@ namespace DoodleMail.Desktop.Tests
 		static async Task ServeAsync (TcpListener listener, CancellationToken cancellationToken, List<string>? commands = null, bool writable = true,
 			bool repeated = false, bool gmail = true, bool uidPlus = false, bool interruptCopy = false, TaskCompletionSource? idling = null,
 			bool replaceDuringFetch = false, CancellationTokenSource? yieldAfterAll = null, bool rejectDiscovery = false, DownloadPeer? content = null,
-			Func<bool>? filed = null)
+			Func<bool>? filed = null, Func<string, string, string?>? search = null, Func<int, string>? listHeaders = null)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -223,6 +223,8 @@ namespace DoodleMail.Desktop.Tests
 
 			if (idling != null)
 				capabilities += " IDLE";
+			if (search != null)
+				capabilities += " SEARCH=FUZZY";
 			if (yieldAfterAll != null)
 				capabilities += " SPECIAL-USE";
 			await writer.WriteLineAsync ($"* PREAUTH [CAPABILITY IMAP4rev1 NAMESPACE{capabilities} PREVIEW] ready");
@@ -287,7 +289,13 @@ namespace DoodleMail.Desktop.Tests
 					await writer.WriteLineAsync (selected != "INBOX" ? "* SEARCH" : replaced ? "* SEARCH 7 8 9" : "* SEARCH 4 7 8");
 				else if (selected == "INBOX" && command == "UID SEARCH UID 7")
 					await writer.WriteLineAsync ("* SEARCH 7");
-				else if (selected == "INBOX" && command == "UID COPY 7 Projects") {
+				else if (search != null && command.StartsWith ("UID SEARCH ")) {
+					var reply = search (selected, command);
+
+					if (reply == null)
+						return;
+					await writer.WriteLineAsync (reply);
+				} else if (selected == "INBOX" && command == "UID COPY 7 Projects") {
 					if (interruptCopy)
 						return;
 					copied = true;
@@ -304,9 +312,9 @@ namespace DoodleMail.Desktop.Tests
 						Assert.That (command, Does.StartWith ("UID FETCH 9 "));
 						await writer.WriteLineAsync (Fetch (fields, 3, 9, "Arrival", string.Empty, gmail: false));
 					} else {
-						await writer.WriteLineAsync (Fetch (fields, 1, 4, "Parent", "\\Seen", gmail: gmail));
-						await writer.WriteLineAsync (Fetch (fields, 2, 7, "Update", flags, repeated ? 4 : 7, gmail, content: content));
-						await writer.WriteLineAsync (Fetch (fields, 3, 8, "Discard", "\\Deleted", gmail: gmail));
+						await writer.WriteLineAsync (Fetch (fields, 1, 4, "Parent", "\\Seen", gmail: gmail, listHeaders: listHeaders?.Invoke (4)));
+						await writer.WriteLineAsync (Fetch (fields, 2, 7, "Update", flags, repeated ? 4 : 7, gmail, content: content, listHeaders: listHeaders?.Invoke (7)));
+						await writer.WriteLineAsync (Fetch (fields, 3, 8, "Discard", "\\Deleted", gmail: gmail, listHeaders: listHeaders?.Invoke (8)));
 					}
 				} else if (content?.Interrupt is { } interrupt && command.Contains ("BODY.PEEK[]<262144.")) {
 					interrupt.SetResult ();
@@ -1051,6 +1059,293 @@ namespace DoodleMail.Desktop.Tests
 			} finally {
 				directory.Delete (true);
 			}
+		}
+
+		static async Task WithSearchAccountAsync (bool gmail, Func<string, string, string?>? search, Func<int, string>? listHeaders,
+			Func<ReplicaAccount, ReplicaFolderSource, string, List<string>, CancellationToken, Task> exercise,
+			bool repeated = false, bool uidPlus = true)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var commands = new List<string> ();
+			var account = new MailAccount (Guid.NewGuid (), gmail ? MailHost.Gmail : MailHost.Other, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, commands, repeated: repeated, gmail: gmail, uidPlus: uidPlus, search: search, listHeaders: listHeaders);
+			try {
+				using var client = new ReplicaImapClient ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+				reader.Keep (account.Id, client);
+				await owner.SynchronizeAsync ("INBOX", token);
+				await owner.SynchronizeAsync ("Bin", token);
+				await exercise (owner, new ReplicaFolderSource (owner, "INBOX", true), directory.FullName, commands, token);
+			} finally {
+				try {
+					await peer;
+				} finally {
+					directory.Delete (true);
+				}
+			}
+		}
+
+		/// <summary>
+		/// An offline Empty Folder confirmation needs the saved UIDPLUS capability and
+		/// the original special-use mailbox binding, even when the mailbox is empty.
+		/// </summary>
+		[TestCase (false), TestCase (true)]
+		public Task ReplicaEmptyFolderChecksSavedCapability (bool uidPlus)
+		{
+			return WithSearchAccountAsync (false, null, null, async (owner, _, _, commands, token) => {
+				var folders = owner.ReadFolders (token);
+				var trash = folders.Single (folder => folder.FullName == "Bin");
+				var inbox = folders.Single (folder => folder.FullName == "INBOX");
+				int start = commands.Count;
+
+				Assert.That (trash.SupportsUidPlus, Is.EqualTo (uidPlus));
+				Assert.ThrowsAsync<MailboxPositionsChangedException> (() => owner.CaptureEmptyFolderAsync ("Bin", inbox.Key, token));
+				Assert.ThrowsAsync<InvalidOperationException> (() => owner.CaptureEmptyFolderAsync ("INBOX", inbox.Key, token));
+
+				if (uidPlus) {
+					var page = await owner.CaptureEmptyFolderAsync ("Bin", trash.Key, token);
+
+					Assert.That (page.IsComplete, Is.True);
+					Assert.That (page.Messages, Is.Empty);
+				} else {
+					Assert.ThrowsAsync<InvalidOperationException> (() => owner.CaptureEmptyFolderAsync ("Bin", trash.Key, token));
+				}
+
+				Assert.That (commands, Has.Count.EqualTo (start));
+				Assert.That (owner.Store.ReadPendingImapEdits (), Is.Empty);
+			}, uidPlus: uidPlus);
+		}
+
+		/// <summary>
+		/// Count undeleted peers outside the filtered view without authorizing a mutation.
+		/// A changed generation on the displayed occurrence or a changed revision after
+		/// confirmation must not select replacement messages.
+		/// </summary>
+		[TestCase ("identifier", 2)]
+		[TestCase ("same link", 2)]
+		[TestCase ("different token", 1)]
+		[TestCase ("ambiguous identifier", 1)]
+		public Task ReplicaListCleanupBindsTheConfirmedMatches (string match, int count)
+		{
+			const string link = "List-Unsubscribe: <https://example.test/leave?private=one>\r\n\r\n";
+			const string id = "List-Id: Updates <updates.example.test>\r\n";
+			var headers = match == "identifier" ? id + link : link;
+
+			return WithSearchAccountAsync (false, null, uid => uid != 4 ? headers : match switch {
+				"different token" => link.Replace ("one", "two"),
+				"ambiguous identifier" => id + id + link,
+				"identifier" => id.ToUpperInvariant () + link.Replace ("one", "two"),
+				_ => headers
+			}, async (owner, source, _, commands, token) => {
+				var query = FolderQuery.Parse ("subject:Update", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+				var result = await source.QueryCachedAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+				using var stream = new MemoryStream (Encoding.ASCII.GetBytes (headers));
+				var command = ListUnsubscribe.FromHeaders (HeaderList.Load (stream))!;
+				var filing = result.FilingTargets!.Special (SpecialFolder.Trash)!;
+				var page = source.CaptureList (result, row, command, token);
+
+				Assert.That (result.Count, Is.EqualTo (1));
+				Assert.That (result.FilingTargets.HasListHeaders, Is.True);
+				Assert.That (page.Messages, Has.Count.EqualTo (count));
+				Assert.That (owner.Store.ReadPendingImapEdits (), Is.Empty);
+				Assert.Throws<MailboxPositionsChangedException> (() =>
+					source.CaptureList (result, row with { Uid = new UniqueId (42, row.Uid.Id) }, command, token));
+				Assert.That (commands.Any (line => line.Contains ("private=")), Is.False);
+
+				var operation = source.QueueListCleanup (result, page, filing, token);
+				var selected = owner.Store.ReadImapFiling (operation!.Value).Select (item => item.SourceUid.Id);
+
+				Assert.That (selected, Is.EquivalentTo (count == 2 ? new uint[] { 4, 7 } : new uint[] { 7 }));
+				Assert.Throws<InvalidOperationException> (() => source.QueueListCleanup (result, page, filing, token));
+			});
+		}
+
+		/// <summary>
+		/// Repeated Gmail occurrences count as one message in the confirmation and one
+		/// shared Trash label change in the journal.
+		/// </summary>
+		[Test]
+		public Task ReplicaListCleanupTrashesOneGmailMessageOnce ()
+		{
+			return WithSearchAccountAsync (true, null, null, async (owner, source, _, _, token) => {
+				var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+				var result = await source.QueryCachedAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+				var command = new ListUnsubscribe ("https://example.test/leave", null, "updates.example.test");
+				var filing = result.FilingTargets!.Special (SpecialFolder.Trash)!;
+				var page = source.CaptureList (result, row, command, token);
+				var operation = source.QueueListCleanup (result, page, filing, token);
+				var item = owner.Store.ReadGmailFiling (operation!.Value).Single ();
+
+				Assert.That (page.Messages.Single ().Memberships, Has.Count.EqualTo (2));
+				Assert.That (item.Action, Is.EqualTo (GmailFilingAction.Trash));
+				Assert.That (item.MessageKey, Is.EqualTo (row.ReplicaMessageKey));
+			}, repeated: true);
+		}
+
+		/// <summary>
+		/// An older summary set without both fields must disable cleanup even for an exact ID hit.
+		/// </summary>
+		[Test]
+		public Task ReplicaListCleanupRequiresFolderHeaderCoverage ()
+		{
+			return WithSearchAccountAsync (false, null, null, async (owner, source, directory, _, token) => {
+				using var db = new SqliteConnection ($"Data Source={Path.Combine (directory, "replica.db")};Pooling=False");
+				using var cmd = db.CreateCommand ();
+
+				db.Open ();
+				cmd.CommandText = """
+					INSERT INTO header_sets(names) VALUES('["List-Id"]');
+					UPDATE message_summaries SET header_set=last_insert_rowid() WHERE message=(SELECT message FROM imap_members WHERE uid=4);
+					""";
+				cmd.ExecuteNonQuery ();
+				var query = FolderQuery.Parse ("subject:Update", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+				var result = await source.QueryCachedAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+				var command = new ListUnsubscribe ("https://example.test/leave", null, "updates.example.test");
+
+				Assert.That (result.FilingTargets!.HasListHeaders, Is.False);
+				Assert.Throws<InvalidOperationException> (() => source.CaptureList (result, row, command, token));
+				Assert.That (owner.Store.ReadPendingImapEdits (), Is.Empty);
+			});
+		}
+
+		/// <summary>
+		/// Combine live decisions with local attachment, flag and Boolean predicates before
+		/// paging. The selected UID remains a journalable occurrence, not a server position.
+		/// </summary>
+		[TestCase ("fuzzy:receipt has:attachment", "FUZZY", false)]
+		[TestCase ("older_than:3m", "X-GM-RAW", true)]
+		[TestCase ("category:updates", "X-GM-RAW", true)]
+		[TestCase ("budget AROUND 1 forecast", "X-GM-RAW", true)]
+		[TestCase ("body:receipt", "BODY", false)]
+		[TestCase ("header:X-Mailer:Thunderbird", "HEADER", false)]
+		[TestCase ("thread:(fuzzy:receipt) subject:Update", "FUZZY", false)]
+		public Task ReplicaSearchBindsLiveResults (string text, string expected, bool gmail)
+		{
+			return WithSearchAccountAsync (gmail, (_, _) => "* SEARCH 4 7 8", null, async (owner, source, _, commands, token) => {
+				var local = gmail ? MailSearchPlan.ParseGmailReplica (text, SearchSyntax.Gmail, []) : null;
+				var query = local == null ? FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.Unread, SearchSyntax.Gmail, true) :
+					FolderQuery.ForGmailReplica (owner.Account.Id, local, false, text, MailSortField.Index, false, FolderFilter.Unread, SearchSyntax.Gmail, []);
+				var result = await source.QueryServerAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+
+				Assert.That (commands.Count (command => command.StartsWith ("UID SEARCH " + expected)), Is.EqualTo (1));
+				Assert.That (result.Count, Is.EqualTo (1));
+				Assert.That (result.CoverageWarning, Is.Null);
+				Assert.That (row.Uid.Validity, Is.EqualTo (17));
+				Assert.That (row.Uid.Id, Is.EqualTo (7));
+				await source.QueueFlagsAsync (result, [], [row], MessageFlags.Seen, true, token);
+				Assert.That (owner.Store.ReadPendingImapEdits ().Single ().MembershipKey, Is.EqualTo (row.Key));
+				Assert.ThrowsAsync<InvalidOperationException> (() => result.ReadReplicaSelectionAsync (0, 1, token));
+			});
+		}
+
+		/// <summary>
+		/// A negative HEADER condition uses the server only for unchecked fields, not
+		/// to overturn a confirmed local match or expose a replica label expression.
+		/// </summary>
+		[Test]
+		public Task ReplicaSearchCompletesOnlyMissingHeaderEvidence ()
+		{
+			return WithSearchAccountAsync (true, (_, _) => "* SEARCH 4", null, async (owner, source, _, commands, token) => {
+				const string text = "header:List-Id:updates -header:X-Mailer:Thunderbird";
+				var query = FolderQuery.Parse (text, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+				var cached = await source.QueryCachedAsync (query, token);
+				var result = await source.QueryServerAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+
+				Assert.That (cached.UnknownCount, Is.EqualTo (2));
+				Assert.That (query.NeedsReplicaServer (null, true), Is.True);
+				Assert.That (query.NeedsReplicaServer (null, false), Is.False);
+				Assert.That (result.UnknownCount, Is.Zero);
+				Assert.That (result.Count, Is.EqualTo (1));
+				Assert.That (row.Uid.Id, Is.EqualTo (7));
+
+				var labels = query.WithPlan (MailSearchPlan.ParseGmailReplica ("label:Work " + text, SearchSyntax.Gmail, [])!);
+
+				Assert.That (labels.NeedsReplicaServer (null, true), Is.False);
+				Assert.ThrowsAsync<InvalidOperationException> (() => source.QueryServerAsync (labels, token));
+				Assert.That (commands.Any (line => line.Contains ("label:Work")), Is.False);
+			});
+		}
+
+		/// <summary>
+		/// A negative live predicate is evaluated separately for each mailbox. Reusing the
+		/// selected mailbox must not repeat inventory or let old UID answers survive an edit.
+		/// </summary>
+		[Test]
+		public Task ReplicaSearchKeepsMailboxDecisionsSeparate ()
+		{
+			return WithSearchAccountAsync (false, (folder, _) => folder == "INBOX" ? "* SEARCH 4" : "* SEARCH", null,
+				async (owner, source, _, commands, token) => {
+					var query = FolderQuery.Parse ("-fuzzy:receipt", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+					var inbox = new Location (Destination.Account, owner.Account, "INBOX");
+					var bin = inbox with { Folder = "Bin" };
+					var combined = await ReplicaSearch.QueryServerAsync (owner, [(bin, "Bin", query), (inbox, "Inbox", query)], true, token);
+					var hit = combined.ReadHits (token).Single ();
+
+					Assert.That (hit.Folder, Is.EqualTo (inbox));
+					Assert.That (((InboxRow) hit.Entry).Uid.Id, Is.EqualTo (7));
+					Assert.That (commands.Count (command => command.StartsWith ("UID SEARCH FUZZY")), Is.EqualTo (2));
+
+					var current = await source.QueryServerAsync (query, token);
+					int start = commands.Count;
+					var plans = await owner.ResolveSearchAsync ([(inbox, "Inbox", query)], token);
+					var key = owner.Bind ("INBOX").Key;
+					var plan = plans[key].Single ();
+
+					Assert.That (commands.Skip (start), Has.Exactly (1).StartsWith ("UID SEARCH FUZZY"));
+					Assert.That (commands.Skip (start).Any (line => line.StartsWith ("UID FETCH ") || line == "UID SEARCH ALL"), Is.False);
+					Assert.Throws<InvalidOperationException> (() => owner.Store.CaptureImapResults ([owner.Bind ("Bin").Key], query.Field, false, plan));
+					await source.QueueFlagsAsync (current, [(0, 1)], [], MessageFlags.Seen, true, token);
+					Assert.Throws<InvalidOperationException> (() => owner.Store.CaptureImapResults ([key], query.Field, false, plan));
+				});
+		}
+
+		/// <summary>
+		/// Unsupported, interrupted and displaced searches never produce an exact-match fallback
+		/// or treat unverified server UIDs as negative evidence.
+		/// </summary>
+		[TestCase ("unsupported")]
+		[TestCase ("disconnected")]
+		[TestCase ("replaced")]
+		[TestCase ("unknown")]
+		public Task ReplicaSearchRejectsUnverifiedEvidence (string failure)
+		{
+			return WithSearchAccountAsync (false, failure == "unsupported" ? null : (_, _) => failure switch {
+				"replaced" => "* 1 EXPUNGE\r\n* 3 EXISTS\r\n* SEARCH 7",
+				"unknown" => "* SEARCH 6",
+				_ => null
+			}, null, (owner, source, _, commands, token) => {
+				var query = FolderQuery.Parse ("-fuzzy:receipt", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+
+				Assert.ThrowsAsync<InvalidOperationException> (() => source.QueryCachedAsync (query, token));
+				if (failure == "unsupported") {
+					var error = Assert.ThrowsAsync<InvalidOperationException> (() => source.QueryServerAsync (query, token));
+
+					Assert.That (error!.Message, Does.Contain ("SEARCH=FUZZY"));
+					Assert.That (commands.Any (line => line.Contains ("receipt")), Is.False);
+				} else if (failure == "disconnected") {
+					Assert.ThrowsAsync<ImapProtocolException> (() => source.QueryServerAsync (query, token));
+				} else if (failure == "unknown") {
+					Assert.ThrowsAsync<InvalidDataException> (() => source.QueryServerAsync (query, token));
+				} else {
+					Assert.ThrowsAsync<InvalidOperationException> (() => source.QueryServerAsync (query, token));
+				}
+
+				Assert.That (owner.Store.ReadPendingImapEdits (), Is.Empty);
+				return Task.CompletedTask;
+			});
 		}
 
 		/// <summary>

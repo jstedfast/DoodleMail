@@ -119,6 +119,7 @@ namespace DoodleMail.Desktop
 			FolderTree.FavoritesChanged += UpdateFolderHeader;
 			FolderTree.FolderAction += OnFolderAction;
 			FolderTree.CanConfigureDownloads = target => DownloadFolder (target) != null;
+			FolderTree.CanEmptyAccountFolder = CanEmptyFolder;
 			FolderTree.FolderDropped += OnFolderDropped;
 			Messages.MessageDragRequested += OnMessageDragRequested;
 			FolderTree.FolderCountsRequested += GetFolderCountsAsync;

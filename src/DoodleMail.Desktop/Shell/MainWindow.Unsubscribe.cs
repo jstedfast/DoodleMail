@@ -23,7 +23,8 @@ namespace DoodleMail.Desktop {
 			var command = Body.Unsubscribe;
 			bool enabled = !unsubscribing && command != null && ReaderEntry != null &&
 				search?.Target == location && FolderTree.SelectedLocation == location;
-			bool ready = search is { Combined: false, Folder: not ReplicaFolderSource } state && (!IsRemote || HasListCache (state));
+			bool ready = search is { Combined: false } state && (state.Folder is ReplicaFolderSource ?
+				ReplicaTargets?.HasListHeaders == true : !IsRemote || HasListCache (state));
 
 			UnsubscribeButton.IsEnabled = UnsubscribeOptions.IsEnabled = enabled;
 			UnsubscribeMessage.IsEnabled = enabled && command?.OneClick != null && CanMoveSelection (SpecialFolder.Trash, singleRow: true);
@@ -90,16 +91,23 @@ namespace DoodleMail.Desktop {
 			return result.Task;
 		}
 
-		async Task<List<UniqueId>?> ConfirmListCleanupAsync (FolderSearch state, Func<Task<Stream>> source, IFolderEntry row,
+		async Task<(List<UniqueId> Ids, ImapReplicaPage? Page)?> ConfirmListCleanupAsync (FolderSearch state, Func<Task<Stream>> source, IFolderEntry row,
 			UniqueId uid, ListUnsubscribe command, CancellationToken stop)
 		{
 			var target = state.Target;
 			var folder = IsRemote ? target.Folder : GetLocalFolder (target).FullName;
+			ImapReplicaPage? page = null;
 			List<UniqueId> ids;
 
 			Status.Text = Localization.Shell.CountingMailingListMessagesInThisFolder;
 
-			if (IsRemote) {
+			if (state.Folder is ReplicaFolderSource replica) {
+				if (state.Cached is not { } view || Membership (row) is not InboxRow selected)
+					throw new MailboxPositionsChangedException ();
+
+				page = await Task.Run (() => replica.CaptureList (view, selected, command, stop), stop);
+				ids = page.Messages.SelectMany (message => message.Memberships).Select (member => member.UniqueId).ToList ();
+			} else if (IsRemote) {
 				if (!HasListCache (state) || state.ListCache is not { } cache || state.DownloadWindow is not { } window ||
 					uid.Validity != window.Validity)
 					throw new MailboxPositionsChangedException ();
@@ -123,12 +131,12 @@ namespace DoodleMail.Desktop {
 
 			string list = command.ListId ?? string.Format (Localization.Shell.TheListAt, command.OneClick!.IdnHost);
 			string match = command.ListId == null ? Localization.Shell.OnlyMessagesWithoutAListIdAndWith : "";
-			string question = Plural.Format (nameof (Localization.Counts.UnsubscribeOther), ids.Count, list, folder) + "\n\n" + match +
+			string question = Plural.Format (nameof (Localization.Counts.UnsubscribeOther), page?.Messages.Count ?? ids.Count, list, folder) + "\n\n" + match +
 				Localization.Shell.ThisIncludesMatchesHiddenByTheCurrentSearch;
 			var answer = await MessageBox.ShowAsync (this, question, Localization.Shell.UnsubscribeAndDelete, MessageBoxButton.YesNo,
 				MessageBoxImage.Question, MessageBoxResult.No);
 
-			return answer == MessageBoxResult.Yes ? ids : null;
+			return answer == MessageBoxResult.Yes ? (ids, page) : null;
 		}
 
 		async void OnUnsubscribe (object? sender, RoutedEventArgs e)
@@ -143,7 +151,9 @@ namespace DoodleMail.Desktop {
 
 			var stop = deliveryStop.Token;
 			var target = (row as SearchHit)?.Folder ?? state.Target;
+			var view = state.Cached;
 			List<UniqueId>? ids = null;
+			ImapReplicaPage? page = null;
 			string problem = Localization.Shell.CouldNotCheckTheMailingListSignature;
 			bool accepted = false;
 
@@ -184,14 +194,16 @@ namespace DoodleMail.Desktop {
 
 					if (sender == UnsubscribeList) {
 						problem = Localization.Shell.CouldNotCountMailingListMessagesInThis;
-						ids = await ConfirmListCleanupAsync (state, source, row, uid, command, stop);
-						if (ids == null)
+						if (await ConfirmListCleanupAsync (state, source, row, uid, command, stop) is not { } confirmed)
 							return;
+
+						(ids, page) = confirmed;
 					} else {
 						ids = [uid];
 					}
 
-					if (!IsUnsubscribeTarget (state, source, row) || !CanMoveSelection (SpecialFolder.Trash, singleRow: true))
+					if (!IsUnsubscribeTarget (state, source, row) || !CanMoveSelection (SpecialFolder.Trash, singleRow: true) ||
+						page != null && !ReferenceEquals (view, state.Cached))
 						return;
 				}
 
@@ -218,14 +230,17 @@ namespace DoodleMail.Desktop {
 				if (stop.IsCancellationRequested)
 					return;
 
-				if (ids != null && (!IsUnsubscribeTarget (state, source, row) || !CanMoveSelection (SpecialFolder.Trash, singleRow: true))) {
+				if (ids != null && (!IsUnsubscribeTarget (state, source, row) || !CanMoveSelection (SpecialFolder.Trash, singleRow: true) ||
+					page != null && !ReferenceEquals (view, state.Cached))) {
 					await MessageBox.ShowAsync (this, Localization.Shell.TheListAcceptedTheUnsubscribeRequestTheFolder, Localization.Shell.Unsubscribe);
 					return;
 				}
 
 				ShowActionConfirmation (Localization.Shell.UnsubscribeRequestAccepted);
 
-				if (ids != null)
+				if (page != null)
+					FileReplica (state, CaptureFilingSelection (row), ReplicaTargets?.Special (SpecialFolder.Trash), [], cleanup: page);
+				else if (ids != null)
 					MoveSelection (SpecialFolder.Trash, row, ids);
 			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException or FolderNotFoundException) {

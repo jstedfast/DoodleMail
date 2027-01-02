@@ -554,6 +554,110 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
+		/// Resolves live predicates for a foreground search on the serialized reader connection.
+		/// </summary>
+		/// <remarks>
+		/// Finish every inventory before collecting UID sets so all evidence describes one
+		/// replica revision. Each conversation condition is resolved in its own mailbox.
+		/// No legacy cache, journal replay or MIME download is involved.
+		/// </remarks>
+		internal async Task<Dictionary<Guid, MailSearchPlan[]>> ResolveSearchAsync (
+			(Location Target, string Path, FolderQuery Query)[] scope, CancellationToken cancellationToken)
+		{
+			if (scope.Length == 0 || scope.Any (item => item.Target.Account != Account || item.Query.Natural != null ||
+				item.Query.Plan?.UsesReplicaLabels == true || item.Query.ReplicaPlan != null))
+				throw new InvalidOperationException ("Select a foreground search from this IMAP account.");
+
+			var client = await ClientAsync (cancellationToken).ConfigureAwait (false);
+			var submitted = scope[0].Query;
+			var filter = submitted.SearchesThreads ? new MailSearchPlan.ConversationFilter (submitted.Plan!, submitted.Filter) : null;
+			var answers = new Dictionary<Guid, MailSearchPlan[]> ();
+			var requests = new List<(string Name, FolderQuery[] Conditions)> (scope.Length);
+
+			foreach (var (target, _, query) in scope) {
+				var conditions = filter == null ? [query with { Filter = FolderFilter.All }] : filter.Conditions.Select (query.ForThread).ToArray ();
+
+				foreach (var condition in conditions) {
+					if (!condition.CanSearchReplica)
+						condition.Criteria (false, client.Capabilities);
+				}
+
+				requests.Add ((target.Folder, conditions));
+			}
+
+			foreach (var (name, _) in requests) {
+				if (observed is { IsOpen: true } current && current.FullName == name && !changed &&
+					observedRevision == MailboxPositions.Epoch.Observe (current).Revision && ReferenceEquals (client.SyncRoot, current.SyncRoot))
+					continue;
+
+				await RefreshInventoryAsync (client, name, cancellationToken).ConfigureAwait (false);
+			}
+
+			foreach (var (name, conditions) in requests) {
+				var folder = await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
+				var key = Bind (name).Key;
+				var plans = new MailSearchPlan[conditions.Length];
+
+				if (!folder.IsOpen)
+					await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
+
+				for (int i = 0; i < conditions.Length; i++) {
+					var condition = conditions[i];
+					var plan = condition.Plan;
+
+					if (plan != null && !condition.NeedsReplicaServer (client.Capabilities, true)) {
+						plans[i] = plan;
+						continue;
+					}
+
+					var criteria = condition.Criteria (false, !condition.CanSearchReplica || condition.PrefersServer (client.Capabilities) ?
+						client.Capabilities : null);
+
+					plans[i] = await Store.ResolveImapSearchAsync (key, folder, client.Capabilities, criteria.With, criteria.Without,
+						plan?.ReferenceTime ?? default, cancellationToken).ConfigureAwait (false);
+				}
+
+				answers.Add (key, plans);
+			}
+
+			return answers;
+		}
+
+		/// <summary>
+		/// Captures the Junk or Trash inventory before confirmation, regardless of the view filter.
+		/// </summary>
+		/// <remarks>
+		/// Run on the folder queue. A complete inventory is available offline. An unfinished
+		/// inventory must be synchronized before the user can authorize its removal.
+		/// </remarks>
+		internal async Task<ImapReplicaPage> CaptureEmptyFolderAsync (string name, Guid key, CancellationToken cancellationToken)
+		{
+			if (name == Account.Sent || name == Account.Drafts || name == Account.Archive || Bind (name).Key != key)
+				throw new MailboxPositionsChangedException ();
+
+			var folder = ReadFolders (cancellationToken).SingleOrDefault (item => item.Key == key && item.FullName == name);
+
+			if (folder == null || !FolderEmptying.CanEmpty (folder.Attributes))
+				throw new InvalidOperationException ("Only designated Junk and Trash folders can be emptied.");
+
+			if (!folder.Count.HasValue) {
+				await SynchronizeAsync (name, cancellationToken).ConfigureAwait (false);
+				folder = ReadFolders (cancellationToken).SingleOrDefault (item => item.Key == key && item.FullName == name);
+			}
+
+			if (folder?.SupportsUidPlus != true || !FolderEmptying.CanEmpty (folder.Attributes))
+				throw new InvalidOperationException ("Empty Folder requires a Junk or Trash mailbox and UIDPLUS.");
+
+			var page = Store.ReadImapPage ([key], 0, int.MaxValue);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+			if (!page.IsComplete || Store.FindImapFolderKey (name) != key)
+				throw new MailboxPositionsChangedException ();
+
+			return page;
+		}
+
+		/// <summary>
 		/// Queues Seen for all unread messages in the exact mailbox, including hidden deleted rows.
 		/// </summary>
 		/// <remarks>

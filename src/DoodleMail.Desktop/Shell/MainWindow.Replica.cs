@@ -109,9 +109,9 @@ namespace DoodleMail.Desktop
 			return FolderQuery.FromInput (text, field, descending, filter, syntax, remote, semantic, savedSearches, followUps);
 		}
 
-		IFolderSource GetListSource (Location target, FolderQuery query, ReplicaAccount? account)
+		IFolderSource GetListSource (Location target, ReplicaAccount? account)
 		{
-			if (account == null || !query.CanSearchReplica)
+			if (account == null)
 				return GetFolderSource (target);
 
 			return new ReplicaFolderSource (account, target.Folder, hideDeleted);
@@ -169,7 +169,13 @@ namespace DoodleMail.Desktop
 				} catch (Exception ex) when (!yieldToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 					// An interrupted inventory may have committed pages or invalidated the old generation.
 					state.ReplicaRefreshPending = true;
-					await ShowReplicaAsync (state, source, string.Format (Localization.Shell.ReplicaSyncFailed, ex.Message), yieldToken);
+					if (state.Query.CanSearchReplica)
+						await ShowReplicaAsync (state, source, string.Format (Localization.Shell.ReplicaSyncFailed, ex.Message), yieldToken, cacheOnly: true);
+					else {
+						Messages.SetSelectableResult (null);
+						UpdateFilingButtons ();
+						Status.Text = string.Format (Localization.Shell.ReplicaSyncFailed, ex.Message);
+					}
 
 					if (ImapWatchRecovery.IsTransportFailure (ex))
 						throw;
@@ -207,14 +213,18 @@ namespace DoodleMail.Desktop
 		}
 
 		async Task ShowReplicaAsync (FolderSearch state, ReplicaFolderSource source, string? warning, CancellationToken cancellationToken,
-			(InboxRow Selected, int Position)? neighbor = null)
+			(InboxRow Selected, int Position)? neighbor = null, bool cacheOnly = false)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			if (search != state || location != state.Target)
 				return;
 
-			if (state.Cached is { Replica: { } snapshot } cached && ReferenceEquals (Messages.SelectableResult, cached) &&
+			var query = state.Query;
+			var capabilities = cacheOnly ? null : connection.For (state.Target.Account!.Id)?.Capabilities;
+
+			if (!query.PrefersServer (capabilities) &&
+				state.Cached is { Replica: { } snapshot } cached && ReferenceEquals (Messages.SelectableResult, cached) &&
 				await Task.Run (() => snapshot.Read (0, 1, cancellationToken).IsCurrent, cancellationToken)) {
 
 				if (!cancellationToken.IsCancellationRequested && search == state && location == state.Target && state.Cached is { } displayed)
@@ -223,9 +233,19 @@ namespace DoodleMail.Desktop
 				return;
 			}
 
-			var result = await source.QueryCachedAsync (state.Query, cancellationToken);
+			var result = query.CanSearchReplica ? await source.QueryCachedAsync (query, cancellationToken) : null;
 
-			if (cancellationToken.IsCancellationRequested || search != state || location != state.Target)
+			if (!cacheOnly && query.NeedsReplicaServer (capabilities, result?.UnknownCount > 0)) {
+				try {
+					result = await Task.Run (() => source.QueryServerAsync (query, cancellationToken), cancellationToken);
+				} catch (Exception ex) when (result != null && !cancellationToken.IsCancellationRequested &&
+					(IsConnectionError (ex) || ex is FolderNotFoundException)) {
+					warning = string.Format (Localization.Shell.ReplicaSyncFailed, ex.Message);
+					result = await source.QueryCachedAsync (query, cancellationToken);
+				}
+			}
+
+			if (result == null || cancellationToken.IsCancellationRequested || search != state || location != state.Target)
 				return;
 
 			if (state.Text.Length > 0 && refinements.Count > 0)
@@ -338,7 +358,7 @@ namespace DoodleMail.Desktop
 			ReferenceEquals (result, Messages.SelectableResult) ? result.FilingTargets : null;
 
 		void FileReplica (FolderSearch state, FilingSelection selection, ReplicaFiling? filing,
-			(int Position, UniqueId Uid)[] replies, string? recent = null)
+			(int Position, UniqueId Uid)[] replies, string? recent = null, ImapReplicaPage? cleanup = null)
 		{
 			if (filing == null || search != state || selection.Source != location || ReplicaTargets == null ||
 				state.Folder is not ReplicaFolderSource { Account: { } owner } source ||
@@ -349,9 +369,9 @@ namespace DoodleMail.Desktop
 			}
 
 			var token = deliveryStop.Token;
-			int count = selection.Count + replies.Length;
+			int count = cleanup?.Messages.Count ?? selection.Count + replies.Length;
 			var rows = selection.Rows.Cast<InboxRow> ().ToArray ();
-			(InboxRow, int)? neighbor = filing.Move && rows is [var selected] && ReferenceEquals (Messages.SelectedItem, selected) &&
+			(InboxRow, int)? neighbor = cleanup == null && filing.Move && rows is [var selected] && ReferenceEquals (Messages.SelectedItem, selected) &&
 				Messages.CaptureMoveNeighborSlot (Preferences.User.AfterMovingMessage) is { } slot ? (selected, slot.Position) : null;
 
 			CancelAutoRead ();
@@ -367,7 +387,9 @@ namespace DoodleMail.Desktop
 				try {
 					await previous;
 
-					var operation = await Task.Run (() => source.QueueFilingAsync (result, selection.Ranges, rows, replies, filing, token), token);
+					var operation = cleanup != null ?
+						await Task.Run (() => source.QueueListCleanup (result, cleanup, filing, token), token) :
+						await Task.Run (() => source.QueueFilingAsync (result, selection.Ranges, rows, replies, filing, token), token);
 
 					saved = true;
 

@@ -42,6 +42,12 @@ namespace DoodleMail.Storage
 			PublishEdits (db, default, batch.Select (item => new EditResult (item, null, state, problem)).ToList (), cancellationToken);
 		}
 
+		static bool SupportsRemoval (EditTarget target, ImapCapabilities capabilities)
+		{
+			return capabilities.Contains (ImapCapability.UidPlus) && GetImapIdentityModel (capabilities) == target.IdentityModel &&
+				(target.IdentityModel == MessageIdentityModel.ImapMessage || target.Edit.Emptying);
+		}
+
 		async Task ReplayRemovalAsync (SqliteConnection db, List<EditTarget> batch, IImapClient client, CancellationToken cancellationToken)
 		{
 			var first = batch[0];
@@ -52,8 +58,8 @@ namespace DoodleMail.Storage
 				return;
 			}
 
-			if (first.IdentityModel != MessageIdentityModel.ImapMessage || !SupportsFiling (client.Capabilities)) {
-				HoldRemoval (db, batch, "Selected removal requires ordinary IMAP with UIDPLUS.", cancellationToken);
+			if (!SupportsRemoval (first, client.Capabilities)) {
+				HoldRemoval (db, batch, "Selected removal requires the original IMAP identity model and UIDPLUS.", cancellationToken);
 				return;
 			}
 
@@ -62,7 +68,8 @@ namespace DoodleMail.Storage
 			var folder = await SelectFilingFolderAsync (client, first.Name, first.MailboxId, edit.UniqueId.Validity,
 				FolderAccess.ReadWrite, cancellationToken).ConfigureAwait (false);
 
-			if (folder == null) {
+			if (folder == null || edit.Emptying && ((folder.Attributes & EmptyRoles) == 0 ||
+				(folder.Attributes & ProtectedRoles) != 0 || (folder.PermanentFlags & MessageFlags.Deleted) == 0)) {
 				HoldRemoval (db, batch, "The source mailbox, generation or access changed before removal.", cancellationToken);
 				return;
 			}
@@ -84,7 +91,7 @@ namespace DoodleMail.Storage
 				return;
 			}
 
-			if (batch.Any (item => item.Stale) || !SupportsFiling (client.Capabilities)) {
+			if (batch.Any (item => item.Stale) || !SupportsRemoval (first, client.Capabilities)) {
 				HoldRemoval (db, batch, "The source or IMAP capabilities changed before removal.", cancellationToken);
 				return;
 			}
@@ -106,6 +113,9 @@ namespace DoodleMail.Storage
 			foreach (var item in batch) {
 				var row = rows.GetValueOrDefault (item.Edit.UniqueId.Id);
 
+				if (row?.GMailMessageId != item.GmailId)
+					row = null;
+
 				if (row == null || (row.Flags & MessageFlags.Deleted) == 0 ||
 					(item.Edit.UnchangedSince.HasValue && (version.HighestModSeq == 0 || row.ModSeq != item.Edit.UnchangedSince)))
 					conflicts.Add (new EditResult (item, row, ImapEditState.Conflict, "The source changed or is no longer marked Deleted."));
@@ -118,7 +128,7 @@ namespace DoodleMail.Storage
 
 			// Without UIDPLUS MailKit emulates selected expunge by changing other messages'
 			// flags and expunging the whole mailbox. Never enter that path.
-			if (!SupportsFiling (client.Capabilities)) {
+			if (!SupportsRemoval (first, client.Capabilities)) {
 				HoldRemoval (db, batch, "UIDPLUS is no longer available for selected expunge.", cancellationToken);
 				return;
 			}

@@ -108,7 +108,7 @@ namespace DoodleMail.Storage
 					scope = ReadScope (tx, keys);
 
 					if (scope.Complete) {
-						var search = new ImapSearch (cmd, reference);
+						var search = new ImapSearch (cmd, reference, incarnation, scope);
 
 						search.PrepareConversation (scope.Keys, folders);
 

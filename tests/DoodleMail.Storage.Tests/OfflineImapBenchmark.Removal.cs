@@ -9,6 +9,88 @@ namespace DoodleMail.Storage.Tests
 	public partial class OfflineImapBenchmark
 	{
 		/// <summary>
+		/// Emptying a folder includes previously deleted UIDs, not a later arrival.
+		/// A dropped expunge reply is reconciled after restart without a second dispatch.
+		/// </summary>
+		[TestCase (false, "\\Junk")]
+		[TestCase (true, "\\Trash")]
+		public Task ReplicaEmptiesOnlyConfirmedOccurrences (bool gmail, string role)
+		{
+			var peer = new FilingPeer { AllowDelete = true, SpecialUse = role };
+			var server = new Server (4, objectId: false) { Filing = peer, Replay = true, Gmail = gmail };
+
+			peer.Projects.Add (3, 3);
+			peer.Deleted.Add (1, 1);
+			return WithReplicaAsync (server, async (path, client, inbox, projects, token) => {
+				var store = await peer.SeedAsync (path, client, inbox, projects, token);
+				var page = store.ReadImapPage ([peer.Destination], 0, 3);
+
+				Assert.Throws<InvalidOperationException> (() => store.QueueImapEmptyFolder (peer.Source, store.ReadImapPage ([peer.Source], 0, 4)));
+				Assert.Throws<InvalidOperationException> (() => store.QueueImapEmptyFolder (peer.Destination, store.ReadImapPage ([peer.Destination], 0, 1)));
+				Assert.That (store.ReadPendingImapEdits (), Is.Empty);
+				var ids = store.QueueImapEmptyFolder (peer.Destination, page, token);
+
+				Assert.That (ids, Has.Count.EqualTo (2));
+				Assert.Throws<InvalidOperationException> (() => store.QueueImapEmptyFolder (peer.Destination, page));
+				peer.Projects.Add (4, 4);
+				peer.Deleted.Add (4, 1);
+				server.StoreReply = command => {
+					Assert.That (command, Is.EqualTo ("UID STORE 3 +FLAGS.SILENT (\\Deleted)"));
+					peer.Deleted.Add (3, 1);
+					return "OK marked";
+				};
+				peer.Reply = command => {
+					Assert.That (command, Is.EqualTo ("UID EXPUNGE 1,3"));
+					peer.Projects.Remove (1);
+					peer.Projects.Remove (3);
+					return null;
+				};
+
+				store = new OfflineMailStore (path, peer.Account);
+				Assert.ThrowsAsync<ImapProtocolException> (() => store.ReplayImapAccountAsync (peer.Account, client, token));
+				Assert.That (store.ReadPendingImapEdits ().All (edit => edit.State == ImapEditState.Uncertain &&
+					edit.RemovalStep == ImapRemovalStep.Expunge), Is.True);
+				await WithReplicaAsync (server, async (_, retry, source, destination, stop) => {
+					store = new OfflineMailStore (path, peer.Account);
+					Assert.That (await store.ReplayImapAccountAsync (peer.Account, retry, stop), Is.Null);
+					Assert.That (store.ReadImapPage ([peer.Destination], 0, 3).IsComplete, Is.False);
+					await store.SynchronizeImapFolderAsync (peer.Destination, destination, retry.Capabilities, stop);
+					var remaining = store.ReadImapPage ([peer.Destination], 0, 3);
+
+					Assert.That (remaining.Messages.Single ().Memberships.Single ().UniqueId.Id, Is.EqualTo (4));
+				});
+				Assert.That (server.Stores, Is.EqualTo (1));
+				Assert.That (peer.Commands, Has.Count.EqualTo (1));
+			});
+		}
+
+		/// <summary>
+		/// A server capability or mailbox generation change cannot turn Empty Folder into a broad expunge.
+		/// </summary>
+		[TestCase (false), TestCase (true)]
+		public Task ReplicaStopsStaleEmptyFolder (bool generation)
+		{
+			var peer = new FilingPeer { AllowDelete = true, SpecialUse = "\\Trash" };
+			var server = new Server (3, objectId: false) { Filing = peer, Replay = true };
+
+			return WithReplicaAsync (server, async (path, client, inbox, projects, token) => {
+				var store = await peer.SeedAsync (path, client, inbox, projects, token);
+
+				store.QueueImapEmptyFolder (peer.Destination, store.ReadImapPage ([peer.Destination], 0, 1));
+				if (generation)
+					server.BeforeReply = (_, response) => response.Replace ("UIDVALIDITY 18", "UIDVALIDITY 22");
+				else
+					client.Capabilities.Disable (ImapCapability.UidPlus);
+
+				var held = await store.ReplayImapAccountAsync (peer.Account, client, token);
+
+				Assert.That (held?.State, Is.EqualTo (ImapEditState.Conflict));
+				Assert.That (server.Stores, Is.Zero);
+				Assert.That (peer.Commands, Is.Empty);
+			});
+		}
+
+		/// <summary>
 		/// Loses the connection after a stored COPYUID, after STORE, or after UID EXPUNGE.
 		/// Reconnecting with native MOVE available must not change the plan or repeat a command.
 		/// </summary>

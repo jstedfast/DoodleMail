@@ -72,7 +72,7 @@ namespace DoodleMail.Storage
 		{
 			var scope = ReadScope (tx, folders);
 			using var cmd = Command (tx, string.Empty);
-			var search = new ImapSearch (cmd, plan.ReferenceTime);
+			var search = new ImapSearch (cmd, plan.ReferenceTime, incarnation, scope);
 			var members = new List<long> ();
 			int matches, unconfirmed;
 
@@ -127,6 +127,9 @@ namespace DoodleMail.Storage
 		{
 			readonly SqliteCommand command;
 			readonly DateTimeOffset reference;
+			readonly Guid incarnation;
+			readonly long revision;
+			string? folder;
 			bool summaries, flags, nullable;
 			int functions;
 
@@ -136,10 +139,13 @@ namespace DoodleMail.Storage
 			/// <summary>
 			/// Binds a plan to a private read connection and the plan's fixed clock.
 			/// </summary>
-			internal ImapSearch (SqliteCommand command, DateTimeOffset reference)
+			internal ImapSearch (SqliteCommand command, DateTimeOffset reference, Guid incarnation, ImapScope scope)
 			{
 				this.command = command;
 				this.reference = reference;
+				this.incarnation = incarnation;
+				revision = scope.Revision;
+				folder = scope.SingleFolder;
 			}
 
 			string Predicate (MailSearchPlan? plan)
@@ -156,8 +162,10 @@ namespace DoodleMail.Storage
 			{
 				var first = resolved.Values.First ();
 
-				if (resolved.Values.All (plan => plan == first))
+				if (resolved.Values.All (plan => plan == first)) {
+					folder = resolved.Count == 1 ? resolved.Keys.First ().ToString ("D").ToUpperInvariant () : null;
 					return Predicate (first);
+				}
 
 				// Resolving a folder term can produce many plans with the same remaining operands.
 				var branches = new StringBuilder ("CASE");
@@ -166,6 +174,7 @@ namespace DoodleMail.Storage
 					var names = group.Select (pair => pair.Key.ToString ("D").ToUpperInvariant ()).ToArray ();
 					var scope = Parameter (JsonSerializer.Serialize (names, StorageJson.Default.StringArray));
 
+					folder = names.Length == 1 ? names[0] : null;
 					branches.Append ($" WHEN f.stable IN (SELECT value FROM json_each({scope})) THEN {Predicate (group.First ().Value)}");
 				}
 
@@ -392,11 +401,24 @@ namespace DoodleMail.Storage
 				return IndexedText ("filenames", query.FilenameLiteral, $"EXISTS (SELECT 1 FROM json_each(m.filenames) file WHERE {name})");
 			}
 
+			string ServerPredicate (ServerMatches matches)
+			{
+				if (matches.Incarnation != incarnation || matches.Revision != revision ||
+					!Guid.TryParse (folder, out var key) || key != matches.Folder)
+					throw new InvalidOperationException ("The IMAP search belongs to a different mailbox snapshot.");
+
+				var predicate = $"p.uid IN (SELECT value FROM json_each({Parameter (matches.Matches)}))";
+
+				return matches.Local == null ? $"({predicate})" : $"coalesce({Compile (matches.Local)},{predicate})";
+			}
+
 			string Compile (SearchQuery? query)
 			{
 				switch (query) {
 				case null:
 					return "0";
+				case ServerMatches matches:
+					return ServerPredicate (matches);
 				case { Term: SearchTerm.All }:
 					return "1";
 				case BinarySearchQuery { Term: SearchTerm.And or SearchTerm.Or } binary:
