@@ -823,7 +823,8 @@ namespace DoodleMail.Desktop.Tests
 				var refreshed = await source.QueryCachedAsync (query, token);
 
 				Assert.ThrowsAsync<InvalidOperationException> (() => source.QueueFilingAsync (refreshed, [(1, 2)], [], [], copy, token));
-				var operation = (await source.QueueFilingAsync (result, [(1, 2)], [], [], copy, token))!.Value;
+				var subset = result.SelectPositions! ([1], token);
+				var operation = (await source.QueueFilingAsync (subset, [(0, 1)], [], [], copy, token))!.Value;
 
 				Assert.That ((await reopened.ReplayAsync (token))?.Filing?.OperationId, Is.EqualTo (operation));
 				Assert.That (source.FilingWarning (copy, operation, 1), Is.Not.Null);
@@ -2326,6 +2327,64 @@ namespace DoodleMail.Desktop.Tests
 		}
 
 		/// <summary>
+		/// Refine a disconnected folder before paging it. Display, threading and a bulk
+		/// range edit must use the same reduced positions, including after pending flag changes.
+		/// </summary>
+		[Test]
+		public async Task ReplicaRefinementsUseTheDisplayedMembershipsOffline ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var folder = Guid.NewGuid ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var people = new SearchRefinement.People (new HashSet<string> (), new HashSet<string> { "pat@example.test" }, null);
+			var context = new SearchRefinement.Source (new SearchRefinement.Choice (SearchRefinement.Field.Accounts, "Work"),
+				new SearchRefinement.Choice (SearchRefinement.Field.Folders, "Inbox"), people);
+			var pdf = new SearchRefinement.Choice (SearchRefinement.Field.Attachments, "PDF");
+			var flagged = new SearchRefinement.Choice (SearchRefinement.Field.Status, "Flagged");
+			var query = FolderQuery.Parse ("from:pat", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook, false);
+
+			try {
+				var store = new OfflineMailStore (directory.FullName, Guid.NewGuid ());
+				var source = new ReplicaFolderSource (store, folder, "INBOX", true);
+
+				await PopulateAsync (store, folder, token, gmail: false);
+				var full = await source.QueryCachedAsync (query, token);
+				var details = full.ReadDetails! (context, null, token);
+				var filter = SearchRefinement.Apply (details, [pdf, flagged], true, token);
+
+				Assert.That (details, Has.Length.EqualTo (2));
+				Assert.That (details[0].Known, Is.True);
+				Assert.That (details[0].Domains, Is.EqualTo (new[] { "example.test" }));
+				Assert.That (details[0].ListId, Is.EqualTo ("updates.example.test"));
+				Assert.That (details[1].Answered, Is.True);
+				Assert.That (filter.Partial, Is.False);
+				Assert.That (filter.Positions, Is.EqualTo (new[] { 1 }));
+				var subset = full.SelectPositions! (filter.Positions!, token);
+				var selected = (InboxRow) (await subset.ReadRangeAsync (0, 1, token))[0];
+				var thread = subset.Replica!.ReadThreads (0, 1, token).Single ();
+
+				Assert.That (selected.Uid.Id, Is.EqualTo (7));
+				Assert.That (selected.ReplicaPosition, Is.Zero);
+				Assert.That (thread.MembershipKey, Is.EqualTo (selected.Key));
+				Assert.That (thread.Position, Is.Zero);
+				Assert.That (full.Replica!.FindPosition (subset.Replica, 0), Is.EqualTo (1));
+				Assert.That (full.SelectPositions ([], token).Count, Is.Zero);
+				await source.QueueFlagsAsync (subset, [(0, 1)], [], MessageFlags.Flagged, false, token);
+				Assert.That (store.ReadPendingImapEdits ().Single ().MembershipKey, Is.EqualTo (selected.Key));
+				Assert.Throws<MailboxPositionsChangedException> (() => full.ReadDetails (context, null, token));
+				Assert.ThrowsAsync<InvalidOperationException> (() => subset.ReadReplicaSelectionAsync (0, 1, token));
+				var updated = await source.QueryCachedAsync (query, token);
+				var refreshed = updated.ReadDetails! (context, details, token);
+
+				Assert.That (SearchRefinement.Apply (refreshed, [pdf, flagged], false, token).Positions, Is.Empty);
+				Assert.That (SearchRefinement.Apply (refreshed, [pdf], false, token).Positions, Is.EqualTo (new[] { 1 }));
+			} finally {
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
 		/// Selection resolves the captured membership, not a UID derived from the row number.
 		/// Refresh flags for display after an edit without reauthorizing the old result.
 		/// </summary>
@@ -2363,6 +2422,13 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (partial.Count, Is.EqualTo (1));
 				Assert.That (partial.UnknownCount, Is.EqualTo (1));
 				Assert.ThrowsAsync<InvalidOperationException> (() => partial.ReadReplicaSelectionAsync (0, 1, stop.Token));
+				var narrowed = partial.SelectPositions! ([], stop.Token);
+
+				Assert.That (narrowed.Count, Is.Zero);
+				Assert.That (narrowed.UnknownCount, Is.EqualTo (1));
+				Assert.That (narrowed.CoverageWarning, Is.Not.Null);
+				Assert.That (narrowed.Replica!.Coverage, Is.EqualTo (partial.Replica!.Coverage));
+				Assert.ThrowsAsync<InvalidOperationException> (() => narrowed.ReadReplicaSelectionAsync (0, 1, stop.Token));
 			} finally {
 				directory.Delete (true);
 			}

@@ -125,7 +125,7 @@ namespace DoodleMail.Desktop
 		{
 			var (target, path, highlights) = folders[item.FolderKey];
 			var row = ReplicaFolderSource.Row (Store.AccountId, item, highlights) with {
-				FetchedTypes = item.Thread.HasAttachments && item.AttachmentNames.Count == 0 ? ["Other"] : SearchRefinement.AttachmentTypes (item.AttachmentNames),
+				FetchedTypes = SearchRefinement.ReplicaAttachmentTypes (item),
 				FetchedProtection = item.Protection
 			};
 
@@ -137,26 +137,38 @@ namespace DoodleMail.Desktop
 		/// </summary>
 		internal SearchHit[] ReadHits (CancellationToken cancellationToken)
 		{
-			var hits = new SearchHit[Snapshot.Count];
-			int next = 0;
+			return ProjectRows (Snapshot, Hit, cancellationToken);
+		}
 
-			while (next < hits.Length) {
-				int count = Math.Min (512, hits.Length - next);
-				var rows = Snapshot.ReadRows (next, count, cancellationToken);
+		/// <summary>
+		/// Projects confirmed rows in bounded pages without retaining the original summaries.
+		/// </summary>
+		/// <remarks>
+		/// Reject gaps and changes between pages rather than combining details from different
+		/// revisions or shifting a later action to a different membership.
+		/// </remarks>
+		internal static T[] ProjectRows<T> (OfflineMailStore.ImapResultSnapshot snapshot, Func<ImapListRow, T> project,
+			CancellationToken cancellationToken)
+		{
+			var results = new T[snapshot.Count];
+
+			for (int start = 0; start < results.Length; start += 512) {
+				int count = Math.Min (512, results.Length - start);
+				var rows = snapshot.ReadRows (start, count, cancellationToken);
 
 				if (rows.Count != count)
 					throw new MailboxPositionsChangedException ();
 
 				foreach (var row in rows) {
 					cancellationToken.ThrowIfCancellationRequested ();
-					hits[next++] = Hit (row);
+					results[row.Thread.Position] = project (row);
 				}
 			}
 
-			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+			if (!snapshot.Read (0, 1, cancellationToken).IsCurrent)
 				throw new MailboxPositionsChangedException ();
 
-			return hits;
+			return results;
 		}
 
 		/// <summary>

@@ -91,6 +91,13 @@ namespace DoodleMail.Storage.Tests
 				scope[0] = Guid.NewGuid ();
 				var first = snapshot.Read (1, 1, token);
 				var target = first.Messages.Single ().Memberships.Single ().Key;
+				var selected = snapshot.SelectPositions ([0, 2], token);
+
+				Assert.That (ResultUids (selected.Read (0, 2, token)), Is.EqualTo (new uint[] { 1, 3 }));
+				Assert.Throws<ArgumentException> (() => snapshot.SelectPositions ([1, 1], token));
+				Assert.Throws<ArgumentException> (() => snapshot.SelectPositions ([1, 0], token));
+				Assert.Throws<ArgumentException> (() => snapshot.SelectPositions ([0, snapshot.Count], token));
+				Assert.Throws<OperationCanceledException> (() => snapshot.SelectPositions ([], new CancellationToken (true)));
 
 				store.QueueImapFlag (first, target, MessageFlags.Flagged, true);
 				var changed = snapshot.Read (1, 1, token);
@@ -115,6 +122,11 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (threads[0].Flags.HasFlag (MessageFlags.Flagged), Is.True);
 				Assert.That (rows[0].Thread.Flags, Is.EqualTo (threads[0].Flags));
 				Assert.That (ResultUids (sparse), Is.EqualTo (new uint[] { 2, 3 }));
+				var survivor = selected.Read (0, 2, token);
+
+				Assert.That (survivor.IsCurrent, Is.False);
+				Assert.That (survivor.Messages.Single ().Position, Is.EqualTo (1));
+				Assert.That (ResultUids (survivor), Is.EqualTo (new uint[] { 3 }));
 				Assert.That (ResultUids (next.Read (0, 4, token)), Is.EqualTo (new uint[] { 2, 3, 4, 5 }));
 				Assert.That (next.FindPosition (snapshot, 0), Is.EqualTo (-1));
 				Assert.That (next.FindPosition (snapshot, 1), Is.Zero);
@@ -225,12 +237,27 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (threads.Select (row => row.MembershipKey), Is.EqualTo (display.Select (row => row.Thread.MembershipKey)));
 				Assert.That (threads.Select (row => row.Position), Is.EqualTo (new[] { 1, 2 }));
 
+				var subset = results.SelectPositions ([0, 2], token);
+				var grouped = subset.Read (1, 1, token).Messages.Single ();
+
+				Assert.That (subset.Unconfirmed, Is.EqualTo (17));
+				Assert.That (subset.Coverage, Is.EqualTo (results.Coverage));
+				Assert.That (subset.FindPosition (results, 2), Is.EqualTo (1));
+				Assert.That (subset.FindPosition (results, 1), Is.EqualTo (-1));
+				Assert.That (grouped.Position, Is.EqualTo (1));
+				Assert.That (grouped.Memberships.Select (m => m.Key), Is.EqualTo (page.Messages[1].Memberships.Select (m => m.Key)));
+				var representative = subset.ReadThreads (1, 1, token).Single ();
+
+				Assert.That (representative.Position, Is.EqualTo (1));
+				Assert.That (representative.MembershipKey, Is.EqualTo (threads[1].MembershipKey));
+
 				await inbox.OpenAsync (FolderAccess.ReadOnly, token);
 				await store.DownloadImapSectionAsync (account, member, inbox, "1.1", int.MaxValue, token);
 				var original = results.Read (0, 1, token);
 				var updated = store.CaptureImapResults (scope, MailSortField.Date, true, query, token);
 
 				Assert.That (original.IsCurrent, Is.False);
+				Assert.That (subset.Read (0, 1, token).IsCurrent, Is.False);
 				Assert.That (byLabel.Read (0, 1, token).IsCurrent, Is.True);
 				Assert.Throws<InvalidOperationException> (() => store.QueueImapFlag (page, page.Messages[0].Memberships.Single ().Key, MessageFlags.Flagged, true));
 				Assert.That (original.Messages.Single ().MessageId, Is.EqualTo ("m20@example.test"));

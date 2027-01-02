@@ -169,6 +169,20 @@ namespace DoodleMail.Storage
 				members = ids.ToArray ();
 			}
 
+			ImapResultSnapshot (ImapResultSnapshot original, long[] members, int[]? starts)
+			{
+				store = original.store;
+				folders = original.folders;
+				Revision = original.Revision;
+				IsComplete = original.IsComplete;
+				Field = original.Field;
+				Descending = original.Descending;
+				Unconfirmed = original.Unconfirmed;
+				Coverage = original.Coverage;
+				this.members = members;
+				this.starts = starts;
+			}
+
 			static string ConversationCandidates (SqliteCommand cmd, ImapScope scope, ConversationMatches matches)
 			{
 				if (matches.Revision != scope.Revision || matches.Coverage != null && matches.Coverage.ContentRevision != scope.ContentRevision)
@@ -300,6 +314,62 @@ namespace DoodleMail.Storage
 			/// Gets the original scope-wide body coverage, or null for a metadata-only result.
 			/// </summary>
 			public ImapBodyCoverage? Coverage { get; }
+
+			/// <summary>
+			/// Narrows this result to confirmed slots in their original order without querying the mailbox again.
+			/// </summary>
+			/// <remarks>
+			/// Positions in the new result start at zero. Each slot keeps all its matching occurrences,
+			/// including the original Gmail representative. Inventory and body coverage, unconfirmed
+			/// counts and revision checks still refer to the original search.
+			/// </remarks>
+			/// <param name="positions">Strictly increasing zero-based positions in this snapshot.</param>
+			/// <param name="cancellationToken">Cancels the projection without changing this snapshot.</param>
+			/// <returns>A snapshot over the selected memberships, possibly empty.</returns>
+			/// <exception cref="ArgumentException">
+			/// A position is out of range, repeated or out of order.
+			/// </exception>
+			public ImapResultSnapshot SelectPositions (IReadOnlyList<int> positions, CancellationToken cancellationToken = default)
+			{
+				ArgumentNullException.ThrowIfNull (positions);
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (positions.Count > Count)
+					throw new ArgumentException ("The selection exceeds the result count.", nameof (positions));
+
+				var offsets = starts == null ? null : new int[positions.Count + 1];
+				int previous = -1;
+
+				for (int i = 0; i < positions.Count; i++) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					int position = positions[i];
+
+					if (position <= previous || position >= Count)
+						throw new ArgumentException ("Select distinct result positions in ascending order.", nameof (positions));
+
+					if (starts != null && offsets != null)
+						offsets[i + 1] = offsets[i] + (starts[position + 1] - starts[position]);
+
+					previous = position;
+				}
+
+				if (positions.Count == Count)
+					return this;
+
+				var ids = new long[offsets?[^1] ?? positions.Count];
+
+				for (int i = 0; i < positions.Count; i++) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					if (starts != null && offsets != null)
+						Array.Copy (members, starts[positions[i]], ids, offsets[i], offsets[i + 1] - offsets[i]);
+					else
+						ids[i] = members[positions[i]];
+				}
+
+				return new ImapResultSnapshot (this, ids, offsets);
+			}
 
 			/// <summary>
 			/// Locates the original representative of a previous result slot in this snapshot without I/O.

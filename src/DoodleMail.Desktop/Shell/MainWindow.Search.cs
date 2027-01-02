@@ -121,7 +121,7 @@ namespace DoodleMail.Desktop
 			public bool SortMatches { get; init; }
 
 			/// <summary>
-			/// Defers bulk selection until the preview's filters have been applied to the sorted snapshot.
+			/// Defers bulk selection until active refinements have been applied to the replacement snapshot.
 			/// </summary>
 			public bool AwaitingRefinedSelection;
 
@@ -654,7 +654,7 @@ namespace DoodleMail.Desktop
 				PreserveViewport = preserveViewport
 			};
 
-			BeginRefinements (folder is not ReplicaFolderSource && text.Length != 0 && (query.CanMatch || semantic), sameSearch, area.Scope);
+			BeginRefinements (text.Length != 0 && (query.CanMatch || semantic), sameSearch, area.Scope);
 			ShowModeRecovery (state);
 			UpdateSearchActivity ();
 			Body.SetEmptyPrompt (state.Text.Length == 0 ? ReaderPrompt.SelectMessage : ReaderPrompt.Searching);
@@ -968,7 +968,9 @@ namespace DoodleMail.Desktop
 				request.Dispose ();
 			}
 
-			if (state.Text.Length > 0 && state.Folder is not ReplicaFolderSource) {
+			if (state.Folder is ReplicaFolderSource) {
+				UpdateRefinementFeedback (state);
+			} else if (state.Text.Length > 0) {
 				// A failed IMAP search leaves the append-only cache preview in discovery
 				// order. Its displayed subset must not replace the unfiltered keys.
 				if (state.Server != null || state.Folder is LocalFolderSource) {

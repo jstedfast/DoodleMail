@@ -113,6 +113,14 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Classifies the replica's named attachments, preserving an unnamed attachment as a file.
+		/// </summary>
+		internal static string[] ReplicaAttachmentTypes (ImapListRow item)
+		{
+			return item.Thread.HasAttachments && item.AttachmentNames.Count == 0 ? ["Other"] : AttachmentTypes (item.AttachmentNames);
+		}
+
+		/// <summary>
 		/// Uses only the structure already present in the offline summary.
 		/// </summary>
 		internal static string[] CachedTypes (IMessageSummary summary)
@@ -203,6 +211,20 @@ namespace DoodleMail.Desktop {
 				Domains = domains, Known = known, Recipients = recipients,
 				Roles = people == null || people.Identities.Count == 0 || recipients == null || from == null ? null : roles
 			};
+		}
+
+		/// <summary>
+		/// Projects the effective flags and cached metadata of the displayed replica occurrence.
+		/// </summary>
+		internal static Row FromReplica (Source source, ImapListRow item)
+		{
+			var thread = item.Thread;
+			var envelope = item.Envelope;
+			var row = new Row (source, envelope.From.ToString (), ReplicaAttachmentTypes (item), ReceivedDay (thread.Received),
+				(thread.Flags & MessageFlags.Seen) != 0, (thread.Flags & MessageFlags.Flagged) != 0,
+				(thread.Flags & MessageFlags.Answered) != 0, item.Size, item.Importance, ListId (item.ListIdHeader), item.Protection);
+
+			return WithParticipants (row, envelope.From, envelope.To, envelope.Cc, envelope.Bcc);
 		}
 
 		/// <summary>

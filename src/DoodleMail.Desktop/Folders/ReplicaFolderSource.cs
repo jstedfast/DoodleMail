@@ -82,25 +82,33 @@ namespace DoodleMail.Desktop
 					store.CaptureImapResults ([folderKey], query.Field, query.Descending, query.Plan.WithCondition (query.MembershipFlags (hide)), cancellationToken);
 				var highlights = new MailSearchHighlights (query.Plan);
 
-				return new FolderResult (snapshot.Count, (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
-					using var phase = ActionTiming.Measure ("cache.page");
-					var rows = new Dictionary<int, object> ();
-
-					if (count == 0)
-						return rows;
-
-					foreach (var row in snapshot.ReadRows (start, count, token)) {
-						token.ThrowIfCancellationRequested ();
-						rows.Add (row.Thread.Position, Row (store.AccountId, row, highlights));
-					}
-
-					return rows;
-				}, token)) {
-					Replica = snapshot,
-					UnknownCount = snapshot.Unconfirmed,
-					FilingTargets = snapshot.IsComplete && snapshot.Unconfirmed == 0 && targets?.Revision == snapshot.Revision ? targets : null
-				};
+				return SnapshotResult (store.AccountId, snapshot, highlights, targets);
 			}, cancellationToken);
+		}
+
+		static FolderResult SnapshotResult (Guid accountId, OfflineMailStore.ImapResultSnapshot snapshot, MailSearchHighlights highlights,
+			ReplicaFilingTargets? targets)
+		{
+			return new FolderResult (snapshot.Count, (start, count, cancellationToken) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+				using var phase = ActionTiming.Measure ("cache.page");
+				var rows = new Dictionary<int, object> ();
+
+				if (count == 0)
+					return rows;
+
+				foreach (var row in snapshot.ReadRows (start, count, cancellationToken)) {
+					cancellationToken.ThrowIfCancellationRequested ();
+					rows.Add (row.Thread.Position, Row (accountId, row, highlights));
+				}
+
+				return rows;
+			}, cancellationToken)) {
+				Replica = snapshot,
+				UnknownCount = snapshot.Unconfirmed,
+				FilingTargets = snapshot.IsComplete && snapshot.Unconfirmed == 0 && targets?.Revision == snapshot.Revision ? targets : null,
+				ReadDetails = (source, _, cancellationToken) => ReplicaSearch.ProjectRows (snapshot, item => SearchRefinement.FromReplica (source, item), cancellationToken),
+				SelectPositions = (positions, cancellationToken) => SnapshotResult (accountId, snapshot.SelectPositions (positions, cancellationToken), highlights, targets)
+			};
 		}
 
 		/// <summary>

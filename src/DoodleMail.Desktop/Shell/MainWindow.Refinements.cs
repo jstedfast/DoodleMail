@@ -599,6 +599,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			bool incomplete = state.Combined ? state.MissingAccounts || state.CompletedFolders < state.ListedFolders :
+				state.Folder is ReplicaFolderSource ? state.FullResult?.CoverageWarning != null :
 				state.Folder is ImapFolderSource && (state.Server == null || state.Server.UnknownCount > 0);
 
 			PartialRefinementCounts.IsVisible = incomplete || state.PartialDetails.Value;
@@ -739,7 +740,7 @@ namespace DoodleMail.Desktop {
 			RefreshRefinements (state);
 		}
 
-		void RefreshRefinements (FolderSearch state)
+		void RefreshRefinements (FolderSearch state, (InboxRow Selected, int Position)? neighbor = null)
 		{
 			if (state != search || deliveryStop.IsCancellationRequested || !Messages.RefinementBar.IsVisible || archive is not { } store)
 				return;
@@ -766,18 +767,20 @@ namespace DoodleMail.Desktop {
 				return;
 
 			if (refinements.Count == 0) {
+				bool pendingReplica = state.AwaitingRefinedSelection && state.FullResult?.Replica != null;
+
 				if (state.AllHits != null && (state.Cached == null || appliedRefinements.Count > 0)) {
 					BindCombined (state, state.AllHits);
-				} else if (state.FullResult != null && (appliedRefinements.Count > 0 || state.Semantics != null && state.Cached == null ||
+				} else if (state.FullResult != null && (appliedRefinements.Count > 0 || pendingReplica || state.Semantics != null && state.Cached == null ||
 					remote != null && state.Cached != null && !ReferenceEquals (state.Cached, state.FullResult))) {
 					BindRefinedFolder (state, state.FullResult);
 				}
 
-				if (appliedRefinements.Count > 0) {
+				if (appliedRefinements.Count > 0 || pendingReplica) {
 					CancelSearchContext ();
 					jumping?.Cancel ();
 					appliedRefinements.Clear ();
-					Status.Text = FolderListStatus (state);
+					UpdateRefinedStatus (state);
 					UpdateFilingButtons ();
 				} else if (state.AwaitingRefinedSelection) {
 					EnableRefinedSelection (state);
@@ -791,10 +794,10 @@ namespace DoodleMail.Desktop {
 					return;
 			}
 
-			refinementWork = RefreshRefinementsAsync (state, store, refinementWork);
+			refinementWork = RefreshRefinementsAsync (state, store, refinementWork, neighbor);
 		}
 
-		async Task RefreshRefinementsAsync (FolderSearch state, LocalStore store, Task previous)
+		async Task RefreshRefinementsAsync (FolderSearch state, LocalStore store, Task previous, (InboxRow Selected, int Position)? neighbor)
 		{
 			using var request = refining = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
@@ -857,13 +860,18 @@ namespace DoodleMail.Desktop {
 
 					if (result.visible != null) {
 						BindCombined (state, result.visible);
+					} else if (result.subset is { Replica: not null } narrowed && state.AwaitingRefinedSelection) {
+						await ShowReplicaResultAsync (state, narrowed, state.ReplicaWarning, token, neighbor, refined: true);
+
+						if (token.IsCancellationRequested || search != state || !ReferenceEquals (original, state.FullResult))
+							return;
 					} else if (result.subset != null) {
 						BindRefinedFolder (state, result.subset);
 					}
 
 					appliedRefinements = selected;
 					UpdateFilingButtons ();
-					Status.Text = FolderListStatus (state);
+					UpdateRefinedStatus (state);
 				}
 
 				int shown = result.filtered.Positions?.Count ?? total;
@@ -876,6 +884,14 @@ namespace DoodleMail.Desktop {
 			} catch (OperationCanceledException) when (token.IsCancellationRequested) {
 			} catch (Exception ex) when (IsConnectionError (ex) || ex is System.Text.Json.JsonException) {
 				if (!token.IsCancellationRequested && search == state && hits == state.AllHits) {
+					if (state.AwaitingRefinedSelection && original?.Replica != null) {
+						// A newer inventory may already be on its way. Do not drop the user's
+						// filters or enable actions on the unfiltered replacement in the meantime.
+						Status.Text = string.Format (Localization.Shell.CannotUpdateFilters, ex.Message);
+						Messages.SetSearchFeedback (Status.Text);
+						return;
+					}
+
 					if (state.Cached == null && (hits != null || state.Semantics != null && original != null)) {
 						// A failed filter must not leave a superseded cache preview selectable.
 						appliedRefinements.Clear ();
@@ -918,9 +934,17 @@ namespace DoodleMail.Desktop {
 			UpdateFilingButtons ();
 		}
 
+		void UpdateRefinedStatus (FolderSearch state)
+		{
+			if (state.Cached is { Replica: not null } result)
+				UpdateReplicaStatus (state, result, state.ReplicaWarning);
+			else
+				Status.Text = FolderListStatus (state);
+		}
+
 		void BindRefinedFolder (FolderSearch state, FolderResult subset)
 		{
-			bool partial = state.Server == null && state.Folder is ImapFolderSource;
+			bool partial = state.Server == null && state.Folder is ImapFolderSource || subset.Replica != null && subset.CoverageWarning != null;
 
 			if (Messages.SelectedItem != null)
 				Messages.RememberFilterSelection ();

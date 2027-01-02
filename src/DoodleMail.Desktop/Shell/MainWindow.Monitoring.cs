@@ -662,7 +662,7 @@ namespace DoodleMail.Desktop
 				var replica = state.Folder as ReplicaFolderSource;
 
 				if (replica != null) {
-					if (replica.Account == null || state.Cached?.Replica == null || state.Target != target)
+					if (replica.Account == null || (state.FullResult ?? state.Cached)?.Replica == null || state.Target != target)
 						return;
 				} else if (state.Server == null && !acknowledgedFolders.Any (entry => entry.Account!.Id == target.Account.Id) &&
 					!await Task.Run (() => ImapInbox.HasPendingChanges (target.Account), stop))

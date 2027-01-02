@@ -210,13 +210,40 @@ namespace DoodleMail.Desktop
 			if (state.Cached is { Replica: { } snapshot } cached && ReferenceEquals (Messages.SelectableResult, cached) &&
 				await Task.Run (() => snapshot.Read (0, 1, cancellationToken).IsCurrent, cancellationToken)) {
 
-				if (!cancellationToken.IsCancellationRequested && search == state && location == state.Target)
-					UpdateReplicaStatus (state, cached, warning);
+				if (!cancellationToken.IsCancellationRequested && search == state && location == state.Target && state.Cached is { } displayed)
+					UpdateReplicaStatus (state, displayed, warning);
 
 				return;
 			}
 
 			var result = await source.QueryCachedAsync (state.Query, cancellationToken);
+
+			if (cancellationToken.IsCancellationRequested || search != state || location != state.Target)
+				return;
+
+			if (state.Text.Length > 0 && refinements.Count > 0)
+				RefineReplicaSnapshot (state, result, warning, neighbor);
+			else
+				await ShowReplicaResultAsync (state, result, warning, cancellationToken, neighbor, refined: false);
+		}
+
+		void RefineReplicaSnapshot (FolderSearch state, FolderResult result, string? warning, (InboxRow Selected, int Position)? neighbor)
+		{
+			// A refresh can change every backing position, even when the count is unchanged.
+			// Keep the previous view read-only until the new snapshot has been narrowed.
+			state.FullResult = result;
+			state.Details = null;
+			state.ReplicaWarning = warning;
+			state.AwaitingRefinedSelection = true;
+			appliedRefinements.Clear ();
+			Messages.SetSelectableResult (null);
+			UpdateFilingButtons ();
+			RefreshRefinements (state, neighbor);
+		}
+
+		async Task ShowReplicaResultAsync (FolderSearch state, FolderResult result, string? warning, CancellationToken cancellationToken,
+			(InboxRow Selected, int Position)? neighbor, bool refined)
+		{
 			var first = await result.ReadRangeAsync (0, Math.Min (PageSize, result.Count), cancellationToken);
 			var selected = Messages.SelectedItem as InboxRow;
 			var seed = new Dictionary<int, object> (first);
@@ -243,9 +270,22 @@ namespace DoodleMail.Desktop
 			if (search != state || location != state.Target)
 				return;
 
+			if (!refined && state.Text.Length > 0) {
+				// A choice may have been made while the first page was loading.
+				if (refinements.Count > 0) {
+					RefineReplicaSnapshot (state, result, warning, neighbor);
+					return;
+				}
+
+				state.FullResult = result;
+				state.Details = null;
+				appliedRefinements.Clear ();
+			}
+
 			var viewport = state.PreserveViewport || state.Cached != null ? Messages.CaptureSyncViewport () : null;
 			bool unchanged = ReferenceEquals (Messages.SelectedItem, selected);
 
+			state.AwaitingRefinedSelection = false;
 			state.Cached = result;
 			state.Offset = result.Count;
 
@@ -260,8 +300,14 @@ namespace DoodleMail.Desktop
 			if (next >= 0 && unchanged && seed.GetValueOrDefault (next) is InboxRow adjacent)
 				Messages.OpenResultRow (next, adjacent);
 
+			if (refined)
+				return;
+
 			UpdateReplicaStatus (state, result, warning);
 			UpdateFilingButtons ();
+
+			if (state.Text.Length > 0)
+				RefreshRefinements (state);
 		}
 
 		void UpdateReplicaStatus (FolderSearch state, FolderResult result, string? warning)
