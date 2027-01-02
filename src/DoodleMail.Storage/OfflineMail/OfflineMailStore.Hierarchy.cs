@@ -22,6 +22,12 @@ namespace DoodleMail.Storage
 		/// Gets whether the saved tree includes a complete account LIST, not just selected mailboxes.
 		/// </summary>
 		public bool HasListing { get; init; }
+
+		/// <summary>
+		/// Gets whether the effective account or mailbox policy requests background content.
+		/// This can be true before the first inventory and says nothing about cached coverage.
+		/// </summary>
+		public bool DownloadsEnabled { get; init; }
 	}
 
 	public sealed partial class OfflineMailStore
@@ -59,7 +65,8 @@ namespace DoodleMail.Storage
 						SELECT count(*) FROM imap_members p LEFT JOIN gmail g ON g.message=p.message
 						WHERE p.folder=f.id AND p.validity=f.validity AND p.retired=0
 							AND ((p.flags | coalesce(g.flags,0)) & {(int) MessageFlags.Seen})=0
-					) ELSE h.unread END,EXISTS (SELECT 1 FROM imap_listing WHERE incarnation=$incarnation)
+					) ELSE h.unread END,EXISTS (SELECT 1 FROM imap_listing WHERE incarnation=$incarnation),
+					coalesce(f.download_days,r.download_days)<>{(int) ImapDownloadWindow.OnDemand}
 				FROM replica r LEFT JOIN imap_folders f ON true
 				LEFT JOIN imap_hierarchy h ON h.folder=f.id LEFT JOIN imap_filing_support s ON s.folder=f.id
 				WHERE r.incarnation=$incarnation ORDER BY f.name
@@ -107,7 +114,8 @@ namespace DoodleMail.Storage
 				folders.Add (new ImapFolderInfo (key, rows.GetString (1), rows.IsDBNull (2) ? '\0' : (char) rows.GetInt32 (2),
 					attributes, rows.GetInt64 (4) != 0, rows.GetBoolean (5) ? rows.GetInt32 (6) : null,
 					rows.IsDBNull (7) ? null : rows.GetInt32 (7) + adjustments.GetValueOrDefault (key)) {
-					HasListing = rows.GetBoolean (8)
+					HasListing = rows.GetBoolean (8),
+					DownloadsEnabled = rows.GetBoolean (9)
 				});
 			} while (rows.Read ());
 			return folders;

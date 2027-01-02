@@ -818,12 +818,12 @@ namespace DoodleMail.Desktop {
 					MessageKey = messageKey
 				} };
 
-				if (row is InboxRow)
+				if (row is InboxRow && !content.Headers.IsBodyOnly)
 					App.Current.MessageCached (messageKey);
 
 				pendingReceipt = content.Receipt is { } receipt ? (target, selected, receipt) : null;
 				progress.Update ("Rendering message");
-				Body.ShowMessage (content, () => OpenAttachmentSourceAsync (source, row), timing, () => {
+				Body.ShowMessage (content, section => OpenAttachmentSourceAsync (source, row, section), timing, () => {
 					if (readProgress == progress)
 						HideReadProgress ();
 				});
@@ -999,10 +999,10 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Reopens the original MIME content for the captured entry, not the current selection.
+		/// Reopens the original or an explicit replica section for the captured entry, not the current selection.
 		/// </summary>
 		/// <returns>A stream owned by the caller, which must dispose it after reading.</returns>
-		Task<Stream> OpenAttachmentSourceAsync (IFolderSource source, IFolderEntry selected)
+		Task<Stream> OpenAttachmentSourceAsync (IFolderSource source, IFolderEntry selected, string section = "")
 		{
 			var opened = new TaskCompletionSource<Stream> (TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1010,7 +1010,10 @@ namespace DoodleMail.Desktop {
 				try {
 					await previous;
 
-					var stream = await Task.Run (() => source.OpenContent (selected));
+					var stream = source is ReplicaFolderSource replica
+						? await Task.Run (() => replica.OpenSectionAsync (selected, section, deliveryStop.Token))
+						: await Task.Run (() => source.OpenContent (selected));
+
 					opened.SetResult (stream);
 				} catch (Exception ex) {
 					opened.SetException (ex);

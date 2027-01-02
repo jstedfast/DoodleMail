@@ -368,6 +368,21 @@ namespace DoodleMail.Desktop.Tests {
 		}
 
 		/// <summary>
+		/// An envelope cannot establish that authentication headers were absent or supply bytes for a check.
+		/// </summary>
+		[AvaloniaTest]
+		public async Task BodyOnlyChecksRemainUnavailable ()
+		{
+			var view = new MessageReaderView ();
+			var headers = MessageHeaders.FromEnvelope (null) with {
+				IsBodyOnly = true, AuthenticationSource = (MailHost.Gmail, () => throw new AssertionException ("Unexpected original read."))
+			};
+
+			Assert.That (await view.CheckAuthenticationAsync (headers), Is.Null);
+			Assert.That (await view.CheckAuthenticationAsync (headers with { HasAuthenticationHeaders = true }), Is.Null);
+		}
+
+		/// <summary>
 		/// Dismissing a verified warning affects only this stored message, not other mail from that sender.
 		/// </summary>
 		[AvaloniaTest]

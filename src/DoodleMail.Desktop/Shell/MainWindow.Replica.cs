@@ -11,6 +11,57 @@ namespace DoodleMail.Desktop
 		IReadOnlyList<ImapFolderInfo> replicaFolders = [];
 		ReplicaAccount? replicaAccount;
 
+		ImapFolderInfo? DownloadFolder (Location target)
+		{
+			if (target.Kind != Destination.Account || replicaAccount == null || target.Account != replicaAccount.Account)
+				return null;
+
+			return replicaFolders.FirstOrDefault (folder => folder.FullName == target.Folder && (folder.Attributes & FolderAttributes.NoSelect) == 0);
+		}
+
+		async Task ConfigureDownloadsAsync (Location target)
+		{
+			if (replicaAccount is not { } owner || DownloadFolder (target) is not { } folder)
+				return;
+
+			var stop = deliveryStop.Token;
+			var settings = await Task.Run (() => {
+				var (store, key) = owner.Bind (target.Folder);
+
+				if (key != folder.Key)
+					throw new InvalidOperationException (Localization.Folders.DownloadFolderChanged);
+
+				return (Account: store.ReadImapDownloadPolicy () ?? throw new InvalidOperationException ("Missing account download policy."),
+					Folder: store.ReadImapDownloadPolicy (key),
+					Coverage: store.ReadImapBodyCoverage ([key], stop));
+			}, stop);
+
+			if (stop.IsCancellationRequested || owner != replicaAccount)
+				return;
+
+			var dialog = new OfflineDownloadsWindow (owner.Account.Login, target.Folder, settings.Account, settings.Folder, settings.Coverage);
+
+			if (await dialog.ShowDialog<bool?> (this) != true)
+				return;
+
+			var policy = dialog.Policy;
+			Guid? key = dialog.AccountDefault ? null : folder.Key;
+
+			QueueFolderWork (async previous => {
+				await previous;
+
+				if (stop.IsCancellationRequested || owner != replicaAccount)
+					return;
+
+				if (key.HasValue && DownloadFolder (target)?.Key != key)
+					throw new InvalidOperationException (Localization.Folders.DownloadFolderChanged);
+
+				var folders = await Task.Run (() => owner.SetDownloadPolicy (key, policy), stop);
+
+				PublishReplicaFolders (owner, folders, stop);
+			});
+		}
+
 		async Task RefreshReplicaFoldersAsync (ReplicaAccount owner, CancellationToken cancellationToken)
 		{
 			var folders = await Task.Run (() => owner.ReadFolders (cancellationToken), cancellationToken);
@@ -64,6 +115,33 @@ namespace DoodleMail.Desktop
 			return new ReplicaFolderSource (account, target.Folder, hideDeleted);
 		}
 
+		async Task<PendingImapEdit?> WaitForReplicaUpdateAsync (FolderSearch state, ReplicaFolderSource source, ReplicaAccount owner,
+			CancellationToken yieldToken, CancellationToken cancellationToken)
+		{
+			bool active = true, visible = false;
+			var progress = new Progress<(string Folder, int Complete, ImapMimeSection Part)> (update => {
+				if (!active || yieldToken.IsCancellationRequested || search != state || location != state.Target)
+					return;
+
+				visible = CoveragePanel.IsVisible = true;
+				CoverageLabel.Text = string.Format (Localization.Shell.ReplicaDownloadProgress, update.Complete);
+				ToolTip.SetTip (CoveragePanel, update.Folder);
+				CoverageBar.IsVisible = CoveragePercent.IsVisible = !update.Part.IsComplete && update.Part.Expected > 0;
+				if (CoverageBar.IsVisible) {
+					CoverageBar.Value = 100d * update.Part.Available / update.Part.Expected;
+					CoveragePercent.Text = $"{CoverageBar.Value:F0}%";
+				}
+			});
+
+			try {
+				return await Task.Run (() => owner.WaitForUpdateAsync (source.Name, yieldToken, cancellationToken, progress), cancellationToken);
+			} finally {
+				active = false;
+				if (visible && search == state)
+					CoveragePanel.IsVisible = false;
+			}
+		}
+
 		async Task WatchReplicaAsync (FolderSearch state, ReplicaFolderSource source, ReplicaAccount owner,
 			CancellationToken yieldToken, CancellationToken cancellationToken)
 		{
@@ -76,8 +154,8 @@ namespace DoodleMail.Desktop
 				PendingImapEdit? pending;
 
 				try {
-					pending = await Task.Run (() => refresh ? owner.SynchronizeAsync (source.Name, cancellationToken) :
-						owner.WaitForUpdateAsync (source.Name, yieldToken, cancellationToken), cancellationToken);
+					pending = refresh ? await Task.Run (() => owner.SynchronizeAsync (source.Name, cancellationToken), cancellationToken) :
+						await WaitForReplicaUpdateAsync (state, source, owner, yieldToken, cancellationToken);
 				} catch (Exception ex) when (!yieldToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 					// An interrupted inventory may have committed pages or invalidated the old generation.
 					state.ReplicaRefreshPending = true;
@@ -95,7 +173,7 @@ namespace DoodleMail.Desktop
 				var warning = pending == null ? null : pending.Problem ?? Localization.Shell.ReplicaChangesQueued;
 
 				if (owner.BackgroundProblem is { } problem)
-					warning = $"{warning} {string.Format (Localization.Shell.CannotFinishBackgroundSummaryDownload, problem)}".TrimStart ();
+					warning = $"{warning} {string.Format (Localization.Shell.ReplicaBackgroundFailed, problem)}".TrimStart ();
 
 				await ShowReplicaAsync (state, source, warning, yieldToken);
 				yieldToken.ThrowIfCancellationRequested ();
@@ -106,7 +184,7 @@ namespace DoodleMail.Desktop
 					PublishReplicaFolders (owner, folders, yieldToken);
 
 					if (owner.BackgroundProblem is { } failure)
-						warning = $"{warning} {string.Format (Localization.Shell.CannotFinishBackgroundSummaryDownload, failure)}".TrimStart ();
+						warning = $"{warning} {string.Format (Localization.Shell.ReplicaBackgroundFailed, failure)}".TrimStart ();
 
 					await ShowReplicaAsync (state, source, warning, yieldToken);
 				} else {

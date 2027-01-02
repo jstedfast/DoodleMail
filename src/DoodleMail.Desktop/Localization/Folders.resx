@@ -93,6 +93,60 @@ Click to change or press {1}.</value>
   <data name="EnterAValidReceivedDateOrChooseOne" xml:space="preserve">
     <value>Enter a valid received date or choose one from the calendar.</value>
   </data>
+  <data name="DownloadAccountDefault" xml:space="preserve">
+    <value>Account default ({0})</value>
+  </data>
+  <data name="DownloadAll" xml:space="preserve">
+    <value>All mail</value>
+  </data>
+  <data name="DownloadAttachments" xml:space="preserve">
+    <value>Also download attachments</value>
+  </data>
+  <data name="DownloadContent" xml:space="preserve">
+    <value>Content to keep offline</value>
+  </data>
+  <data name="DownloadCoverage" xml:space="preserve">
+    <value>Body text in {0}: {1:N0} complete, {2:N0} partial, {3:N0} missing, {4:N0} unknown, {5:N0} without text, {6:N0} unavailable.</value>
+  </data>
+  <data name="DownloadFolderChanged" xml:space="preserve">
+    <value>The folder changed. Reopen its offline download settings.</value>
+  </data>
+  <data name="DownloadNinetyDays" xml:space="preserve">
+    <value>Last 90 days</value>
+  </data>
+  <data name="DownloadOnDemand" xml:space="preserve">
+    <value>On demand only</value>
+  </data>
+  <data name="DownloadOriginal" xml:space="preserve">
+    <value>Complete originals, including attachments</value>
+  </data>
+  <data name="DownloadPartialInventory" xml:space="preserve">
+    <value>Folder inventory is incomplete.</value>
+  </data>
+  <data name="DownloadRelated" xml:space="preserve">
+    <value>Message text and embedded resources</value>
+  </data>
+  <data name="DownloadRetention" xml:space="preserve">
+    <value>Changing these settings won’t delete mail already downloaded. Only complete originals include all headers and support full verification.</value>
+  </data>
+  <data name="DownloadScope" xml:space="preserve">
+    <value>Apply to</value>
+  </data>
+  <data name="DownloadSevenDays" xml:space="preserve">
+    <value>Last 7 days</value>
+  </data>
+  <data name="DownloadText" xml:space="preserve">
+    <value>Message text</value>
+  </data>
+  <data name="DownloadThirtyDays" xml:space="preserve">
+    <value>Last 30 days</value>
+  </data>
+  <data name="DownloadWindow" xml:space="preserve">
+    <value>Download automatically</value>
+  </data>
+  <data name="DownloadYear" xml:space="preserve">
+    <value>Last year</value>
+  </data>
   <data name="EnterAValueForOrRemoveTheCondition" xml:space="preserve">
     <value>Enter a value for {0} or remove the condition.</value>
   </data>
@@ -336,5 +390,11 @@ Click to change or press {1}.</value>
   </data>
   <data name="Within7DaysOf" xml:space="preserve">
     <value>Within 7 days of</value>
+  </data>
+  <data name="InheritDownloads" xml:space="preserve">
+    <value>Use the account default</value>
+  </data>
+  <data name="OfflineDownloads" xml:space="preserve">
+    <value>Offline downloads</value>
   </data>
 </root>

@@ -33,6 +33,12 @@ namespace DoodleMail.Desktop
 		internal int? ReplicaPosition { get; init; }
 
 		/// <summary>
+		/// Gets the replica's logical summary key, shared by Gmail placements. Payload access
+		/// still requires this row's separate membership key and generation-qualified UID.
+		/// </summary>
+		internal Guid? ReplicaMessageKey { get; init; }
+
+		/// <summary>
 		/// Gets the projected unread state, including local flag edits not yet confirmed by the server.
 		/// </summary>
 		/// <value>True when the row should appear unread; false when read or the initial state is unknown.</value>

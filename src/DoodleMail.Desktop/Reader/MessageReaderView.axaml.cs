@@ -145,8 +145,8 @@ namespace DoodleMail.Desktop {
 
 		PictureState? pictures;
 		readonly Dictionary<(Guid, long), PictureState> conversationPictures = [];
-		sealed record CardDetails (string Markup, IReadOnlyList<ReaderSignature> Signatures, string? Encryption, bool Locked,
-			IReadOnlyList<ReaderAttachment> Attachments, Func<Task<Stream>>? AttachmentSource, Task<MessageAuthentication?> Authentication);
+		sealed record CardDetails (string Markup, IReadOnlyList<ReaderSignature> Signatures, string? Encryption, bool Locked, bool BodyOnly,
+			IReadOnlyList<ReaderAttachment> Attachments, Func<string, Task<Stream>>? AttachmentSource, Task<MessageAuthentication?> Authentication);
 		readonly HashSet<(Guid? Account, Guid Message)> dismissedWarnings = [];
 		readonly Lazy<DkimDnsResolver> authenticationDns = new Lazy<DkimDnsResolver> ();
 		CancellationTokenSource? authenticating;
@@ -1266,6 +1266,9 @@ namespace DoodleMail.Desktop {
 		/// <returns>Findings for this card's details dialog, or null if interrupted or unavailable.</returns>
 		internal async Task<MessageAuthentication?> CheckAuthenticationAsync (MessageHeaders headers, IDnsResolver? dns = null)
 		{
+			if (headers.IsBodyOnly)
+				return null;
+
 			if (!headers.HasAuthenticationHeaders)
 				return MessageAuthentication.Unsigned;
 
@@ -1309,7 +1312,7 @@ namespace DoodleMail.Desktop {
 		Task ShowMessageDetailsAsync (CardDetails details)
 		{
 			var owner = (Window) TopLevel.GetTopLevel (this)!;
-			var dialog = new MessageDetailsWindow (details.Signatures, details.Encryption, details.Locked, details.Authentication);
+			var dialog = new MessageDetailsWindow (details.Signatures, details.Encryption, details.Locked, details.Authentication, details.BodyOnly);
 
 			return dialog.ShowDialog (owner);
 		}
@@ -1331,7 +1334,7 @@ namespace DoodleMail.Desktop {
 				_ = SaveAttachmentAsync (details.Attachments[index], source);
 		}
 
-		async Task SaveAttachmentAsync (ReaderAttachment attachment, Func<Task<Stream>> source)
+		async Task SaveAttachmentAsync (ReaderAttachment attachment, Func<string, Task<Stream>> source)
 		{
 			using var timing = ActionTiming.Begin ("attachment.save");
 			var owner = TopLevel.GetTopLevel (this) as Window;
@@ -1348,11 +1351,9 @@ namespace DoodleMail.Desktop {
 					return;
 
 				string destination = file.TryGetLocalPath () ?? throw new NotSupportedException ("The selected location is not a local file.");
-				using var stream = await source ();
 
-				await Task.Run (() => attachment.Save (stream, destination));
-			} catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or
-				InvalidOperationException or NotSupportedException or SqliteException) {
+				await attachment.SaveAsync (source, destination);
+			} catch (Exception ex) when (MainWindow.IsConnectionError (ex) || ex is ArgumentException) {
 				await MessageBox.ShowAsync (owner, ex.Message, Localization.Reader.CannotSaveAttachment, MessageBoxButton.OK, MessageBoxImage.Error);
 			}
 		}
@@ -1751,12 +1752,12 @@ namespace DoodleMail.Desktop {
 		/// Each render uses a distinct local address so a superseded navigation cannot display the previous message.
 		/// </remarks>
 		/// <param name="content">Prepared headers, HTML, images, and attachment metadata.</param>
-		/// <param name="openSource">Factory that opens the original message for saving or attachment access.</param>
+		/// <param name="openSource">Factory that opens the original for an empty path, or a specific IMAP attachment section.</param>
 		/// <param name="timing">Timing context for navigation and rendering.</param>
 		/// <param name="onRenderEnded">Called when this message is displayed, fails, or is superseded.</param>
-		internal void ShowMessage (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, Action onRenderEnded)
+		internal void ShowMessage (MessageContent content, Func<string, Task<Stream>> openSource, ActionTiming timing, Action onRenderEnded)
 		{
-			Display (content, openSource, timing, null, false, onRenderEnded);
+			Display (content, () => openSource (string.Empty), timing, openSource, false, onRenderEnded);
 		}
 
 		async void OnUnlockMessage (object? sender, RoutedEventArgs e)
@@ -1805,7 +1806,10 @@ namespace DoodleMail.Desktop {
 
 				token.ThrowIfCancellationRequested ();
 
-				Display (result.Content with { Headers = headers }, source, ActionTiming.Start ("message.unlock"), result.AttachmentMessage, true);
+				Func<string, Task<Stream>>? files = result.Content.InlineEncryption ? _ => source () :
+					result.AttachmentMessage is { } bytes ? _ => Task.FromResult<Stream> (new MemoryStream (bytes, false)) : null;
+
+				Display (result.Content with { Headers = headers }, source, ActionTiming.Start ("message.unlock"), files, true);
 			} catch (OperationCanceledException) when (token.IsCancellationRequested) {
 			} catch (Exception ex) when (OpenPgpProfile.IsKeyError (ex) || ex is PrivateKeyNotFoundException) {
 				if (!token.IsCancellationRequested) {
@@ -1830,7 +1834,7 @@ namespace DoodleMail.Desktop {
 			}
 		}
 
-		void Display (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, byte[]? attachmentMessage, bool unlocked, Action? onRenderEnded = null)
+		void Display (MessageContent content, Func<Task<Stream>> openSource, ActionTiming timing, Func<string, Task<Stream>>? files, bool unlocked, Action? onRenderEnded = null)
 		{
 			Reset (Notice.Text ?? string.Empty, retainDisplay: !content.IsLocked && browser != null);
 
@@ -1844,15 +1848,13 @@ namespace DoodleMail.Desktop {
 				if (content.InlineEncryption)
 					encryption = unlocked ? "Inline OpenPGP text decrypted. Attachments are outside the encrypted block." : "Encrypted inline OpenPGP text";
 
-				Func<Task<Stream>>? files = unlocked && !content.InlineEncryption ? (attachmentMessage == null ? null : () => Task.FromResult<Stream> (new MemoryStream (attachmentMessage, false))) : openSource;
-
 				ShowHeaders (content.Headers);
 				originalSource = openSource;
 
 				var markup = currentCard == null ? string.Empty : ReaderDocument.MessageDetails (CardToken (currentCard), content.Attachments, signature, encryption, content.IsLocked);
 				var authentication = CheckAuthenticationAsync (content.Headers);
 
-				currentDetails = new CardDetails (markup, content.Signatures, encryption, content.IsLocked, content.Attachments, files, authentication);
+				currentDetails = new CardDetails (markup, content.Signatures, encryption, content.IsLocked, content.Headers.IsBodyOnly, content.Attachments, files, authentication);
 
 				DetailsButton.IsVisible = true;
 				lockedHeaders = content.IsLocked ? content.Headers : null;

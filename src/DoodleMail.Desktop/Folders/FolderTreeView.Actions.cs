@@ -56,6 +56,11 @@ namespace DoodleMail.Desktop {
 		internal event Action<Location, string, string>? FolderAction;
 
 		/// <summary>
+		/// Gets or sets the host's cache-only check for a selectable replica mailbox.
+		/// </summary>
+		internal Func<Location, bool>? CanConfigureDownloads { get; set; }
+
+		/// <summary>
 		/// Requests formatted total and unread counts when a mailbox menu opens.
 		/// </summary>
 		/// <remarks>
@@ -407,6 +412,8 @@ namespace DoodleMail.Desktop {
 				target.Folder != target.Account?.Sent && target.Folder != target.Account?.Drafts && target.Folder != target.Account?.Archive);
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, "Mark all as read", "read", OutlineIcon ("MenuMarkAllRead"), true);
+			if (CanConfigureDownloads?.Invoke (target) == true)
+				AddCommand (menu, row, Localization.Folders.OfflineDownloads, "downloads", FilledIcon ("ArrowSync"), true);
 			menu.Items.Add (new Separator ());
 			AddCommand (menu, row, favorite ? "Remove from Favorites" : "Add to Favorites", "favorite", FilledIcon (favorite ? "StarFilled" : "Star"), RowKey (node).Length != 0);
 			AddCommand (menu, row, "Move up", "up", OutlineIcon ("MenuMoveUp"), CanReorder (row, -1));

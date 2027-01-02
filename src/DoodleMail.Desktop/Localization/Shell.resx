@@ -789,6 +789,12 @@ No messages were deleted.</value>
   <data name="RemoveLabel" xml:space="preserve">
     <value>Remove label</value>
   </data>
+  <data name="ReplicaBackgroundFailed" xml:space="preserve">
+    <value>Could not finish background synchronization: {0}</value>
+  </data>
+  <data name="ReplicaDownloadProgress" xml:space="preserve">
+    <value>Offline download: {0:N0} parts completed</value>
+  </data>
   <data name="ReplicaChangesQueued" xml:space="preserve">
     <value>Some changes are still queued for synchronization.</value>
   </data>

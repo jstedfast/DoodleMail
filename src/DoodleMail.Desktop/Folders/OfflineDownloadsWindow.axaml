@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.OfflineDownloadsWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:loc="using:DoodleMail.Desktop.Localization"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{x:Static loc:Folders.OfflineDownloads}" Width="440" SizeToContent="Height" CanResize="False" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <StackPanel Margin="16" Spacing="8">
+    <Label Content="{x:Static loc:Folders.DownloadScope}" Target="{Binding #Scope}"/>
+    <ComboBox x:Name="Scope" HorizontalAlignment="Stretch"/>
+    <CheckBox x:Name="Inherit" Content="{x:Static loc:Folders.InheritDownloads}"/>
+    <StackPanel x:Name="Options" Spacing="8">
+      <Label Content="{x:Static loc:Folders.DownloadWindow}" Target="{Binding #Period}"/>
+      <ComboBox x:Name="Period" HorizontalAlignment="Stretch"/>
+      <Label Content="{x:Static loc:Folders.DownloadContent}" Target="{Binding #Level}"/>
+      <ComboBox x:Name="Level" HorizontalAlignment="Stretch"/>
+      <CheckBox x:Name="Attachments" Content="{x:Static loc:Folders.DownloadAttachments}"/>
+    </StackPanel>
+    <TextBlock Text="{x:Static loc:Folders.DownloadRetention}" TextWrapping="Wrap"/>
+    <TextBlock x:Name="Coverage" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
+      <Button x:Name="CancelButton" Content="{x:Static loc:Common.CancelAccessKey}" IsCancel="True" Padding="12,4"/>
+      <Button x:Name="SaveButton" Content="{x:Static loc:Common.SaveAccessKey}" IsDefault="True" Padding="12,4"
+              Theme="{StaticResource AccentActionButton}"/>
+    </StackPanel>
+  </StackPanel>
+</Window>

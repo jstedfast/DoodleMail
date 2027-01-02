@@ -11,8 +11,8 @@ namespace DoodleMail.Desktop
 	/// Presents one explicitly selected replica mailbox to the virtual list and reader.
 	/// </summary>
 	/// <remarks>
-	/// Paging and opening cached originals never borrow an IMAP connection. An attached account
-	/// uses the folder queue for synchronization, replay and missing originals only.
+	/// Paging and opening cached content never borrow an IMAP connection. An attached account
+	/// uses the folder queue for synchronization, replay and missing payloads only.
 	/// </remarks>
 	internal sealed class ReplicaFolderSource : IFolderSource
 	{
@@ -112,6 +112,7 @@ namespace DoodleMail.Desktop
 			return new InboxRow (thread.MembershipKey, thread.UniqueId, headers, thread.Received.ToLocalTime (),
 				(thread.Flags & MessageFlags.Seen) == 0, row.PreviewText) {
 				ReplicaPosition = thread.Position,
+				ReplicaMessageKey = row.MessageKey,
 				Deleted = (thread.Flags & MessageFlags.Deleted) != 0,
 				Flagged = (thread.Flags & MessageFlags.Flagged) != 0,
 				Answered = (thread.Flags & MessageFlags.Answered) != 0,
@@ -318,10 +319,10 @@ namespace DoodleMail.Desktop
 		/// </exception>
 		public Stream OpenContent (IFolderEntry row)
 		{
-			return OpenContent (row, CancellationToken.None);
+			return OpenCachedSection (row, string.Empty, CancellationToken.None);
 		}
 
-		Stream OpenContent (IFolderEntry row, CancellationToken cancellationToken)
+		Stream OpenCachedSection (IFolderEntry row, string section, CancellationToken cancellationToken)
 		{
 			var (store, folderKey) = binding.Value;
 
@@ -331,7 +332,7 @@ namespace DoodleMail.Desktop
 			var stream = new MemoryBlockStream ();
 
 			try {
-				store.CopyImapOriginalTo (folderKey, message.Key, message.Uid, stream, cancellationToken);
+				store.CopyImapSectionTo (folderKey, message.Key, message.Uid, section, stream, cancellationToken);
 				stream.Position = 0;
 				return stream;
 			} catch {
@@ -341,7 +342,7 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
-		/// Parses a complete original for the reader, including its attachment descriptors.
+		/// Prefers a complete original, then tries verified cached MIME parts before requesting IMAP.
 		/// </summary>
 		/// <remarks>
 		/// A cache hit never waits for IMAP. Only a miss on an attached source waits for the
@@ -349,12 +350,30 @@ namespace DoodleMail.Desktop
 		/// local read rechecks the exact membership and UID before exposing the bytes.
 		/// </remarks>
 		/// <exception cref="FileNotFoundException">
-		/// The selected original is unavailable offline.
+		/// Neither an original nor a renderable body is available offline.
 		/// </exception>
 		public Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
 		{
 			return Task.Run (async () => {
-				using var stream = await OpenOriginalAsync (row, progress, connectionReady, cancellationToken).ConfigureAwait (false);
+				Stream original;
+
+				try {
+					original = OpenCachedSection (row, string.Empty, cancellationToken);
+				} catch (FileNotFoundException) {
+					if (row is InboxRow { ReplicaMessageKey: Guid key } message && ReadParts (message, key, cancellationToken) is { } content) {
+						timing.Mark ("body-sections", returned: 1);
+						return content;
+					}
+
+					if (Account == null)
+						throw;
+
+					progress.Update ("Waiting for IMAP connection");
+					await connectionReady.WaitAsync (cancellationToken).ConfigureAwait (false);
+					original = await OpenSectionAsync (row, string.Empty, cancellationToken, progress).ConfigureAwait (false);
+				}
+
+				using var stream = original;
 				var received = ((InboxRow) row).Received;
 
 				timing.Mark ("body-open", returned: 1, messageBytes: stream.Length);
@@ -362,18 +381,48 @@ namespace DoodleMail.Desktop
 			}, cancellationToken);
 		}
 
-		async Task<Stream> OpenOriginalAsync (IFolderEntry row, MessageReadProgress progress, Task connectionReady, CancellationToken cancellationToken)
+		MessageContent? ReadParts (InboxRow message, Guid key, CancellationToken cancellationToken)
+		{
+			var store = binding.Value.Store;
+			var parts = store.ReadImapSections (key);
+
+			if (!parts.Any (part => part.Kind == ImapSectionKind.BodyText) ||
+				parts.Any (part => part.Kind == ImapSectionKind.BodyText && !part.IsComplete) || store.ReadImapSummary (key) is not { } summary)
+				return null;
+
+			try {
+				return ReplicaMessage.Read (summary, parts, section => OpenCachedSection (message, section, cancellationToken), cancellationToken);
+			} catch (FileNotFoundException) {
+				// An eviction or a retired occurrence invalidated the coverage snapshot.
+				return null;
+			}
+		}
+
+		/// <summary>
+		/// Opens one attachment section or the complete original for an explicit reader action.
+		/// </summary>
+		/// <remarks>
+		/// Only call on the serialized folder queue. A miss can select a mailbox and resume
+		/// a verified prefix. The caller owns the detached, transfer-encoded stream.
+		/// </remarks>
+		/// <exception cref="FileNotFoundException">
+		/// The section is unavailable offline or the server no longer has the folder or message.
+		/// </exception>
+		internal async Task<Stream> OpenSectionAsync (IFolderEntry row, string section, CancellationToken cancellationToken, MessageReadProgress? progress = null)
 		{
 			try {
-				return OpenContent (row, cancellationToken);
+				return OpenCachedSection (row, section, cancellationToken);
 			} catch (FileNotFoundException) when (Account != null) {
-				progress.Update ("Waiting for IMAP connection");
+				await DownloadSectionAsync (Account, (InboxRow) row, section, progress, cancellationToken).ConfigureAwait (false);
+				return OpenCachedSection (row, section, cancellationToken);
+			}
+		}
 
-				await connectionReady.WaitAsync (cancellationToken).ConfigureAwait (false);
-
-				var client = await Account.ClientAsync (cancellationToken).ConfigureAwait (false);
+		async Task DownloadSectionAsync (ReplicaAccount account, InboxRow message, string section, MessageReadProgress? progress, CancellationToken cancellationToken)
+		{
+			try {
+				var client = await account.ClientAsync (cancellationToken).ConfigureAwait (false);
 				var folder = await client.GetFolderAsync (Name, cancellationToken).ConfigureAwait (false);
-				var message = (InboxRow) row;
 				var store = binding.Value.Store;
 				ImapMimeSection part;
 
@@ -383,14 +432,14 @@ namespace DoodleMail.Desktop
 				if (folder.FullName != Name || folder.UidValidity != message.Uid.Validity)
 					throw new InvalidOperationException ("The selected message no longer belongs to this mailbox generation.");
 
-				progress.Update ("Downloading message");
+				progress?.Update ("Downloading message");
 
 				do {
-					part = await store.DownloadImapSectionAsync (store.AccountId, message.Key, folder, string.Empty, int.MaxValue, cancellationToken).ConfigureAwait (false);
-					progress.Report (part.Available, part.Expected);
+					part = await store.DownloadImapSectionAsync (store.AccountId, message.Key, folder, section, int.MaxValue, cancellationToken).ConfigureAwait (false);
+					progress?.Report (part.Available, part.Expected);
 				} while (!part.IsComplete);
-
-				return OpenContent (row, cancellationToken);
+			} catch (Exception ex) when (ex is FolderNotFoundException or MessageNotFoundException) {
+				throw new FileNotFoundException (ex.Message, ex);
 			}
 		}
 	}

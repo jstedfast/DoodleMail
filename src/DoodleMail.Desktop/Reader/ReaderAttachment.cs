@@ -19,6 +19,12 @@ namespace DoodleMail.Desktop {
 	internal sealed record ReaderAttachment (string Name, string MimeType, string PartPath)
 	{
 		/// <summary>
+		/// Gets the encoding of a directly addressable IMAP attachment, or null when
+		/// extraction must use the original MIME message.
+		/// </summary>
+		internal ContentEncoding? SectionEncoding { get; init; }
+
+		/// <summary>
 		/// Enumerates saveable attachments in MIME traversal order.
 		/// </summary>
 		/// <remarks>
@@ -139,22 +145,48 @@ namespace DoodleMail.Desktop {
 			if (!iter.MoveTo (PartPath))
 				throw new InvalidDataException ("The attachment was not found in the cached message.");
 
+			WriteFile (destination, output => {
+				switch (iter.Current) {
+				case MessagePart { Message: not null } attached:
+					attached.Message.WriteTo (output);
+					break;
+				case MimePart { Content: not null } part:
+					part.Content.DecodeTo (output);
+					break;
+				default:
+					iter.Current.WriteTo (output);
+					break;
+				}
+			});
+		}
+
+		/// <summary>
+		/// Saves this exact attachment from its transfer-encoded section, or from the
+		/// original when it has no independent section. The factory receives an empty
+		/// path only for the original. The returned stream is disposed after extraction.
+		/// </summary>
+		internal async Task SaveAsync (Func<string, Task<Stream>> open, string destination)
+		{
+			using var source = await open (SectionEncoding.HasValue ? PartPath : string.Empty);
+
+			await Task.Run (() => {
+				if (SectionEncoding is { } encoding) {
+					using var content = new MimeContent (source, encoding);
+
+					WriteFile (destination, output => content.DecodeTo (output));
+				} else {
+					Save (source, destination);
+				}
+			});
+		}
+
+		static void WriteFile (string destination, Action<Stream> write)
+		{
 			var temp = Path.Combine (Path.GetDirectoryName (destination)!, Path.GetRandomFileName ());
 
 			using (var output = new FileStream (temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
 				try {
-					switch (iter.Current) {
-					case MessagePart { Message: not null } attached:
-						attached.Message.WriteTo (output);
-						break;
-					case MimePart { Content: not null } part:
-						part.Content.DecodeTo (output);
-						break;
-					default:
-						iter.Current.WriteTo (output);
-						break;
-					}
-
+					write (output);
 					output.Close ();
 					File.Move (temp, destination, true);
 				} finally {

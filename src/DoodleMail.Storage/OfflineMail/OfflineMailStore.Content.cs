@@ -261,13 +261,36 @@ namespace DoodleMail.Storage
 		/// </exception>
 		public void CopyImapOriginalTo (Guid folderKey, Guid membershipKey, UniqueId uid, Stream destination, CancellationToken cancellationToken = default)
 		{
+			CopyImapSectionTo (folderKey, membershipKey, uid, string.Empty, destination, cancellationToken);
+		}
+
+		/// <summary>
+		/// Copies a complete transfer-encoded section through the exact displayed IMAP occurrence.
+		/// </summary>
+		/// <remarks>
+		/// The mailbox, membership and generation-qualified UID must still match in the same
+		/// snapshot as the bytes. The caller owns the destination and discards it on failure.
+		/// </remarks>
+		/// <param name="folderKey">Stable mailbox key.</param>
+		/// <param name="membershipKey">Stable occurrence key, not a shared Gmail message key.</param>
+		/// <param name="uid">UID including the selected mailbox's UIDVALIDITY.</param>
+		/// <param name="section">Numeric MIME path, or the empty string for the original.</param>
+		/// <param name="destination">Writable stream left open after the copy.</param>
+		/// <param name="cancellationToken">Cancels between stored chunks.</param>
+		/// <exception cref="FileNotFoundException">
+		/// The occurrence is no longer current or the section is not completely cached.
+		/// </exception>
+		public void CopyImapSectionTo (Guid folderKey, Guid membershipKey, UniqueId uid, string section, Stream destination,
+			CancellationToken cancellationToken = default)
+		{
 			ArgumentOutOfRangeException.ThrowIfEqual (folderKey, Guid.Empty);
 			ArgumentOutOfRangeException.ThrowIfEqual (membershipKey, Guid.Empty);
+			ArgumentNullException.ThrowIfNull (section);
 
 			if (!uid.IsValid || uid.Validity == 0)
 				throw new ArgumentException ("Specify a generation-qualified IMAP UID.", nameof (uid));
 
-			CopySectionTo (membershipKey, string.Empty, (folderKey, uid), destination, cancellationToken);
+			CopySectionTo (membershipKey, section, (folderKey, uid), destination, cancellationToken);
 		}
 
 		void CopySectionTo (Guid key, string section, (Guid Folder, UniqueId Uid)? membership, Stream destination, CancellationToken cancellationToken)

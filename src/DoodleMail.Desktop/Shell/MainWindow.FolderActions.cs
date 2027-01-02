@@ -56,7 +56,9 @@ namespace DoodleMail.Desktop
 			}
 
 			try {
-				if (action == "rename")
+				if (action == "downloads")
+					await ConfigureDownloadsAsync (target);
+				else if (action == "rename")
 					QueueFolderAction (target, action, newName, null, FolderTree.FolderLabel (target));
 				else
 					await PromptFolderAction (target, action);

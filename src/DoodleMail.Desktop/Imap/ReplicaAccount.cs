@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using DoodleMail.Storage;
 using MailKit;
@@ -22,6 +23,7 @@ namespace DoodleMail.Desktop
 		readonly ReaderConnection connection;
 		readonly AccountBook book;
 		readonly List<string> background = [];
+		readonly List<string> downloads = [];
 		ReplicaImapClient? session;
 		IMailFolder? observed;
 		long? observedRevision;
@@ -57,7 +59,7 @@ namespace DoodleMail.Desktop
 		internal bool NeedsDiscovery { get; private set; }
 
 		/// <summary>
-		/// Gets the first optional inventory failure in the current pass. A refused
+		/// Gets the first optional inventory or download failure in the current pass. A refused
 		/// background mailbox does not prevent the selected mailbox from receiving updates.
 		/// </summary>
 		internal string? BackgroundProblem { get; private set; }
@@ -112,6 +114,7 @@ namespace DoodleMail.Desktop
 			store.Value.RenameImapFolder (oldName, newName, separator);
 			keys.Clear ();
 			background.Clear ();
+			downloads.Clear ();
 			NeedsDiscovery = true;
 		}
 
@@ -171,12 +174,16 @@ namespace DoodleMail.Desktop
 			NeedsDiscovery = false;
 			BackgroundProblem = null;
 			background.RemoveAll (name => !folders.TryGetValue (name, out var folder) || !Selectable (folder));
+			downloads.Clear ();
+
 			foreach (var role in new[] { FolderAttributes.All, FolderAttributes.Junk, FolderAttributes.Trash, FolderAttributes.Inbox, FolderAttributes.Archive }) {
 				foreach (var folder in saved.Where (folder => (folder.Attributes & role) != 0))
 					Schedule (folder);
 			}
-			foreach (var folder in saved.Where (folder => folder.HasInventory || folder.FullName == Account.Archive || folder.FullName == "INBOX"))
+
+			foreach (var folder in saved.Where (folder => folder.HasInventory || folder.DownloadsEnabled || folder.FullName == Account.Archive || folder.FullName == "INBOX"))
 				Schedule (folder);
+
 			return saved;
 		}
 
@@ -187,8 +194,41 @@ namespace DoodleMail.Desktop
 
 		void Schedule (ImapFolderInfo folder)
 		{
-			if ((folder.Attributes & FolderAttributes.NoSelect) == 0 && !background.Contains (folder.FullName))
+			if ((folder.Attributes & FolderAttributes.NoSelect) != 0)
+				return;
+
+			if (!background.Contains (folder.FullName))
 				background.Add (folder.FullName);
+
+			if (folder.DownloadsEnabled && !downloads.Contains (folder.FullName))
+				downloads.Add (folder.FullName);
+		}
+
+		/// <summary>
+		/// Saves an account default or folder override and schedules affected selectable mailboxes.
+		/// </summary>
+		/// <remarks>
+		/// Run on the folder queue. A null policy restores inheritance. Existing bytes survive
+		/// policy changes and a later discovery rebuilds this work list after a restart.
+		/// </remarks>
+		/// <returns>The saved folder tree with the new effective policies.</returns>
+		internal IReadOnlyList<ImapFolderInfo> SetDownloadPolicy (Guid? folderKey, ImapDownloadPolicy? policy)
+		{
+			store.Value.SetImapDownloadPolicy (policy, folderKey);
+
+			var folders = ReadFolders ();
+
+			foreach (var folder in folders) {
+				if (folderKey.HasValue && folder.Key != folderKey)
+					continue;
+
+				if (folder.DownloadsEnabled)
+					Schedule (folder);
+				else
+					downloads.Remove (folder.FullName);
+			}
+
+			return folders;
 		}
 
 		/// <summary>
@@ -279,8 +319,10 @@ namespace DoodleMail.Desktop
 
 			cancellationToken.ThrowIfCancellationRequested ();
 			background.Clear ();
+			downloads.Clear ();
 			BackgroundProblem = null;
 			NeedsDiscovery = true;
+
 			if (client.Capabilities.Contains (ImapCapability.GMailExt1) &&
 				(client.Capabilities.Contains (ImapCapability.SpecialUse) || client.Capabilities.Contains (ImapCapability.XList))) {
 				foreach (var role in new[] { SpecialFolder.All, SpecialFolder.Junk, SpecialFolder.Trash }) {
@@ -292,6 +334,7 @@ namespace DoodleMail.Desktop
 
 			if (connection.For (Account.Id) != client)
 				connection.Keep (Account.Id, client);
+
 			session = client;
 			client.Disconnected += Disconnected;
 		}
@@ -387,9 +430,63 @@ namespace DoodleMail.Desktop
 				} catch (Exception ex) when (client.IsAuthenticated && !ImapWatchRecovery.IsTransportFailure (ex) &&
 					ex is ImapCommandException or FolderNotFoundException or InvalidDataException or InvalidOperationException) {
 					BackgroundProblem ??= ex.Message;
+					downloads.Remove (name);
 				}
 				background.RemoveAt (0);
 			}
+		}
+
+		void ScheduleSelectedDownload (string name)
+		{
+			var (replica, key) = Bind (name);
+			var policy = replica.ReadImapDownloadPolicy (key) ?? replica.ReadImapDownloadPolicy ();
+
+			downloads.Remove (name);
+
+			if (policy is { Window: not ImapDownloadWindow.OnDemand })
+				downloads.Insert (0, name);
+		}
+
+		// Finish inventory before payloads. Each yield of the storage iterator is a safe
+		// handoff point: no command is outstanding and the prefix is already durable.
+		async Task DownloadAsync (ReplicaImapClient client, string name, IProgress<(string Folder, int Complete, ImapMimeSection Part)>? progress,
+			CancellationToken yieldToken, CancellationToken cancellationToken)
+		{
+			var (replica, key) = Bind (name);
+			long lastReport = 0;
+			int complete = 0;
+
+			try {
+				var folder = await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
+
+				if (folder.FullName != name)
+					throw new InvalidOperationException ("The selected mailbox does not match the replica folder.");
+
+				if (!folder.IsOpen)
+					await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
+
+				yieldToken.ThrowIfCancellationRequested ();
+
+				await foreach (var item in replica.PrefetchImapFolderAsync (Account.Id, key, folder, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait (false)) {
+					yieldToken.ThrowIfCancellationRequested ();
+
+					if (folder == observed && changed)
+						return;
+
+					if (item.Section.IsComplete)
+						complete++;
+
+					if (progress != null && (lastReport == 0 || Stopwatch.GetElapsedTime (lastReport).TotalMilliseconds >= 250)) {
+						progress.Report ((name, complete, item.Section));
+						lastReport = Stopwatch.GetTimestamp ();
+					}
+				}
+			} catch (Exception ex) when (client.IsAuthenticated && !ImapWatchRecovery.IsTransportFailure (ex) &&
+				ex is ImapCommandException or FolderNotFoundException or MessageNotFoundException or InvalidDataException or InvalidOperationException) {
+				BackgroundProblem ??= ex.Message;
+			}
+
+			downloads.Remove (name);
 		}
 
 		/// <summary>
@@ -406,7 +503,10 @@ namespace DoodleMail.Desktop
 			var client = await ClientAsync (cancellationToken).ConfigureAwait (false);
 
 			await RefreshInventoryAsync (client, name, cancellationToken).ConfigureAwait (false);
+
 			background.Remove (name);
+			ScheduleSelectedDownload (name);
+
 			return await ReplayAsync (cancellationToken).ConfigureAwait (false);
 		}
 
@@ -427,8 +527,10 @@ namespace DoodleMail.Desktop
 				await SynchronizeAsync (name, cancellationToken).ConfigureAwait (false);
 				result = await source.QueryCachedAsync (query, cancellationToken).ConfigureAwait (false);
 			}
+
 			if (result.Replica is not { IsComplete: true, Unconfirmed: 0 })
 				throw new InvalidOperationException ("The mailbox inventory is incomplete.");
+
 			if (result.Count > 0)
 				await source.QueueFlagsAsync (result, [(0, result.Count)], [], MessageFlags.Seen, true, cancellationToken).ConfigureAwait (false);
 		}
@@ -441,32 +543,58 @@ namespace DoodleMail.Desktop
 		/// inventory; their sequence numbers are never action targets. A foreground command or
 		/// replay can switch mailboxes. Restore that selection without starting a second replay
 		/// pass just because the first one left a different folder open. Before waiting, process
-		/// the inventories scheduled by discovery or a subsequent status poll.
+		/// the inventories scheduled by discovery or a subsequent status poll, followed by
+		/// policy-selected MIME downloads. A handoff leaves unfinished mailboxes scheduled.
 		/// Recheck the foreground inventory and any edits rebound to those new placements.
 		/// </remarks>
 		/// <param name="name">Exact name of the foreground mailbox.</param>
 		/// <param name="yieldToken">Ends IDLE gracefully when another queue owner is waiting.</param>
 		/// <param name="cancellationToken">Interrupts active commands for foreground work or shutdown.</param>
+		/// <param name="progress">Optional committed section counts and current prefix for this mailbox pass.</param>
 		/// <returns>The oldest outstanding edit after the update, or null if none remain.</returns>
-		internal async Task<PendingImapEdit?> WaitForUpdateAsync (string name, CancellationToken yieldToken, CancellationToken cancellationToken)
+		internal async Task<PendingImapEdit?> WaitForUpdateAsync (string name, CancellationToken yieldToken, CancellationToken cancellationToken,
+			IProgress<(string Folder, int Complete, ImapMimeSection Part)>? progress = null)
 		{
 			yieldToken.ThrowIfCancellationRequested ();
 			cancellationToken.ThrowIfCancellationRequested ();
+
 			if (connection.For (Account.Id) is not ReplicaImapClient client || observed is not { } folder ||
 				folder.FullName != name || !ReferenceEquals (folder.SyncRoot, client.SyncRoot))
 				return await SynchronizeAsync (name, cancellationToken).ConfigureAwait (false);
 
 			if (changed || !folder.IsOpen || observedRevision != MailboxPositions.Epoch.Observe (folder).Revision) {
 				await RefreshInventoryAsync (client, name, cancellationToken).ConfigureAwait (false);
+				ScheduleSelectedDownload (name);
 				return store.Value.ReadOldestImapEdit ();
 			}
 
 			background.Remove (name);
+
 			if (background.Count != 0) {
 				await RefreshBackgroundAsync (client, yieldToken, cancellationToken).ConfigureAwait (false);
+
 				yieldToken.ThrowIfCancellationRequested ();
+
 				return await SynchronizeAsync (name, cancellationToken).ConfigureAwait (false);
 			}
+
+			if (downloads.Count != 0) {
+				bool selected = downloads.Contains (name);
+
+				await DownloadAsync (client, selected ? name : downloads[0], progress, yieldToken, cancellationToken).ConfigureAwait (false);
+				yieldToken.ThrowIfCancellationRequested ();
+
+				if (!selected) {
+					// Restoring a selection after a payload transfer is not another journal pass.
+					await RefreshInventoryAsync (client, name, cancellationToken).ConfigureAwait (false);
+					ScheduleSelectedDownload (name);
+				}
+
+				return store.Value.ReadOldestImapEdit ();
+			}
+
+			while (store.Value.UpdateImapBodyIndex (32, cancellationToken) != 0)
+				yieldToken.ThrowIfCancellationRequested ();
 
 			var session = client.CreateIdleSession ();
 
@@ -478,6 +606,7 @@ namespace DoodleMail.Desktop
 			}
 
 			yieldToken.ThrowIfCancellationRequested ();
+
 			return await SynchronizeAsync (name, cancellationToken).ConfigureAwait (false);
 		}
 

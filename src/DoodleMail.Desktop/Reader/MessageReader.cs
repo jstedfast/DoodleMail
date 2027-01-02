@@ -59,6 +59,12 @@ namespace DoodleMail.Desktop {
 		internal bool HasAuthenticationHeaders { get; init; }
 
 		/// <summary>
+		/// Gets whether only an envelope and individual MIME sections were available.
+		/// Missing signature or authentication fields then have no evidentiary value.
+		/// </summary>
+		internal bool IsBodyOnly { get; init; }
+
+		/// <summary>
 		/// Gets the mailing list actions supplied by the original message.
 		/// </summary>
 		/// <value>Unverified commands, or null for an envelope or a message without usable links.</value>
@@ -326,13 +332,39 @@ namespace DoodleMail.Desktop {
 				html = text != null ? preview.RenderInline (text) : preview.Render (message, out plainText);
 			}
 
+			if (hasEmbeddedSignature)
+				signatures = [..signatures, new ReaderSignature (SignatureMark.Warning, "Embedded OpenPGP signature not verified.")];
+
+			return CreateDocument (message, headers, preview, html, plainText, signatures, retainBodyMarkup, cancellationToken) with {
+				Receipt = ReadReceiptRequest.FromMessage (message),
+				InlineEncryption = unlocked != null
+			};
+		}
+
+		/// <summary>
+		/// Renders a caller-owned display tree without interpreting its synthetic message headers.
+		/// </summary>
+		/// <returns>Sanitized content, or null for inline OpenPGP or an unsupported body.</returns>
+		internal static MessageContent? PrepareBody (MimeMessage message, MessageHeaders headers, CancellationToken cancellationToken)
+		{
+			using var inline = InlineOpenPgp.Find (message, cancellationToken);
+
+			if (inline != null)
+				return null;
+
+			var preview = new HtmlPreview (cancellationToken, Preferences.User.Typography);
+			var html = preview.Render (message, out bool plainText);
+
+			return html == null ? null : CreateDocument (message, headers, preview, html, plainText, [], true, cancellationToken);
+		}
+
+		static MessageContent CreateDocument (MimeMessage message, MessageHeaders headers, HtmlPreview preview, string? html, bool plainText,
+			IReadOnlyList<ReaderSignature> signatures, bool retainBodyMarkup, CancellationToken cancellationToken)
+		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
 			var printHeaders = "<h1>" + WebUtility.HtmlEncode (headers.Subject) + "</h1>" +
 				string.Concat (headers.Details.Select (p => $"<div><b>{p.Label}:</b> {WebUtility.HtmlEncode (p.Value)}</div>"));
-
-			if (hasEmbeddedSignature)
-				signatures = [..signatures, new ReaderSignature (SignatureMark.Warning, "Embedded OpenPGP signature not verified.")];
 
 			foreach (var signature in signatures)
 				printHeaders += "<div><b>OpenPGP:</b> " + WebUtility.HtmlEncode (signature.Summary) + "</div>";
@@ -347,9 +379,7 @@ namespace DoodleMail.Desktop {
 			// ReaderDocument appends the fragment verbatim. Keep a view rather than a second copy.
 			return new MessageContent (headers, document, preview.Images, preview.RemoteImages, attachments) {
 				BodyMarkup = retainBodyMarkup && html != null ? document.AsMemory (document.Length - html.Length) : default,
-				Receipt = ReadReceiptRequest.FromMessage (message),
 				Signatures = signatures,
-				InlineEncryption = unlocked != null,
 				IsPlainText = plainText
 			};
 		}
@@ -584,7 +614,7 @@ namespace DoodleMail.Desktop {
 				if (index < 0)
 					continue;
 
-				if (group[index] is MimePart { Content: not null } part && part.ContentType.MimeType.ToLowerInvariant () is
+				if (group[index] is MimePart part && part.ContentType.MimeType.ToLowerInvariant () is
 					("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp" or "image/avif"))
 					return part;
 
@@ -657,11 +687,17 @@ namespace DoodleMail.Desktop {
 					continue;
 				}
 
+				// An unavailable embedded image must never become a remote download.
+				if (part.Content == null) {
+					element.RemoveAttribute ("src");
+					continue;
+				}
+
 				if (!names.TryGetValue (part, out var path)) {
 					using var stream = new MemoryStream ();
 
 					path = Guid.NewGuid ().ToString ("N");
-					part.Content!.DecodeTo (stream, stop);
+					part.Content.DecodeTo (stream, stop);
 					Images.Add (path, new ReaderImage (part.ContentType.MimeType.ToLowerInvariant (), stream.ToArray ()));
 					names.Add (part, path);
 				}

@@ -188,4 +188,7 @@
   <data name="UnlockTheMessageToCheckItsSignature" xml:space="preserve">
     <value>Unlock the message to check its signature.</value>
   </data>
+  <data name="OriginalRequired" xml:space="preserve">
+    <value>Only the message body is available. Signature checks require the complete original.</value>
+  </data>
 </root>

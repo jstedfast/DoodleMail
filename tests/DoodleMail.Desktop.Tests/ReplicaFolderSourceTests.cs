@@ -8,6 +8,7 @@ using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Security;
+using MimeKit;
 using NUnit.Framework;
 
 namespace DoodleMail.Desktop.Tests
@@ -16,25 +17,80 @@ namespace DoodleMail.Desktop.Tests
 	{
 		const string Original = "Subject: Parent\r\nMessage-Id: <m4@example.test>\r\nContent-Type: text/plain\r\n\r\nOffline original\r\n";
 
+		sealed class DownloadPeer
+		{
+			const string Plain = "Plain alternative";
+			const string Html = "<b>Cached =C3=A9</b><script>unsafe()</script><img src=3D\"cid:logo@example.test\">" +
+				"<img src=3D\"https://example.test/logo.gif\"><img src=3D\"https://example.test/remote.gif\">";
+			const string Image = "R0lGODlh";
+			const string FilePart = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 4 NIL (\"ATTACHMENT\" (\"FILENAME\" \"same.bin\")))";
+			readonly CancellationTokenSource handoff;
+			readonly string alternative = Plain.PadRight (262150);
+
+			/// <summary>
+			/// Requests a graceful handoff during the first large literal.
+			/// </summary>
+			internal DownloadPeer (CancellationTokenSource handoff)
+			{
+				this.handoff = handoff;
+			}
+
+			/// <summary>
+			/// Describes nested alternatives, a second-position related root and duplicate filenames.
+			/// </summary>
+			internal string Structure => $"(((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" {alternative.Length} 1)" +
+				$"((\"IMAGE\" \"GIF\" NIL \"<logo@example.test>\" NIL \"BASE64\" {Image.Length} NIL NIL NIL \"https://example.test/logo.gif\")" +
+				$"(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") \"<root@example.test>\" NIL \"QUOTED-PRINTABLE\" {Html.Length} 1)" +
+				" \"RELATED\" (\"START\" \"<root@example.test>\")) \"ALTERNATIVE\")" + FilePart + FilePart + " \"MIXED\")";
+
+			/// <summary>
+			/// Supplies verified encoded ranges, rejecting any attempt to request a complete original.
+			/// </summary>
+			internal string Reply (string command)
+			{
+				var items = command.Split (' ', 4);
+				int index = items[2] switch { "4" or "5" => 1, "7" => 2, "8" => 3, _ => throw new AssertionException (command) };
+				int end = items[3].IndexOf ("]<", StringComparison.Ordinal);
+				var section = items[3]["(BODY.PEEK[".Length..end];
+				var range = items[3][(end + 2)..^2].Split ('.');
+				int offset = int.Parse (range[0]);
+				var data = section switch {
+					"1" => "A plain message.\r\n",
+					"1.1" => alternative,
+					"1.2.1" => Image,
+					"1.2.2" => Html,
+					"2" => "b25l",
+					"3" => "dHdv",
+					_ => throw new AssertionException (command)
+				};
+				int count = Math.Min (int.Parse (range[1]), data.Length - offset);
+
+				if (section == "1.1" && offset == 0)
+					handoff.Cancel ();
+
+				return $"* {index} FETCH (UID {items[2]} BODY[{section}]<{offset}> {{{count}}}\r\n{data.Substring (offset, count)})";
+			}
+		}
+
 		static string Fetch (string fields, int index, int uid, string subject, string flags, int? gmailId = null, bool gmail = true, int? modSeq = null,
-			int? copiedFrom = null)
+			int? copiedFrom = null, DownloadPeer? content = null)
 		{
 			const string headers = "List-Id: Updates <updates.example.test>\r\n\r\n";
 			const string text = "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 18 1)";
 			const string pdf = "(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 64 NIL (\"ATTACHMENT\" (\"FILENAME\" \"report.pdf\")))";
-			string structure = (copiedFrom ?? uid) == 7 ? $"({text}{pdf} \"MIXED\")" : text;
+			string structure = content?.Structure ?? ((copiedFrom ?? uid) == 7 ? $"({text}{pdf} \"MIXED\")" : text);
 			string identity = gmail ? $" X-GM-MSGID {gmailId ?? uid} X-GM-THRID {ulong.MaxValue} X-GM-LABELS (\"Work\")" : string.Empty;
 			string version = modSeq.HasValue ? $" MODSEQ ({modSeq})" : string.Empty;
 
 			return $"* {index} FETCH (UID {uid} FLAGS ({flags}){identity}{version} " +
-				$"INTERNALDATE \"01-Jan-2026 00:0{uid}:00 +0000\" RFC822.SIZE {Original.Length} PREVIEW \"Preview {uid}\" " +
+				$"INTERNALDATE \"01-Jan-2026 00:0{uid}:00 +0000\" RFC822.SIZE {(content == null ? Original.Length : 264000)} PREVIEW \"Preview {uid}\" " +
 				$"ENVELOPE (NIL \"{subject}\" ((\"Pat\" NIL \"pat\" \"example.test\")) NIL NIL NIL NIL NIL NIL \"<m{copiedFrom ?? uid}@example.test>\") " +
 				$"BODYSTRUCTURE {structure} BODY[{fields}] {{{headers.Length}}}\r\n{headers})";
 		}
 
 		static async Task ServeAsync (TcpListener listener, CancellationToken cancellationToken, List<string>? commands = null, bool writable = true,
 			bool repeated = false, bool gmail = true, bool uidPlus = false, bool interruptCopy = false, TaskCompletionSource? idling = null,
-			bool replaceDuringFetch = false, CancellationTokenSource? yieldAfterAll = null, bool rejectDiscovery = false)
+			bool replaceDuringFetch = false, CancellationTokenSource? yieldAfterAll = null, bool rejectDiscovery = false, DownloadPeer? content = null)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -125,10 +181,12 @@ namespace DoodleMail.Desktop.Tests
 						await writer.WriteLineAsync (Fetch (fields, 3, 9, "Arrival", string.Empty, gmail: false));
 					} else {
 						await writer.WriteLineAsync (Fetch (fields, 1, 4, "Parent", "\\Seen", gmail: gmail));
-						await writer.WriteLineAsync (Fetch (fields, 2, 7, "Update", flags, repeated ? 4 : 7, gmail));
+						await writer.WriteLineAsync (Fetch (fields, 2, 7, "Update", flags, repeated ? 4 : 7, gmail, content: content));
 						await writer.WriteLineAsync (Fetch (fields, 3, 8, "Discard", "\\Deleted", gmail: gmail));
 					}
-				} else if (command.StartsWith ("UID FETCH 4 (BODY.PEEK[]<0."))
+				} else if (content != null && command.Contains ("(BODY.PEEK["))
+					await writer.WriteLineAsync (content.Reply (command));
+				else if (command.StartsWith ("UID FETCH 4 (BODY.PEEK[]<0."))
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 4 BODY[]<0> {{{Original.Length}}}\r\n{Original})");
 				else if (command.StartsWith ("UID FETCH ") && command.Contains ("FLAGS")) {
 					if (!UniqueIdSet.TryParse (command.Split (' ')[2], out var ids))
@@ -1359,6 +1417,186 @@ namespace DoodleMail.Desktop.Tests
 			} finally {
 				directory.Delete (true);
 			}
+		}
+
+		/// <summary>
+		/// The two scopes edit different policies. An original already includes its files;
+		/// inheritance removes an override instead of copying the present account default.
+		/// </summary>
+		[AvaloniaTest]
+		public void OfflineDownloadChoicesKeepInheritanceSeparateFromOnDemand ()
+		{
+			var account = new ImapDownloadPolicy (ImapDownloadWindow.ThirtyDays, ImapDownloadLevel.TextAndRelated, true);
+			var folder = new ImapDownloadPolicy (ImapDownloadWindow.OnDemand);
+			var coverage = new ImapBodyCoverage (Guid.NewGuid (), 1, 2, true, 12, 3, 4, 0, 0, 0);
+			var dialog = new OfflineDownloadsWindow ("test", "INBOX", account, folder, coverage);
+
+			Assert.That (dialog.Policy, Is.EqualTo (folder));
+			Assert.That (dialog.Level.IsEnabled, Is.False);
+			dialog.Inherit.IsChecked = true;
+			Assert.That (dialog.Policy, Is.Null);
+			Assert.That (dialog.Options.IsEnabled, Is.False);
+			dialog.Scope.SelectedIndex = 1;
+			Assert.That (dialog.AccountDefault, Is.True);
+			Assert.That (dialog.Policy, Is.EqualTo (account));
+			dialog.Level.SelectedIndex = 2;
+			Assert.That (dialog.Policy, Is.EqualTo (account with { Level = ImapDownloadLevel.Original, IncludeAttachments = false }));
+			dialog.Scope.SelectedIndex = 0;
+			Assert.That (dialog.Policy, Is.EqualTo (folder));
+			dialog.Close ();
+		}
+
+		/// <summary>
+		/// A saved policy can select a previously unopened folder. Download only through
+		/// that mailbox, then reuse its Gmail text from the on-demand Inbox.
+		/// </summary>
+		[Test]
+		public async Task DiscoveredDownloadsRespectFolderOverridesAfterRestart ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var signal = new CancellationTokenSource ();
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var commands = new List<string> ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var book = new AccountBook (directory.FullName);
+			var store = new OfflineMailStore (directory.FullName, account.Id);
+			var inbox = Guid.NewGuid ();
+			var all = Guid.NewGuid ();
+
+			store.SaveImapHierarchy ([(inbox, "INBOX", '/', FolderAttributes.Inbox, null), (all, "Tous", '/', FolderAttributes.All, null)], token);
+			store.SetImapDownloadPolicy (new ImapDownloadPolicy (ImapDownloadWindow.All));
+			store.SetImapDownloadPolicy (new ImapDownloadPolicy (ImapDownloadWindow.OnDemand), inbox);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, commands, yieldAfterAll: signal, content: new DownloadPeer (signal));
+			try {
+				using var client = new ReplicaImapClient ();
+				var owner = new ReplicaAccount (account, directory.FullName, book, reader);
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+				await owner.KeepAsync (client, token);
+				await owner.SynchronizeAsync ("INBOX", token);
+				var folders = await owner.DiscoverAfterSelectionAsync (token);
+
+				Assert.That (folders.Single (f => f.Key == all).HasInventory, Is.False);
+				Assert.That (folders.Single (f => f.Key == inbox).DownloadsEnabled, Is.False);
+				await owner.WaitForUpdateAsync ("INBOX", token, token);
+				await owner.WaitForUpdateAsync ("INBOX", token, token);
+
+				Assert.That (client.Inbox.IsOpen, Is.True);
+				Assert.That (commands.Where (c => c.Contains ("(BODY.PEEK[")), Is.Not.Empty.And.All.StartsWith ("UID FETCH 5 "));
+				Assert.That (store.ReadImapBodyCoverage ([inbox], token).Complete, Is.EqualTo (1));
+				Assert.That (store.ReadImapBodyCoverage ([all], token).Complete, Is.EqualTo (1));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A handoff preserves the committed prefix, not a displayable body. After resuming,
+		/// the reader needs neither a connection grant nor a reconstructed original.
+		/// </summary>
+		[TestCase (false)]
+		[TestCase (true)]
+		public async Task BackgroundSectionsResumeAndRenderOffline (bool includeFiles)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var handoff = CancellationTokenSource.CreateLinkedTokenSource (stop.Token);
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			using var timing = ActionTiming.Start ("test.replica.sections");
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var commands = new List<string> ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+			var policy = new ImapDownloadPolicy (ImapDownloadWindow.All,
+				includeFiles ? ImapDownloadLevel.TextAndRelated : ImapDownloadLevel.Text, includeFiles);
+			var blocked = new TaskCompletionSource ().Task;
+			var path = Path.Combine (directory.FullName, "file.bin");
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, commands, content: new DownloadPeer (handoff));
+			try {
+				using var client = new ReplicaImapClient ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+				await owner.KeepAsync (client, token);
+				await owner.SynchronizeAsync ("INBOX", token);
+				var (store, key) = owner.Bind ("INBOX");
+				var offline = new ReplicaFolderSource (store, key, "INBOX", true);
+				var result = await offline.QueryCachedAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (1, 1, token))[1];
+
+				owner.SetDownloadPolicy (key, policy);
+				Assert.CatchAsync<OperationCanceledException> (() => owner.WaitForUpdateAsync ("INBOX", handoff.Token, token));
+				Assert.That (store.ReadImapBodyCoverage ([key], token).Partial, Is.EqualTo (1));
+				Assert.ThrowsAsync<FileNotFoundException> (() => offline.ReadAsync (row, token, timing, new MessageReadProgress (), blocked));
+				Assert.That (client.Inbox.IsOpen, Is.True);
+				await owner.WaitForUpdateAsync ("INBOX", token, token);
+				Assert.That (owner.BackgroundProblem, Is.Null);
+				Assert.That (commands.Count (c => c.Contains ("BODY.PEEK[1.1]<0.")), Is.EqualTo (1));
+				Assert.That (commands.Any (c => c.Contains ("BODY.PEEK[1.1]<262144.")), Is.True);
+				Assert.That (commands.Any (c => c.Contains ("BODY.PEEK[2]")), Is.EqualTo (includeFiles));
+				Assert.That (store.ReadImapBodyCoverage ([key], token).Complete, Is.EqualTo (3));
+
+				owner.SetDownloadPolicy (key, null);
+				var reopened = new OfflineMailStore (directory.FullName, account.Id);
+				var source = new ReplicaFolderSource (reopened, key, "INBOX", true);
+				var content = await source.ReadAsync (row, token, timing, new MessageReadProgress (), blocked);
+
+				Assert.That (reopened.ReadImapDownloadPolicy (key), Is.Null);
+				Assert.That (content.Headers.IsBodyOnly, Is.True);
+				Assert.That (content.Headers.Subject, Is.EqualTo ("Update"));
+				Assert.That (content.BodyMarkup.ToString (), Does.Contain ("Cached \u00e9").And.Not.Contain ("unsafe").And.Not.Contain ("Plain alternative"));
+				Assert.That (content.RemoteImages.Values.Single ().AbsoluteUri, Is.EqualTo ("https://example.test/remote.gif"));
+				Assert.That (content.Images.Count, Is.EqualTo (includeFiles ? 1 : 0));
+				if (includeFiles)
+					Assert.That (content.Images.Values.Single ().Bytes, Is.EqualTo (Encoding.ASCII.GetBytes ("GIF89a")));
+				Assert.Throws<FileNotFoundException> (() => source.OpenContent (row));
+				Assert.ThrowsAsync<FileNotFoundException> (() => source.ReadAsync (row with { Uid = new UniqueId (18, 7) },
+					token, timing, new MessageReadProgress (), blocked));
+				Assert.That (content.Attachments.Select (file => file.Name), Is.EqualTo (new[] { "same.bin", "same.bin" }));
+
+				var second = content.Attachments[1];
+
+				if (!includeFiles) {
+					Assert.ThrowsAsync<FileNotFoundException> (() => second.SaveAsync (section => source.OpenSectionAsync (row, section, token), path));
+					Assert.That (File.Exists (path), Is.False);
+					var attached = new ReplicaFolderSource (owner, "INBOX", true);
+
+					await second.SaveAsync (section => attached.OpenSectionAsync (row, section, token), path);
+				}
+
+				await second.SaveAsync (section => source.OpenSectionAsync (row, section, token), path);
+				Assert.That (File.ReadAllText (path), Is.EqualTo ("two"));
+				Assert.That (commands.Count (c => c.Contains ("BODY.PEEK[3]")), Is.EqualTo (1));
+				Assert.That (commands.Any (c => c.Contains ("BODY.PEEK[]")), Is.False);
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Never present the unverified inner text of a protected body as ordinary mail.
+		/// </summary>
+		[TestCase ("signed")]
+		[TestCase ("encrypted")]
+		public void ProtectedBodiesRequireTheOriginal (string subtype)
+		{
+			var body = new BodyPartMultipart (new ContentType ("multipart", subtype), string.Empty);
+			var text = new BodyPartText (new ContentType ("text", "plain"), "1") { ContentTransferEncoding = "7bit", Octets = 5 };
+			var summary = new ImapReplicaSummary (new Envelope (), body, 120, null, new HeaderSet (), new HeaderList (), null, null);
+			var part = new ImapMimeSection ("1", ImapSectionKind.BodyText, 5, 5, true);
+
+			body.BodyParts.Add (text);
+			Assert.That (ReplicaMessage.Read (summary, [part], _ => throw new AssertionException ("Unexpected section read."), default), Is.Null);
 		}
 
 		/// <summary>

@@ -28,7 +28,9 @@ namespace DoodleMail.Desktop {
 		/// <param name="encryption">Encryption status text, or null if there is no encryption notice.</param>
 		/// <param name="locked">True if the message still requires decryption.</param>
 		/// <param name="authentication">The selected card's background checks, which may still be running.</param>
-		internal MessageDetailsWindow (IReadOnlyList<ReaderSignature> signatures, string? encryption, bool locked, Task<MessageAuthentication?> authentication)
+		/// <param name="bodyOnly">True when the original was unavailable for signature checks.</param>
+		internal MessageDetailsWindow (IReadOnlyList<ReaderSignature> signatures, string? encryption, bool locked, Task<MessageAuthentication?> authentication,
+			bool bodyOnly = false)
 		{
 			InitializeComponent ();
 
@@ -37,7 +39,7 @@ namespace DoodleMail.Desktop {
 			Signatures.ItemsSource = signatures;
 			Signatures.IsVisible = signatures.Count > 0;
 			NoSignature.IsVisible = signatures.Count == 0;
-			SignatureStatus.Text = locked ? Localization.Reader.UnlockTheMessageToCheckItsSignature : Localization.Reader.NotSigned;
+			SignatureStatus.Text = bodyOnly ? Localization.Reader.OriginalRequired : locked ? Localization.Reader.UnlockTheMessageToCheckItsSignature : Localization.Reader.NotSigned;
 			_ = ShowAuthenticationAsync (authentication);
 		}
 
