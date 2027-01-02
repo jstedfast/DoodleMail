@@ -38,6 +38,43 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		/// <summary>
+		/// Measures the desktop's policy-driven prefetch pass with the same foreground reads as the
+		/// paired sample, which explicitly requests each original instead.
+		/// </summary>
+		[Test, Explicit ("Measures foreground latency during an uninterrupted background download pass.")]
+		public Task ReplicaPrefetchSample ()
+		{
+			const int count = 25000, originals = 2048;
+			var server = new Server (count, objectId: false);
+			var key = Guid.NewGuid ();
+
+			return WithReplicaAsync (server, async (path, client, inbox, _, token) => {
+				using var meter = new WalMeter (path, "replica.db");
+				var store = new OfflineMailStore (path, Guid.NewGuid ());
+
+				await store.SynchronizeImapFolderAsync (key, inbox, client.Capabilities, token);
+				store.SetImapDownloadPolicy (new ImapDownloadPolicy (ImapDownloadWindow.All, ImapDownloadLevel.Original));
+				var snapshot = store.CaptureImapResults ([key], MailSortField.Index, true, cancellationToken: token);
+				var members = snapshot.ReadRows (0, originals, token);
+
+				Assert.That (members.Count, Is.EqualTo (originals));
+				await MeasureOriginalSyncAsync ("Replica prefetch", meter, count, originals,
+					i => DownloadOriginalAsync (store, inbox, members[i].Thread.MembershipKey, token),
+					offset => CheckReplicaPage (snapshot, count, offset, token),
+					i => OpenReplicaOriginal (store, key, members[i].Thread.MembershipKey, members[i].Thread.UniqueId, token), token,
+					async start => {
+						await foreach (var item in store.PrefetchImapFolderAsync (store.AccountId, key, inbox, DateTimeOffset.UtcNow, token)) {
+							if (item.MembershipKey != members[start].Thread.MembershipKey || item.Section.Kind != ImapSectionKind.Original || !item.Section.IsComplete)
+								throw new InvalidDataException ("Wrong or incomplete prefetched original.");
+							if (++start == originals)
+								return;
+						}
+						throw new InvalidDataException ("The prefetch pass ended early.");
+					});
+			}, TimeSpan.FromMinutes (15), allowRanges: true, workDirectory: TestContext.CurrentContext.TestDirectory);
+		}
+
+		/// <summary>
 		/// Checks order, flag replay, foreground reads and partial body coverage on small caches.
 		/// </summary>
 		[Test, Explicit ("Checks comparison parity without estimating performance.")]
@@ -97,29 +134,9 @@ namespace DoodleMail.Storage.Tests
 
 					await inbox.OpenAsync (FolderAccess.ReadOnly, token);
 					await MeasureOriginalSyncAsync ("Replica", newMeter, count, originals,
-						async i => {
-							var part = await store.DownloadImapSectionAsync (store.AccountId, members[i].Thread.MembershipKey,
-								inbox, string.Empty, int.MaxValue, token);
-
-							if (!part.IsComplete)
-								throw new InvalidDataException ("Incomplete original.");
-						},
-						offset => {
-							var page = snapshot.ReadRows (offset, PageSize, token);
-
-							if (page.Count != PageSize || page.Any (row => row.Thread.UniqueId.Id != count - row.Thread.Position))
-								throw new InvalidDataException ("Wrong visible page.");
-						},
-						i => {
-							using var stream = new MemoryStream ();
-
-							store.CopyImapOriginalTo (key, members[i].Thread.MembershipKey, recent[i], stream, token);
-							stream.Position = 0;
-							using var message = MimeMessage.Load (stream, token);
-
-							if (message.MessageId != $"m{recent[i].Id}@example.test")
-								throw new InvalidDataException ("Wrong cached original.");
-						}, token);
+						i => DownloadOriginalAsync (store, inbox, members[i].Thread.MembershipKey, token),
+						offset => CheckReplicaPage (snapshot, count, offset, token),
+						i => OpenReplicaOriginal (store, key, members[i].Thread.MembershipKey, recent[i], token), token);
 
 					oldMeter.Start ();
 					using var indexer = new OfflineImapAccount.ContentIndexer ();
@@ -156,6 +173,34 @@ namespace DoodleMail.Storage.Tests
 			await ReportIndexSizesAsync (path, database);
 		}
 
+		static async Task DownloadOriginalAsync (OfflineMailStore store, IMailFolder inbox, Guid member, CancellationToken token)
+		{
+			var part = await store.DownloadImapSectionAsync (store.AccountId, member, inbox, string.Empty, int.MaxValue, token);
+
+			if (!part.IsComplete)
+				throw new InvalidDataException ("Incomplete original.");
+		}
+
+		static void CheckReplicaPage (OfflineMailStore.ImapResultSnapshot snapshot, int count, int offset, CancellationToken token)
+		{
+			var page = snapshot.ReadRows (offset, PageSize, token);
+
+			if (page.Count != PageSize || page.Any (row => row.Thread.UniqueId.Id != count - row.Thread.Position))
+				throw new InvalidDataException ("Wrong visible page.");
+		}
+
+		static void OpenReplicaOriginal (OfflineMailStore store, Guid key, Guid member, UniqueId uid, CancellationToken token)
+		{
+			using var stream = new MemoryStream ();
+
+			store.CopyImapOriginalTo (key, member, uid, stream, token);
+			stream.Position = 0;
+			using var message = MimeMessage.Load (stream, token);
+
+			if (message.MessageId != $"m{uid.Id}@example.test")
+				throw new InvalidDataException ("Wrong cached original.");
+		}
+
 		static async Task DownloadOriginalsAsync (int start, int end, Func<int, Task> download)
 		{
 			for (int i = start; i < end; i++)
@@ -163,7 +208,7 @@ namespace DoodleMail.Storage.Tests
 		}
 
 		static async Task MeasureOriginalSyncAsync (string label, WalMeter meter, int count, int originals, Func<int, Task> download,
-			Action<int> page, Action<int> open, CancellationToken token)
+			Action<int> page, Action<int> open, CancellationToken token, Func<int, Task>? prefetch = null)
 		{
 			const int retained = 8;
 			var pages = new List<double> ();
@@ -177,7 +222,7 @@ namespace DoodleMail.Storage.Tests
 
 			// Only the writer uses IMAP. Alternate independent cached reads as in the preview benchmark.
 			meter.Start ();
-			var sync = DownloadOriginalsAsync (retained, originals, download);
+			var sync = prefetch != null ? prefetch (retained) : DownloadOriginalsAsync (retained, originals, download);
 
 			try {
 				while (!sync.IsCompleted) {

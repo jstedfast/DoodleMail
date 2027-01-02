@@ -176,10 +176,9 @@ namespace DoodleMail.Storage
 
 		readonly record struct DownloadTarget (long Uid, long Id, Guid Message, Guid Member, string Section);
 
-		List<DownloadTarget> ReadDownloadBatch (Guid key, IMailFolder folder, DateTimeOffset asOf, long before, long after,
+		List<DownloadTarget> ReadDownloadBatch (SqliteConnection db, Guid key, IMailFolder folder, DateTimeOffset asOf, long before, long after,
 			CancellationToken cancellationToken)
 		{
-			using var db = Open ();
 			using var tx = db.BeginTransaction (deferred: true);
 			using var cmd = Command (tx, """
 				SELECT id FROM imap_folders WHERE stable=$key AND name=$name AND mailbox_id IS $mailbox
@@ -225,8 +224,9 @@ namespace DoodleMail.Storage
 		/// </summary>
 		/// <remarks>
 		/// The caller serializes access to the borrowed selection on a <see cref="ReplicaImapClient"/>.
-		/// No command or transaction spans a yield. Stop to service another folder; a new enumeration
-		/// resumes durable prefixes, skips complete shared sections and reevaluates the current policy.
+		/// Each pass owns one SQLite connection, but no command or transaction spans a yield.
+		/// Stop to service another folder; the next pass resumes durable prefixes, skips complete
+		/// shared sections and reevaluates the current policy.
 		/// A pass visits descending UIDs, not sequence numbers. Arrivals during a pass wait for the next pass.
 		/// </remarks>
 		/// <param name="authenticatedAccount">Account owning the authenticated connection.</param>
@@ -244,6 +244,10 @@ namespace DoodleMail.Storage
 			if (authenticatedAccount != accountId || folder is not ReplicaImapClient.ReplicaFolder selected || !selected.IsOpen)
 				throw new InvalidOperationException ("Select a mailbox on this account's ReplicaImapClient.");
 
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			// Avoid a last-connection WAL checkpoint between consecutive ranges.
+			using var db = Open ();
 			uint validity = selected.UidValidity;
 			long before = long.MaxValue, after = 0;
 
@@ -253,7 +257,7 @@ namespace DoodleMail.Storage
 				if (selected.UidValidity != validity)
 					throw new InvalidOperationException ("The mailbox generation changed during background downloads.");
 
-				var batch = ReadDownloadBatch (folderKey, selected, asOf, before, after, cancellationToken);
+				var batch = ReadDownloadBatch (db, folderKey, selected, asOf, before, after, cancellationToken);
 
 				if (batch.Count == 0)
 					yield break;
@@ -263,7 +267,7 @@ namespace DoodleMail.Storage
 					after = target.Id;
 
 					while (true) {
-						var part = await DownloadRangeAsync (target.Member, selected, target.Section, int.MaxValue, asOf, cancellationToken).ConfigureAwait (false);
+						var part = await DownloadRangeAsync (db, target.Member, selected, target.Section, int.MaxValue, asOf, cancellationToken).ConfigureAwait (false);
 
 						if (part == null)
 							break;

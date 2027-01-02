@@ -48,6 +48,10 @@ namespace DoodleMail.Storage
 
 	public sealed partial class OfflineMailStore
 	{
+		// A reader recording last use competes with each downloaded range for SQLite's
+		// writer lock. Let it wait for the current commit rather than poll between commits.
+		readonly Lock contentWriter = new Lock ();
+
 		static ImapMimeSection ReadSection (SqliteDataReader reader)
 		{
 			return new ImapMimeSection (reader.GetString (0), (ImapSectionKind) reader.GetInt32 (1), reader.GetInt64 (2),
@@ -171,11 +175,13 @@ namespace DoodleMail.Storage
 			if (folder is not ReplicaImapClient.ReplicaFolder selected || !folder.IsOpen)
 				throw new InvalidOperationException ("Select a mailbox on a ReplicaImapClient before downloading content.");
 
-			return await DownloadRangeAsync (membershipKey, selected, section, maxBytes, null, cancellationToken).ConfigureAwait (false)
+			using var db = Open ();
+
+			return await DownloadRangeAsync (db, membershipKey, selected, section, maxBytes, null, cancellationToken).ConfigureAwait (false)
 				?? throw new InvalidOperationException ("The requested section was not downloaded.");
 		}
 
-		async Task<ImapMimeSection?> DownloadRangeAsync (Guid membershipKey, ReplicaImapClient.ReplicaFolder folder,
+		async Task<ImapMimeSection?> DownloadRangeAsync (SqliteConnection db, Guid membershipKey, ReplicaImapClient.ReplicaFolder folder,
 			string section, int maxBytes, DateTimeOffset? automatic, CancellationToken cancellationToken)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
@@ -183,7 +189,6 @@ namespace DoodleMail.Storage
 			if (!folder.IsOpen)
 				throw new InvalidOperationException ("The IMAP selection changed before the download.");
 
-			using var db = Open ();
 			using var selection = new Selection (folder);
 			using var cmd = db.CreateCommand ();
 			int count = folder.Count;
@@ -233,9 +238,9 @@ namespace DoodleMail.Storage
 			}
 
 			var bytes = await folder.FetchRangeAsync (uid, part, maxBytes, cancellationToken).ConfigureAwait (false);
+			using var writer = contentWriter.EnterScope ();
 
 			cancellationToken.ThrowIfCancellationRequested ();
-
 			selection.Check (uid.Validity, count);
 
 			using var tx = db.BeginTransaction ();

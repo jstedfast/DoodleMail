@@ -71,9 +71,12 @@ namespace DoodleMail.Storage
 				""";
 			cmd.Parameters.AddWithValue ("$id", id);
 			cmd.Parameters.AddWithValue ("$generation", generation);
-			cmd.Parameters.AddWithValue ("$time", DateTimeOffset.UtcNow.UtcTicks);
 			cmd.Parameters.AddWithValue ("$incarnation", incarnation);
-			return cmd.ExecuteNonQuery () == 1;
+
+			lock (contentWriter) {
+				cmd.Parameters.AddWithValue ("$time", DateTimeOffset.UtcNow.UtcTicks);
+				return cmd.ExecuteNonQuery () == 1;
+			}
 		}
 
 		/// <summary>

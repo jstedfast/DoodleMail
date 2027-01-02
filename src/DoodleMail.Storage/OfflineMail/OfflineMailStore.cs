@@ -349,7 +349,10 @@ namespace DoodleMail.Storage
 				db.CreateCollation ("IMAP_TEXT", StringComparer.OrdinalIgnoreCase.Compare);
 
 				using var cmd = db.CreateCommand ();
-				cmd.CommandText = "PRAGMA synchronous=FULL";
+
+				// Let SQLite retry short lock conflicts before Microsoft.Data.Sqlite sleeps for
+				// 150 ms. Even setting synchronous can race the last connection's WAL checkpoint.
+				cmd.CommandText = "PRAGMA busy_timeout=100; PRAGMA synchronous=FULL";
 				cmd.ExecuteNonQuery ();
 				return db;
 			} catch {
