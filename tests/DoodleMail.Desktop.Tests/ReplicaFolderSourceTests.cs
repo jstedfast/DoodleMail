@@ -207,7 +207,8 @@ namespace DoodleMail.Desktop.Tests
 
 		static async Task ServeAsync (TcpListener listener, CancellationToken cancellationToken, List<string>? commands = null, bool writable = true,
 			bool repeated = false, bool gmail = true, bool uidPlus = false, bool interruptCopy = false, TaskCompletionSource? idling = null,
-			bool replaceDuringFetch = false, CancellationTokenSource? yieldAfterAll = null, bool rejectDiscovery = false, DownloadPeer? content = null)
+			bool replaceDuringFetch = false, CancellationTokenSource? yieldAfterAll = null, bool rejectDiscovery = false, DownloadPeer? content = null,
+			Func<bool>? filed = null)
 		{
 			using var socket = await listener.AcceptTcpClientAsync (cancellationToken);
 			using var stream = socket.GetStream ();
@@ -255,6 +256,10 @@ namespace DoodleMail.Desktop.Tests
 						continue;
 					}
 					bool inbox = selected == "INBOX";
+
+					if (selected == "Projects" && filed != null)
+						copied = filed ();
+
 					int count = inbox ? 3 : (selected == "Tous" || copied && selected == "Projects") ? 1 : 0;
 
 					await writer.WriteLineAsync ($"* {count} EXISTS\r\n* FLAGS (\\Seen \\Flagged \\Answered \\Deleted)\r\n* OK [UIDVALIDITY {(inbox ? 17 : 18)}] valid\r\n* OK [UIDNEXT {(inbox ? 9 : 5 + count)}] next");
@@ -291,7 +296,9 @@ namespace DoodleMail.Desktop.Tests
 				} else if (command.StartsWith ("UID FETCH ") && command.Contains ("ENVELOPE")) {
 					var fields = command[command.IndexOf ("HEADER.FIELDS", StringComparison.Ordinal)..command.IndexOf (']')];
 
-					if (selected == "Projects" && copied) {
+					if (selected == "Projects" && filed != null && copied) {
+						await writer.WriteLineAsync (Fetch (fields, 1, 5, "Parent", "\\Seen", gmail: false, copiedFrom: 4));
+					} else if (selected == "Projects" && copied) {
 						await writer.WriteLineAsync (Fetch (fields, 1, 5, "Update", flags, gmail: false, copiedFrom: 7));
 					} else if (replaced) {
 						Assert.That (command, Does.StartWith ("UID FETCH 9 "));
@@ -309,6 +316,8 @@ namespace DoodleMail.Desktop.Tests
 					await writer.WriteLineAsync (await content.ReplyAsync (command, cancellationToken));
 				else if (command.StartsWith ("UID FETCH 4 (BODY.PEEK[]<0."))
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 4 BODY[]<0> {{{Original.Length}}}\r\n{Original})");
+				else if (selected == "Projects" && filed != null && copied && command.StartsWith ("UID FETCH 5 (BODY.PEEK[]<0."))
+					await writer.WriteLineAsync ($"* 1 FETCH (UID 5 BODY[]<0> {{{Original.Length}}}\r\n{Original})");
 				else if (command.StartsWith ("UID FETCH ") && command.Contains ("FLAGS")) {
 					if (!UniqueIdSet.TryParse (command.Split (' ')[2], out var ids))
 						throw new AssertionException ("Invalid UID set: " + command);
@@ -812,6 +821,80 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (commands.Last (), Is.EqualTo ("NOOP"));
 			} finally {
 				resume.TrySetResult ();
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A mapped folder without a special-use attribute is inventoried in the background.
+		/// Delivery on another connection can then add or remove a UID while the reader has
+		/// that folder open. Neither observation may send unrelated queued edits.
+		/// </summary>
+		[TestCase (true)]
+		[TestCase (false)]
+		public async Task DeliveryRefreshObservesTheMappedMailboxWithoutReplayingEdits (bool draft)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var commands = new List<string> ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Other, "test", "example.test", 993) {
+				Drafts = draft ? "Projects" : null,
+				Sent = draft ? null : "Projects",
+				ServerSavesSent = !draft
+			};
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var name = FilingFolder.For (account, draft)!;
+			var source = new ReplicaFolderSource (owner, name, true);
+			var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook, false);
+			bool filed = false;
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, commands, gmail: false, uidPlus: true, filed: () => Volatile.Read (ref filed));
+			try {
+				using var client = new ReplicaImapClient ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+				await owner.KeepAsync (client, token);
+				await owner.SynchronizeAsync ("INBOX", token);
+				await owner.DiscoverAfterSelectionAsync (token);
+				await owner.WaitForUpdateAsync ("INBOX", token, token);
+
+				Assert.That (owner.ReadFolders ().Single (folder => folder.FullName == name).Count, Is.Zero);
+				await owner.SynchronizeAsync (name, token);
+
+				var inbox = owner.Store.ReadImapPage ([owner.Bind ("INBOX").Key], 0, 3);
+				var key = inbox.Messages.Single (m => m.Memberships.Single ().UniqueId.Id == 7).Memberships.Single ().Key;
+				var edit = owner.Store.QueueImapFlag (inbox, key, MessageFlags.Seen, true);
+
+				Volatile.Write (ref filed, true);
+				await owner.RefreshDeliveryAsync (name, token);
+
+				var result = await source.QueryCachedAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+
+				Assert.That (row.Uid.Validity, Is.EqualTo (18));
+				Assert.That (row.Uid.Id, Is.EqualTo (5));
+				using (var stream = await source.OpenSectionAsync (row, string.Empty, token))
+				using (var message = MimeMessage.Load (stream))
+					Assert.That (message.Subject, Is.EqualTo ("Parent"));
+
+				var reopened = new ReplicaFolderSource (new OfflineMailStore (directory.FullName, account.Id), owner.Bind (name).Key, name, true);
+
+				using (var stream = reopened.OpenContent (row))
+					Assert.That (stream.Length, Is.EqualTo (Original.Length));
+
+				Volatile.Write (ref filed, false);
+				await owner.RefreshDeliveryAsync (name, token);
+
+				Assert.That ((await source.QueryCachedAsync (query, token)).Count, Is.Zero);
+				Assert.Throws<FileNotFoundException> (() => reopened.OpenContent (row));
+				Assert.That (owner.Store.ReadOldestImapEdit ()?.Id, Is.EqualTo (edit));
+				Assert.That (commands.Any (command => command.StartsWith ("UID STORE ") || command.StartsWith ("APPEND ")), Is.False);
+			} finally {
 				await peer;
 				directory.Delete (true);
 			}

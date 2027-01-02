@@ -1279,7 +1279,7 @@ namespace DoodleMail.Desktop
 			ScheduleSmartFolderCounts ();
 
 			if (IsRemote && IsDraftFolder (location) && search is { Combined: false } && search.Target == location) {
-				StartSortedList (search.Text, retainDraftRows: true);
+				StartSortedList (search.Text, retainDraftRows: true, changedFolders: new HashSet<Location> { location });
 			} else if (search == null || search.Text.Length == 0) {
 				OnFolderSelected (location);
 			} else {

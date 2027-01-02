@@ -187,7 +187,8 @@ namespace DoodleMail.Desktop
 					Schedule (folder);
 			}
 
-			foreach (var folder in saved.Where (folder => folder.HasInventory || folder.DownloadsEnabled || folder.FullName == Account.Archive || folder.FullName == "INBOX"))
+			foreach (var folder in saved.Where (folder => folder.HasInventory || folder.DownloadsEnabled || folder.FullName == Account.Archive ||
+				folder.FullName == Account.Drafts || folder.FullName == Account.Sent || folder.FullName == "INBOX"))
 				Schedule (folder);
 
 			return saved;
@@ -394,33 +395,69 @@ namespace DoodleMail.Desktop
 			folder.ModSeqChanged += Changed;
 		}
 
-		async Task RefreshInventoryAsync (ReplicaImapClient client, string name, CancellationToken cancellationToken)
+		async Task RefreshInventoryAsync (ReplicaImapClient client, string name, CancellationToken cancellationToken, bool reselect = false)
 		{
 			var (replica, key) = Bind (name);
 			var folder = await client.GetFolderAsync (name, cancellationToken).ConfigureAwait (false);
 
 			if (folder.FullName != name)
 				throw new InvalidOperationException ("The selected mailbox does not match the replica folder.");
-			if (!folder.IsOpen)
+			if (!folder.IsOpen || reselect && !folder.Supports (FolderFeature.ModSequences))
 				await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
 
 			var epoch = MailboxPositions.Epoch.Observe (folder);
 
-			Observe (folder);
-			observedRevision = null;
+			if (client == session) {
+				Observe (folder);
+				observedRevision = null;
+			}
+
 			for (int attempt = 0; ; attempt++) {
 				long membership = epoch.MembershipRevision;
 
-				changed = false;
+				if (client == session)
+					changed = false;
+
 				try {
 					await replica.SynchronizeImapFolderAsync (key, folder, client.Capabilities, cancellationToken).ConfigureAwait (false);
-					observedRevision = epoch.Revision;
+
+					if (client == session)
+						observedRevision = epoch.Revision;
+
 					return;
 				} catch (InvalidOperationException) when (attempt == 0 && folder.IsOpen && epoch.MembershipRevision != membership) {
 					// Restart a displaced UID inventory once, never the journal pass that follows it.
 					ActionTiming.Connection (client).Mark ("replica.inventory-changed");
 				}
 			}
+		}
+
+		/// <summary>
+		/// Reconciles the exact mailbox changed by an independent delivery connection.
+		/// </summary>
+		/// <remarks>
+		/// Run on the folder queue, outside the archive's submission and filing callbacks.
+		/// Observe server-assigned UIDs and flags even when APPEND supplied no receipt or
+		/// the server saved its own copy. Never replay edits or replace another account's
+		/// reader. A failed refresh leaves delivery complete and inventory retryable.
+		/// </remarks>
+		internal async Task RefreshDeliveryAsync (string name, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			if (connection.For (Account.Id) is ReplicaImapClient) {
+				var client = await ClientAsync (cancellationToken).ConfigureAwait (false);
+
+				await RefreshInventoryAsync (client, name, cancellationToken, reselect: true).ConfigureAwait (false);
+			} else {
+				using var client = new ReplicaImapClient ();
+
+				await AccountSignIn.ConnectIndependentClientAsync (book, Account, client, cancellationToken).ConfigureAwait (false);
+				await RefreshInventoryAsync (client, name, cancellationToken).ConfigureAwait (false);
+			}
+
+			background.Remove (name);
+			ScheduleSelectedDownload (name);
 		}
 
 		// The first selected result has already been published. Only the serialized queue

@@ -92,8 +92,7 @@ namespace DoodleMail.Desktop
 		ReplicaAccount? ReplicaFor (Location target, SearchArea area)
 		{
 			return target is { Kind: Destination.Account, Account: { } account } &&
-				replicaAccount?.Account == account && area.Scope != SearchScope.AllAccounts &&
-				(area.Scope != SearchScope.CurrentFolder || !IsDraftFolder (target)) ? replicaAccount : null;
+				replicaAccount?.Account == account && area.Scope != SearchScope.AllAccounts ? replicaAccount : null;
 		}
 
 		FolderQuery ParseListQuery (Location target, SearchArea area, string text, MailSortField field, bool descending,

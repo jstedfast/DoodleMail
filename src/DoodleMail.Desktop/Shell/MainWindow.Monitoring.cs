@@ -662,7 +662,11 @@ namespace DoodleMail.Desktop
 				var replica = state.Folder as ReplicaFolderSource;
 
 				if (replica != null) {
-					if (replica.Account == null || (state.FullResult ?? state.Cached)?.Replica == null || state.Target != target)
+					// Online Drafts waits for the watcher to replace superseded revisions.
+					// If synchronization fails, it publishes the saved inventory instead.
+					bool awaitingDrafts = state.ReplicaRefreshPending && state.Query.CanMatch && IsDraftFolder (target);
+
+					if (replica.Account == null || state.Target != target || !awaitingDrafts && (state.FullResult ?? state.Cached)?.Replica == null)
 						return;
 				} else if (state.Server == null && !acknowledgedFolders.Any (entry => entry.Account!.Id == target.Account.Id) &&
 					!await Task.Run (() => ImapInbox.HasPendingChanges (target.Account), stop))

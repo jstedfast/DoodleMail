@@ -732,7 +732,7 @@ namespace DoodleMail.Desktop
 			var remote = first ? state.Folder as ImapFolderSource : null;
 			bool useCache = remote != null && state.Query.CanSearchCache && movePreview == null && !retainDraftRows &&
 				!(state.PreserveViewport && state.Query.IsFiltered);
-			bool deferDraftCache = useCache && !state.Query.IsFiltered && IsDraftFolder (state.Target) &&
+			bool deferDraftCache = (useCache || state.ReplicaRefreshPending) && !state.Query.IsFiltered && IsDraftFolder (state.Target) &&
 				connection.For (state.Target.Account!.Id) != null;
 			bool progressive = useCache && state.Query.IsFiltered;
 			bool deferScan = progressive && state.Query is { Filter: FolderFilter.Flagged, Text.Length: 0 };
@@ -759,7 +759,7 @@ namespace DoodleMail.Desktop
 				var stop = request.Token;
 
 				try {
-					if (state.ReplicaRefreshPending && state.Folder is ReplicaFolderSource saved) {
+					if (state.ReplicaRefreshPending && !deferDraftCache && state.Folder is ReplicaFolderSource saved) {
 						try {
 							await ShowReplicaAsync (state, saved, Localization.Shell.RefreshingFolder, stop);
 						} finally {

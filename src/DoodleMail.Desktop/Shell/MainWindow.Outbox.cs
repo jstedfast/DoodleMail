@@ -12,6 +12,7 @@ namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
 		readonly CancellationTokenSource deliveryStop = new CancellationTokenSource ();
+		readonly HashSet<Location> pendingDeliveryRefreshes = [];
 		Task delivery = Task.CompletedTask;
 
 		MailAccount FilingAccount (Guid id)
@@ -56,6 +57,7 @@ namespace DoodleMail.Desktop {
 					await AccountSignIn.FileImapAsync (book, account, folder, message, id, draft, cancellationToken).ConfigureAwait (false);
 				}
 
+				NotifyReplicaDelivery (account, folder);
 				return true;
 			}, MarkOriginalAnsweredAsync, target => Dispatcher.UIThread.Post (() => ShowAnswered (target)), async (id, accountId, cancellationToken) => {
 				var account = FilingAccount (accountId);
@@ -68,6 +70,7 @@ namespace DoodleMail.Desktop {
 
 				var receipt = await AccountSignIn.FileImapAsync (book, account, upload.Folder, message, id, true, upload.Retry, cancellationToken).ConfigureAwait (false);
 
+				NotifyReplicaDelivery (account, upload.Folder);
 				return (receipt?.Validity ?? 0, receipt?.Id ?? 0);
 			}, DeletePreviousDraftAsync);
 
@@ -90,6 +93,7 @@ namespace DoodleMail.Desktop {
 				var uid = new UniqueId (revision.Validity, revision.RemoteUid);
 
 				await AccountSignIn.DeleteDraftAsync (folder, uid, () => client.Capabilities.Contains (ImapCapability.UidPlus), cancellationToken).ConfigureAwait (false);
+				NotifyReplicaDelivery (account, revision.RemoteFolder!);
 			} catch (FolderNotFoundException) {
 				// The captured mailbox no longer exists. Do not consult today's Drafts mapping.
 			}
@@ -107,9 +111,60 @@ namespace DoodleMail.Desktop {
 
 			try {
 				var folder = await client.GetFolderAsync (target.Folder!, cancellationToken).ConfigureAwait (false);
-				return await AccountSignIn.MarkAnsweredAsync (folder, new UniqueId (target.UidValidity, target.Uid), cancellationToken).ConfigureAwait (false);
+				var applied = await AccountSignIn.MarkAnsweredAsync (folder, new UniqueId (target.UidValidity, target.Uid), cancellationToken).ConfigureAwait (false);
+
+				NotifyReplicaDelivery (account, target.Folder!);
+				return applied;
 			} catch (FolderNotFoundException) {
 				return false;
+			}
+		}
+
+		void NotifyReplicaDelivery (MailAccount account, string folder)
+		{
+			// Cache maintenance must never turn a successful remote write into a filing retry.
+			Dispatcher.UIThread.Post (() => {
+				if (deliveryStop.IsCancellationRequested || replicaAccount is not { } owner || owner.Account != account)
+					return;
+
+				var target = new Location (Destination.Account, account, folder);
+
+				if (pendingDeliveryRefreshes.Add (target))
+					QueueFolderWork (previous => RefreshDeliveryAsync (previous, owner, target), preview: true);
+			});
+		}
+
+		async Task RefreshDeliveryAsync (Task previous, ReplicaAccount owner, Location target)
+		{
+			await previous;
+			pendingDeliveryRefreshes.Remove (target);
+
+			var stop = deliveryStop.Token;
+
+			if (stop.IsCancellationRequested || owner != replicaAccount)
+				return;
+
+			string? warning = null;
+
+			try {
+				await Task.Run (() => owner.RefreshDeliveryAsync (target.Folder, stop), stop);
+				await RefreshReplicaFoldersAsync (owner, stop);
+			} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
+				return;
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException) {
+				warning = string.Format (Localization.Shell.ReplicaSyncFailed, ex.Message);
+				ShowTemporaryStatus (warning);
+			}
+
+			if (stop.IsCancellationRequested || owner != replicaAccount || search is not { Busy: false } state || state.Target != location)
+				return;
+
+			// Even an interrupted inventory can invalidate positions in other mailboxes.
+			if (state.Combined) {
+				if (state.Replica?.Owner == owner)
+					StartSortedList (state.Text, preserveViewport: true);
+			} else if (state.Folder is ReplicaFolderSource source && source.Account == owner) {
+				await ShowReplicaAsync (state, source, warning ?? state.ReplicaWarning, stop);
 			}
 		}
 
@@ -145,7 +200,8 @@ namespace DoodleMail.Desktop {
 
 			try {
 				if (location.Kind == Destination.Outbox || filed && (location is { Kind: Destination.Local, LocalId: LocalMailbox.Sent or LocalMailbox.Drafts } ||
-					IsRemote && location.Account is { } account && (location.Folder == account.Sent || location.Folder == account.Drafts)))
+					IsRemote && location.Account is { } account && (location.Folder == account.Sent || location.Folder == account.Drafts) &&
+					search is not { Combined: false, Folder: ReplicaFolderSource } && search?.Replica?.Owner.Account != account))
 					OnRefreshFolder (this, new RoutedEventArgs ());
 
 				ShowSubmission ();
