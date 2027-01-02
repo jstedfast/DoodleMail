@@ -19,6 +19,14 @@ namespace DoodleMail.Desktop
 		readonly Dictionary<Location, ReplicaFilingTargets> targets = [];
 		readonly Dictionary<uint, int> inboxPositions = [];
 
+		ReplicaSearch (ReplicaSearch original, int position)
+		{
+			Owner = original.Owner;
+			Store = original.Store;
+			folders = original.folders;
+			Snapshot = original.Snapshot.SelectPositions ([position]);
+		}
+
 		/// <summary>
 		/// Tests account coverage before folder predicates can hide a missing mailbox. An Inbox
 		/// alone suffices for the Unified Inbox, but not for an account or subtree search.
@@ -37,7 +45,7 @@ namespace DoodleMail.Desktop
 		/// supplies the names needed to resolve each operand independently on this thread.
 		/// </summary>
 		internal ReplicaSearch (ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
-			bool hideDeleted, CancellationToken cancellationToken)
+			bool hideDeleted, CancellationToken cancellationToken, bool trackContent = false)
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
@@ -87,7 +95,7 @@ namespace DoodleMail.Desktop
 			}
 
 			Snapshot = conversation != null ? CaptureConversation (Store, evidence, cancellationToken) :
-				Store.CaptureImapSearch (plans, order.Field, order.Descending, order.Natural?.Topic.Length > 0, cancellationToken);
+				Store.CaptureImapSearch (plans, order.Field, order.Descending, trackContent || order.Natural?.Topic.Length > 0, cancellationToken);
 
 			if (Snapshot.Revision != revision)
 				throw new MailboxPositionsChangedException ();
@@ -121,7 +129,10 @@ namespace DoodleMail.Desktop
 			return Complete ? targets.GetValueOrDefault (folder) : null;
 		}
 
-		SearchHit Hit (ImapListRow item)
+		/// <summary>
+		/// Binds a projected row from this snapshot to its original mailbox and occurrence.
+		/// </summary>
+		internal SearchHit Hit (ImapListRow item)
 		{
 			var (target, path, highlights) = folders[item.FolderKey];
 			var row = ReplicaFolderSource.Row (Store.AccountId, item, highlights) with {
@@ -138,6 +149,55 @@ namespace DoodleMail.Desktop
 		internal SearchHit[] ReadHits (CancellationToken cancellationToken)
 		{
 			return ProjectRows (Snapshot, Hit, cancellationToken);
+		}
+
+		/// <summary>
+		/// Keeps a single result slot for a citation or agent handle, without retaining the
+		/// entire mailbox order or granting any filing targets.
+		/// </summary>
+		internal static SearchHit Retain (SearchHit hit)
+		{
+			if (hit.Replica is not { } binding)
+				return hit;
+
+			if (hit.Entry is not InboxRow { ReplicaPosition: int position } row)
+				throw new MailboxPositionsChangedException ();
+
+			var search = new ReplicaSearch (binding.Search, position);
+
+			return new SearchHit (hit.Folder, hit.Path, row with { ReplicaPosition = 0 }, null) { Replica = (search, binding.Message) };
+		}
+
+		/// <summary>
+		/// Reopens the exact occurrence with current flags. Another surviving Gmail placement
+		/// cannot take over a citation or an already authorized message handle.
+		/// </summary>
+		internal SearchHit? Refresh (SearchHit hit, CancellationToken cancellationToken)
+		{
+			if (hit.Replica is not { } binding || binding.Search != this || hit.Folder.Account != Owner.Account ||
+				hit.Entry is not InboxRow { ReplicaPosition: int position } row || row.Headers.AccountId != Store.AccountId ||
+				row.ReplicaMessageKey != binding.Message)
+				return null;
+
+			var current = Snapshot.ReadRows (position, 1, cancellationToken).SingleOrDefault ();
+
+			if (current == null || current.MessageKey != binding.Message || current.FolderKey != Owner.Bind (hit.Folder.Folder).Key ||
+				current.Thread.MembershipKey != row.Key || current.Thread.UniqueId.Validity != row.Uid.Validity || current.Thread.UniqueId != row.Uid)
+				return null;
+
+			return Hit (current);
+		}
+
+		/// <summary>
+		/// Reads at most the requested number of leading hits, keeping the original
+		/// positions for agent handles without loading the rest of a large result.
+		/// </summary>
+		internal SearchHit[] ReadFirstHits (int limit, CancellationToken cancellationToken)
+		{
+			var positions = Enumerable.Range (0, Math.Min (limit, Snapshot.Count)).ToArray ();
+			var first = Snapshot.SelectPositions (positions, cancellationToken);
+
+			return ProjectRows (first, Hit, cancellationToken);
 		}
 
 		Task<IReadOnlyDictionary<int, object>> ReadCandidatesAsync (int start, int count, CancellationToken cancellationToken)
@@ -303,29 +363,49 @@ namespace DoodleMail.Desktop
 				!matches.Contains (selected))
 				throw new MailboxPositionsChangedException ();
 
-			int anchor = inventory.Snapshot.FindPosition (Snapshot, position);
+			var filtered = matches.Where (hit => hit.Replica?.Search == this).ToDictionary (hit => hit.Replica!.Value.Message);
+			var cards = inventory.ReadConversation (Snapshot, position, filtered, cancellationToken);
+
+			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+				throw new MailboxPositionsChangedException ();
+
+			return (cards, cards.Where (hit => hit.Replica?.Search == this).Select (ConversationRow.Key).ToHashSet ());
+		}
+
+		/// <summary>
+		/// Expands an exact occurrence within this cached inventory, preserving the requested
+		/// placements of matching messages even when another label would represent them.
+		/// </summary>
+		/// <remarks>
+		/// A cache-only caller may use a partial inventory. Its revision must remain stable
+		/// while resolving the thread, but the original handle may predate new replies.
+		/// </remarks>
+		internal SearchHit[] ReadConversation (OfflineMailStore.ImapResultSnapshot original, int position,
+			IReadOnlyDictionary<Guid, SearchHit> filtered, CancellationToken cancellationToken)
+		{
+			int anchor = Snapshot.FindPosition (original, position);
+
 			if (anchor < 0)
 				throw new MailboxPositionsChangedException ();
 
-			var index = BuildThreadIndex (inventory.ReadThreadRows (cancellationToken), cancellationToken);
+			var index = BuildThreadIndex (ReadThreadRows (cancellationToken), cancellationToken);
 			var positions = index.Expand ([anchor], cancellationToken);
-			var filtered = matches.Where (hit => hit.Replica?.Search == this).ToDictionary (hit => hit.Replica!.Value.Message);
 			var cards = new List<SearchHit> (positions.Count);
 
 			foreach (var (start, count) in Runs (positions.Order ().ToArray ())) {
-				var rows = inventory.Snapshot.ReadRows (start, count, cancellationToken);
+				var rows = Snapshot.ReadRows (start, count, cancellationToken);
 
 				if (rows.Count != count)
 					throw new MailboxPositionsChangedException ();
+
 				foreach (var row in rows)
-					cards.Add (filtered.TryGetValue (row.MessageKey, out var hit) ? hit : inventory.Hit (row));
+					cards.Add (filtered.TryGetValue (row.MessageKey, out var hit) ? hit : Hit (row));
 			}
 
 			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
 				throw new MailboxPositionsChangedException ();
 
-			return (cards.OrderByDescending (hit => hit.Received).ToArray (),
-				cards.Where (hit => hit.Replica?.Search == this).Select (ConversationRow.Key).ToHashSet ());
+			return cards.OrderByDescending (hit => hit.Received).ToArray ();
 		}
 
 		/// <summary>

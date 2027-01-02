@@ -14,10 +14,18 @@ namespace DoodleMail.Desktop {
 	internal sealed record SearchMembership (Location Folder, string Path, Guid Id, DateTimeOffset? Received, long? LocalUid = null)
 	{
 		/// <summary>
+		/// Gets the captured replica occurrence, which must never be resolved in the legacy cache.
+		/// </summary>
+		internal SearchHit? ReplicaHit { get; init; }
+
+		/// <summary>
 		/// Reads the current cached summary, or null if this copy left the original mailbox.
 		/// </summary>
 		internal SearchHit? Resolve (LocalStore archive, CancellationToken cancellationToken)
 		{
+			if (ReplicaHit != null)
+				return ReplicaHit.Replica?.Search.Refresh (ReplicaHit, cancellationToken);
+
 			IFolderEntry? entry = LocalUid is { } uid ?
 				archive.GetFolder (Folder.LocalId).ReadRows ([uid]).SingleOrDefault (row => row.EmailId == Id) :
 				ImapInbox.CachedHits (Folder.Account!, Folder.Folder, [Id], cancellationToken, null).SingleOrDefault ();
@@ -98,7 +106,9 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal SearchMembership Membership => Entry is ArchiveRow local ?
 			new SearchMembership (Folder, Path, local.EmailId, local.Received, local.Uid) :
-			new SearchMembership (Folder, Path, ((InboxRow) Entry).Key, Received);
+			new SearchMembership (Folder, Path, ((InboxRow) Entry).Key, Received) {
+				ReplicaHit = Entry is InboxRow { ReplicaMessageKey: not null } ? this : null
+			};
 
 		/// <summary>
 		/// Rechecks the original folder membership against the local cache without fetching mail.

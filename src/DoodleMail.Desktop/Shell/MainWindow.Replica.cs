@@ -118,6 +118,14 @@ namespace DoodleMail.Desktop
 			return new ReplicaFolderSource (account, target.Folder, hideDeleted);
 		}
 
+		IFolderSource GetCachedFolderSource (Location target)
+		{
+			if (target.Kind == Destination.Account && replicaAccount is { } owner && owner.Account == target.Account)
+				return new ReplicaFolderSource (owner, target.Folder, hideDeleted);
+
+			return GetFolderSource (target);
+		}
+
 		async Task<PendingImapEdit?> WaitForReplicaUpdateAsync (FolderSearch state, ReplicaFolderSource source, ReplicaAccount owner,
 			CancellationToken yieldToken, CancellationToken cancellationToken)
 		{

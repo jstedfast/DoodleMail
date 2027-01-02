@@ -239,10 +239,10 @@ namespace DoodleMail.Desktop {
 				if (target != location || !ReferenceEquals (members, CurrentScoutConversation ()))
 					return Task.FromResult<ScoutMail?> (null);
 
-				return Task.Run (() => ScoutMail.FromConversation (members, member => {
+				return Task.Run (() => ScoutMail.FromCachedConversation (members, member => {
 					var folder = (member as SearchHit)?.Folder ?? target;
 
-					return MessageSource (folder, member).OpenContent (Membership (member));
+					return ScoutMail.ReadCached (MessageSource (folder, member), Membership (member), token);
 				}, token), token);
 			}, cancellationToken);
 		}
@@ -276,7 +276,7 @@ namespace DoodleMail.Desktop {
 				if (scope != null)
 					folders = folders.Where (folder => scope.Contains (folder.Target)).ToArray ();
 
-				var searcher = new ScoutSearch (archive!, target => GetFolderSource (target)) { Progress = progress, Cache = scoutPassages };
+				var searcher = new ScoutSearch (archive!, GetCachedFolderSource) { Progress = progress, Cache = scoutPassages };
 				var sources = await Task.Run (async () => {
 					if (previous.Length == 0) {
 						bool encode = mode is ScoutSearchMode.Hybrid or ScoutSearchMode.Semantic && SemanticModel.SearchEnabled;
@@ -347,7 +347,7 @@ namespace DoodleMail.Desktop {
 			if (!stillWanted () || state != search || !ScoutFolders ().Any (folder => folder.Target == hit.Folder))
 				return false;
 
-			var searcher = new ScoutSearch (archive!, target => GetFolderSource (target));
+			var searcher = new ScoutSearch (archive!, GetCachedFolderSource);
 			var text = await Task.Run (() => searcher.ReadAsync (citation, cancellationToken), cancellationToken);
 
 			cancellationToken.ThrowIfCancellationRequested ();
@@ -404,6 +404,9 @@ namespace DoodleMail.Desktop {
 
 			if (state.Target != hit.Folder && !(state.Target.Account?.Provider == MailHost.Pop3 && hit.Folder.Kind == Destination.Inbox))
 				return -1;
+
+			if (hit.Replica is { } binding && hit.Entry is InboxRow { ReplicaPosition: int position })
+				return result.Replica is { } snapshot ? await Task.Run (() => snapshot.FindPosition (binding.Search.Snapshot, position), cancellationToken) : -1;
 
 			if (result.CachedKeys is { } keys && hit.Entry is InboxRow cached) {
 				for (int i = 0; i < keys.Count; i++) {

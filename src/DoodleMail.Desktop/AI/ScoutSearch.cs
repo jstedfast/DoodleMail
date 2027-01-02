@@ -342,6 +342,7 @@ namespace DoodleMail.Desktop {
 			var keywords = frequencies.Select (_ => new List<Candidate> ()).ToArray ();
 			var semantic = new List<Candidate> ();
 			var inventories = new Dictionary<Guid, Dictionary<Guid, ScoutPassageCache.Stamp>> ();
+			var replicas = new Dictionary<Guid, ReplicaSearch> ();
 			Func<string, CancellationToken, IEnumerable<string>> split = encoder == null ? Windows : encoder.Passages;
 			TimeSpan pagesTime = default, bodiesTime = default, scanTime = default;
 			int requested = 0, documents = 0, scanned = 0, encoded = 0, reused = 0, skipped = 0;
@@ -352,16 +353,28 @@ namespace DoodleMail.Desktop {
 			foreach (var (target, path) in folders) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
+				if (target.Account != null && replicas.ContainsKey (target.Account.Id))
+					continue;
+
 				var started = Stopwatch.GetTimestamp ();
 				Dictionary<Guid, ScoutPassageCache.Stamp>? originals = null;
 				MailAccount? imap = null;
 				FolderResult? local = null;
+				ReplicaSearch? replica = null;
 				var remote = new List<SearchMembership> ();
 
 				try {
 					var folder = source (target);
 
-					if (folder is ImapFolderSource cached && target.Account is { } account) {
+					if (folder is ReplicaFolderSource { Account: { } owner }) {
+						// Filter before grouping so a deleted label cannot displace a visible one.
+						var visible = query.WithPlan (query.Plan!.WithCondition (MailKit.Search.SearchQuery.NotDeleted)).ForAccount (owner.Account);
+						var scope = folders.Where (item => item.Target.Account == owner.Account)
+							.Select (item => (item.Target, item.Path, visible)).ToArray ();
+
+						replica = new ReplicaSearch (owner, scope, false, cancellationToken, trackContent: true);
+						replicas.Add (owner.Account.Id, replica);
+					} else if (folder is ImapFolderSource cached && target.Account is { } account) {
 						var arrivals = cached.CachedArrivals (query, cancellationToken);
 
 						if (arrivals.Length == 0) {
@@ -395,25 +408,39 @@ namespace DoodleMail.Desktop {
 
 				timing.MarkSince ("folder.query", started);
 
-				var index = encoder == null ? null : IndexFor (imap?.Id, encoder.Profile);
+				var index = encoder == null ? null : IndexFor (replica?.Owner.Account.Id ?? imap?.Id, encoder.Profile);
 				var passages = index?.Storage == SemanticStorage.Passages ? index.Bodies : null;
-				int pageSize = imap == null ? 32 : 128;
-				int length = local?.Count ?? remote.Count;
+				int pageSize = local != null ? 32 : 128;
+				int length = replica?.Snapshot.Count ?? local?.Count ?? remote.Count;
 
 				for (int start = 0; start < length; start += pageSize) {
 					int count = Math.Min (pageSize, length - start);
 					var seen = new Dictionary<int, ulong> ();
 					IEnumerable<(int Position, string Text)> texts;
+					IReadOnlyList<SearchMembership> page;
 
 					started = Stopwatch.GetTimestamp ();
-					IReadOnlyList<SearchMembership> page = local == null ? remote.GetRange (start, count) :
-						await LocalPageAsync (local, target, path, start, count, cancellationToken).ConfigureAwait (false);
-					pagesTime += Stopwatch.GetElapsedTime (started);
+					if (replica != null) {
+						var rows = replica.Snapshot.ReadCachedOriginals (start, count, cancellationToken);
 
-					// Release the offline account before inference so a refresh can
-					// change the summary policy between pages.
-					started = Stopwatch.GetTimestamp ();
-					using (var lease = imap == null ? null : SemanticIndexer.OpenCache (ImapInbox.DirectoryFor (imap), imap.Id, cancellationToken)) {
+						page = rows.Select (item => replica.Hit (item.Row).Membership).ToArray ();
+						skipped += count - page.Count;
+						pagesTime += Stopwatch.GetElapsedTime (started);
+
+						started = Stopwatch.GetTimestamp ();
+						var batch = Cache.ReadReplica (replica, rows, encoder?.Profile, split, cancellationToken);
+
+						texts = batch.Passages;
+						reused += batch.Reused;
+					} else {
+						page = local == null ? remote.GetRange (start, count) :
+							await LocalPageAsync (local, target, path, start, count, cancellationToken).ConfigureAwait (false);
+						pagesTime += Stopwatch.GetElapsedTime (started);
+
+						// Release the offline account before inference so a refresh can
+						// change the summary policy between pages.
+						started = Stopwatch.GetTimestamp ();
+						using var lease = imap == null ? null : SemanticIndexer.OpenCache (ImapInbox.DirectoryFor (imap), imap.Id, cancellationToken);
 						var batch = await Cache.ReadAsync (archive, imap?.Id, lease?.Account, originals, page,
 							encoder?.Profile, split, cancellationToken).ConfigureAwait (false);
 
@@ -422,7 +449,7 @@ namespace DoodleMail.Desktop {
 					}
 
 					bodiesTime += Stopwatch.GetElapsedTime (started);
-					requested += count;
+					requested += page.Count;
 
 					started = Stopwatch.GetTimestamp ();
 					encoded += ScanPassages (texts, encoder, prompt, passages, cancellationToken, (position, text, score) => {
@@ -452,7 +479,7 @@ namespace DoodleMail.Desktop {
 					}
 
 					scanTime += Stopwatch.GetElapsedTime (started);
-					progress = progress with { Examined = progress.Examined + page.Count };
+					progress = progress with { Examined = progress.Examined + count };
 					Progress?.Report (progress);
 				}
 			}
@@ -513,6 +540,11 @@ namespace DoodleMail.Desktop {
 
 			timing.MarkScan ("verify", Stopwatch.GetElapsedTime (verification), best.Length, verified.Count);
 
+			foreach (var replica in replicas.Values) {
+				if (!replica.Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+					throw new MailboxPositionsChangedException ();
+			}
+
 			if (verified.Count == 0)
 				return [];
 
@@ -527,7 +559,7 @@ namespace DoodleMail.Desktop {
 			return results.Take (limit).Select (item => {
 				var (hit, sent) = hits[item.Candidate.Message];
 
-				return new ScoutSource (hit, item.Candidate.Passage, query, sent);
+				return new ScoutSource (ReplicaSearch.Retain (hit), item.Candidate.Passage, query, sent);
 			}).ToArray ();
 		}
 
@@ -796,7 +828,21 @@ namespace DoodleMail.Desktop {
 
 				var folder = source (hit.Folder);
 
-				if (query.Text.Length > 0) {
+				if (hit.Replica is { } binding && hit.Entry is InboxRow { ReplicaPosition: int position }) {
+					if (folder is not ReplicaFolderSource replica || replica.Account != binding.Search.Owner)
+						return null;
+
+					var snapshot = binding.Search.Snapshot;
+
+					if (query.Text.Length > 0 && !snapshot.Read (position, 1, cancellationToken).IsCurrent) {
+						var current = await replica.QueryCachedAsync (query.ForAccount (hit.Folder.Account), cancellationToken).ConfigureAwait (false);
+
+						if (current.Replica == null || current.Replica.FindPosition (snapshot, position) < 0)
+							return null;
+					}
+				} else if (folder is ReplicaFolderSource) {
+					return null;
+				} else if (query.Text.Length > 0) {
 					bool matches = hit.Entry switch {
 						ArchiveRow local => (await folder.QueryCachedAsync (query, cancellationToken).ConfigureAwait (false)).LocalUids?.Contains (local.Uid) == true,
 						InboxRow remote when folder is ImapFolderSource cached => cached.CachedArrivals (query, cancellationToken).Any (row => row.Key == remote.Key),

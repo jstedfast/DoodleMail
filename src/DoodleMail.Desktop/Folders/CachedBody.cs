@@ -382,13 +382,20 @@ namespace DoodleMail.Desktop {
 
 			for (int i = 0; i < page.Count; i++) {
 				cancellationToken.ThrowIfCancellationRequested ();
-
-				bodies.MissingImapText |= !page[i].Complete;
-				foreach (var text in page[i].Parts)
-					bodies.Collect (rows[i].Position, text);
+				bodies.AddReplica (rows[i].Position, page[i]);
 			}
 
 			return bodies;
+		}
+
+		/// <summary>
+		/// Collects a detached replica text result at the caller's page position.
+		/// </summary>
+		internal void AddReplica (int position, (IReadOnlyList<string> Parts, bool Complete) item)
+		{
+			MissingImapText |= !item.Complete;
+			foreach (var text in item.Parts)
+				Collect (position, text);
 		}
 
 		/// <summary>

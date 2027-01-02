@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
 using Avalonia.Interactivity;
@@ -35,6 +36,11 @@ namespace DoodleMail.Desktop.Tests
 			internal List<string> Encoded { get; } = [];
 
 			/// <summary>
+			/// Gets the number of text parts split rather than reused from the passage cache.
+			/// </summary>
+			internal int PartsSplit { get; private set; }
+
+			/// <summary>
 			/// Separates the HTML topic from unrelated summaries.
 			/// </summary>
 			public float[] Encode (string text)
@@ -49,6 +55,7 @@ namespace DoodleMail.Desktop.Tests
 			public IEnumerable<string> Passages (string text, CancellationToken cancellationToken)
 			{
 				cancellationToken.ThrowIfCancellationRequested ();
+				PartsSplit++;
 				return [text.Trim ()];
 			}
 
@@ -1926,9 +1933,11 @@ namespace DoodleMail.Desktop.Tests
 				.Replace (content.RemoteImages.Keys.Single (), "blocked");
 		}
 
-		static async Task WithReaderAsync (DownloadPeer data, Func<ReplicaFolderSource, InboxRow, DirectoryInfo, CancellationToken, Task> read)
+		static async Task WithReaderAsync (DownloadPeer data, Func<ReplicaFolderSource, InboxRow, DirectoryInfo, CancellationToken, Task> read,
+			bool includeAllMail = false)
 		{
 			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (30));
+			using var listed = includeAllMail ? new CancellationTokenSource () : null;
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
 			using var reader = new ReaderConnection ();
 			var token = stop.Token;
@@ -1939,13 +1948,18 @@ namespace DoodleMail.Desktop.Tests
 			var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
 
 			listener.Start ();
-			var peer = ServeAsync (listener, token, content: data);
+			var peer = ServeAsync (listener, token, content: data, yieldAfterAll: listed);
 			try {
 				using var client = new ReplicaImapClient ();
 
 				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
 				await owner.KeepAsync (client, token);
 				await owner.SynchronizeAsync (source.Name, token);
+				if (includeAllMail) {
+					await owner.DiscoverAfterSelectionAsync (token);
+					await owner.SynchronizeAsync ("Tous", token);
+				}
+
 				var result = await source.QueryCachedAsync (query, token);
 				var row = (InboxRow) (await result.ReadRangeAsync (1, 1, token))[1];
 
@@ -1957,6 +1971,156 @@ namespace DoodleMail.Desktop.Tests
 				await peer;
 				directory.Delete (true);
 			}
+		}
+
+		/// <summary>
+		/// Reader sections can supply a selected conversation but only a visible original
+		/// can become evidence. Recheck filters and the exact cited Gmail placement.
+		/// </summary>
+		[Test]
+		public Task ScoutVerifiesReplicaSectionsAndRechecksTheCitedOccurrence ()
+		{
+			var data = new DownloadPeer (64, false);
+
+			return WithReaderAsync (data, async (source, row, directory, token) => {
+				using var archive = new LocalStore (directory.FullName);
+				using var encoder = new ReplicaEncoder ();
+				var owner = source.Account!;
+				var inbox = new Location (Destination.Account, owner.Account, source.Name);
+				var all = inbox with { Folder = "Tous" };
+				(Location Target, string Path)[] folders = [(inbox, "Inbox"), (all, "All Mail")];
+				var search = new ScoutSearch (archive, target => new ReplicaFolderSource (owner, target.Folder, false)) {
+					IndexFor = (account, profile) => new SemanticIndex (directory.FullName, account, profile: profile)
+				};
+
+				archive.Connect ("localhost");
+				Assert.That (await search.FindAsync ("Preview", folders, null, ScoutSearchMode.Exact, token), Is.Empty);
+				Assert.That (data.Transfer.Rounds, Is.Zero);
+
+				using var plain = await source.OpenSectionAsync (row, "1.1", token);
+
+				Assert.That (await search.FindAsync ("Plain alternative", folders, null, ScoutSearchMode.Exact, token), Is.Empty);
+				using var html = await source.OpenSectionAsync (row, "1.2.2", token);
+				var conversation = ScoutMail.FromCachedConversation ([row], member => ScoutMail.ReadCached (source, member, token), token);
+
+				Assert.That (conversation!.Messages.Single (), Is.EqualTo ("Cached \u00e9"));
+				Assert.That (await search.FindAsync ("Cached", folders, null, ScoutSearchMode.Exact, token), Is.Empty);
+				Assert.That (data.Transfer.Rounds, Is.EqualTo (2));
+				Assert.That (await source.DownloadOriginalAsync (row, token), Is.True);
+				var citation = (await search.FindAsync ("unread mail about Cached", folders, null, token)).Single ();
+				var literal = (await search.FindAsync ("Cached", folders, null, ScoutSearchMode.Exact, token)).Single ();
+
+				Assert.That (citation.Hit.Folder, Is.EqualTo (all));
+				Assert.That (citation.Passage, Is.EqualTo ("Cached \u00e9"));
+				Assert.That (await search.FindAsync ("Plain alternative", folders, null, ScoutSearchMode.Exact, token), Is.Empty);
+				Assert.That (await search.ReadAsync (citation, token), Is.EqualTo (citation.Passage));
+				var semantic = await search.FindAsync ("Cached", folders, encoder, ScoutSearchMode.Semantic, token);
+				int splits = encoder.PartsSplit;
+				var scoped = await search.FindAsync ("Cached", [(inbox, "Inbox")], encoder, ScoutSearchMode.Semantic, token);
+
+				Assert.That (semantic.Single ().Hit.Folder, Is.EqualTo (all));
+				Assert.That (scoped.Single ().Hit.Folder, Is.EqualTo (inbox));
+				Assert.That (splits, Is.Positive);
+				Assert.That (encoder.PartsSplit, Is.EqualTo (splits));
+
+				var query = FolderQuery.Parse (string.Empty, MailSortField.Date, true, FolderFilter.All, SearchSyntax.Gmail, false);
+				var result = await source.QueryCachedAsync (query, token);
+				var current = (InboxRow) (await result.ReadRangeAsync (0, 1, token))[0];
+
+				await source.QueueFlagsAsync (result, [], [current], MessageFlags.Seen, true, token);
+				Assert.That (await search.ReadAsync (citation, token), Is.Null);
+				Assert.That (await search.ReadAsync (literal, token), Is.EqualTo (literal.Passage));
+				owner.RenameFolder (all.Folder, "Renamed", '/');
+				Assert.That (await search.ReadAsync (literal, token), Is.Null);
+				Assert.That (await search.FindAsync ("Cached", [(inbox, "Inbox")], null, ScoutSearchMode.Exact, token), Has.Length.EqualTo (1));
+				Assert.That (data.Transfer.Rounds, Is.EqualTo (3));
+			}, includeAllMail: true);
+		}
+
+		/// <summary>
+		/// Agent searches group matching Gmail occurrences within the grant. Only an approved
+		/// single read fetches content, and the resulting handle cannot follow a different label.
+		/// </summary>
+		[Test]
+		public Task AgentReadsReplicaMailOnlyWithinTheApprovedScope ()
+		{
+			var data = new DownloadPeer (64, false);
+
+			return WithReaderAsync (data, async (source, row, directory, token) => {
+				using var archive = new LocalStore (directory.FullName);
+				var owner = source.Account!;
+				var inbox = new Location (Destination.Account, owner.Account, source.Name);
+				var all = inbox with { Folder = "Tous" };
+				AgentFolder[] folders = [new AgentFolder (inbox, "inbox", "Inbox"), new AgentFolder (all, "all", "All Mail")];
+				var accounts = new Dictionary<string, AgentAccount> { [folders[0].AccountId] = new AgentAccount (owner.Account) };
+				var session = new AgentSession ();
+				string? opened = null;
+				var mailbox = new AgentMailbox (session, archive, target => new ReplicaFolderSource (owner, target.Folder, true),
+					(target, query) => query.ForAccount (target.Account), (_, text) => opened = text) {
+					DownloadMessageAsync = (hit, stop) => {
+						Assert.That (hit.Folder, Is.EqualTo (all));
+						var folder = new ReplicaFolderSource (owner, hit.Folder.Folder, true);
+
+						return folder.DownloadOriginalAsync ((InboxRow) hit.Entry, stop);
+					}
+				};
+				Func<string, AgentRequest, string?, Dictionary<string, string>, CancellationToken, Task<AgentGrant?>> allow =
+					(_, request, _, _, _) => Task.FromResult<AgentGrant?> (new AgentGrant ([folders[0].AccountId], request.Required, true));
+				var query = AgentTests.Call ("search_messages", new JsonObject { ["query"] = "label:Work subject:Update" });
+
+				archive.Connect ("localhost");
+				var results = await session.ExecuteAsync (query, accounts, folders, allow, mailbox.ExecuteAsync, token);
+				var match = results["messages"]!.AsArray ().Single ()!;
+				var id = match["messageId"]!.GetValue<string> ();
+				var read = AgentTests.Call ("get_message", new JsonObject { ["messageId"] = id });
+				var open = AgentTests.Call ("open_message", new JsonObject { ["messageId"] = id });
+				var conversation = AgentTests.Call ("get_conversation", new JsonObject { ["messageId"] = id });
+				var exact = AgentTests.Call ("search_messages", new JsonObject { ["query"] = "Cached", ["mode"] = "exact" });
+
+				Assert.That (match["folder"]!.GetValue<string> (), Is.EqualTo ("All Mail"));
+				var empty = AgentTests.Call ("search_messages", new JsonObject { ["query"] = "subject:missing" });
+
+				Assert.That ((await session.ExecuteAsync (empty, accounts, folders, allow, mailbox.ExecuteAsync, token))["messages"]!.AsArray (), Is.Empty);
+				Assert.That ((await session.ExecuteAsync (exact, accounts, folders, allow, mailbox.ExecuteAsync, token))["messages"]!.AsArray (), Is.Empty);
+				Assert.That ((await session.ExecuteAsync (open, accounts, folders, allow, mailbox.ExecuteAsync, token))["error"], Is.Not.Null);
+				var thread = await session.ExecuteAsync (conversation, accounts, folders, allow, mailbox.ExecuteAsync, token);
+
+				Assert.That (thread["messages"]!.AsArray (), Has.Count.EqualTo (2));
+				Assert.That (thread["messages"]![0]!["text"], Is.Null);
+				var denied = await session.ExecuteAsync (read, accounts, folders, (_, _, _, _, _) => Task.FromResult<AgentGrant?> (null),
+					mailbox.ExecuteAsync, token);
+
+				Assert.That (denied["error"], Is.Not.Null);
+				Assert.That (data.Transfer.Rounds, Is.Zero);
+				var first = await session.ExecuteAsync (read, accounts, folders, allow, mailbox.ExecuteAsync, token);
+				var cached = await session.ExecuteAsync (read, accounts, folders, allow, mailbox.ExecuteAsync, token);
+
+				Assert.That (first["cachedOnly"]!.GetValue<bool> (), Is.False);
+				Assert.That (cached["cachedOnly"]!.GetValue<bool> (), Is.True);
+				Assert.That (cached["messages"]![0]!["text"]!.GetValue<string> (), Does.Contain ("Cached \u00e9").And.Not.Contain ("same.bin"));
+				Assert.That (cached["messages"]![0]!["unread"]!.GetValue<bool> (), Is.True);
+				await session.ExecuteAsync (open, accounts, folders, allow, mailbox.ExecuteAsync, token);
+				Assert.That (opened, Does.Contain ("Cached \u00e9"));
+
+				exact["arguments"]!["folderId"] = "inbox";
+				exact["arguments"]!["includeExcerpts"] = true;
+				var scoped = await session.ExecuteAsync (exact, accounts, folders, allow, mailbox.ExecuteAsync, token);
+				var only = scoped["messages"]!.AsArray ().Single ()!;
+
+				Assert.That (only["folder"]!.GetValue<string> (), Is.EqualTo ("Inbox"));
+				Assert.That (only["excerpt"]!.GetValue<string> (), Is.EqualTo ("Cached \u00e9"));
+				conversation["arguments"]!["messageId"] = only["messageId"]!.GetValue<string> ();
+				thread = await session.ExecuteAsync (conversation, accounts, folders, allow, mailbox.ExecuteAsync, token);
+				Assert.That (thread["messages"]!.AsArray (), Has.Count.EqualTo (2));
+				Assert.That (thread["messages"]![0]!["folder"]!.GetValue<string> (), Is.EqualTo ("Inbox"));
+				Assert.That (thread["messages"]![0]!["text"]!.GetValue<string> (), Does.Contain ("Cached \u00e9"));
+
+				owner.RenameFolder (all.Folder, "Renamed", '/');
+				Assert.That ((await session.ExecuteAsync (read, accounts, folders, allow, mailbox.ExecuteAsync, token))["error"], Is.Not.Null);
+				Assert.That (source.ReadCachedBody (row, token).MissingImapText, Is.False);
+				Assert.That (data.Transfer.Rounds, Is.EqualTo (1));
+				Assert.That (File.Exists (Path.Combine (directory.FullName, "account.db")), Is.False);
+			}, includeAllMail: true);
 		}
 
 		/// <summary>

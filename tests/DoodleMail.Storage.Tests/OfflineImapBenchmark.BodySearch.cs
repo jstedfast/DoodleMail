@@ -154,12 +154,16 @@ namespace DoodleMail.Storage.Tests
 
 				await store.SynchronizeImapFolderAsync (folder, inbox, client.Capabilities, token);
 				var member = store.ReadImapPage ([folder], 0, 1).Messages.Single ().Memberships.Single ();
+				var snapshot = store.CaptureImapResults ([folder], MailSortField.Index, false, cancellationToken: token);
 
 				while (!(await store.DownloadImapSectionAsync (account, member.Key, inbox, string.Empty, int.MaxValue, token)).IsComplete)
 					token.ThrowIfCancellationRequested ();
 				Assert.That (store.UpdateImapBodyIndex (10, token), Is.EqualTo (1));
 				var original = store.SearchImapBodies ([folder], html, 0, 1, token);
+				var cached = snapshot.ReadCachedOriginals (0, snapshot.Count, token).Single ();
 
+				Assert.That (cached.Row.Thread.MembershipKey, Is.EqualTo (member.Key));
+				Assert.That (snapshot.ReadRows (cached.Row.Thread.Position, 1, token).Single ().MessageKey, Is.EqualTo (cached.Row.MessageKey));
 				Assert.That (original.Coverage.Complete, Is.EqualTo (1));
 				Assert.That (original.TotalMatches, Is.EqualTo (1));
 				Assert.That (store.SearchImapBodies ([folder], MailSearchPlan.Parse ("body:large.bin", SearchSyntax.Gmail), 0, 1, token).TotalMatches, Is.Zero);
@@ -170,6 +174,7 @@ namespace DoodleMail.Storage.Tests
 				await store.DownloadImapSectionAsync (account, member.Key, inbox, "1.1", int.MaxValue, token);
 				Assert.That (store.UpdateImapBodyIndex (10, token), Is.EqualTo (1));
 				Assert.That (store.TrimImapContent (peer.Sections["1.1"].Length, DateTimeOffset.UtcNow, token).RemovedSections, Is.EqualTo (1));
+				Assert.That (snapshot.ReadCachedOriginals (0, snapshot.Count, token), Is.Empty);
 				store = new OfflineMailStore (path, account);
 				var trimmed = store.SearchImapBodies ([folder], html, 0, 1, token);
 
@@ -183,6 +188,14 @@ namespace DoodleMail.Storage.Tests
 				await store.DownloadImapSectionAsync (account, member.Key, inbox, "1.1", int.MaxValue, token);
 				Assert.That (store.UpdateImapBodyIndex (1, token), Is.EqualTo (1));
 				Assert.That (store.SearchImapBodies ([folder], plain, 0, 1, token).TotalMatches, Is.EqualTo (1));
+
+				while (!(await store.DownloadImapSectionAsync (account, member.Key, inbox, string.Empty, int.MaxValue, token)).IsComplete)
+					token.ThrowIfCancellationRequested ();
+
+				var restored = snapshot.ReadCachedOriginals (cached.Row.Thread.Position, 1, token).Single ();
+
+				Assert.That (restored.Row.MessageKey, Is.EqualTo (cached.Row.MessageKey));
+				Assert.That (restored.Generation, Is.GreaterThan (cached.Generation));
 			});
 		}
 

@@ -95,7 +95,7 @@ namespace DoodleMail.Desktop {
 			var accounts = notificationAccounts.Where (account => account.Provider != MailHost.Pop3)
 				.ToDictionary (account => account.Id.ToString ("N"), account => new AgentAccount (account));
 			var folders = FolderTree.FilingDestinations ().Select (item => new AgentFolder (item.Target, item.Key, item.Path)).ToArray ();
-			var mailbox = new AgentMailbox (session, archive!, target => GetFolderSource (target), AgentQuery, OpenCachedMessagePreview) {
+			var mailbox = new AgentMailbox (session, archive!, GetCachedFolderSource, AgentQuery, OpenCachedMessagePreview) {
 				DownloadMessageAsync = DownloadAgentMessageAsync
 			};
 
@@ -104,37 +104,36 @@ namespace DoodleMail.Desktop {
 			return session.ExecuteAsync (frame, accounts, folders, AskAgentAsync, mailbox.ExecuteAsync, cancellationToken);
 		}
 
-		Task DownloadAgentMessageAsync (Location target, Guid key, CancellationToken cancellationToken)
+		Task<bool> DownloadAgentMessageAsync (SearchHit hit, CancellationToken cancellationToken)
 		{
-			var completed = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			return QueueReaderWorkAsync (token => {
+				var target = hit.Folder;
 
-			QueueFolderWork (async previous => {
-				try {
-					await previous;
-					cancellationToken.ThrowIfCancellationRequested ();
+				if (target.Account is not { } account || !FolderTree.ContainsLocation (target) || hit.Entry is not InboxRow row)
+					throw new MailboxPositionsChangedException ();
 
-					if (target.Account is not { } account || !FolderTree.ContainsLocation (target))
-						throw new InvalidOperationException ("The requested IMAP folder is no longer available.");
+				if (GetCachedFolderSource (target) is ReplicaFolderSource source) {
+					if (hit.Replica is not { } binding || binding.Search.Owner != source.Account)
+						throw new MailboxPositionsChangedException ();
 
-					await Task.Run (async () => {
-						var client = await ImapInbox.GetReaderAsync (book, account, connection, cancellationToken).ConfigureAwait (false);
-
-						await ImapInbox.DownloadAsync (account, client, target.Folder, key, cancellationToken, null).ConfigureAwait (false);
-					}, cancellationToken);
-					completed.SetResult ();
-				} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-					completed.SetCanceled (cancellationToken);
-				} catch (Exception ex) {
-					completed.SetException (ex);
+					return Task.Run (() => source.DownloadOriginalAsync (row, token), token);
 				}
-			});
 
-			return completed.Task;
+				if (hit.Replica != null)
+					throw new MailboxPositionsChangedException ();
+
+				return Task.Run (async () => {
+					var client = await ImapInbox.GetReaderAsync (book, account, connection, token).ConfigureAwait (false);
+
+					await ImapInbox.DownloadAsync (account, client, target.Folder, row.Key, token, null).ConfigureAwait (false);
+					return true;
+				}, token);
+			}, cancellationToken);
 		}
 
 		FolderQuery AgentQuery (Location target, FolderQuery query)
 		{
-			if (query.Plan?.RequiresIdentities == true && target.Account != null)
+			if ((query.Plan?.RequiresIdentities == true || query.ReplicaPlan?.Plan.RequiresIdentities == true) && target.Account != null)
 				query = query with { Identities = book.GetSendingIdentities ([target.Account]) };
 
 			return FolderTree.QueryForFolder (target, query);

@@ -54,6 +54,11 @@ namespace DoodleMail.Desktop
 		internal ReplicaAccount? Account { get; }
 
 		/// <summary>
+		/// Gets the view's deletion preference before applying mailbox-specific filing rules.
+		/// </summary>
+		internal bool HideDeleted => hideDeleted;
+
+		/// <summary>
 		/// Gets the full IMAP mailbox name supplied by the caller.
 		/// </summary>
 		public string Name { get; }
@@ -331,7 +336,7 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
-		/// Reads only the selected example's cached text, rechecking its occurrence even
+		/// Reads only the selected message's cached text, rechecking its occurrence even
 		/// if the reader downloaded more content since the list was captured.
 		/// </summary>
 		internal CachedBody ReadCachedBody (InboxRow row, CancellationToken cancellationToken)
@@ -375,6 +380,30 @@ namespace DoodleMail.Desktop
 		public Stream OpenContent (IFolderEntry row)
 		{
 			return OpenCachedSection (row, string.Empty, CancellationToken.None);
+		}
+
+		/// <summary>
+		/// Renders a cached original or the reader's selected complete MIME alternative.
+		/// Never borrows the client, observes authentication headers or marks the message read.
+		/// </summary>
+		/// <exception cref="FileNotFoundException">
+		/// The occurrence is gone or the cached sections cannot reproduce the visible body.
+		/// </exception>
+		internal MessageContent ReadCachedContent (InboxRow row, CancellationToken cancellationToken)
+		{
+			Stream original;
+
+			try {
+				original = OpenCachedSection (row, string.Empty, cancellationToken);
+			} catch (FileNotFoundException) {
+				if (ReadParts (row, cancellationToken, out _) is { } content)
+					return content;
+
+				throw;
+			}
+
+			using (original)
+				return MessageContent.Read (original, cancellationToken);
 		}
 
 		Stream OpenCachedSection (IFolderEntry row, string section, CancellationToken cancellationToken)
@@ -622,6 +651,30 @@ namespace DoodleMail.Desktop
 				await DownloadSectionAsync (Account, message, section, progress, cancellationToken).ConfigureAwait (false);
 				return OpenCachedSection (row, section, cancellationToken);
 			}
+		}
+
+		/// <summary>
+		/// Caches an approved message original without copying its attachments into a reader stream.
+		/// </summary>
+		/// <remarks>
+		/// Run on the serialized folder queue. Check the exact occurrence before borrowing
+		/// the account client. Cancellation leaves completed ranges available for resume.
+		/// </remarks>
+		/// <returns>True if a download was needed, false if the original was already cached.</returns>
+		internal async Task<bool> DownloadOriginalAsync (InboxRow message, CancellationToken cancellationToken)
+		{
+			var (_, _, key) = ContentTarget (message);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			if (Sections (message, key).Any (part => part.Kind == ImapSectionKind.Original && part.IsComplete))
+				return false;
+
+			if (Account == null)
+				throw new FileNotFoundException ("The message is unavailable offline.");
+
+			await DownloadSectionAsync (Account, message, string.Empty, null, cancellationToken).ConfigureAwait (false);
+			return true;
 		}
 
 		async Task DownloadSectionAsync (ReplicaAccount account, InboxRow message, string section, MessageReadProgress? progress, CancellationToken cancellationToken)

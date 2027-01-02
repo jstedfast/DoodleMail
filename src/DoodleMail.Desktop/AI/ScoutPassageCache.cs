@@ -2,6 +2,7 @@
 
 using System.IO;
 using DoodleMail.Storage;
+using MailKit;
 using MailKit.Net.Imap.Offline;
 
 namespace DoodleMail.Desktop {
@@ -19,7 +20,8 @@ namespace DoodleMail.Desktop {
 		readonly Queue<(Key Key, int Size)> order = [];
 		int size;
 
-		readonly record struct Key (Guid? Account, Guid Id, Stamp Version, EmbeddingProfile? Profile);
+		readonly record struct Key (Guid? Account, Guid Id, Stamp Version, EmbeddingProfile? Profile,
+			Guid Incarnation = default, long Generation = 0);
 
 		/// <summary>
 		/// Identifies the current IMAP original or reference. Archive bytes are immutable
@@ -84,6 +86,53 @@ namespace DoodleMail.Desktop {
 			entries.Add (key, passages.ToArray ());
 			order.Enqueue ((key, (int) bytes));
 			size += (int) bytes;
+		}
+
+		/// <summary>
+		/// Reuses passages from the same complete replica original across Gmail placements.
+		/// Read misses in one transaction, then split after releasing the database.
+		/// </summary>
+		/// <remarks>
+		/// The returned positions are relative to the sparse original inventory, not the
+		/// mailbox. The caller must still verify each shortlisted passage in the reader.
+		/// </remarks>
+		internal (IEnumerable<(int Position, string Text)> Passages, int Reused) ReadReplica (ReplicaSearch search,
+			IReadOnlyList<(ImapListRow Row, long Generation)> originals, EmbeddingProfile? profile,
+			Func<string, CancellationToken, IEnumerable<string>> split, CancellationToken cancellationToken)
+		{
+			var rows = new IEnumerable<(int Position, string Text)>[originals.Count];
+			var misses = new List<(int Position, Key Key)> ();
+			var items = new List<(Guid, Guid, Guid, UniqueId)> ();
+
+			for (int i = 0; i < originals.Count; i++) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				var (row, generation) = originals[i];
+				var key = new Key (search.Store.AccountId, row.MessageKey, default, profile, search.Snapshot.Incarnation, generation);
+
+				if (entries.TryGetValue (key, out var cached)) {
+					int position = i;
+
+					rows[i] = cached.Select (text => (position, text));
+				} else {
+					misses.Add ((i, key));
+					items.Add ((row.MessageKey, row.FolderKey, row.Thread.MembershipKey, row.Thread.UniqueId));
+				}
+			}
+
+			if (items.Count > 0) {
+				var page = search.Store.ReadImapText (items, cancellationToken);
+
+				for (int i = 0; i < page.Count; i++) {
+					var (position, key) = misses[i];
+					var body = new CachedBody ();
+
+					body.AddReplica (position, page[i]);
+					rows[position] = Extract (key, body, split, cancellationToken);
+				}
+			}
+
+			return (rows.SelectMany (row => row), rows.Length - items.Count);
 		}
 
 		/// <summary>

@@ -21,7 +21,10 @@ using NUnit.Framework;
 namespace DoodleMail.Desktop.Tests {
 	public class AgentTests
 	{
-		static JsonObject Call (string tool, JsonObject? arguments = null)
+		/// <summary>
+		/// Builds a request from the same test client across calls on an agent session.
+		/// </summary>
+		internal static JsonObject Call (string tool, JsonObject? arguments = null)
 		{
 			return new JsonObject { ["client"] = "Test client", ["tool"] = tool, ["arguments"] = arguments ?? new JsonObject () };
 		}
@@ -495,11 +498,14 @@ namespace DoodleMail.Desktop.Tests {
 				int downloads = 0;
 				var mailbox = new AgentMailbox (session, store, _ => throw new AssertionException ("Unexpected folder query."), (_, query) => query,
 					(_, _) => throw new AssertionException ("Unexpected preview.")) {
-					DownloadMessageAsync = (location, membership, cancellationToken) => {
-						Assert.That (location, Is.EqualTo (target));
+					DownloadMessageAsync = async (hit, cancellationToken) => {
+						var membership = ((InboxRow) hit.Entry).Key;
+
+						Assert.That (hit.Folder, Is.EqualTo (target));
 						Assert.That (membership, Is.EqualTo (key));
 						downloads++;
-						return ImapInbox.DownloadAsync (account, client, location.Folder, membership, cancellationToken, null);
+						await ImapInbox.DownloadAsync (account, client, hit.Folder.Folder, membership, cancellationToken, null);
+						return true;
 					}
 				};
 

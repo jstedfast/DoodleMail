@@ -122,6 +122,20 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Reads the reader's visible message from cached bytes only, including verified
+		/// replica sections when no complete original is available.
+		/// </summary>
+		internal static MessageContent ReadCached (IFolderSource source, IFolderEntry entry, CancellationToken cancellationToken)
+		{
+			if (source is ReplicaFolderSource replica)
+				return replica.ReadCachedContent ((InboxRow) entry, cancellationToken);
+
+			using var stream = source.OpenContent (entry);
+
+			return MessageContent.Read (stream, cancellationToken);
+		}
+
+		/// <summary>
 		/// Reads the selected branch's most recent cached originals, including folded replies.
 		/// </summary>
 		/// <remarks>
@@ -133,6 +147,19 @@ namespace DoodleMail.Desktop {
 		/// <returns>New contributions in receipt order, or null if none are readable.</returns>
 		internal static ScoutMail? FromConversation (IFolderEntry[] members, Func<IFolderEntry, Stream> open, CancellationToken cancellationToken)
 		{
+			return FromCachedConversation (members, member => {
+				using var stream = open (member);
+
+				return MessageContent.Read (stream, cancellationToken);
+			}, cancellationToken);
+		}
+
+		/// <summary>
+		/// Extracts the latest visible contributions from a cache-only reader, retaining
+		/// the original positions for navigation and skipping unavailable bodies.
+		/// </summary>
+		internal static ScoutMail? FromCachedConversation (IFolderEntry[] members, Func<IFolderEntry, MessageContent> read, CancellationToken cancellationToken)
+		{
 			var recent = Enumerable.Range (0, members.Length).OrderByDescending (i => ((IMessageListItem) members[i]).Received)
 				.Take (MaxMessages).Reverse ();
 			var bodies = new CachedBody ();
@@ -142,8 +169,7 @@ namespace DoodleMail.Desktop {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				try {
-					using var stream = open (members[position]);
-					var content = MessageContent.Read (stream, cancellationToken);
+					var content = read (members[position]);
 
 					if (content.BodyMarkup.IsEmpty)
 						continue;

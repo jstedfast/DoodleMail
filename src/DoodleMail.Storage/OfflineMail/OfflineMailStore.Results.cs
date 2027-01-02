@@ -578,6 +578,24 @@ namespace DoodleMail.Storage
 				return ReadProjection (start, count, true, ListRow, cancellationToken);
 			}
 
+			/// <summary>
+			/// Reads only representative rows whose byte-exact original is locally complete.
+			/// </summary>
+			/// <remarks>
+			/// Missing originals leave gaps. No payload is opened or promoted. A derived text cache
+			/// must key entries by replica incarnation, logical message and original generation,
+			/// and recheck the occurrence and original before presenting evidence.
+			/// </remarks>
+			/// <param name="start">Zero-based first slot in the unabridged result.</param>
+			/// <param name="count">Maximum slots to examine, including gaps.</param>
+			/// <param name="cancellationToken">Cancels the page without returning partial results.</param>
+			/// <returns>Display rows at their original positions and generation counters that change on eviction.</returns>
+			public IReadOnlyList<(ImapListRow Row, long Generation)> ReadCachedOriginals (int start, int count, CancellationToken cancellationToken = default)
+			{
+				return ReadProjection (start, count, true, static (thread, reader) => (ListRow (thread, reader), reader.GetInt64 (22)),
+					cancellationToken, originalsOnly: true);
+			}
+
 			static ImapListRow ListRow (ImapThreadRow thread, SqliteDataReader reader)
 			{
 				var envelope = ParseEnvelope (reader.GetString (15));
@@ -590,7 +608,8 @@ namespace DoodleMail.Storage
 				};
 			}
 
-			List<T> ReadProjection<T> (int start, int count, bool display, Func<ImapThreadRow, SqliteDataReader, T> project, CancellationToken cancellationToken)
+			List<T> ReadProjection<T> (int start, int count, bool display, Func<ImapThreadRow, SqliteDataReader, T> project,
+				CancellationToken cancellationToken, bool originalsOnly = false)
 			{
 				var (ids, positions) = Range (start, count, cancellationToken);
 				using var db = store.Open ();
@@ -599,13 +618,16 @@ namespace DoodleMail.Storage
 				int previous = -1;
 
 				store.ReadScope (tx, folders);
+
 				using var cmd = Command (tx, $"""
 					SELECT slot.key,{ThreadFields},p.validity,p.uid,f.stable
 						{(display ? ",m.stable,s.envelope,m.size,m.importance,s.preview,s.headers,m.filenames,m.protection" : string.Empty)}
+						{(originalsOnly ? ",o.generation" : string.Empty)}
 					FROM json_each($ids) slot CROSS JOIN imap_members p
 					JOIN imap_folders f ON f.id=p.folder AND f.validity=p.validity
 					JOIN messages m ON m.id=p.message LEFT JOIN gmail g ON g.message=m.id
 					{(display ? "JOIN message_summaries s ON s.message=m.id" : string.Empty)}
+					{(originalsOnly ? "JOIN mime_sections o ON o.message=m.id AND o.section='' AND o.complete" : string.Empty)}
 					WHERE p.id=slot.value AND p.retired=0 ORDER BY slot.key
 					""");
 
