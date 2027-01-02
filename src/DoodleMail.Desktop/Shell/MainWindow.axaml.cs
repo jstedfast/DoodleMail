@@ -1055,6 +1055,11 @@ namespace DoodleMail.Desktop
 				settings.AccountOrderChanged += OnAccountOrderChanged;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
+				settings.ReplicaContentRemoved += id => {
+					if (search is { } state && (state.Target.Account?.Id == id && state.Cached?.Replica?.Coverage != null ||
+						state.Replica?.Owner.Account.Id == id && state.Replica.Snapshot.Coverage != null))
+						StartSortedList (state.Text, preserveViewport: true);
+				};
 				settings.DownloadForSearchChanged += () => {
 					downloadForSearch = Preferences.User.DownloadForSearch;
 					searchCacheMiB = Preferences.User.SearchCacheMiB;

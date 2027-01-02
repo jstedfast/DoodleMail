@@ -471,6 +471,8 @@
                   </Border>
                   <local:FilingFoldersForm x:Name="FilingFolders"/>
                 </StackPanel>
+                <Button x:Name="ManageReplicaCache" Content="{x:Static loc:Settings.ManageReplicaCache}" Click="OnManageReplicaCache"
+                        Margin="0,12,0,0" IsVisible="False" IsEnabled="{Binding #ManageActions.IsEnabled}"/>
               </StackPanel>
             </ScrollViewer>
           </DockPanel>

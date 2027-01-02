@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.ReplicaCacheWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:loc="using:DoodleMail.Desktop.Localization"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{x:Static loc:Settings.ReplicaCache}" Width="480" SizeToContent="Height" MaxHeight="660"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <DockPanel Margin="16">
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0">
+      <Button x:Name="RefreshButton" Content="{x:Static loc:Settings.Refresh}" IsEnabled="False"/>
+      <Button x:Name="CloseButton" Content="{x:Static loc:Common.CloseAccessKey}" IsCancel="True"/>
+    </StackPanel>
+    <ScrollViewer>
+      <StackPanel Spacing="8">
+        <TextBlock x:Name="AccountLabel" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock x:Name="DiskUsage" TextWrapping="Wrap"/>
+        <TextBlock x:Name="ContentUsage" TextWrapping="Wrap"/>
+        <TextBlock Text="{x:Static loc:Settings.ReplicaCacheRetention}" TextWrapping="Wrap"/>
+        <TextBlock Text="{x:Static loc:Settings.ReplicaCacheLocalOnly}" TextWrapping="Wrap"/>
+        <Label x:Name="TargetLabel" Content="{x:Static loc:Settings.ReplicaCacheTarget}" Target="{Binding #TargetSize}" Padding="0" Margin="0,6,0,0"/>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <NumericUpDown x:Name="TargetSize" Width="160" Minimum="0" Value="0" FormatString="0"
+                         ParsingNumberStyle="Integer" AutomationProperties.LabeledBy="{Binding #TargetLabel}"/>
+          <Button x:Name="TrimButton" Content="{x:Static loc:Settings.TrimReplicaCache}" IsEnabled="False" VerticalAlignment="Center"/>
+        </StackPanel>
+        <TextBlock Text="{x:Static loc:Settings.ReplicaCacheTargetHelp}" TextWrapping="Wrap" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+        <TextBlock x:Name="Status" TextWrapping="Wrap"/>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

@@ -889,6 +889,71 @@ Mail on the server, messages in Local Inbox, and queued Outbox messages will not
   <data name="ManageAccount" xml:space="preserve">
     <value>Manage account</value>
   </data>
+  <data name="ManageReplicaCache" xml:space="preserve">
+    <value>Offline replica storage...</value>
+  </data>
+  <data name="ReplicaCache" xml:space="preserve">
+    <value>Offline replica storage</value>
+  </data>
+  <data name="ReplicaDiskUsage" xml:space="preserve">
+    <value>Replica files on disk: {0} (includes indexes and reusable space, excludes the legacy IMAP cache)</value>
+  </data>
+  <data name="ReplicaContentUsage" xml:space="preserve">
+    <value>Cached message content: {0}
+Available to remove: {1}
+Protected: {2}
+Kept by download settings: {3}</value>
+  </data>
+  <data name="ReplicaCacheRetention" xml:space="preserve">
+    <value>Doodle Mail keeps pinned messages, drafts, pending changes and content that may not be available to download again.</value>
+  </data>
+  <data name="ReplicaCacheLocalOnly" xml:space="preserve">
+    <value>Removing cached content never deletes mail on the server. The database can reuse the space without shrinking on disk.</value>
+  </data>
+  <data name="ReplicaCacheTarget" xml:space="preserve">
+    <value>One-time target for cached message content (MiB)</value>
+  </data>
+  <data name="ReplicaCacheTargetHelp" xml:space="preserve">
+    <value>Use 0 to remove all eligible content. This doesn't change your download settings.</value>
+  </data>
+  <data name="TrimReplicaCache" xml:space="preserve">
+    <value>Remove cached content...</value>
+  </data>
+  <data name="ConfirmReplicaTrim" xml:space="preserve">
+    <value>Reduce cached message content for {0} toward {1:N0} MiB on this device?
+
+Removed bodies and attachments won't be available offline until downloaded again. Mail on the server and other accounts are not affected.</value>
+  </data>
+  <data name="ReadingReplicaCache" xml:space="preserve">
+    <value>Checking storage usage...</value>
+  </data>
+  <data name="TrimmingReplicaCache" xml:space="preserve">
+    <value>Removing cached content...</value>
+  </data>
+  <data name="ReplicaCacheTrimmed" xml:space="preserve">
+    <value>Removed {0} of cached content.</value>
+  </data>
+  <data name="ReplicaCacheOverTarget" xml:space="preserve">
+    <value>Content that must be kept leaves the cache {0} over the target.</value>
+  </data>
+  <data name="ReplicaCacheMissing" xml:space="preserve">
+    <value>No offline replica was found for this account.</value>
+  </data>
+  <data name="ReplicaCacheError" xml:space="preserve">
+    <value>Cannot update offline replica storage: {0}</value>
+  </data>
+  <data name="ReplicaBytes" xml:space="preserve">
+    <value>{0:N0} B</value>
+  </data>
+  <data name="ReplicaKiB" xml:space="preserve">
+    <value>{0:N1} KiB</value>
+  </data>
+  <data name="ReplicaMiB" xml:space="preserve">
+    <value>{0:N1} MiB</value>
+  </data>
+  <data name="ReplicaGiB" xml:space="preserve">
+    <value>{0:N2} GiB</value>
+  </data>
   <data name="ManageInGmail" xml:space="preserve">
     <value>Manage in Gmail</value>
   </data>

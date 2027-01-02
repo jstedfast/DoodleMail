@@ -4,11 +4,15 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Avalonia.Controls;
 using Avalonia.Headless.NUnit;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
 using MailKit.Security;
+using Microsoft.Data.Sqlite;
 using MimeKit;
 using NUnit.Framework;
 
@@ -1516,6 +1520,162 @@ namespace DoodleMail.Desktop.Tests
 			dialog.Scope.SelectedIndex = 0;
 			Assert.That (dialog.Policy, Is.EqualTo (folder));
 			dialog.Close ();
+		}
+
+		static async Task UpdateCacheAsync (ReplicaCacheWindow dialog, Action update, CancellationToken cancellationToken)
+		{
+			var ready = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+
+			dialog.RefreshButton.PropertyChanged += (_, e) => {
+				if (e.Property == Control.IsEnabledProperty && dialog.RefreshButton.IsEnabled)
+					ready.TrySetResult ();
+			};
+			update ();
+			await ready.Task.WaitAsync (cancellationToken);
+		}
+
+		static Button ConfirmCacheRemoval (ReplicaCacheWindow dialog)
+		{
+			dialog.TrimButton.RaiseEvent (new RoutedEventArgs (Button.ClickEvent));
+
+			var prompt = dialog.OwnedWindows.Single ();
+			var text = prompt.GetLogicalDescendants ().OfType<SelectableTextBlock> ().Single ().Text;
+			var buttons = prompt.GetLogicalDescendants ().OfType<Button> ().ToArray ();
+
+			Assert.That (text, Does.Contain (dialog.AccountLabel.Text).And.Contain ("Mail on the server and other accounts are not affected"));
+			Assert.That (buttons.Single (button => button.IsDefault).Content, Is.EqualTo (Localization.Common.No));
+			return buttons.Single (button => Equals (button.Content, Localization.Common.Yes));
+		}
+
+		/// <summary>
+		/// Account identity, not the login or folder key, scopes a confirmed trim. Only replica
+		/// files count toward disk usage, including the sidecars while another reader is open.
+		/// </summary>
+		[AvaloniaTest]
+		[SetUICulture ("en")]
+		public async Task ReplicaCacheTrimsOnlyTheConfirmedAccount ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var directory = Directory.CreateTempSubdirectory ();
+			var other = directory.CreateSubdirectory ("other");
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var folder = Guid.NewGuid ();
+			var dialog = new ReplicaCacheWindow (account, directory.FullName);
+
+			try {
+				var store = new OfflineMailStore (directory.FullName, account.Id);
+				var second = new OfflineMailStore (other.FullName, Guid.NewGuid ());
+				var path = Path.Combine (directory.FullName, "replica.db");
+				var legacy = Path.Combine (directory.FullName, "account.db");
+				using var reader = new SqliteConnection ($"Data Source={path};Pooling=False");
+				using var command = reader.CreateCommand ();
+
+				File.WriteAllBytes (legacy, new byte[8192]);
+				reader.Open ();
+				command.CommandText = "SELECT count(*) FROM sqlite_schema";
+				command.ExecuteScalar ();
+
+				await PopulateAsync (store, folder, stop.Token);
+				await PopulateAsync (second, folder, stop.Token);
+				var before = second.ReadImapCacheUsage (DateTimeOffset.UtcNow);
+
+				await UpdateCacheAsync (dialog, dialog.Show, stop.Token);
+				var disk = new FileInfo (path).Length + new FileInfo (path + "-wal").Length + new FileInfo (path + "-shm").Length;
+
+				Assert.That (dialog.DiskUsage.Text, Does.Contain ($"{disk / 1024d:N1} KiB"));
+				Assert.That (dialog.ContentUsage.Text, Does.Contain ($"Available to remove: {Original.Length} B"));
+				Assert.That (dialog.TrimButton.IsEnabled, Is.True);
+				dialog.TargetSize.Value = 1;
+				Assert.That (dialog.TrimButton.IsEnabled, Is.False);
+				dialog.TargetSize.Value = null;
+				Assert.That (dialog.TrimButton.IsEnabled, Is.False);
+				dialog.TargetSize.Value = 0;
+				ConfirmCacheRemoval (dialog);
+				dialog.OwnedWindows.Single ().Close ();
+				Assert.That (store.ReadImapCacheUsage (DateTimeOffset.UtcNow), Is.EqualTo (before));
+
+				var yes = ConfirmCacheRemoval (dialog);
+
+				await UpdateCacheAsync (dialog, () => yes.RaiseEvent (new RoutedEventArgs (Button.ClickEvent)), stop.Token);
+				Assert.That (dialog.ContentRemoved, Is.True, dialog.Status.Text);
+				Assert.That (dialog.Status.Text, Does.Contain ($"Removed {Original.Length} B"));
+				Assert.That (dialog.TrimButton.IsEnabled, Is.False);
+				Assert.That (store.ReadImapCacheUsage (DateTimeOffset.UtcNow).StoredBytes, Is.Zero);
+				Assert.That (store.ReadImapBodyCoverage ([folder]).Complete, Is.Zero);
+				Assert.That (store.ReadImapPage ([folder], 0, 1).Messages, Has.Count.EqualTo (1));
+				Assert.That (second.ReadImapCacheUsage (DateTimeOffset.UtcNow), Is.EqualTo (before));
+				Assert.That (second.ReadImapBodyCoverage ([folder]).Complete, Is.EqualTo (1));
+				Assert.That (File.ReadAllBytes (legacy), Is.EqualTo (new byte[8192]));
+			} finally {
+				dialog.Close ();
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// The presence of a database file is not proof that it belongs to the selected profile.
+		/// A failed identity check must not expose a trim action for another account.
+		/// </summary>
+		[AvaloniaTest]
+		public async Task ReplicaCacheRejectsAnotherAccountsDatabase ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var dialog = new ReplicaCacheWindow (account, directory.FullName);
+
+			try {
+				var store = new OfflineMailStore (directory.FullName, Guid.NewGuid ());
+
+				await PopulateAsync (store, Guid.NewGuid (), stop.Token);
+				await UpdateCacheAsync (dialog, dialog.Show, stop.Token);
+				Assert.That (dialog.Status.Text, Is.Not.Empty);
+				Assert.That (dialog.ContentUsage.Text, Is.Empty);
+				Assert.That (dialog.TrimButton.IsEnabled, Is.False);
+				Assert.That (store.ReadImapCacheUsage (DateTimeOffset.UtcNow).ReclaimableBytes, Is.EqualTo (Original.Length));
+			} finally {
+				dialog.Close ();
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A policy applied while confirmation is open protects the original. The dialog must
+		/// show why the target was missed instead of claiming the original was removed.
+		/// </summary>
+		[AvaloniaTest]
+		[SetUICulture ("en")]
+		public async Task ReplicaCacheRechecksRetentionBeforeRemoval ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var dialog = new ReplicaCacheWindow (account, directory.FullName);
+			var policy = new ImapDownloadPolicy (ImapDownloadWindow.All, ImapDownloadLevel.Original);
+
+			try {
+				Assert.That (ReplicaCacheWindow.IsAvailable (account, directory.FullName), Is.False);
+				Assert.That (directory.GetFiles (), Is.Empty);
+
+				var store = new OfflineMailStore (directory.FullName, account.Id);
+
+				Assert.That (ReplicaCacheWindow.IsAvailable (account with { Provider = MailHost.Pop3 }, directory.FullName), Is.False);
+				await PopulateAsync (store, Guid.NewGuid (), stop.Token);
+				await UpdateCacheAsync (dialog, dialog.Show, stop.Token);
+				var yes = ConfirmCacheRemoval (dialog);
+
+				store.SetImapDownloadPolicy (policy);
+				await UpdateCacheAsync (dialog, () => yes.RaiseEvent (new RoutedEventArgs (Button.ClickEvent)), stop.Token);
+				Assert.That (dialog.ContentRemoved, Is.False);
+				Assert.That (dialog.Status.Text, Does.Contain ($"{Original.Length} B over the target"));
+				Assert.That (dialog.ContentUsage.Text, Does.Contain ($"Kept by download settings: {Original.Length} B"));
+				Assert.That (dialog.TrimButton.IsEnabled, Is.False);
+				Assert.That (store.ReadImapDownloadPolicy (), Is.EqualTo (policy));
+				Assert.That (store.ReadImapCacheUsage (DateTimeOffset.UtcNow).StoredBytes, Is.EqualTo (Original.Length));
+			} finally {
+				dialog.Close ();
+				directory.Delete (true);
+			}
 		}
 
 		/// <summary>

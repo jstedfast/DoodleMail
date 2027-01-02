@@ -1764,6 +1764,7 @@ namespace DoodleMail.Desktop
 			if (FilingSection.IsVisible)
 				LoadFilingFolders (account);
 
+			ManageReplicaCache.IsVisible = DeveloperMode.IsEnabled && ReplicaCacheWindow.IsAvailable (account, ImapInbox.DirectoryFor (account));
 			AccountListPage.IsVisible = false;
 			ManagePage.IsVisible = true;
 			EditScroll.ScrollToHome ();
@@ -1842,6 +1843,24 @@ namespace DoodleMail.Desktop
 				FilingSection.IsVisible = false;
 				EditError.Text = string.Format (Localization.Settings.CannotLoadTheSavedFolderList, ex.Message);
 			}
+		}
+
+		/// <summary>
+		/// Notifies the host that a local trim may have invalidated this account's body searches.
+		/// </summary>
+		internal event Action<Guid>? ReplicaContentRemoved;
+
+		async void OnManageReplicaCache (object? sender, RoutedEventArgs e)
+		{
+			if (ManagePage.DataContext is not AccountRow row || !ManageActions.IsEnabled)
+				return;
+
+			var dialog = new ReplicaCacheWindow (row.Account, ImapInbox.DirectoryFor (row.Account));
+
+			await dialog.ShowDialog (this);
+
+			if (dialog.ContentRemoved)
+				ReplicaContentRemoved?.Invoke (row.Account.Id);
 		}
 
 		async void OnDeleteAccount (object? sender, RoutedEventArgs e)
