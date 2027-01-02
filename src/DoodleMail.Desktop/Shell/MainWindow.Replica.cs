@@ -9,22 +9,64 @@ namespace DoodleMail.Desktop
 {
 	public partial class MainWindow
 	{
-		IReadOnlyList<ImapFolderInfo> replicaFolders = [];
-		ReplicaAccount? replicaAccount;
+		Dictionary<Guid, ReplicaAccount> replicas = [];
 		bool savingContentPin;
 		int pinRequest;
 
+		ReplicaAccount? ReplicaFor (MailAccount? account)
+		{
+			return account != null && replicas.TryGetValue (account.Id, out var owner) && owner.Account == account ? owner : null;
+		}
+
+		Task SyncReplicaEditsAsync (OfflineMailStore store, CancellationToken cancellationToken)
+		{
+			return QueueReaderWorkAsync (stop => {
+				if (!replicas.TryGetValue (store.AccountId, out var owner))
+					throw new InvalidOperationException (Localization.Shell.ReplicaSelectionChanged);
+
+				return Task.Run (() => owner.ReplayCombinedAsync (stop, store), stop);
+			}, cancellationToken);
+		}
+
+		void RefreshRecoveredAccount (Guid id)
+		{
+			if (!replicas.TryGetValue (id, out var owner))
+				return;
+
+			var stop = deliveryStop.Token;
+
+			QueueFolderWork (async previous => {
+				await previous;
+				await RefreshReplicaFoldersAsync (owner, stop);
+				ScheduleSmartFolderCounts ();
+
+				if (search is { } state && (state.Target.Account?.Id == id || state.Replicas.ContainsKey (id)))
+					StartSortedList (state.Text, preserveViewport: true);
+			});
+		}
+
 		ImapFolderInfo? DownloadFolder (Location target)
 		{
-			if (target.Kind != Destination.Account || replicaAccount == null || target.Account != replicaAccount.Account)
+			if (target.Kind != Destination.Account || ReplicaFor (target.Account) is not { } owner)
 				return null;
 
-			return replicaFolders.FirstOrDefault (folder => folder.FullName == target.Folder && (folder.Attributes & FolderAttributes.NoSelect) == 0);
+			return owner.PublishedFolders.FirstOrDefault (folder => folder.FullName == target.Folder && (folder.Attributes & FolderAttributes.NoSelect) == 0);
+		}
+
+		async void OnOfflineCoverage (object? sender, EventArgs e)
+		{
+			var area = ScopePicker.Area;
+			var folders = FolderTree.SearchFolders (location, area).Select (item => item.Target).ToArray ();
+			var owners = replicas.Values.Where (owner => area.Scope == SearchScope.AllAccounts ||
+				location.Kind == Destination.UnifiedInbox || owner.Account == location.Account).ToArray ();
+			var dialog = new OfflineCoverageWindow (ScopePicker.ScopeLabel.Text, area, folders, owners);
+
+			await dialog.ShowDialog (this);
 		}
 
 		async Task ConfigureDownloadsAsync (Location target)
 		{
-			if (replicaAccount is not { } owner || DownloadFolder (target) is not { } folder)
+			if (ReplicaFor (target.Account) is not { } owner || DownloadFolder (target) is not { } folder)
 				return;
 
 			var stop = deliveryStop.Token;
@@ -39,7 +81,7 @@ namespace DoodleMail.Desktop
 					Coverage: store.ReadImapBodyCoverage ([key], stop));
 			}, stop);
 
-			if (stop.IsCancellationRequested || owner != replicaAccount)
+			if (stop.IsCancellationRequested || owner != ReplicaFor (target.Account))
 				return;
 
 			var dialog = new OfflineDownloadsWindow (owner.Account.Login, target.Folder, settings.Account, settings.Folder, settings.Coverage);
@@ -53,7 +95,7 @@ namespace DoodleMail.Desktop
 			QueueFolderWork (async previous => {
 				await previous;
 
-				if (stop.IsCancellationRequested || owner != replicaAccount)
+				if (stop.IsCancellationRequested || owner != ReplicaFor (target.Account))
 					return;
 
 				if (key.HasValue && DownloadFolder (target)?.Key != key)
@@ -76,35 +118,36 @@ namespace DoodleMail.Desktop
 		{
 			cancellationToken.ThrowIfCancellationRequested ();
 
-			if (owner != replicaAccount)
+			if (owner != ReplicaFor (owner.Account))
 				return;
 
-			replicaFolders = folders;
+			owner.PublishedFolders = folders;
 			UpdateBranches (owner.Account);
 		}
 
 		void ShowReplicaTotals (Location target)
 		{
-			if (replicaFolders.FirstOrDefault (folder => folder.FullName == target.Folder) is { } current)
+			if (ReplicaFor (target.Account)?.PublishedFolders.FirstOrDefault (folder => folder.FullName == target.Folder) is { } current)
 				SetFolderTotals (target, current.Count, current.Unread);
 		}
 
 		ReplicaAccount? ReplicaFor (Location target, SearchArea area)
 		{
-			return target is { Kind: Destination.Account, Account: { } account } &&
-				replicaAccount?.Account == account && area.Scope != SearchScope.AllAccounts ? replicaAccount : null;
+			return target.Kind == Destination.Account && area.Scope != SearchScope.AllAccounts ? ReplicaFor (target.Account) : null;
 		}
 
 		FolderQuery ParseListQuery (Location target, SearchArea area, string text, MailSortField field, bool descending,
 			FolderFilter filter, SearchSyntax syntax, bool remote, bool semantic = false, IEnumerable<string>? followUps = null)
 		{
 			bool mixed = area.Scope == SearchScope.AllAccounts || target.Kind == Destination.UnifiedInbox;
-			var owner = mixed ? replicaAccount : ReplicaFor (target, area);
-			var plan = !semantic && owner?.Account.Provider == MailHost.Gmail ?
-				MailSearchPlan.ParseGmailReplica (text, syntax, savedSearches, mixed) : null;
 
-			if (plan != null && owner != null)
-				return FolderQuery.ForGmailReplica (owner.Account.Id, plan, mixed, text, field, descending, filter, syntax, savedSearches);
+			if (!semantic && replicas.Count > 0) {
+				var gmail = replicas.Values.Where (owner => owner.Account.Provider == MailHost.Gmail && (mixed || owner.Account == target.Account))
+					.Select (owner => owner.Account.Id).ToHashSet ();
+
+				if (gmail.Count != 0 && MailSearchPlan.ParseGmailReplica (text, syntax, savedSearches, mixed) is { } plan)
+					return FolderQuery.ForGmailReplica (gmail, plan, mixed, text, field, descending, filter, syntax, savedSearches);
+			}
 
 			return FolderQuery.FromInput (text, field, descending, filter, syntax, remote, semantic, savedSearches, followUps);
 		}
@@ -119,7 +162,7 @@ namespace DoodleMail.Desktop
 
 		IFolderSource GetCachedFolderSource (Location target)
 		{
-			if (target.Kind == Destination.Account && replicaAccount is { } owner && owner.Account == target.Account)
+			if (target.Kind == Destination.Account && ReplicaFor (target.Account) is { } owner)
 				return new ReplicaFolderSource (owner, target.Folder, hideDeleted);
 
 			return GetFolderSource (target);
@@ -435,13 +478,13 @@ namespace DoodleMail.Desktop
 
 		(ReplicaFolderSource Source, InboxRow Row)? ReplicaContentTarget (IFolderEntry clicked)
 		{
-			if (replicaAccount is not { } owner || search is not { } state || state.Target != location ||
+			if (ReplicaFor (((clicked as SearchHit)?.Folder ?? location).Account) is not { } owner || search is not { } state || state.Target != location ||
 				!ReferenceEquals (contextMessage, clicked) || !ReferenceEquals (Messages.SelectedItem, clicked) ||
 				Messages.SelectedResult != null || Membership (clicked) is not InboxRow { ReplicaMessageKey: not null } row)
 				return null;
 
 			if (clicked is SearchHit hit) {
-				if (hit.Replica is not { } binding || binding.Search != state.Replica || binding.Search.Owner != owner ||
+				if (hit.Replica is not { } binding || binding.Search != state.Replicas.GetValueOrDefault (owner.Account.Id) || binding.Search.Owner != owner ||
 					binding.Message != row.ReplicaMessageKey || hit.Folder.Account != owner.Account)
 					return null;
 
@@ -513,7 +556,7 @@ namespace DoodleMail.Desktop
 			ContextRemoveLabel.Items.Clear ();
 			ContextApplyLabel.IsVisible = ContextRemoveLabel.IsVisible = false;
 
-			if (replicaAccount is not { Account: { Provider: MailHost.Gmail } account } owner || search is not { } state ||
+			if (ReplicaFor (((clicked as SearchHit)?.Folder ?? location).Account) is not { Account: { Provider: MailHost.Gmail } account } owner || search is not { } state ||
 				Membership (clicked) is not InboxRow { ReplicaPosition: not null } row || !CanMarkSelection ||
 				Messages.SelectableResult is not { } result || !ReferenceEquals (state.Cached, result))
 				return;
@@ -527,7 +570,7 @@ namespace DoodleMail.Desktop
 
 			try {
 				if (state.Combined) {
-					if (!state.CanEditReplica || state.Replica is not { } replica || replica.Owner != owner ||
+					if (!state.Replicas.TryGetValue (account.Id, out var replica) || !state.CanEditReplica (replica) || replica.Owner != owner ||
 						clicked is not SearchHit hit || SelectedHitFolders ().Any (folder => folder.Account != account))
 						return;
 

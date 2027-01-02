@@ -10,15 +10,15 @@ namespace DoodleMail.Storage.Tests
 {
 	public partial class OfflineImapBenchmark
 	{
-		static async Task ReportIndexSizesAsync (string directory)
+		static async Task ReportIndexSizesAsync (string directory, string database = "account.db")
 		{
-			var sizes = await ReadDbStatAsync (directory, "SELECT name, pgsize FROM dbstat WHERE aggregate=1 ORDER BY pgsize DESC");
+			var sizes = await ReadDbStatAsync (directory, "SELECT name, pgsize FROM dbstat WHERE aggregate=1 ORDER BY pgsize DESC", database);
 
 			if (sizes != null)
-				TestContext.Progress.WriteLine ($"Final account.db B-tree sizes (bytes):\n{sizes}");
+				TestContext.Progress.WriteLine ($"Final {database} B-tree sizes (bytes):\n{sizes}");
 		}
 
-		static async Task<string?> ReadDbStatAsync (string directory, string sql)
+		static async Task<string?> ReadDbStatAsync (string directory, string sql, string database = "account.db")
 		{
 			// The bundled SQLite does not ship dbstat. Inspect the closed database only.
 			var sqlite = Environment.GetEnvironmentVariable ("DOODLEMAIL_BENCHMARK_SQLITE");
@@ -29,7 +29,7 @@ namespace DoodleMail.Storage.Tests
 			var info = new ProcessStartInfo (sqlite) {
 				UseShellExecute = false,
 				RedirectStandardOutput = true,
-				ArgumentList = { "-batch", "-readonly", Path.Combine (directory, "account.db"), sql }
+				ArgumentList = { "-batch", "-readonly", Path.Combine (directory, database), sql }
 			};
 			using var process = Process.Start (info) ?? throw new InvalidOperationException ("Could not run sqlite3.");
 			string result = await process.StandardOutput.ReadToEndAsync ();

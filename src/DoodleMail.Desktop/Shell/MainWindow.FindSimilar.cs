@@ -104,7 +104,7 @@ namespace DoodleMail.Desktop {
 						var batch = result == null ? rows[start..(start + length)] : await ReadSimilarRowsAsync (result, start, length, stop);
 
 						foreach (var group in batch.GroupBy (row => (row as SearchHit)?.Folder ?? state.Target, Membership)) {
-							var source = group.Key == state.Target ? state.Folder : GetFolderSource (group.Key);
+							var source = state.Combined ? GetCachedFolderSource (group.Key) : state.Folder;
 							var missing = await Task.Run (() => ReadSimilarHeaders (source, group.ToArray (), criteria, stop), stop);
 
 							if (missing.Count > 0)
@@ -174,7 +174,7 @@ namespace DoodleMail.Desktop {
 
 		async Task FetchSimilarHeadersAsync (Location target, List<UniqueId> missing, SimilarMessageCriteria criteria, CancellationToken stop)
 		{
-			var client = await SearchClientAsync (target, stop);
+			var client = ReplicaFor (target.Account) is { } owner ? await owner.ClientAsync (stop) : await SearchClientAsync (target, stop);
 			var folder = await client.GetFolderAsync (target.Folder, stop);
 
 			if (!folder.IsOpen)

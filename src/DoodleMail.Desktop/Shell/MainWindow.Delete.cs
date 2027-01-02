@@ -44,8 +44,10 @@ namespace DoodleMail.Desktop {
 			if (folder.Account == null)
 				return (role == SpecialFolder.Trash ? trashTarget : archiveTarget) is { } local && folder.LocalId != local.Id;
 
-			if (search?.Replica is { } replica && folder.Account == replica.Owner.Account)
-				return search.CanEditReplica && replica.Targets (folder)?.Special (role) != null;
+			if (ReplicaFor (folder.Account) is { } owner) {
+				return search != null && search.Replicas.TryGetValue (folder.Account.Id, out var replica) && replica.Owner == owner &&
+					search.CanEditReplica (replica) && replica.Targets (folder)?.Special (role) != null;
+			}
 
 			var attributes = FolderTree.AccountFolderAttributes (folder);
 

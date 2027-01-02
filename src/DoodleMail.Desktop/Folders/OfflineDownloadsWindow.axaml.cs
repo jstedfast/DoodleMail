@@ -25,11 +25,7 @@ namespace DoodleMail.Desktop
 			Period.ItemsSource = new[] { Texts.DownloadOnDemand, Texts.DownloadSevenDays, Texts.DownloadThirtyDays,
 				Texts.DownloadNinetyDays, Texts.DownloadYear, Texts.DownloadAll };
 			Level.ItemsSource = new[] { Texts.DownloadText, Texts.DownloadRelated, Texts.DownloadOriginal };
-			Coverage.Text = string.Format (Texts.DownloadCoverage, name, coverage.Complete, coverage.Partial, coverage.Missing,
-				coverage.Unknown, coverage.NoText, coverage.Unavailable);
-
-			if (!coverage.IsInventoryComplete)
-				Coverage.Text += " " + Texts.DownloadPartialInventory;
+			Coverage.Text = FormatCoverage (name, coverage);
 
 			Scope.SelectionChanged += (_, _) => {
 				Inherit.IsVisible = !AccountDefault;
@@ -42,6 +38,17 @@ namespace DoodleMail.Desktop
 			Scope.SelectedIndex = 0;
 			CancelButton.Click += (_, _) => Close (false);
 			SaveButton.Click += (_, _) => Close (true);
+		}
+
+		/// <summary>
+		/// Describes text availability for a mailbox or account scope, including incomplete inventories.
+		/// </summary>
+		internal static string FormatCoverage (string name, ImapBodyCoverage coverage)
+		{
+			var summary = string.Format (Texts.DownloadCoverage, name, coverage.Complete, coverage.Partial, coverage.Missing,
+				coverage.Unknown, coverage.NoText, coverage.Unavailable);
+
+			return coverage.IsInventoryComplete ? summary : summary + " " + Texts.DownloadPartialInventory;
 		}
 
 		/// <summary>

@@ -822,6 +822,10 @@ No messages were deleted.</value>
   <data name="ReplicaFilingObsolete" xml:space="preserve">
     <value>Some messages could not be filed because the source or destination changed.</value>
   </data>
+  <data name="ReplicaFilingPartial" xml:space="preserve">
+    <value>{0}: {1:N0} selected, {2:N0} filing requests saved locally, {3:N0} confirmed. Check the affected folders and pending changes before retrying.
+{4}</value>
+  </data>
   <data name="ReplicaFilingQueued" xml:space="preserve">
     <value>Filing request saved locally. Waiting for server confirmation.</value>
   </data>
@@ -839,6 +843,43 @@ No messages were deleted.</value>
   </data>
   <data name="ReplicaSelectionChanged" xml:space="preserve">
     <value>The message selection changed. Refresh the folder and try again.</value>
+  </data>
+  <data name="TransferReviewRequired" xml:space="preserve">
+    <value>Review the interrupted transfer before filing more messages across accounts.</value>
+  </data>
+  <data name="TransferUnverified" xml:space="preserve">
+    <value>Could not verify a new, intact copy. The original was not removed. Check both folders before trying again.</value>
+  </data>
+  <data name="TransferRemovalUnverified" xml:space="preserve">
+    <value>The copy was verified but removal could not be confirmed. Check both folders before trying again.</value>
+  </data>
+  <data name="TransferReviewTitle" xml:space="preserve">
+    <value>Interrupted transfer</value>
+  </data>
+  <data name="TransferReview" xml:space="preserve">
+    <value>{0}: {1:N0} of {2:N0} confirmed.
+Source: {3} (UID {4})
+Destination: {5}
+{6}
+
+Nothing will be retried automatically. Check both folders before filing these messages again.
+
+Clear this reminder without changing either folder?</value>
+  </data>
+  <data name="TransferReviewAppend" xml:space="preserve">
+    <value>The last copy may exist. Removal was not started.</value>
+  </data>
+  <data name="TransferReviewReceipt" xml:space="preserve">
+    <value>The destination assigned UID {0}, but verification is incomplete. Removal was not started.</value>
+  </data>
+  <data name="TransferReviewRemoval" xml:space="preserve">
+    <value>The copy was verified (UID {0}). The original may have been removed or marked Deleted.</value>
+  </data>
+  <data name="TransferReviewPrefix" xml:space="preserve">
+    <value>The last confirmed copy has UID {0}. The rest of the selection was not transferred.</value>
+  </data>
+  <data name="TransferRefreshFailed" xml:space="preserve">
+    <value>Could not refresh the affected folders. Check both folders before retrying: {0}</value>
   </data>
   <data name="ReplicaSyncFailed" xml:space="preserve">
     <value>Could not synchronize. Showing saved mail. {0}</value>

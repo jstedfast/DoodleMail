@@ -1850,16 +1850,30 @@ namespace DoodleMail.Desktop
 		/// </summary>
 		internal event Action<Guid>? ReplicaContentRemoved;
 
+		/// <summary>
+		/// Requests a fresh view of the affected account after journal recovery.
+		/// </summary>
+		internal event Action<Guid>? ReplicaEditsChanged;
+
+		/// <summary>
+		/// Gets or sets the host's callback for synchronizing the reviewed store on the folder queue.
+		/// </summary>
+		internal Func<OfflineMailStore, CancellationToken, Task>? SyncReplicaEditsAsync { get; set; }
+
 		async void OnManageReplicaCache (object? sender, RoutedEventArgs e)
 		{
 			if (ManagePage.DataContext is not AccountRow row || !ManageActions.IsEnabled)
 				return;
 
-			var dialog = new ReplicaCacheWindow (row.Account, ImapInbox.DirectoryFor (row.Account));
+			var dialog = new ReplicaCacheWindow (row.Account, ImapInbox.DirectoryFor (row.Account)) {
+				SyncChangesAsync = ReplicaAccount.IsSelected (row.Account, ReplicaAccount.SelectedId) ? SyncReplicaEditsAsync : null
+			};
 
 			await dialog.ShowDialog (this);
 
-			if (dialog.ContentRemoved)
+			if (dialog.EditsChanged)
+				ReplicaEditsChanged?.Invoke (row.Account.Id);
+			else if (dialog.ContentRemoved)
 				ReplicaContentRemoved?.Invoke (row.Account.Id);
 		}
 

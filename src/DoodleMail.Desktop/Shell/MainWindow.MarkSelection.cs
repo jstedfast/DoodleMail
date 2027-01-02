@@ -331,8 +331,8 @@ namespace DoodleMail.Desktop {
 					if (Messages.SelectedResult == null && Messages.SelectedCount == 0)
 						return false;
 
-					return replicaAccount == null || combined.CanEditReplica ||
-						!SelectedHitFolders ().Any (folder => folder.Account == replicaAccount.Account);
+					return replicas.Count == 0 || SelectedHitFolders ().All (folder => ReplicaFor (folder.Account) is not { } owner ||
+						combined.Replicas.TryGetValue (owner.Account.Id, out var replica) && replica.Owner == owner && combined.CanEditReplica (replica));
 				}
 
 				if (search is { Folder: ReplicaFolderSource } state) {
@@ -498,11 +498,14 @@ namespace DoodleMail.Desktop {
 
 			var state = search;
 			bool provisional = state is { Combined: true, Busy: true };
-			var replica = hits.FirstOrDefault (group => group.Replica != null)?.Replica;
+			var selections = hits.Where (group => group.Replica != null).GroupBy (group => group.Replica!).ToArray ();
 
-			if (hits.Any (group => group.Replica == null && (label != null || group.Hits.Any (hit => hit.Entry is InboxRow { ReplicaPosition: not null }))) ||
-				replica != null && (state?.CanEditReplica != true || !replica.Complete || replica.Owner != replicaAccount ||
-					state.Replica != replica && !automatic || hits.Any (group => group.Replica != null && group.Replica != replica))) {
+			if (hits.Any (group => group.Replica?.Owner != ReplicaFor (group.Folder.Account) ||
+				group.Replica == null && (label != null || group.Folder.Account != null && replicas.ContainsKey (group.Folder.Account.Id) ||
+					group.Hits.Any (hit => hit.Entry is InboxRow { ReplicaPosition: not null }))) ||
+				label != null && selections.Length != 1 || selections.Any (group => state == null || !group.Key.Complete ||
+					!state.Replicas.TryGetValue (group.Key.Owner.Account.Id, out var current) || !state.CanEditReplica (current) ||
+					current != group.Key && !automatic)) {
 				Status.Text = Localization.Shell.ReplicaSelectionChanged;
 				return;
 			}
@@ -522,9 +525,9 @@ namespace DoodleMail.Desktop {
 
 			QueueFolderWork (async previous => {
 				var accounts = new Dictionary<Guid, Location> ();
+				var savedOwners = new List<ReplicaAccount> ();
 				var failures = new List<string> ();
 				int saved = 0;
-				bool replicaSaved = false;
 
 				try {
 					await previous;
@@ -537,8 +540,12 @@ namespace DoodleMail.Desktop {
 						});
 					}
 
-					if (replica != null) {
-						var groups = hits.Where (group => group.Replica == replica).ToArray ();
+					foreach (var groups in selections) {
+						var replica = groups.Key;
+
+						if (ReplicaFor (replica.Owner.Account) != replica.Owner)
+							throw new MailboxPositionsChangedException ();
+
 						var edits = await Task.Run (() => {
 							var (page, keys) = replica.Resolve (groups.SelectMany (group => group.ReplicaSelection ()), stop);
 
@@ -546,7 +553,7 @@ namespace DoodleMail.Desktop {
 								replica.Store.QueueImapFlagBatch (page, keys, flag, set, stop);
 						}, stop);
 
-						replicaSaved = true;
+						savedOwners.Add (replica.Owner);
 						saved += edits.Count;
 
 						if (search == state && state != null) {
@@ -620,14 +627,17 @@ namespace DoodleMail.Desktop {
 					if (flag == MessageFlags.Seen && hits.Any (hit => hit.Folder.Account == null))
 						UpdateLocalCounts ();
 
-					if (replica != null) {
+					foreach (var owner in savedOwners) {
 						try {
-							var pending = await Task.Run (() => replica.Owner.ReplayAsync (stop), stop);
+							if (ReplicaFor (owner.Account) != owner)
+								throw new MailboxPositionsChangedException ();
+
+							var pending = await Task.Run (() => owner.ReplayCombinedAsync (stop), stop);
 
 							if (pending != null)
-								failures.Add (pending.Problem ?? Localization.Shell.ReplicaChangesQueued);
+								failures.Add ($"{owner.Account.Label}: {pending.Problem ?? Localization.Shell.ReplicaChangesQueued}");
 						} catch (Exception ex) when (!stop.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
-							failures.Add (ex.Message);
+							failures.Add ($"{owner.Account.Label}: {ex.Message}");
 						}
 					}
 
@@ -652,8 +662,9 @@ namespace DoodleMail.Desktop {
 					EndMark (request);
 
 					if (saved > 0 && state?.Combined == true && search == state && !deliveryStop.IsCancellationRequested) {
-						if (replicaSaved && replica != null) {
-							await RefreshReplicaFoldersAsync (replica.Owner, deliveryStop.Token);
+						if (savedOwners.Count != 0) {
+							foreach (var owner in savedOwners)
+								await RefreshReplicaFoldersAsync (owner, deliveryStop.Token);
 
 							if (search == state)
 								StartSortedList (state.Text, preserveViewport: true);

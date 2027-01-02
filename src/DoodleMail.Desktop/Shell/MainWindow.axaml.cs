@@ -510,7 +510,7 @@ namespace DoodleMail.Desktop
 
 		void StartImapIndexer (MailAccount account)
 		{
-			if (account.Provider == MailHost.Pop3 || replicaAccount?.Account.Id == account.Id ||
+			if (account.Provider == MailHost.Pop3 || replicas.ContainsKey (account.Id) ||
 				imapIndexers.ContainsKey (account.Id) || deliveryStop.IsCancellationRequested)
 				return;
 
@@ -595,6 +595,9 @@ namespace DoodleMail.Desktop
 				Close ();
 				return;
 			}
+
+			if (IsVisible && !deliveryStop.IsCancellationRequested)
+				await ReviewInterruptedTransfersAsync ();
 
 			if (addAccount)
 				await ShowAccountAsync (null, this);
@@ -714,7 +717,7 @@ namespace DoodleMail.Desktop
 
 				if (dialog.Download?.FilteringError is { } error) {
 					ShowFilteringWarning (error);
-				} else if (replicaAccount != null && dialog.Connected == replicaAccount.Account) {
+				} else if (ReplicaFor (dialog.Connected) != null) {
 					ShowTemporaryStatus (Localization.Shell.RefreshingFolder);
 				} else {
 					var showing = dialog.InboxPage == null ? Localization.Shell.ShowingLocalArchive :
@@ -1057,9 +1060,11 @@ namespace DoodleMail.Desktop
 				settings.AccountOrderChanged += OnAccountOrderChanged;
 				settings.FavoritesVisibilityChanged += FolderTree.SetFavoritesVisible;
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
+				settings.SyncReplicaEditsAsync = SyncReplicaEditsAsync;
+				settings.ReplicaEditsChanged += RefreshRecoveredAccount;
 				settings.ReplicaContentRemoved += id => {
 					if (search is { } state && (state.Target.Account?.Id == id && (state.FullResult ?? state.Cached)?.Replica?.Coverage != null ||
-						state.Replica?.Owner.Account.Id == id && (state.Replica.Snapshot.Coverage != null || state.Semantics != null)))
+						state.Replicas.TryGetValue (id, out var replica) && (replica.Snapshot.Coverage != null || state.Semantics != null)))
 						StartSortedList (state.Text, preserveViewport: true);
 				};
 				settings.DownloadForSearchChanged += () => {
@@ -1284,8 +1289,8 @@ namespace DoodleMail.Desktop
 			} else if (search == null || search.Text.Length == 0) {
 				OnFolderSelected (location);
 			} else {
-				var changed = search.Combined && replicaAccount is { } owner ? FolderTree.SearchFolders (search.Target, search.Area)
-					.Select (item => item.Target).Where (target => target.Account == owner.Account).ToHashSet () : null;
+				var changed = search.Combined && replicas.Count != 0 ? FolderTree.SearchFolders (search.Target, search.Area)
+					.Select (item => item.Target).Where (target => ReplicaFor (target.Account) != null).ToHashSet () : null;
 
 				SetSearchText (search.Text, search.Query.Description != null);
 				StartSortedList (search.Text, submittedSyntax: searchSyntax,

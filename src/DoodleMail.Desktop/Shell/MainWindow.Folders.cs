@@ -24,7 +24,7 @@ namespace DoodleMail.Desktop
 					!FolderEmptying.CanEmpty (FolderTree.AccountFolderAttributes (target)))
 					return false;
 
-				return replicaAccount?.Account.Id != account.Id || DownloadFolder (target) is { SupportsUidPlus: not false } &&
+				return ReplicaFor (account) == null || DownloadFolder (target) is { SupportsUidPlus: not false } &&
 					connection.For (account.Id)?.Capabilities.Contains (ImapCapability.UidPlus) != false;
 			}
 
@@ -51,7 +51,7 @@ namespace DoodleMail.Desktop
 
 			var label = target.Account == null ? $"{target.Folder} (Local Folders)" : $"{target.Folder} ({target.Account.Login})";
 			var question = string.Format (Localization.Shell.PermanentlyDeleteAllMessagesInNotJustThose, label);
-			var owner = target.Account != null && target.Account == replicaAccount?.Account ? replicaAccount : null;
+			var owner = ReplicaFor (target.Account);
 			var binding = DownloadFolder (target);
 			var stop = deliveryStop.Token;
 
@@ -73,7 +73,7 @@ namespace DoodleMail.Desktop
 					ImapReplicaPage? page = null;
 
 					if (owner != null) {
-						if (binding == null || owner != replicaAccount)
+						if (binding == null || owner != ReplicaFor (target.Account))
 							throw new MailboxPositionsChangedException ();
 
 						page = await Task.Run (() => owner.CaptureEmptyFolderAsync (target.Folder, binding.Key, stop), stop);
@@ -90,7 +90,7 @@ namespace DoodleMail.Desktop
 						ShowEmptyingFolder (target);
 
 					if (owner != null && binding != null && page != null) {
-						if (owner != replicaAccount || DownloadFolder (target)?.Key != binding.Key)
+						if (owner != ReplicaFor (target.Account) || DownloadFolder (target)?.Key != binding.Key)
 							throw new MailboxPositionsChangedException ();
 
 						var ids = await Task.Run (() => owner.Store.QueueImapEmptyFolder (binding.Key, page, stop).ToHashSet (), stop);
@@ -151,15 +151,29 @@ namespace DoodleMail.Desktop
 
 		async Task PopulateAsync (List<MailAccount> profiles)
 		{
-			var selected = profiles.Find (account => ReplicaAccount.IsSelected (account, ReplicaAccount.SelectedId));
+			var selected = ReplicaAccount.SelectedId;
+			var active = new Dictionary<Guid, ReplicaAccount> ();
+			var failures = new List<string> ();
 
-			if (replicaAccount?.Account != selected) {
-				var owner = selected == null ? null : new ReplicaAccount (selected, ImapInbox.DirectoryFor (selected), book, connection);
+			foreach (var account in profiles.Where (account => ReplicaAccount.IsSelected (account, selected))) {
+				var owner = ReplicaFor (account);
 
-				replicaFolders = owner == null ? [] : await Task.Run (() => owner.ReadFolders ());
-				replicaAccount = owner;
+				if (owner == null) {
+					owner = new ReplicaAccount (account, ImapInbox.DirectoryFor (account), book, connection);
+
+					try {
+						owner.PublishedFolders = await Task.Run (() => owner.ReadFolders ());
+					} catch (Exception ex) when (IsMailError (ex) || ex is InvalidOperationException) {
+						// Keep this account on its replica, even when only the other stores can open.
+						failures.Add ($"{account.Label}: {string.Format (Localization.Settings.ReplicaCacheError, ex.Message)}");
+					}
+				}
+
+				active.Add (account.Id, owner);
 			}
 
+			replicas = active;
+			ScopePicker.OfflineCoverage.IsVisible = active.Count > 0;
 			notificationAccounts = profiles;
 
 			if (badgedAccounts.RemoveWhere (id => !profiles.Any (account => account.Id == id)) != 0)
@@ -183,6 +197,10 @@ namespace DoodleMail.Desktop
 			lastAccount = profiles.Find (account => account.Id == lastAccount?.Id);
 			SendEml.ItemsSource = profiles;
 			SendEml.IsEnabled = profiles.Count != 0;
+
+			if (failures.Count != 0)
+				await MessageBox.ShowAsync (this, string.Join (Environment.NewLine, failures), Localization.Settings.ReplicaCache,
+					MessageBoxButton.OK, MessageBoxImage.Warning);
 		}
 
 		void OnAccountOrderChanged (Guid[] order)
@@ -196,11 +214,11 @@ namespace DoodleMail.Desktop
 
 		void UpdateBranches (MailAccount account, string? movedTo = null)
 		{
-			if (replicaAccount?.Account.Id == account.Id) {
-				if (movedTo != null && !replicaFolders.Any (f => f.FullName == movedTo))
+			if (ReplicaFor (account) is { } owner) {
+				if (movedTo != null && !owner.PublishedFolders.Any (f => f.FullName == movedTo))
 					throw new InvalidOperationException ($"The server moved the folder to {movedTo}, but the refreshed folder list does not yet contain it.");
 
-				FolderTree.UpdateBranches (account, replicaFolders);
+				FolderTree.UpdateBranches (account, owner.PublishedFolders);
 
 				if (location.Account?.Id == account.Id)
 					ShowReplicaTotals (location);
@@ -583,7 +601,7 @@ namespace DoodleMail.Desktop
 					return;
 
 				try {
-					if (replicaAccount?.Account == selected.Account)
+					if (ReplicaFor (selected.Account) != null)
 						ShowReplicaTotals (selected);
 					else if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))
 						SetFolderTotals (selected, unread: unread);

@@ -1511,6 +1511,13 @@ namespace DoodleMail.Desktop.Tests
 					Assert.That (query.ForAccount (null).CanMatch, Is.False);
 					Assert.Throws<InvalidOperationException> (() => folder.Query.Criteria (false));
 					Assert.Throws<InvalidOperationException> (() => query.ForAccount (other).Criteria (false));
+
+					var both = FolderQuery.ForGmailReplica (new HashSet<Guid> { account.Id, other.Id }, plan, true, text,
+						MailSortField.Date, true, FolderFilter.All, syntax, [saved]);
+					var scopes = tree.SearchFolders (target, area, both).ToArray ();
+
+					Assert.That (scopes.Select (scope => scope.Target.Account), Is.EquivalentTo (new[] { account, other }));
+					Assert.That (scopes.All (scope => scope.Query.CanSearchReplica), Is.True);
 				}
 
 				var native = saved with { Text = "category:updates label:Work", Syntax = SearchSyntax.Gmail };
@@ -1850,19 +1857,79 @@ namespace DoodleMail.Desktop.Tests
 		}
 
 		/// <summary>
-		/// Developer mode is not a cutover: only an explicitly named IMAP account can use the replica.
+		/// Developer mode is not a cutover: all accounts, or a subset, must be explicitly selected.
 		/// </summary>
 		[Test]
 		public void ReplicaRequiresAnExplicitAccount ()
 		{
 			var account = new MailAccount (Guid.NewGuid (), MailHost.Other, "test", "example.test", 993);
 			var id = account.Id.ToString ("N");
+			var other = account with { Id = Guid.NewGuid () };
+			var selected = $"{other.Id}, {id}";
 
 			Assert.That (ReplicaAccount.IsSelected (account, null), Is.False);
 			Assert.That (ReplicaAccount.IsSelected (account, "1"), Is.False);
 			Assert.That (ReplicaAccount.IsSelected (account, Guid.NewGuid ().ToString ()), Is.False);
 			Assert.That (ReplicaAccount.IsSelected (account with { Provider = MailHost.Pop3 }, id), Is.False);
 			Assert.That (ReplicaAccount.IsSelected (account, id), Is.True);
+			Assert.That (ReplicaAccount.IsSelected (account, selected), Is.True);
+			Assert.That (ReplicaAccount.IsSelected (other, selected), Is.True);
+			Assert.That (ReplicaAccount.IsSelected (account with { Id = Guid.NewGuid () }, selected), Is.False);
+			Assert.That (ReplicaAccount.IsSelected (account, "*"), Is.True);
+			Assert.That (ReplicaAccount.IsSelected (account with { Provider = MailHost.Pop3 }, "*"), Is.False);
+			Assert.That (ReplicaAccount.IsSelected (other, $"*,{id}"), Is.False);
+		}
+
+		/// <summary>
+		/// Equal Gmail IDs, labels, UIDs and IMAP mailbox names in different accounts must
+		/// produce distinct handles. A pending label removal changes only the first account.
+		/// </summary>
+		[Test]
+		public async Task AgentSearchKeepsReplicaAccountsSeparate ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+
+			try {
+				using var archive = new LocalStore (directory.FullName);
+				var book = new AccountBook (directory.FullName);
+				var first = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "first", "example.test", 993);
+				var second = first with { Id = Guid.NewGuid (), Login = "second" };
+				var owners = new[] { first, second }.ToDictionary (account => account.Id, account =>
+					new ReplicaAccount (account, directory.CreateSubdirectory (account.Login).FullName, book, reader));
+				var accounts = owners.Values.ToDictionary (owner => owner.Account.Id.ToString ("N"), owner => new AgentAccount (owner.Account));
+				var folders = owners.Values.Select (owner => new AgentFolder (new Location (Destination.Account, owner.Account, "INBOX"),
+					owner.Account.Login, "Inbox")).ToArray ();
+				var session = new AgentSession ();
+				var mailbox = new AgentMailbox (session, archive, target => new ReplicaFolderSource (owners[target.Account!.Id], target.Folder, true),
+					(target, query) => query.ForAccount (target.Account), (_, _) => Assert.Fail ("Unexpected preview"));
+				Func<string, AgentRequest, string?, Dictionary<string, string>, CancellationToken, Task<AgentGrant?>> allow =
+					(_, request, _, _, _) => Task.FromResult<AgentGrant?> (new AgentGrant (accounts.Keys.ToHashSet (), request.Required, true));
+				var query = AgentTests.Call ("search_messages", new JsonObject { ["query"] = "label:Work subject:Update" });
+
+				archive.Connect ("localhost");
+				foreach (var owner in owners.Values)
+					await PopulateAsync (owner.Store, owner.Bind ("INBOX").Key, token);
+
+				var found = await session.ExecuteAsync (query, accounts, folders, allow, mailbox.ExecuteAsync, token);
+				var messages = found["messages"]!.AsArray ();
+
+				Assert.That (messages.Select (hit => hit!["accountId"]!.GetValue<string> ()), Is.EquivalentTo (accounts.Keys));
+				Assert.That (messages.Select (hit => hit!["messageId"]!.GetValue<string> ()).Distinct ().Count (), Is.EqualTo (2));
+
+				var store = owners[first.Id].Store;
+				var page = store.CaptureImapResults ([owners[first.Id].Bind ("INBOX").Key], MailSortField.Index, false).Read (1, 1);
+
+				store.QueueGmailLabel (page, page.Messages.Single ().Memberships.Single ().Key, "Work", false);
+				var remaining = await session.ExecuteAsync (query, accounts, folders, allow, mailbox.ExecuteAsync, token);
+
+				Assert.That (remaining["messages"]!.AsArray ().Single ()!["accountId"]!.GetValue<string> (), Is.EqualTo (second.Id.ToString ("N")));
+				Assert.That (owners[second.Id].Store.ReadPendingImapEdits (), Is.Empty);
+			} finally {
+				directory.Delete (true);
+			}
 		}
 
 		/// <summary>
@@ -2035,6 +2102,188 @@ namespace DoodleMail.Desktop.Tests
 			Assert.That (text, Does.Contain (dialog.AccountLabel.Text).And.Contain ("Mail on the server and other accounts are not affected"));
 			Assert.That (buttons.Single (button => button.IsDefault).Content, Is.EqualTo (Localization.Common.No));
 			return buttons.Single (button => Equals (button.Content, Localization.Common.Yes));
+		}
+
+		/// <summary>
+		/// A confirmation cannot discard a later queued edit, even when the oldest request
+		/// finishes while the modal warning is open. Refreshing permits a new decision.
+		/// </summary>
+		[AvaloniaTest]
+		[SetUICulture ("en")]
+		public async Task RecoveryRequiresTheSameReviewedChange ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var key = Guid.NewGuid ();
+			var dialog = new ReplicaCacheWindow (account, directory.FullName);
+
+			try {
+				var store = new OfflineMailStore (directory.FullName, account.Id);
+				var source = new ReplicaFolderSource (store, key, "INBOX", true);
+				var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+
+				await PopulateAsync (store, key, stop.Token);
+				var result = await source.QueryCachedAsync (query, stop.Token);
+
+				await source.QueueFlagsAsync (result, [(1, 2)], [], MessageFlags.Seen, true, stop.Token);
+				result = await source.QueryCachedAsync (query, stop.Token);
+				await source.QueueGmailLabelAsync (result, [(1, 2)], [], "Review", true, stop.Token);
+				var edits = store.ReadPendingImapEdits ();
+
+				Assert.Throws<InvalidOperationException> (() => store.DiscardImapEdit (edits[0] with { RemovalStep = ImapRemovalStep.Expunge }));
+				await UpdateCacheAsync (dialog, dialog.Show, stop.Token);
+				Assert.That (dialog.PendingChanges.ItemCount, Is.EqualTo (2), dialog.Status.Text);
+				Assert.That (dialog.EditDetails.Text, Does.Contain ("INBOX").And.Contain ("UID 7").And.Contain ("\\Seen"));
+				dialog.PendingChanges.SelectedIndex = 1;
+				Assert.That (dialog.DiscardButton.IsEnabled, Is.False);
+				Assert.That (dialog.EditDetails.Text, Does.Contain ("Review"));
+				dialog.PendingChanges.SelectedIndex = 0;
+				dialog.DiscardButton.RaiseEvent (new RoutedEventArgs (Button.ClickEvent));
+				var prompt = dialog.OwnedWindows.Single ();
+				var buttons = prompt.GetLogicalDescendants ().OfType<Button> ().ToArray ();
+
+				Assert.That (buttons.Single (button => button.IsDefault).Content, Is.EqualTo (Localization.Common.No));
+				Assert.That (prompt.GetLogicalDescendants ().OfType<SelectableTextBlock> ().Single ().Text,
+					Does.Contain (account.Label).And.Contain ("cannot undo"));
+				store.DiscardImapEdit (edits[0]);
+				await UpdateCacheAsync (dialog, () => buttons.Single (button => Equals (button.Content, Localization.Common.Yes))
+					.RaiseEvent (new RoutedEventArgs (Button.ClickEvent)), stop.Token);
+				Assert.That (dialog.Status.Text, Does.Contain ("no longer matches"));
+				Assert.That (store.ReadPendingImapEdits ().Single ().Id, Is.EqualTo (edits[1].Id));
+
+				await UpdateCacheAsync (dialog, () => dialog.RefreshButton.RaiseEvent (new RoutedEventArgs (Button.ClickEvent)), stop.Token);
+				dialog.DiscardButton.RaiseEvent (new RoutedEventArgs (Button.ClickEvent));
+				var yes = dialog.OwnedWindows.Single ().GetLogicalDescendants ().OfType<Button> ().Single (button => Equals (button.Content, Localization.Common.Yes));
+
+				await UpdateCacheAsync (dialog, () => yes.RaiseEvent (new RoutedEventArgs (Button.ClickEvent)), stop.Token);
+				Assert.That (dialog.EditsChanged, Is.True, dialog.Status.Text);
+				Assert.That (dialog.ReviewPanel.IsVisible, Is.False);
+				Assert.That (store.ReadPendingImapEdits (), Is.Empty);
+			} finally {
+				dialog.Close ();
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Recovery must not send a second COPY after a lost acknowledgement, even when the
+		/// user explicitly synchronizes the queue. Keep the unresolved receipt visible.
+		/// </summary>
+		[AvaloniaTest]
+		[SetUICulture ("en")]
+		public async Task RecoverySyncOnlyVerifiesAnInterruptedCopy ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Other, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var dialog = new ReplicaCacheWindow (account, directory.FullName) {
+				SyncChangesAsync = (store, token) => owner.ReplayCombinedAsync (token, store)
+			};
+			var commands = new List<string> ();
+			var token = stop.Token;
+
+			listener.Start ();
+			try {
+				var port = ((IPEndPoint) listener.LocalEndpoint).Port;
+				var peer = ServeAsync (listener, token, commands, gmail: false, uidPlus: true, interruptCopy: true);
+
+				try {
+					using var client = new ReplicaImapClient ();
+
+					await client.ConnectAsync ("127.0.0.1", port, SecureSocketOptions.None, token);
+					reader.Keep (account.Id, client);
+					await owner.SynchronizeAsync ("INBOX", token);
+					await owner.SynchronizeAsync ("Projects", token);
+					var page = owner.Store.CaptureImapResults ([owner.Bind ("INBOX").Key], MailSortField.Index, false).Read (1, 1);
+
+					owner.Store.QueueImapFiling (page, [page.Messages.Single ().Memberships.Single ().Key], owner.Bind ("Projects").Key, false, token);
+					await Assert.ThatAsync (() => owner.ReplayAsync (token), Throws.TypeOf<ImapProtocolException> ());
+				} finally {
+					await peer;
+				}
+
+				await UpdateCacheAsync (dialog, dialog.Show, token);
+				Assert.That (dialog.EditDetails.Text, Does.Contain ("Uncertain").And.Contain ("Projects").And.Contain ("UID 7"));
+				Assert.That (dialog.SyncButton.IsVisible, Is.True);
+				peer = ServeAsync (listener, token, commands, gmail: false, uidPlus: true);
+
+				try {
+					using var client = new ReplicaImapClient ();
+
+					await client.ConnectAsync ("127.0.0.1", port, SecureSocketOptions.None, token);
+					reader.Keep (account.Id, client);
+					dialog.SyncButton.RaiseEvent (new RoutedEventArgs (Button.ClickEvent));
+					var yes = dialog.OwnedWindows.Single ().GetLogicalDescendants ().OfType<Button> ().Single (button => Equals (button.Content, Localization.Common.Yes));
+
+					await UpdateCacheAsync (dialog, () => yes.RaiseEvent (new RoutedEventArgs (Button.ClickEvent)), token);
+					Assert.That (dialog.Status.Text, Is.Empty);
+					Assert.That (dialog.EditDetails.Text, Does.Contain ("Uncertain"));
+					Assert.That (dialog.EditsChanged, Is.True);
+					Assert.That (commands.Count (command => command.StartsWith ("UID COPY ")), Is.EqualTo (1));
+					Assert.That (commands, Does.Contain ("UID SEARCH UID 7"));
+				} finally {
+					await peer;
+				}
+			} finally {
+				dialog.Close ();
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// The scope command reports the selected inventory even after a query with no hits.
+		/// Only a payload change or a change to the selected mailboxes changes the report.
+		/// </summary>
+		[AvaloniaTest]
+		[SetUICulture ("en")]
+		public async Task OfflineCoverageIgnoresSearchMatchesAndSyntax ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var inbox = new Location (Destination.Account, account, "INBOX");
+			var token = stop.Token;
+
+			try {
+				var (store, key) = owner.Bind (inbox.Folder);
+				var source = new ReplicaFolderSource (owner, inbox.Folder, true);
+				var first = FolderQuery.Parse ("body:Offline", MailSortField.Date, true, FolderFilter.All, SearchSyntax.Gmail, true);
+				var second = FolderQuery.Parse ("body:absent", MailSortField.Date, true, FolderFilter.All, SearchSyntax.Outlook, true);
+
+				await PopulateAsync (store, key, token);
+				Assert.That ((await source.QueryCachedAsync (first, token)).Count, Is.EqualTo (1));
+				var before = OfflineCoverageWindow.ReadCoverage (owner, ["INBOX"], false, token);
+
+				Assert.That (before, Does.Contain ("1 complete, 0 partial, 2 missing"));
+				Assert.That ((await source.QueryCachedAsync (second, token)).Count, Is.Zero);
+				var dialog = new OfflineCoverageWindow ("Inbox", default, [inbox], [owner]);
+				var ready = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+
+				dialog.Report.PropertyChanged += (_, e) => {
+					if (e.Property == TextBlock.TextProperty)
+						ready.TrySetResult ();
+				};
+				dialog.Show ();
+				try {
+					await ready.Task.WaitAsync (token);
+					Assert.That (dialog.Report.Text, Is.EqualTo (before));
+				} finally {
+					dialog.Close ();
+				}
+
+				Assert.That (OfflineCoverageWindow.ReadCoverage (owner, ["INBOX", "Other"], false, token),
+					Does.Contain (Localization.Folders.DownloadPartialInventory));
+				store.TrimImapContent (0, DateTimeOffset.UtcNow, token);
+				Assert.That (OfflineCoverageWindow.ReadCoverage (owner, ["INBOX"], false, token), Does.Contain ("0 complete, 0 partial, 3 missing"));
+			} finally {
+				directory.Delete (true);
+			}
 		}
 
 		/// <summary>

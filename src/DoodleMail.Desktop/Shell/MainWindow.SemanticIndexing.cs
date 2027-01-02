@@ -64,7 +64,7 @@ namespace DoodleMail.Desktop {
 		async Task IndexSemanticAccountAsync (LocalStore store, MailAccount? account, ISemanticEncoder model, CancellationToken cancellationToken)
 		{
 			var id = account?.Id ?? Guid.Empty;
-			var owner = replicaAccount?.Account.Id == id ? replicaAccount : null;
+			var owner = ReplicaFor (account);
 			IProgress<int> progress = new Progress<int> (count => ReportSemanticProgress (id, $"Indexing: {count:N0} messages checked", cancellationToken));
 			var worker = new SemanticIndexer (SemanticIndex.ForAccount (account?.Id, model.Profile), model.Encode, model.Passages, progress.Report);
 

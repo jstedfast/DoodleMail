@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using DoodleMail.Desktop;
 using MailKit;
+using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
 using MailKit.Search;
 using NUnit.Framework;
@@ -36,6 +37,19 @@ namespace DoodleMail.Storage.Tests
 			return CompareInboxSearchAsync (10000, 2);
 		}
 
+		static async Task SynchronizeInboxExtrasAsync (WalMeter meter, OfflineImapAccount cache, ImapClient client, Guid key,
+			IEnumerable<UniqueId> ids, CancellationToken cancellationToken)
+		{
+			var headers = new HeaderSet ([.. ImapSortCache.ImportanceHeaders, "List-Id", "List-Post", "List-Unsubscribe", "Sender", "Reply-To"]);
+
+			meter.Start ();
+			cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (previews: true, headers: headers));
+			foreach (var batch in ids.Chunk (OfflineImapAccount.SummaryFetchBatchSize))
+				await cache.RefreshCachedPageExtrasAsync (client, key, batch, cancellationToken);
+			cache.SetSummaryPolicy (key, null);
+			meter.Report ("Schema 1 headers and previews");
+		}
+
 		static Task CompareInboxSearchAsync (int count, int repeats)
 		{
 			var server = new Server (count, objectId: false);
@@ -50,14 +64,8 @@ namespace DoodleMail.Storage.Tests
 					using var cache = new OfflineImapAccount (directory, AccountId, true);
 					var folder = cache.GetFolders ().Single (item => item.Key == key);
 					var ids = cache.GetCachedServerUids (key, Validity, cancellationToken);
-					var headers = new HeaderSet ([.. ImapSortCache.ImportanceHeaders, "List-Id", "List-Post", "List-Unsubscribe", "Sender", "Reply-To"]);
 
-					meter.Start ();
-					cache.SetSummaryPolicy (key, new OfflineImapSummaryPolicy (previews: true, headers: headers));
-					foreach (var batch in ids.Chunk (OfflineImapAccount.SummaryFetchBatchSize))
-						await cache.RefreshCachedPageExtrasAsync (client, key, batch, cancellationToken);
-					cache.SetSummaryPolicy (key, null);
-					meter.Report ("Schema 1 headers and previews");
+					await SynchronizeInboxExtrasAsync (meter, cache, client, key, ids, cancellationToken);
 
 					using var replicaMeter = new WalMeter (path, "replica.db");
 					var store = new OfflineMailStore (path, Guid.NewGuid ());

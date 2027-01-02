@@ -778,7 +778,7 @@ namespace DoodleMail.Desktop {
 			if (Membership (selected) is not InboxRow { ReplicaPosition: not null })
 				return GetFolderSource (target, reader);
 
-			if (selected is SearchHit { Replica: { } binding } && binding.Search.Owner == replicaAccount && target.Account == binding.Search.Owner.Account)
+			if (selected is SearchHit { Replica: { } binding } && binding.Search.Owner == ReplicaFor (target.Account))
 				return new ReplicaFolderSource (binding.Search.Owner, target.Folder, hideDeleted);
 
 			if (search is { Combined: false, Folder: ReplicaFolderSource replica } state && state.Target == target)

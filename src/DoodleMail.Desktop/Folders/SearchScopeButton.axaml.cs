@@ -31,6 +31,16 @@ namespace DoodleMail.Desktop {
 		internal event EventHandler? AreaChanged;
 
 		/// <summary>
+		/// Requests cached text counts for the displayed scope without submitting a query.
+		/// </summary>
+		internal event EventHandler? CoverageRequested;
+
+		void OnCoverage (object? sender, RoutedEventArgs e)
+		{
+			CoverageRequested?.Invoke (this, EventArgs.Empty);
+		}
+
+		/// <summary>
 		/// Restricts a virtual Inbox to its own mailboxes or all accounts.
 		/// </summary>
 		internal void SetUnifiedInbox (bool unified)

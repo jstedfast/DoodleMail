@@ -136,15 +136,20 @@ namespace DoodleMail.Desktop
 			public InboxView? Unified;
 
 			/// <summary>
-			/// Binds the opted-in account's hits to their original snapshot, independently of combined list positions.
+			/// Binds each opted-in account's hits to its own snapshot, independently of combined list positions.
 			/// </summary>
-			public ReplicaSearch? Replica;
+			public readonly Dictionary<Guid, ReplicaSearch> Replicas = [];
 
 			/// <summary>
-			/// Gets whether commands can use this account's captured positions. A complete
+			/// Checks whether commands can use this account's captured positions. A complete
 			/// cached Inbox does not make a failed account-wide discovery authoritative.
 			/// </summary>
-			public bool CanEditReplica => !Busy && Replica is { Complete: true } replica && !IncompleteAccounts.Contains (replica.Owner.Account.Id);
+			public bool CanEditReplica (ReplicaSearch replica)
+			{
+				var id = replica.Owner.Account.Id;
+
+				return !Busy && replica.Complete && Replicas.GetValueOrDefault (id) == replica && !IncompleteAccounts.Contains (id);
+			}
 
 			/// <summary>
 			/// Stores compact refinement fields in the same order as the full result, never a filtered subset.

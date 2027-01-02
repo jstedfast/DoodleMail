@@ -73,9 +73,9 @@ namespace DoodleMail.Desktop {
 
 			bool combined = saved.Area.Scope != SearchScope.CurrentFolder;
 
-			if (replicaAccount is { } owner) {
+			foreach (var owner in replicas.Values) {
 				var scope = folders.Where (folder => folder.Target.Account == owner.Account).ToArray ();
-				bool needsListing = ReplicaSearch.NeedsListing (owner.Account, replicaFolders, target, saved.Area, search);
+				bool needsListing = ReplicaSearch.NeedsListing (owner.Account, owner.PublishedFolders, target, saved.Area, search);
 
 				complete &= !needsListing;
 

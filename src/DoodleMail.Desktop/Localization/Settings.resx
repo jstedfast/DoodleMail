@@ -890,10 +890,77 @@ Mail on the server, messages in Local Inbox, and queued Outbox messages will not
     <value>Manage account</value>
   </data>
   <data name="ManageReplicaCache" xml:space="preserve">
-    <value>Offline replica storage...</value>
+    <value>Offline changes and storage...</value>
   </data>
   <data name="ReplicaCache" xml:space="preserve">
-    <value>Offline replica storage</value>
+    <value>Offline changes and storage</value>
+  </data>
+  <data name="ReplicaPendingSummary" xml:space="preserve">
+    <value>Pending changes: {0:N0} queued, {1:N0} conflicts, {2:N0} uncertain</value>
+  </data>
+  <data name="ReplicaQueued" xml:space="preserve">
+    <value>Queued</value>
+  </data>
+  <data name="ReplicaConflict" xml:space="preserve">
+    <value>Conflict</value>
+  </data>
+  <data name="ReplicaUncertain" xml:space="preserve">
+    <value>Uncertain</value>
+  </data>
+  <data name="ReplicaUncertainHelp" xml:space="preserve">
+    <value>The server may have applied this change. Sync checks the outcome without resending the uncertain command. Check the affected folders before making a new change.</value>
+  </data>
+  <data name="ReplicaConflictHelp" xml:space="preserve">
+    <value>This change is blocked. Check the current server state, discard the local request, then make a new change if needed.</value>
+  </data>
+  <data name="ReplicaQueuedHelp" xml:space="preserve">
+    <value>Only the oldest queued change can be discarded. Later changes may depend on earlier ones.</value>
+  </data>
+  <data name="ReplicaEditUid" xml:space="preserve">
+    <value>{0} (UID {1}, UIDVALIDITY {2})</value>
+  </data>
+  <data name="ReplicaEditUnbound" xml:space="preserve">
+    <value>{0} (awaiting a destination UID)</value>
+  </data>
+  <data name="ReplicaEditAdd" xml:space="preserve">
+    <value>Add {0}</value>
+  </data>
+  <data name="ReplicaEditRemove" xml:space="preserve">
+    <value>Remove {0}</value>
+  </data>
+  <data name="ReplicaEditDestination" xml:space="preserve">
+    <value>{0} to {1}</value>
+  </data>
+  <data name="ReplicaEditTrash" xml:space="preserve">
+    <value>Move to Trash</value>
+  </data>
+  <data name="ReplicaEditVerified" xml:space="preserve">
+    <value>Destination copy verified.</value>
+  </data>
+  <data name="ReplicaEditMarkDeleted" xml:space="preserve">
+    <value>Mark source as deleted</value>
+  </data>
+  <data name="ReplicaEditExpunge" xml:space="preserve">
+    <value>Permanently remove source</value>
+  </data>
+  <data name="DiscardReplicaEdit" xml:space="preserve">
+    <value>Discard local change...</value>
+  </data>
+  <data name="ConfirmDiscardReplicaEdit" xml:space="preserve">
+    <value>Discard this local request for {0}?
+
+{1}
+
+This cannot undo anything already applied on the server. Later changes are kept and may require review.</value>
+  </data>
+  <data name="SyncReplicaEdits" xml:space="preserve">
+    <value>Sync changes...</value>
+  </data>
+  <data name="ConfirmSyncReplicaEdits" xml:space="preserve">
+    <value>Sync all pending changes for {0}? This sends eligible queued changes, including deletions, and checks uncertain outcomes. Conflicts remain blocked.</value>
+  </data>
+  <data name="SyncingReplicaEdits" xml:space="preserve">
+    <value>Synchronizing pending changes...</value>
   </data>
   <data name="ReplicaDiskUsage" xml:space="preserve">
     <value>Replica files on disk: {0} (includes indexes and reusable space, excludes the legacy IMAP cache)</value>

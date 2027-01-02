@@ -308,7 +308,11 @@ namespace DoodleMail.Desktop
 			return null;
 		}
 
-		async Task<(OfflineMailStore Store, ImapReplicaPage Page, Guid[] Keys)> ReadSelectionAsync (FolderResult result,
+		/// <summary>
+		/// Resolves captured replica ranges or displayed representatives to exact membership
+		/// keys in page order. The caller must revalidate the page before committing a change.
+		/// </summary>
+		internal async Task<(OfflineMailStore Store, ImapReplicaPage Page, Guid[] Keys)> ReadSelectionAsync (FolderResult result,
 			(int Start, int End)[] ranges, InboxRow[] rows, CancellationToken cancellationToken, (int Position, UniqueId Uid)[]? replies = null)
 		{
 			if ((ranges.Length == 0) == (rows.Length == 0) || rows.Length == 0 && replies is { Length: > 0 })

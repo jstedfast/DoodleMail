@@ -124,7 +124,7 @@ namespace DoodleMail.Desktop {
 		{
 			// Cache maintenance must never turn a successful remote write into a filing retry.
 			Dispatcher.UIThread.Post (() => {
-				if (deliveryStop.IsCancellationRequested || replicaAccount is not { } owner || owner.Account != account)
+				if (deliveryStop.IsCancellationRequested || ReplicaFor (account) is not { } owner)
 					return;
 
 				var target = new Location (Destination.Account, account, folder);
@@ -141,7 +141,7 @@ namespace DoodleMail.Desktop {
 
 			var stop = deliveryStop.Token;
 
-			if (stop.IsCancellationRequested || owner != replicaAccount)
+			if (stop.IsCancellationRequested || owner != ReplicaFor (target.Account))
 				return;
 
 			string? warning = null;
@@ -156,12 +156,12 @@ namespace DoodleMail.Desktop {
 				ShowTemporaryStatus (warning);
 			}
 
-			if (stop.IsCancellationRequested || owner != replicaAccount || search is not { Busy: false } state || state.Target != location)
+			if (stop.IsCancellationRequested || owner != ReplicaFor (target.Account) || search is not { Busy: false } state || state.Target != location)
 				return;
 
 			// Even an interrupted inventory can invalidate positions in other mailboxes.
 			if (state.Combined) {
-				if (state.Replica?.Owner == owner)
+				if (state.Replicas.GetValueOrDefault (owner.Account.Id)?.Owner == owner)
 					StartSortedList (state.Text, preserveViewport: true);
 			} else if (state.Folder is ReplicaFolderSource source && source.Account == owner) {
 				await ShowReplicaAsync (state, source, warning ?? state.ReplicaWarning, stop);
@@ -201,7 +201,7 @@ namespace DoodleMail.Desktop {
 			try {
 				if (location.Kind == Destination.Outbox || filed && (location is { Kind: Destination.Local, LocalId: LocalMailbox.Sent or LocalMailbox.Drafts } ||
 					IsRemote && location.Account is { } account && (location.Folder == account.Sent || location.Folder == account.Drafts) &&
-					search is not { Combined: false, Folder: ReplicaFolderSource } && search?.Replica?.Owner.Account != account))
+					search is not { Combined: false, Folder: ReplicaFolderSource } && search?.Replicas.ContainsKey (account.Id) != true))
 					OnRefreshFolder (this, new RoutedEventArgs ());
 
 				ShowSubmission ();

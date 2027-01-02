@@ -55,9 +55,14 @@ namespace DoodleMail.Desktop
 		internal OfflineMailStore Store => store.Value;
 
 		/// <summary>
-		/// Gets the developer-selected account for this process, if enabled.
+		/// Gets the developer-selected account IDs for this process, if enabled.
 		/// </summary>
 		internal static string? SelectedId => DeveloperMode.IsEnabled ? Environment.GetEnvironmentVariable ("DOODLEMAIL_REPLICA_ACCOUNT") : null;
+
+		/// <summary>
+		/// Gets or sets the last hierarchy published on the UI thread for this profile.
+		/// </summary>
+		internal IReadOnlyList<ImapFolderInfo> PublishedFolders { get; set; } = [];
 
 		/// <summary>
 		/// Gets whether this session still needs its first complete folder listing.
@@ -71,12 +76,13 @@ namespace DoodleMail.Desktop
 		internal string? BackgroundProblem { get; private set; }
 
 		/// <summary>
-		/// Checks the account ID supplied by the developer-only process setting.
+		/// Checks a single ID, a comma- or semicolon-separated list, or * for all IMAP accounts.
 		/// </summary>
 		internal static bool IsSelected (MailAccount account, string? selected)
 		{
-			return account.Provider != MailHost.Pop3 && account.Id != Guid.Empty &&
-				Guid.TryParse (selected, out var id) && account.Id == id;
+			return account.Provider != MailHost.Pop3 && account.Id != Guid.Empty && selected != null &&
+				(selected.Trim () == "*" || selected.Split ([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+					.Any (value => Guid.TryParse (value, out var id) && account.Id == id));
 		}
 
 		/// <summary>
@@ -770,6 +776,34 @@ namespace DoodleMail.Desktop
 				return await replica.ReplayImapAccountAsync (Account.Id, client, cancellationToken).ConfigureAwait (false);
 
 			return replica.ReadOldestImapEdit ();
+		}
+
+		/// <summary>
+		/// Synchronizes pending changes from a combined view or a confirmed account review.
+		/// </summary>
+		/// <remarks>
+		/// Run on the folder queue. When another account owns the retained reader, open a temporary
+		/// connection instead of displacing it. A failed sign-in leaves the journal intact.
+		/// </remarks>
+		/// <param name="cancellationToken">Cancels connection and replay without rolling back committed steps.</param>
+		/// <param name="reviewed">The exact store shown in the recovery dialog, or null for the active replica.</param>
+		/// <returns>The oldest remaining edit, or null if no edits remain.</returns>
+		internal async Task<PendingImapEdit?> ReplayCombinedAsync (CancellationToken cancellationToken, OfflineMailStore? reviewed = null)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			var replica = reviewed ?? Store;
+
+			if (connection.For (Account.Id) is ReplicaImapClient) {
+				var retained = await ClientAsync (cancellationToken).ConfigureAwait (false);
+
+				return await replica.ReplayImapAccountAsync (Account.Id, retained, cancellationToken).ConfigureAwait (false);
+			}
+
+			using var client = new ReplicaImapClient ();
+
+			await AccountSignIn.ConnectIndependentClientAsync (book, Account, client, cancellationToken).ConfigureAwait (false);
+			return await replica.ReplayImapAccountAsync (Account.Id, client, cancellationToken).ConfigureAwait (false);
 		}
 	}
 }

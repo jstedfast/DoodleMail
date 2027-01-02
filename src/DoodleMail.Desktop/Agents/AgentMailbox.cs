@@ -102,13 +102,15 @@ namespace DoodleMail.Desktop {
 			if (request.Mode is ScoutSearchMode.Hybrid or ScoutSearchMode.Exact)
 				return await SearchBodiesAsync (request, folders, cancellationToken);
 
-			var replica = folders.Where (folder => folder.Target.Account != null).DistinctBy (folder => folder.AccountId)
-				.Select (folder => source (folder.Target)).OfType<ReplicaFolderSource> ().SingleOrDefault ();
-			var owner = replica?.Account;
-			var plan = request.Mode == ScoutSearchMode.Keyword && owner?.Account.Provider == MailHost.Gmail ?
+			var replicas = folders.Where (folder => folder.Target.Account != null).DistinctBy (folder => folder.AccountId)
+				.Select (folder => source (folder.Target)).OfType<ReplicaFolderSource> ().Where (folder => folder.Account != null)
+				.ToDictionary (folder => folder.Account!.Account.Id);
+			var gmail = replicas.Values.Where (folder => folder.Account!.Account.Provider == MailHost.Gmail)
+				.Select (folder => folder.Account!.Account.Id).ToHashSet ();
+			var plan = request.Mode == ScoutSearchMode.Keyword && gmail.Count > 0 ?
 				MailSearchPlan.ParseGmailReplica (request.Query!, SearchSyntax.Gmail, [], mixedAccounts: true) : null;
 			var query = plan is { UsesReplicaLabels: true } ?
-				FolderQuery.ForGmailReplica (owner!.Account.Id, plan, true, request.Query!, MailSortField.Date, true, FolderFilter.All, SearchSyntax.Gmail, []) :
+				FolderQuery.ForGmailReplica (gmail, plan, true, request.Query!, MailSortField.Date, true, FolderFilter.All, SearchSyntax.Gmail, []) :
 				request.CreateSearchQuery ();
 
 			if (query.Natural != null && !SemanticEnabled ())
@@ -138,7 +140,7 @@ namespace DoodleMail.Desktop {
 				if (!scoped.CanSearchCache)
 					return AgentSession.Error ("This query requires an online search.");
 
-				if (owner != null && target.Account == owner.Account) {
+				if (target.Account != null && replicas.ContainsKey (target.Account.Id)) {
 					scope.Add ((target, folder.Path, scoped));
 					continue;
 				}
@@ -166,8 +168,10 @@ namespace DoodleMail.Desktop {
 				best = best.OrderByDescending (item => item.Score).ThenByDescending (item => item.Hit.Received).Take (request.Limit).ToList ();
 			}
 
-			if (replica != null && owner != null && scope.Count > 0) {
-				var search = await Task.Run (() => new ReplicaSearch (owner, scope.ToArray (), replica.HideDeleted, cancellationToken), cancellationToken);
+			foreach (var group in scope.GroupBy (item => item.Target.Account!.Id)) {
+				var replica = replicas[group.Key];
+				var owner = replica.Account!;
+				var search = await Task.Run (() => new ReplicaSearch (owner, group.ToArray (), replica.HideDeleted, cancellationToken), cancellationToken);
 
 				if (encoder != null && prompt != null) {
 					var index = SemanticIndex.ForAccount (owner.Account.Id, encoder.Profile);

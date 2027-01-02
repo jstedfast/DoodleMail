@@ -166,7 +166,7 @@ namespace DoodleMail.Desktop
 
 			if (changedFolder == null) {
 				targets = targets.Concat (notificationAccounts.Where (account => account.Provider == MailHost.Pop3 ? account.AutoDownloadPop :
-					tracker != null || replicaAccount?.Account == account)
+					tracker != null || ReplicaFor (account) != null)
 					.Select (account => new Location (Destination.Account, account)));
 			}
 
@@ -218,7 +218,7 @@ namespace DoodleMail.Desktop
 							var source = unified?.Sources.FirstOrDefault (item => item.Target.Account?.Id == account.Id);
 							(uint Validity, uint Next)? mailbox = null;
 
-							if (replicaAccount is { } owner && owner.Account == account) {
+							if (ReplicaFor (account) is { } owner) {
 								var poll = await Task.Run (() => owner.PollAsync (names, tracker != null || source != null, request.Token), request.Token);
 
 								mailbox = poll.Inbox;
@@ -251,7 +251,7 @@ namespace DoodleMail.Desktop
 								mailbox is { } sample && tracker.ObserveImap (account.Id, sample.Validity, sample.Next))
 								ReportArrival (account);
 
-							if (replicaAccount?.Account != account) {
+							if (ReplicaFor (account) == null) {
 								var counts = book.FolderUnreadCounts (account.Id);
 
 								foreach (string name in names) {

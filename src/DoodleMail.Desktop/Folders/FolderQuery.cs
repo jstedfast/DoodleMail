@@ -284,9 +284,9 @@ namespace DoodleMail.Desktop {
 
 		/// <summary>
 		/// Gets the local Gmail interpretation of a mixed-account search. It is consumed only
-		/// for the opted-in account, before resolving that account's identities and folders.
+		/// for opted-in Gmail accounts, before resolving each account's identities and folders.
 		/// </summary>
-		internal (Guid Account, MailSearchPlan Plan)? ReplicaPlan { get; init; }
+		internal (IReadOnlySet<Guid> Accounts, MailSearchPlan Plan)? ReplicaPlan { get; init; }
 
 		bool ExcludedAccount { get; init; }
 
@@ -298,13 +298,22 @@ namespace DoodleMail.Desktop {
 		internal static FolderQuery ForGmailReplica (Guid account, MailSearchPlan plan, bool mixed, string text,
 			MailSortField field, bool descending, FolderFilter filter, SearchSyntax syntax, IReadOnlyList<SavedSearch> searches)
 		{
+			return ForGmailReplica (new HashSet<Guid> { account }, plan, mixed, text, field, descending, filter, syntax, searches);
+		}
+
+		/// <summary>
+		/// Restricts a local Gmail interpretation to the captured set of replica accounts.
+		/// </summary>
+		internal static FolderQuery ForGmailReplica (IReadOnlySet<Guid> accounts, MailSearchPlan plan, bool mixed, string text,
+			MailSortField field, bool descending, FolderFilter filter, SearchSyntax syntax, IReadOnlyList<SavedSearch> searches)
+		{
 			if (!mixed)
 				return new FolderQuery (text, field, descending, filter, syntax).WithPlan (plan);
 
 			var query = plan.UsesReplicaLabels ? new FolderQuery (text, field, descending, filter, syntax) :
 				Parse (text, field, descending, filter, syntax, true, searches);
 
-			return query with { ReplicaPlan = (account, plan) };
+			return query with { ReplicaPlan = (accounts, plan) };
 		}
 
 		/// <summary>
@@ -382,7 +391,7 @@ namespace DoodleMail.Desktop {
 			if (ReplicaPlan is { } local) {
 				var query = this with { ReplicaPlan = null };
 
-				if (local.Account == account?.Id)
+				if (account != null && local.Accounts.Contains (account.Id))
 					return query.WithPlan (local.Plan).ForAccount (account);
 
 				if (local.Plan.UsesReplicaLabels)

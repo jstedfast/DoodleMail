@@ -16,7 +16,7 @@ namespace DoodleMail.Desktop
 			if (target is not { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 })
 				return await FolderActions.CountsAsync (GetLocalFolder (target), stop);
 
-			if (replicaAccount?.Account == target.Account && replicaFolders.FirstOrDefault (f => f.FullName == target.Folder)
+			if (ReplicaFor (target.Account)?.PublishedFolders.FirstOrDefault (f => f.FullName == target.Folder)
 				is { Count: int total, Unread: int unread })
 				return FolderActions.FormatCounts (total, unread);
 
@@ -28,7 +28,7 @@ namespace DoodleMail.Desktop
 
 					stop.ThrowIfCancellationRequested ();
 
-					var client = replicaAccount is { } owner && owner.Account == target.Account
+					var client = ReplicaFor (target.Account) is { } owner
 						? await owner.ClientAsync (stop) : await SearchClientAsync (target, stop);
 					var folder = await client.GetFolderAsync (target.Folder, stop);
 
@@ -200,7 +200,7 @@ namespace DoodleMail.Desktop
 		{
 			const string refreshing = "Folder moved. Refreshing the folder list...";
 			var account = target.Account!;
-			var owner = replicaAccount?.Account == account ? replicaAccount : null;
+			var owner = ReplicaFor (account);
 
 			if (owner != null && action == "read") {
 				await Task.Run (() => owner.QueueFolderReadAsync (target.Folder, cancellationToken), cancellationToken);
@@ -252,7 +252,7 @@ namespace DoodleMail.Desktop
 				if (owner == null) {
 					await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (account, client, action == "read" ? folder.FullName : null, cancellationToken), cancellationToken);
 				} else {
-					replicaFolders = await Task.Run (() => {
+					owner.PublishedFolders = await Task.Run (() => {
 						if (action is "rename" or "move")
 							owner.RenameFolder (target.Folder, folder.FullName, separator);
 

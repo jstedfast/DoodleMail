@@ -483,12 +483,34 @@ namespace DoodleMail.Storage
 		/// <param name="state">The state the user reviewed, which must not have changed.</param>
 		public void DiscardImapEdit (Guid id, ImapEditState state)
 		{
+			DiscardImapEdit (id, state, null);
+		}
+
+		/// <summary>
+		/// Abandons a reviewed held edit or the first queued edit only if its target, step and evidence
+		/// are unchanged. Does not undo any effects on the server or remove dependent edits.
+		/// </summary>
+		/// <remarks>
+		/// A move can progress from copying to source cleanup without changing its ID or queue state.
+		/// Compare the whole receipt under the replay lease before accepting a dialog's confirmation.
+		/// </remarks>
+		/// <param name="reviewed">The exact edit returned by <see cref="ReadPendingImapEdits"/>.</param>
+		public void DiscardImapEdit (PendingImapEdit reviewed)
+		{
+			ArgumentNullException.ThrowIfNull (reviewed);
+
+			DiscardImapEdit (reviewed.Id, reviewed.State, reviewed);
+		}
+
+		void DiscardImapEdit (Guid id, ImapEditState state, PendingImapEdit? reviewed)
+		{
 			using var db = Open ();
 			using var lease = AcquireReplay (db);
 			var target = state == ImapEditState.Queued ? ReadJournal (db, 1).FirstOrDefault () :
 				ReadJournal (db).FirstOrDefault (item => item.Edit.Id == id);
 
-			if (target == null || target.Edit.Id != id || target.Edit.State != state)
+			if (target == null || target.Edit.Id != id || target.Edit.State != state || reviewed != null &&
+				(target.Edit != reviewed || target.Edit.UniqueId.Validity != reviewed.UniqueId.Validity))
 				throw new InvalidOperationException ("The pending edit no longer matches the reviewed operation.");
 
 			using var tx = db.BeginTransaction ();

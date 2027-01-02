@@ -14,17 +14,18 @@ namespace DoodleMail.Storage.Tests
 	public partial class OfflineImapBenchmark
 	{
 		static async Task WithReplicaAsync (Server server, Func<string, ImapClient, IMailFolder, IMailFolder, CancellationToken, Task> exercise,
-			TimeSpan? timeout = null)
+			TimeSpan? timeout = null, bool allowRanges = false, string? workDirectory = null)
 		{
 			using var stop = new CancellationTokenSource (timeout ?? TimeSpan.FromMinutes (2));
 			using var listener = new TcpListener (IPAddress.Loopback, 0);
-			var directory = Directory.CreateTempSubdirectory ("doodlemail-replica-");
+			var directory = workDirectory == null ? Directory.CreateTempSubdirectory ("doodlemail-replica-") :
+				Directory.CreateDirectory (Path.Combine (workDirectory, $"doodlemail-replica-{Guid.NewGuid ():N}"));
 
 			listener.Start ();
 			var peer = server.ServeAsync (listener, stop.Token);
 
 			try {
-				using var client = server.Multipart == null ? new ImapClient () : new ReplicaImapClient ();
+				using var client = server.Multipart == null && !allowRanges ? new ImapClient () : new ReplicaImapClient ();
 
 				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, stop.Token);
 				if (client.Capabilities.Contains (ImapCapability.QuickResync))

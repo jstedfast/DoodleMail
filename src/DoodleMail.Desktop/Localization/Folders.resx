@@ -108,6 +108,24 @@ Click to change or press {1}.</value>
   <data name="DownloadCoverage" xml:space="preserve">
     <value>Body text in {0}: {1:N0} complete, {2:N0} partial, {3:N0} missing, {4:N0} unknown, {5:N0} without text, {6:N0} unavailable.</value>
   </data>
+  <data name="OfflineCoverage" xml:space="preserve">
+    <value>Offline text coverage...</value>
+  </data>
+  <data name="OfflineCoverageHelp" xml:space="preserve">
+    <value>Counts include all messages in the selected IMAP replica folders, regardless of the search or filters. Gmail labels count once per message. Local Folders and legacy caches are excluded.</value>
+  </data>
+  <data name="OfflineCoverageLoading" xml:space="preserve">
+    <value>Checking cached text...</value>
+  </data>
+  <data name="OfflineCoverageEmpty" xml:space="preserve">
+    <value>No replica folders in this scope.</value>
+  </data>
+  <data name="OfflineCoverageError" xml:space="preserve">
+    <value>Cannot read offline coverage for {0}: {1}</value>
+  </data>
+  <data name="OfflineCoverageFolders" xml:space="preserve">
+    <value>{0} ({1:N0} folders)</value>
+  </data>
   <data name="DownloadFolderChanged" xml:space="preserve">
     <value>The folder changed. Reopen its offline download settings.</value>
   </data>

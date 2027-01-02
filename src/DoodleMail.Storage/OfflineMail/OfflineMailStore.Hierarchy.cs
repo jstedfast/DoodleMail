@@ -34,6 +34,12 @@ namespace DoodleMail.Storage
 		/// Replay must check the active connection again before selected expunge.
 		/// </summary>
 		public bool? SupportsUidPlus { get; init; }
+
+		/// <summary>
+		/// Gets the mailbox generation and identity captured with this tree entry, or null
+		/// until a complete inventory establishes a safe cross-account filing endpoint.
+		/// </summary>
+		public ImapTransferFolder? Transfer { get; init; }
 	}
 
 	public sealed partial class OfflineMailStore
@@ -72,7 +78,8 @@ namespace DoodleMail.Storage
 						WHERE p.folder=f.id AND p.validity=f.validity AND p.retired=0
 							AND ((p.flags | coalesce(g.flags,0)) & {(int) MessageFlags.Seen})=0
 					) ELSE h.unread END,EXISTS (SELECT 1 FROM imap_listing WHERE incarnation=$incarnation),
-					coalesce(f.download_days,r.download_days)<>{(int) ImapDownloadWindow.OnDemand},s.uidplus
+					coalesce(f.download_days,r.download_days)<>{(int) ImapDownloadWindow.OnDemand},s.uidplus,
+					f.mailbox_id,r.identity_model,f.gmail_label
 				FROM replica r LEFT JOIN imap_folders f ON true
 				LEFT JOIN imap_hierarchy h ON h.folder=f.id LEFT JOIN imap_filing_support s ON s.folder=f.id
 				WHERE r.incarnation=$incarnation ORDER BY f.name
@@ -122,7 +129,12 @@ namespace DoodleMail.Storage
 					rows.IsDBNull (7) ? null : rows.GetInt32 (7) + adjustments.GetValueOrDefault (key)) {
 					HasListing = rows.GetBoolean (8),
 					DownloadsEnabled = rows.GetBoolean (9),
-					SupportsUidPlus = rows.IsDBNull (10) ? null : rows.GetBoolean (10)
+					SupportsUidPlus = rows.IsDBNull (10) ? null : rows.GetBoolean (10),
+					Transfer = !rows.GetBoolean (5) || rows.IsDBNull (10) ? null :
+						new ImapTransferFolder (AccountId, incarnation, key, rows.GetString (1), (uint) rows.GetInt64 (4),
+							rows.IsDBNull (11) ? null : rows.GetString (11), rows.GetBoolean (10),
+							(MessageIdentityModel) rows.GetInt32 (12) == MessageIdentityModel.GmailMessage,
+							rows.IsDBNull (13) ? null : rows.GetString (13))
 				});
 			} while (rows.Read ());
 			return folders;

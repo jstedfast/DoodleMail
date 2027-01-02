@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<Window x:Class="DoodleMail.Desktop.OfflineCoverageWindow" x:ClassModifier="internal"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:loc="using:DoodleMail.Desktop.Localization"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{x:Static loc:Folders.OfflineCoverage}" Width="500" SizeToContent="Height" MaxHeight="600"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" Icon="/Assets/Icons/DoodleMail.ico">
+  <DockPanel Margin="16">
+    <Button DockPanel.Dock="Bottom" x:Name="CloseButton" Content="{x:Static loc:Common.CloseAccessKey}"
+            HorizontalAlignment="Right" Margin="0,16,0,0" IsCancel="True"/>
+    <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,12">
+      <TextBlock x:Name="Scope" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Text="{x:Static loc:Folders.OfflineCoverageHelp}" TextWrapping="Wrap"/>
+    </StackPanel>
+    <ScrollViewer>
+      <SelectableTextBlock x:Name="Report" Text="{x:Static loc:Folders.OfflineCoverageLoading}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

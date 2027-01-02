@@ -169,7 +169,7 @@
       <Border x:Name="SearchField" Grid.Column="1" Height="30" VerticalAlignment="Center" CornerRadius="5" BorderThickness="1" IsVisible="{Binding #MailWorkspace.IsVisible}"
               BorderBrush="{DynamicResource SurfaceStrokeColorDefaultBrush}" Background="{DynamicResource ApplicationBackgroundBrush}">
         <DockPanel>
-          <local:SearchScopeButton x:Name="ScopePicker" AreaChanged="OnSearchScope" Background="Transparent"
+          <local:SearchScopeButton x:Name="ScopePicker" AreaChanged="OnSearchScope" CoverageRequested="OnOfflineCoverage" Background="Transparent"
                                    BorderThickness="0" Padding="8,0" VerticalAlignment="Stretch"/>
           <Button Click="OnSearchIcon" Width="30" Padding="0" Background="Transparent" BorderThickness="0" IsVisible="{Binding !#ModePicker.IsVisible}"
                   HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Stretch"

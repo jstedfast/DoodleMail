@@ -81,7 +81,13 @@ namespace DoodleMail.Desktop {
 				Messages.RememberFilterSelection ();
 
 			state.Unified = view;
-			state.Replica = sources.FirstOrDefault (source => source.Replica != null)?.Replica;
+			state.Replicas.Clear ();
+
+			foreach (var source in sources) {
+				if (source.Replica is { } replica)
+					state.Replicas.Add (replica.Owner.Account.Id, replica);
+			}
+
 			state.Cached = result;
 
 			if (preview) {
@@ -132,8 +138,7 @@ namespace DoodleMail.Desktop {
 			var folders = FolderTree.SearchFolders (state.Target, state.Area).ToArray ();
 			var query = state.Query;
 			bool hide = hideDeleted;
-			var owner = replicaAccount;
-			int replicaIndex = owner == null ? -1 : Array.FindIndex (folders, item => item.Target.Account == owner.Account);
+			var owners = Array.ConvertAll (folders, item => ReplicaFor (item.Target.Account));
 			var request = searchRequest = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
 
@@ -172,7 +177,7 @@ namespace DoodleMail.Desktop {
 									sources[i] = sources[i] with { Validity = GetLocalFolder (target).UidValidity };
 									keys[i] = await Task.Run (() => archive!.GetFolderSortKeys (target.LocalId, query.Field, query.Filter, token), token);
 									state.CompletedFolders++;
-								} else if (owner != null && i == replicaIndex) {
+								} else if (owners[i] is { } owner) {
 									(sources[i], keys[i]) = await Task.Run (() => ReplicaInbox (owner, sources[i], query, hide, token), token);
 								} else {
 									var cached = await Task.Run (() => ImapInbox.CachedInboxKeys (target.Account, query, hide, token), token);
@@ -193,7 +198,7 @@ namespace DoodleMail.Desktop {
 
 					token.ThrowIfCancellationRequested ();
 
-					if (!state.PreserveViewport && (folders.Length > 1 || replicaIndex >= 0) && keys.Any (batch => batch.Count != 0))
+					if (!state.PreserveViewport && (folders.Length > 1 || owners.Any (owner => owner != null)) && keys.Any (batch => batch.Count != 0))
 						await BindInboxAsync (state, sources, keys, true, token);
 
 					var remote = indices.Where (i => folders[i].Target.Account != null).ToArray ();
@@ -203,7 +208,7 @@ namespace DoodleMail.Desktop {
 						Messages.SetSearchFeedback ($"Checking Inboxes... 0 of {remote.Length}", true);
 
 					using (ActionTiming.Measure ("unified.imap", remote.Length)) {
-						await UnifiedInboxIndex.LoadSourcesAsync (remote.Where (i => i != replicaIndex), async i => {
+						await UnifiedInboxIndex.LoadSourcesAsync (remote.Where (i => owners[i] == null), async i => {
 							try {
 								(sources[i], keys[i]) = await RefreshInboxSourceAsync (sources[i], query, hide, token);
 								state.CompletedFolders++;
@@ -218,8 +223,8 @@ namespace DoodleMail.Desktop {
 
 						// Acquiring the replica client can replace the retained legacy reader. Wait until
 						// every other Inbox has released it, including on a cache-only preview.
-						if (owner != null && replicaIndex >= 0) {
-							int i = replicaIndex;
+						foreach (int i in remote.Where (i => owners[i] != null)) {
+							var owner = owners[i]!;
 
 							try {
 								await Task.Run (() => owner.SynchronizeAsync (sources[i].Target.Folder, token), token);
@@ -245,6 +250,9 @@ namespace DoodleMail.Desktop {
 								state.IncompleteAccounts.Add (owner.Account.Id);
 								failures[i] = $"{sources[i].Path}: {ex.Message}";
 							}
+
+							token.ThrowIfCancellationRequested ();
+							Messages.SetSearchFeedback ($"Checking Inboxes... {++checkedInboxes} of {remote.Length}", true);
 						}
 					}
 
@@ -258,8 +266,8 @@ namespace DoodleMail.Desktop {
 						details: string.Join (Environment.NewLine, errors));
 					state.Timing.Mark ("query-complete", returned: state.Count);
 				} catch (OperationCanceledException) when (token.IsCancellationRequested) {
-					if (owner != null && state.Replica != null)
-						state.IncompleteAccounts.Add (owner.Account.Id);
+					foreach (var id in state.Replicas.Keys)
+						state.IncompleteAccounts.Add (id);
 
 					state.Timing.Mark ("canceled");
 				} finally {

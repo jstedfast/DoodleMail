@@ -9,7 +9,7 @@ using Texts = DoodleMail.Desktop.Localization.Settings;
 namespace DoodleMail.Desktop
 {
 	/// <summary>
-	/// Shows one existing IMAP replica's file and payload sizes and offers a one-time local trim.
+	/// Reviews pending changes and storage usage for one existing IMAP replica.
 	/// </summary>
 	/// <remarks>
 	/// The account need not be connected or selected for synchronization. Keep the verified
@@ -20,6 +20,9 @@ namespace DoodleMail.Desktop
 		const long MiB = 1024 * 1024;
 		readonly MailAccount account;
 		readonly string directory;
+
+		IReadOnlyDictionary<Guid, string> folders = new Dictionary<Guid, string> ();
+		IReadOnlyList<PendingImapEdit> edits = [];
 		CancellationTokenSource? operation;
 		OfflineMailStore? store;
 		ImapCacheUsage? usage;
@@ -36,6 +39,9 @@ namespace DoodleMail.Desktop
 			AccountLabel.Text = account.Label;
 			TargetSize.Maximum = long.MaxValue / MiB;
 			TargetSize.ValueChanged += (_, _) => UpdateTrimButton ();
+			PendingChanges.SelectionChanged += (_, _) => ShowEdit ();
+			DiscardButton.Click += async (_, _) => await ConfirmDiscardAsync ();
+			SyncButton.Click += async (_, _) => await ConfirmSyncAsync ();
 			TrimButton.Click += async (_, _) => await ConfirmTrimAsync ();
 			RefreshButton.Click += async (_, _) => await UpdateAsync ();
 			CloseButton.Click += (_, _) => Close ();
@@ -52,6 +58,16 @@ namespace DoodleMail.Desktop
 		/// Gets whether a committed trim removed content during this visit, even if a subsequent refresh failed.
 		/// </summary>
 		internal bool ContentRemoved { get; private set; }
+
+		/// <summary>
+		/// Gets whether a discard or sync may have changed this account's visible memberships or flags.
+		/// </summary>
+		internal bool EditsChanged { get; private set; }
+
+		/// <summary>
+		/// Gets or sets the host's serialized synchronization callback, absent for inactive replicas.
+		/// </summary>
+		internal Func<OfflineMailStore, CancellationToken, Task>? SyncChangesAsync { get; init; }
 
 		/// <summary>
 		/// Checks for a saved IMAP replica without creating a database or opening the legacy cache.
@@ -71,7 +87,7 @@ namespace DoodleMail.Desktop
 			}
 		}
 
-		(ImapCacheUsage Usage, long DiskBytes) ReadUsage ()
+		(ImapCacheUsage Usage, long DiskBytes, IReadOnlyList<PendingImapEdit> Edits, Dictionary<Guid, string> Names) ReadUsage ()
 		{
 			if (!IsAvailable (account, directory))
 				throw new FileNotFoundException (Texts.ReplicaCacheMissing);
@@ -79,10 +95,103 @@ namespace DoodleMail.Desktop
 			store ??= new OfflineMailStore (directory, account.Id);
 
 			var current = store.ReadImapCacheUsage (DateTimeOffset.UtcNow);
+			var pending = store.ReadPendingImapEdits ();
+			var names = pending.Count == 0 ? new Dictionary<Guid, string> () :
+				store.ReadImapHierarchy ().ToDictionary (folder => folder.Key, folder => folder.FullName);
 			var path = Path.Combine (directory, "replica.db");
 			var disk = new FileInfo (path).Length + SidecarBytes (path + "-wal") + SidecarBytes (path + "-shm");
 
-			return (current, disk);
+			return (current, disk, pending, names);
+		}
+
+		string FolderName (Guid key)
+		{
+			return folders.TryGetValue (key, out var name) ? name : key.ToString ();
+		}
+
+		string DescribeEdit (PendingImapEdit edit)
+		{
+			var state = edit.State switch {
+				ImapEditState.Conflict => Texts.ReplicaConflict,
+				ImapEditState.Uncertain => Texts.ReplicaUncertain,
+				_ => Texts.ReplicaQueued
+			};
+			var folder = FolderName (edit.FolderKey);
+			var source = edit.UniqueId.IsValid ? string.Format (Texts.ReplicaEditUid, folder, edit.UniqueId.Id, edit.UniqueId.Validity) :
+				string.Format (Texts.ReplicaEditUnbound, folder);
+			string action;
+
+			if (edit.Filing is { } filing) {
+				action = string.Format (Texts.ReplicaEditDestination, filing.Move ? Localization.Shell.Move : Localization.Shell.Copy,
+					FolderName (filing.DestinationFolderKey));
+			} else if (edit.GmailFiling is { } gmail) {
+				action = gmail.Action switch {
+					GmailFilingAction.Archive => Localization.Common.Archive,
+					GmailFilingAction.Trash => Texts.ReplicaEditTrash,
+					_ => string.Format (Texts.ReplicaEditDestination, gmail.Action == GmailFilingAction.Move ? Localization.Shell.Move : Localization.Shell.Copy,
+						gmail.DestinationFolderKey is Guid key ? FolderName (key) : gmail.AddLabel)
+				};
+			} else if (edit.RemovalStep != ImapRemovalStep.None) {
+				action = edit.RemovalStep == ImapRemovalStep.Expunge ? Texts.ReplicaEditExpunge : Texts.ReplicaEditMarkDeleted;
+			} else {
+				action = string.Format (edit.Present ? Texts.ReplicaEditAdd : Texts.ReplicaEditRemove, edit.GmailLabel ?? "\\" + edit.Flag);
+			}
+
+			return $"{state}: {action} - {source}";
+		}
+
+		void ShowEdit ()
+		{
+			int index = PendingChanges.SelectedIndex;
+
+			DiscardButton.IsEnabled = false;
+			EditDetails.Text = string.Empty;
+
+			if ((uint) index >= (uint) edits.Count)
+				return;
+
+			var edit = edits[index];
+			var details = new List<string> { DescribeEdit (edit) };
+
+			if (edit.Filing is { Delivered: true } || edit.GmailFiling?.ResultUid != null)
+				details.Add (Texts.ReplicaEditVerified);
+
+			if (edit.Filing != null && edit.RemovalStep is ImapRemovalStep.MarkDeleted or ImapRemovalStep.Expunge)
+				details.Add (edit.RemovalStep == ImapRemovalStep.Expunge ? Texts.ReplicaEditExpunge : Texts.ReplicaEditMarkDeleted);
+
+			if (!string.IsNullOrWhiteSpace (edit.Problem))
+				details.Add (edit.Problem);
+
+			details.Add (edit.State switch {
+				ImapEditState.Conflict => Texts.ReplicaConflictHelp,
+				ImapEditState.Uncertain => Texts.ReplicaUncertainHelp,
+				_ => Texts.ReplicaQueuedHelp
+			});
+			EditDetails.Text = string.Join (Environment.NewLine, details);
+			DiscardButton.IsEnabled = index == 0 || edit.State != ImapEditState.Queued;
+		}
+
+		async Task ConfirmDiscardAsync ()
+		{
+			if (operation != null || !DiscardButton.IsEnabled || store == null || PendingChanges.SelectedIndex < 0)
+				return;
+
+			var reviewed = edits[PendingChanges.SelectedIndex];
+			var warning = string.Format (Texts.ConfirmDiscardReplicaEdit, account.Label, EditDetails.Text);
+
+			if (await MessageBox.ShowAsync (this, warning, Texts.DiscardReplicaEdit, MessageBoxButton.YesNo, MessageBoxImage.Warning,
+				MessageBoxResult.No) == MessageBoxResult.Yes)
+				await UpdateAsync (discard: reviewed);
+		}
+
+		async Task ConfirmSyncAsync ()
+		{
+			if (operation != null || SyncChangesAsync == null || store == null)
+				return;
+
+			if (await MessageBox.ShowAsync (this, string.Format (Texts.ConfirmSyncReplicaEdits, account.Label), Texts.SyncReplicaEdits,
+				MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
+				await UpdateAsync (sync: true);
 		}
 
 		static string Size (long bytes)
@@ -120,7 +229,7 @@ namespace DoodleMail.Desktop
 				await UpdateAsync ((store, bytes));
 		}
 
-		async Task UpdateAsync ((OfflineMailStore Store, long Budget)? trim = null)
+		async Task UpdateAsync ((OfflineMailStore Store, long Budget)? trim = null, PendingImapEdit? discard = null, bool sync = false)
 		{
 			using var action = ActionTiming.Begin ("ReplicaCacheWindow.Update");
 			using var request = new CancellationTokenSource ();
@@ -128,11 +237,27 @@ namespace DoodleMail.Desktop
 
 			operation = request;
 			usage = null;
+			ReviewPanel.IsVisible = false;
+			PendingChanges.ItemsSource = null;
+			PendingSummary.Text = string.Empty;
 			TrimButton.IsEnabled = RefreshButton.IsEnabled = TargetSize.IsEnabled = false;
-			Status.Text = trim.HasValue ? Texts.TrimmingReplicaCache : Texts.ReadingReplicaCache;
+			Status.Text = sync ? Texts.SyncingReplicaEdits : trim.HasValue ? Texts.TrimmingReplicaCache : Texts.ReadingReplicaCache;
 
 			try {
-				if (trim is { } target) {
+				if (sync && SyncChangesAsync != null && store != null) {
+					// A failed or canceled pass may already have committed verified steps.
+					EditsChanged = true;
+
+					try {
+						await SyncChangesAsync (store, request.Token);
+					} catch (Exception ex) when (MainWindow.IsConnectionError (ex) || ex is MailKit.FolderNotFoundException) {
+						request.Token.ThrowIfCancellationRequested ();
+						report = string.Format (Localization.Shell.ReplicaSyncFailed, ex.Message);
+					}
+				} else if (discard != null && store != null) {
+					await Task.Run (() => store.DiscardImapEdit (discard), request.Token);
+					EditsChanged = true;
+				} else if (trim is { } target) {
 					var result = await Task.Run (() => target.Store.TrimImapContent (target.Budget, DateTimeOffset.UtcNow, request.Token), request.Token);
 
 					ContentRemoved |= result.RemovedBytes > 0;
@@ -145,6 +270,14 @@ namespace DoodleMail.Desktop
 				var current = await Task.Run (ReadUsage, request.Token);
 
 				usage = current.Usage;
+				edits = current.Edits;
+				folders = current.Names;
+				PendingSummary.Text = string.Format (Texts.ReplicaPendingSummary, edits.Count (edit => edit.State == ImapEditState.Queued),
+					edits.Count (edit => edit.State == ImapEditState.Conflict), edits.Count (edit => edit.State == ImapEditState.Uncertain));
+				ReviewPanel.IsVisible = edits.Count > 0;
+				SyncButton.IsVisible = SyncChangesAsync != null && edits.Any (edit => edit.State != ImapEditState.Conflict);
+				PendingChanges.ItemsSource = edits.Select (DescribeEdit).ToArray ();
+				PendingChanges.SelectedIndex = edits.Count == 0 ? -1 : 0;
 				DiskUsage.Text = string.Format (Texts.ReplicaDiskUsage, Size (current.DiskBytes));
 				ContentUsage.Text = string.Format (Texts.ReplicaContentUsage, Size (usage.StoredBytes), Size (usage.ReclaimableBytes),
 					Size (usage.PinnedBytes), Size (usage.PolicyBytes));

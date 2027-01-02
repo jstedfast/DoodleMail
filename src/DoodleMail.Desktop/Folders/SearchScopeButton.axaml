@@ -21,6 +21,7 @@
                 CommandParameter="{x:Static local:SearchScope.AllAccounts}" Click="OnSelection"/>
       <Separator/>
       <MenuItem x:Name="IncludeJunkAndTrash" Header="{x:Static loc:Folders.IncludeJunkAndTrash}" ToggleType="CheckBox" Click="OnSelection"/>
+      <MenuItem x:Name="OfflineCoverage" Header="{x:Static loc:Folders.OfflineCoverage}" IsVisible="False" Click="OnCoverage"/>
     </MenuFlyout>
   </Button.Flyout>
 </Button>
