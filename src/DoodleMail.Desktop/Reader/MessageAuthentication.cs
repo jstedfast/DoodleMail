@@ -40,6 +40,15 @@ namespace DoodleMail.Desktop {
 			null, AuthenticationStatus.Unknown, AuthenticationStatus.Unknown, false);
 
 		/// <summary>
+		/// Identifies DKIM and ARC fields that require the original bytes. Only a complete
+		/// header block can establish their absence, never an envelope or selected fields.
+		/// </summary>
+		internal static bool HasSignatures (HeaderList headers)
+		{
+			return headers.Any (h => h.Id is HeaderId.DkimSignature or HeaderId.ArcSeal or HeaderId.ArcMessageSignature or HeaderId.ArcAuthenticationResults);
+		}
+
+		/// <summary>
 		/// Gets whether the receiving provider reported a failure uncontradicted by aligned authentication.
 		/// </summary>
 		internal bool Warn => Receiver != null && Author != null && Dmarc == AuthenticationStatus.Failed && !LocalPass;

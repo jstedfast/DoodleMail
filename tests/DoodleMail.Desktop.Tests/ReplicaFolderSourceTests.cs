@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -23,9 +24,10 @@ namespace DoodleMail.Desktop.Tests
 			const string Html = "<b>Cached =C3=A9</b><script>unsafe()</script><img src=3D\"cid:logo@example.test\">" +
 				"<img src=3D\"https://example.test/logo.gif\"><img src=3D\"https://example.test/remote.gif\">";
 			const string Image = "R0lGODlh";
-			const string FilePart = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 4 NIL (\"ATTACHMENT\" (\"FILENAME\" \"same.bin\")))";
-			readonly CancellationTokenSource handoff;
+			readonly CancellationTokenSource? handoff;
 			readonly string alternative = Plain.PadRight (262150);
+			readonly string file = "b25l";
+			readonly string headers = string.Empty;
 
 			/// <summary>
 			/// Requests a graceful handoff during the first large literal.
@@ -36,37 +38,103 @@ namespace DoodleMail.Desktop.Tests
 			}
 
 			/// <summary>
+			/// Supplies the same message as an original and as independently addressable parts.
+			/// </summary>
+			internal DownloadPeer (int fileBytes, bool signed)
+			{
+				alternative = Plain;
+				file = new string ('A', fileBytes);
+				headers = "Subject: Update\r\nFrom: Pat <pat@example.test>\r\nMessage-Id: <m7@example.test>\r\n" +
+					(signed ? "DKIM-Signature: v=1; a=rsa-sha256; d=example.test; s=test; b=invalid\r\n" : string.Empty) +
+					"Content-Type: multipart/mixed; boundary=m\r\n\r\n";
+				Message = headers + "--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n" +
+					"--a\r\nContent-Type: text/plain\r\n\r\n" + Plain + "\r\n" +
+					"--a\r\nContent-Type: multipart/related; boundary=r; start=\"<root@example.test>\"\r\n\r\n" +
+					"--r\r\nContent-Type: image/gif\r\nContent-ID: <logo@example.test>\r\nContent-Location: https://example.test/logo.gif\r\n" +
+					"Content-Transfer-Encoding: base64\r\n\r\n" + Image + "\r\n" +
+					"--r\r\nContent-Type: text/html; charset=utf-8\r\nContent-ID: <root@example.test>\r\n" +
+					"Content-Transfer-Encoding: quoted-printable\r\n\r\n" + Html + "\r\n--r--\r\n--a--\r\n" +
+					FileBody (file) + FileBody ("dHdv") + "--m--\r\n";
+			}
+
+			static string FileBody (string data)
+			{
+				return "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=same.bin\r\n" +
+					"Content-Transfer-Encoding: base64\r\n\r\n" + data + "\r\n";
+			}
+
+			static string FilePart (int size)
+			{
+				return $"(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" {size} NIL (\"ATTACHMENT\" (\"FILENAME\" \"same.bin\")))";
+			}
+
+			/// <summary>
+			/// Gets the original when the peer supports whole-message requests.
+			/// </summary>
+			internal string? Message { get; }
+
+			/// <summary>
+			/// Gets the number of BODY FETCH replies and the encoded literal octets sent.
+			/// </summary>
+			internal (int Rounds, int Bytes) Transfer { get; private set; }
+
+			/// <summary>
+			/// Simulates 40 ms per command and 4 MiB/s of literal throughput.
+			/// </summary>
+			internal bool Throttle { get; init; }
+
+			/// <summary>
+			/// Signals that the second original range was requested, after a durable first range.
+			/// </summary>
+			internal TaskCompletionSource? Interrupt { get; init; }
+
+			/// <summary>
 			/// Describes nested alternatives, a second-position related root and duplicate filenames.
 			/// </summary>
 			internal string Structure => $"(((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" {alternative.Length} 1)" +
 				$"((\"IMAGE\" \"GIF\" NIL \"<logo@example.test>\" NIL \"BASE64\" {Image.Length} NIL NIL NIL \"https://example.test/logo.gif\")" +
 				$"(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") \"<root@example.test>\" NIL \"QUOTED-PRINTABLE\" {Html.Length} 1)" +
-				" \"RELATED\" (\"START\" \"<root@example.test>\")) \"ALTERNATIVE\")" + FilePart + FilePart + " \"MIXED\")";
+				" \"RELATED\" (\"START\" \"<root@example.test>\")) \"ALTERNATIVE\")" +
+				FilePart (file.Length) + FilePart (4) + " \"MIXED\")";
 
 			/// <summary>
-			/// Supplies verified encoded ranges, rejecting any attempt to request a complete original.
+			/// Supplies verified encoded ranges and counts actual transferred literals, including duplicates.
 			/// </summary>
-			internal string Reply (string command)
+			internal async Task<string> ReplyAsync (string command, CancellationToken cancellationToken)
 			{
 				var items = command.Split (' ', 4);
 				int index = items[2] switch { "4" or "5" => 1, "7" => 2, "8" => 3, _ => throw new AssertionException (command) };
+
+				if (items[3] == "(BODY.PEEK[HEADER])" && Message != null) {
+					if (Throttle)
+						await Task.Delay (40, cancellationToken);
+
+					Transfer = (Transfer.Rounds + 1, Transfer.Bytes + headers.Length);
+					return $"* {index} FETCH (UID {items[2]} BODY[HEADER] {{{headers.Length}}}\r\n{headers})";
+				}
+
 				int end = items[3].IndexOf ("]<", StringComparison.Ordinal);
 				var section = items[3]["(BODY.PEEK[".Length..end];
 				var range = items[3][(end + 2)..^2].Split ('.');
 				int offset = int.Parse (range[0]);
 				var data = section switch {
+					"" when Message != null => Message,
 					"1" => "A plain message.\r\n",
 					"1.1" => alternative,
 					"1.2.1" => Image,
 					"1.2.2" => Html,
-					"2" => "b25l",
+					"2" => file,
 					"3" => "dHdv",
 					_ => throw new AssertionException (command)
 				};
 				int count = Math.Min (int.Parse (range[1]), data.Length - offset);
 
+				if (Throttle)
+					await Task.Delay (TimeSpan.FromMilliseconds (40 + 1000.0 * count / (4 * 1024 * 1024)), cancellationToken);
+
+				Transfer = (Transfer.Rounds + 1, Transfer.Bytes + count);
 				if (section == "1.1" && offset == 0)
-					handoff.Cancel ();
+					handoff?.Cancel ();
 
 				return $"* {index} FETCH (UID {items[2]} BODY[{section}]<{offset}> {{{count}}}\r\n{data.Substring (offset, count)})";
 			}
@@ -83,7 +151,7 @@ namespace DoodleMail.Desktop.Tests
 			string version = modSeq.HasValue ? $" MODSEQ ({modSeq})" : string.Empty;
 
 			return $"* {index} FETCH (UID {uid} FLAGS ({flags}){identity}{version} " +
-				$"INTERNALDATE \"01-Jan-2026 00:0{uid}:00 +0000\" RFC822.SIZE {(content == null ? Original.Length : 264000)} PREVIEW \"Preview {uid}\" " +
+				$"INTERNALDATE \"01-Jan-2026 00:0{uid}:00 +0000\" RFC822.SIZE {content?.Message?.Length ?? (content == null ? Original.Length : 264000)} PREVIEW \"Preview {uid}\" " +
 				$"ENVELOPE (NIL \"{subject}\" ((\"Pat\" NIL \"pat\" \"example.test\")) NIL NIL NIL NIL NIL NIL \"<m{copiedFrom ?? uid}@example.test>\") " +
 				$"BODYSTRUCTURE {structure} BODY[{fields}] {{{headers.Length}}}\r\n{headers})";
 		}
@@ -184,8 +252,12 @@ namespace DoodleMail.Desktop.Tests
 						await writer.WriteLineAsync (Fetch (fields, 2, 7, "Update", flags, repeated ? 4 : 7, gmail, content: content));
 						await writer.WriteLineAsync (Fetch (fields, 3, 8, "Discard", "\\Deleted", gmail: gmail));
 					}
+				} else if (content?.Interrupt is { } interrupt && command.Contains ("BODY.PEEK[]<262144.")) {
+					interrupt.SetResult ();
+					Assert.That (await reader.ReadLineAsync (cancellationToken), Is.Null);
+					return;
 				} else if (content != null && command.Contains ("(BODY.PEEK["))
-					await writer.WriteLineAsync (content.Reply (command));
+					await writer.WriteLineAsync (await content.ReplyAsync (command, cancellationToken));
 				else if (command.StartsWith ("UID FETCH 4 (BODY.PEEK[]<0."))
 					await writer.WriteLineAsync ($"* 1 FETCH (UID 4 BODY[]<0> {{{Original.Length}}}\r\n{Original})");
 				else if (command.StartsWith ("UID FETCH ") && command.Contains ("FLAGS")) {
@@ -1583,6 +1655,221 @@ namespace DoodleMail.Desktop.Tests
 			}
 		}
 
+		static string NormalizedBody (MessageContent content)
+		{
+			return content.BodyMarkup.ToString ().Replace (content.Images.Keys.Single (), "embedded")
+				.Replace (content.RemoteImages.Keys.Single (), "blocked");
+		}
+
+		static async Task WithReaderAsync (DownloadPeer data, Func<ReplicaFolderSource, InboxRow, DirectoryInfo, CancellationToken, Task> read)
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (30));
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			var token = stop.Token;
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var source = new ReplicaFolderSource (owner, "INBOX", true);
+			var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Gmail, true);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, content: data);
+			try {
+				using var client = new ReplicaImapClient ();
+
+				await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+				await owner.KeepAsync (client, token);
+				await owner.SynchronizeAsync (source.Name, token);
+				var result = await source.QueryCachedAsync (query, token);
+				var row = (InboxRow) (await result.ReadRangeAsync (1, 1, token))[1];
+
+				using (var warmup = new MemoryStream (Encoding.ASCII.GetBytes (data.Message!)))
+					MessageContent.Read (warmup, token);
+
+				await read (source, row, directory, token);
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Measures cold document preparation, then counts all post-display traffic separately.
+		/// A signed message needs a full original, an unsigned one only a header probe.
+		/// </summary>
+		[TestCase (64, true, false)]
+		[TestCase (256, true, false)]
+		[TestCase (512, true, true)]
+		[TestCase (1024, false, true)]
+		[TestCase (4096, true, true)]
+		public Task FirstRenderTransfer (int fileKiB, bool signed, bool bodyFirst)
+		{
+			var data = new DownloadPeer (fileKiB * 1024, signed) { Throttle = true };
+
+			return WithReaderAsync (data, async (source, row, directory, token) => {
+				using var timing = ActionTiming.Start ("test.replica.first-render");
+				var watch = Stopwatch.StartNew ();
+				var content = await source.ReadAsync (row, token, timing, new MessageReadProgress (), Task.CompletedTask);
+				var first = watch.ElapsedMilliseconds;
+				var parts = data.Transfer;
+
+				Assert.That (content.BodyMarkup.ToString (), Does.Contain ("Cached \u00e9").And.Not.Contain ("unsafe").And.Not.Contain ("Plain alternative"));
+				Assert.That (content.Images.Values.Single ().Bytes, Is.EqualTo (Encoding.ASCII.GetBytes ("GIF89a")));
+				Assert.That (content.RemoteImages.Values.Single ().AbsoluteUri, Is.EqualTo ("https://example.test/remote.gif"));
+				Assert.That (content.Attachments.Select (file => file.Name), Is.EqualTo (new[] { "same.bin", "same.bin" }));
+				Assert.That (content.NeedsOriginalHeaders, Is.EqualTo (bodyFirst));
+				Assert.That (content.Headers.IsBodyOnly, Is.EqualTo (bodyFirst));
+
+				var cached = await source.ReadAsync (row, token, timing, new MessageReadProgress (), new TaskCompletionSource ().Task);
+
+				Assert.That (cached.NeedsOriginalHeaders, Is.False);
+				Assert.That (NormalizedBody (cached), Is.EqualTo (NormalizedBody (content)));
+				Assert.That (data.Transfer, Is.EqualTo (parts));
+				TestContext.Progress.WriteLine ($"{fileKiB} KiB: first render {first} ms, {parts.Rounds} FETCH, {parts.Bytes} B");
+
+				if (!bodyFirst) {
+					Assert.That (parts.Bytes, Is.EqualTo (data.Message!.Length));
+					Assert.That (parts.Rounds, Is.EqualTo (fileKiB / 256 + 1));
+					Assert.That (content.Headers.HasAuthenticationHeaders, Is.True);
+					return;
+				}
+
+				Assert.Throws<FileNotFoundException> (() => source.OpenContent (row));
+				Assert.That (parts.Rounds, Is.EqualTo (3));
+				Assert.That (parts.Bytes, Is.LessThan (1024));
+				Assert.ThrowsAsync<FileNotFoundException> (() => source.OpenForChecksAsync (row with { Uid = new UniqueId (18, 7) }, token));
+				Assert.That (data.Transfer, Is.EqualTo (parts));
+
+				var checks = await source.OpenForChecksAsync (row, token);
+				using var original = checks.Original;
+				var total = data.Transfer;
+
+				TestContext.Progress.WriteLine ($"With checks: {total.Rounds} FETCH, {total.Bytes} B");
+				if (!signed) {
+					Assert.That (original, Is.Null);
+					Assert.That (total.Rounds, Is.EqualTo (parts.Rounds + 1));
+					Assert.Throws<FileNotFoundException> (() => source.OpenContent (row));
+					var path = Path.Combine (directory.FullName, "file.bin");
+
+					await content.Attachments[1].SaveAsync (section => source.OpenSectionAsync (row, section, token), path);
+					Assert.That (File.ReadAllText (path), Is.EqualTo ("two"));
+					Assert.That (data.Transfer.Bytes, Is.EqualTo (total.Bytes + 4));
+					return;
+				}
+
+				Assert.That (original, Is.Not.Null);
+				using var text = new StreamReader (original!, Encoding.ASCII);
+
+				Assert.That (await text.ReadToEndAsync (token), Is.EqualTo (data.Message));
+				Assert.That (total.Rounds, Is.EqualTo (parts.Rounds + 1 + fileKiB / 256 + 1));
+				Assert.That (total.Bytes, Is.EqualTo (parts.Bytes + data.Message!.Length + data.Message.IndexOf ("\r\n\r\n", StringComparison.Ordinal) + 4));
+
+				var full = await source.ReadAsync (row, token, timing, new MessageReadProgress (), new TaskCompletionSource ().Task);
+
+				Assert.That (full.Headers.IsBodyOnly, Is.False);
+				Assert.That (full.Headers.HasAuthenticationHeaders, Is.True);
+				Assert.That (NormalizedBody (full), Is.EqualTo (NormalizedBody (content)));
+
+				var saved = Path.Combine (directory.FullName, "cached.bin");
+
+				await content.Attachments[1].SaveAsync (section => source.OpenSectionAsync (row, section, token), saved);
+				Assert.That (File.ReadAllText (saved), Is.EqualTo ("two"));
+				Assert.That (data.Transfer, Is.EqualTo (total));
+			});
+		}
+
+		/// <summary>
+		/// Measures the original-only baseline independently of the first-render policy.
+		/// </summary>
+		[TestCase (512)]
+		[TestCase (4096)]
+		public Task OriginalTransferBaseline (int fileKiB)
+		{
+			var data = new DownloadPeer (fileKiB * 1024, true) { Throttle = true };
+
+			return WithReaderAsync (data, async (source, row, _, token) => {
+				var watch = Stopwatch.StartNew ();
+				using var stream = await source.OpenSectionAsync (row, string.Empty, token);
+				var full = MessageContent.Read (stream, token);
+
+				TestContext.Progress.WriteLine ($"{fileKiB} KiB: original {watch.ElapsedMilliseconds} ms, {data.Transfer.Rounds} FETCH, {data.Transfer.Bytes} B");
+				Assert.That (full.Headers.HasAuthenticationHeaders, Is.True);
+				Assert.That (data.Transfer.Bytes, Is.EqualTo (data.Message!.Length));
+			});
+		}
+
+		/// <summary>
+		/// Switching messages during the original fetch leaves a usable body but no complete source.
+		/// </summary>
+		[Test]
+		public Task CancelOriginalAfterFirstRender ()
+		{
+			var interrupt = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
+			var data = new DownloadPeer (1024 * 1024, true) { Interrupt = interrupt };
+
+			return WithReaderAsync (data, async (source, row, _, token) => {
+				using var timing = ActionTiming.Start ("test.replica.cancel");
+				using var selection = CancellationTokenSource.CreateLinkedTokenSource (token);
+				var content = await source.ReadAsync (row, token, timing, new MessageReadProgress (), Task.CompletedTask);
+				var checks = source.OpenForChecksAsync (row, selection.Token);
+
+				await interrupt.Task.WaitAsync (token);
+				selection.Cancel ();
+				Assert.CatchAsync<OperationCanceledException> (() => checks);
+				Assert.Throws<FileNotFoundException> (() => source.OpenContent (row));
+
+				var cached = await source.ReadAsync (row, token, timing, new MessageReadProgress (), new TaskCompletionSource ().Task);
+
+				Assert.That (NormalizedBody (cached), Is.EqualTo (NormalizedBody (content)));
+				Assert.That (cached.NeedsOriginalHeaders, Is.False);
+			});
+		}
+
+		/// <summary>
+		/// Only the winning alternative and its enclosing resource groups are needed.
+		/// A repeated CID resolves in the nearest group; a location can resolve in an outer one.
+		/// </summary>
+		[Test]
+		public void NestedRelatedScopesFollowTheSelectedAlternative ()
+		{
+			const string html = "<img src=\"cid:logo@example.test\"><img src=\"https://example.test/outer.gif\">";
+			var outer = new BodyPartMultipart (new ContentType ("multipart", "related"), string.Empty);
+			var choices = new BodyPartMultipart (new ContentType ("multipart", "alternative"), "1");
+			var inner = new BodyPartMultipart (new ContentType ("multipart", "related"), "1.2");
+			var data = new Dictionary<string, string> {
+				["1.1"] = "Earlier HTML", ["1.2.1"] = html, ["1.2.2"] = "inner", ["2"] = "outer"
+			};
+			var parts = data.Select (pair => new ImapMimeSection (pair.Key, pair.Key is "1.1" or "1.2.1" ?
+				ImapSectionKind.BodyText : ImapSectionKind.RelatedResource, pair.Value.Length, 0, false)).ToArray ();
+			var summary = new ImapReplicaSummary (new Envelope (), outer, 1000000, null, new HeaderSet (), new HeaderList (), null, null);
+
+			outer.BodyParts.Add (choices);
+			outer.BodyParts.Add (new BodyPartBasic (new ContentType ("image", "gif"), "2") {
+				ContentId = "<logo@example.test>", ContentLocation = new Uri ("https://example.test/outer.gif"), ContentTransferEncoding = "7bit", Octets = 5
+			});
+			choices.BodyParts.Add (new BodyPartText (new ContentType ("text", "html"), "1.1") {
+				ContentTransferEncoding = "7bit", Octets = (uint) data["1.1"].Length
+			});
+			choices.BodyParts.Add (inner);
+			inner.BodyParts.Add (new BodyPartText (new ContentType ("text", "html"), "1.2.1") {
+				ContentTransferEncoding = "7bit", Octets = (uint) html.Length
+			});
+			inner.BodyParts.Add (new BodyPartBasic (new ContentType ("image", "gif"), "1.2.2") {
+				ContentId = "<logo@example.test>", ContentTransferEncoding = "7bit", Octets = 5
+			});
+
+			Assert.That (ReplicaMessage.Read (summary, parts, _ => throw new AssertionException ("Unexpected section read."), default, out var missing), Is.Null);
+			Assert.That (missing.Select (p => p.Section), Is.EquivalentTo (new[] { "1.2.1", "1.2.2", "2" }));
+
+			var cached = parts.Select (p => missing.Contains (p) ? p with { IsComplete = true, Available = p.Expected } : p).ToArray ();
+			var content = ReplicaMessage.Read (summary, cached, section => new MemoryStream (Encoding.ASCII.GetBytes (data[section])), default, out _);
+
+			Assert.That (content, Is.Not.Null);
+			Assert.That (content!.Images.Values.Select (image => Encoding.ASCII.GetString (image.Bytes)), Is.EquivalentTo (new[] { "inner", "outer" }));
+			Assert.That (content.RemoteImages, Is.Empty);
+		}
+
 		/// <summary>
 		/// Never present the unverified inner text of a protected body as ordinary mail.
 		/// </summary>
@@ -1596,7 +1883,8 @@ namespace DoodleMail.Desktop.Tests
 			var part = new ImapMimeSection ("1", ImapSectionKind.BodyText, 5, 5, true);
 
 			body.BodyParts.Add (text);
-			Assert.That (ReplicaMessage.Read (summary, [part], _ => throw new AssertionException ("Unexpected section read."), default), Is.Null);
+			Assert.That (ReplicaMessage.Read (summary, [part], _ => throw new AssertionException ("Unexpected section read."), default, out var missing), Is.Null);
+			Assert.That (missing, Is.Empty);
 		}
 
 		/// <summary>

@@ -4,6 +4,7 @@ using System.IO;
 using DoodleMail.Storage;
 using MailKit;
 using MimeKit;
+using MimeKit.IO;
 using MimeKit.Utils;
 
 namespace DoodleMail.Desktop
@@ -17,6 +18,36 @@ namespace DoodleMail.Desktop
 	/// </remarks>
 	internal static class ReplicaMessage
 	{
+		/// <summary>
+		/// Opens the transfer-encoded bytes of a deferred attachment from a subsequently cached
+		/// original. The caller owns both the original stream and the independent result.
+		/// </summary>
+		internal static Stream OpenAttachment (Stream original, string section, CancellationToken cancellationToken)
+		{
+			using var message = MimeMessage.Load (original, MimeContentStorage.Source, cancellationToken);
+			using var iter = new MimeIterator (message);
+
+			if (!iter.MoveTo (section))
+				throw new InvalidDataException ("The attachment was not found in the cached message.");
+
+			var stream = new MemoryBlockStream ();
+
+			try {
+				if (iter.Current is MimePart { Content: { } content })
+					content.WriteTo (stream, cancellationToken);
+				else if (iter.Current is MessagePart { Message: { } attached })
+					attached.WriteTo (stream, cancellationToken);
+				else
+					throw new InvalidDataException ("The requested section is not an attachment.");
+
+				stream.Position = 0;
+				return stream;
+			} catch {
+				stream.Dispose ();
+				throw;
+			}
+		}
+
 		static Multipart? CreateContainer (BodyPartMultipart container)
 		{
 			var type = container.ContentType;
@@ -41,23 +72,62 @@ namespace DoodleMail.Desktop
 			};
 		}
 
+		static IEnumerable<MimeEntity> DisplayParts (MimeMessage message, TextPart body, HtmlPreview.Scope? scope, CancellationToken cancellationToken)
+		{
+			var remaining = new Stack<MimeEntity> ();
+
+			// Inline OpenPGP in the primary plain alternative takes precedence over HTML.
+			if (InlineOpenPgp.PlainBody (message.Body, cancellationToken) is { } plain && plain != body)
+				yield return plain;
+
+			for (; body.IsHtml && scope != null; scope = scope.Outer) {
+				var root = scope.Group.Root;
+
+				foreach (var child in scope.Group) {
+					if (child != root)
+						remaining.Push (child);
+				}
+			}
+
+			while (remaining.TryPop (out var entity)) {
+				if (entity is Multipart multipart) {
+					foreach (var child in multipart)
+						remaining.Push (child);
+				} else {
+					yield return entity;
+				}
+			}
+
+			// Publish the selected body last. An interrupted foreground download must
+			// not turn into a text-only cache hit before its resources arrive.
+			yield return body;
+		}
+
 		/// <summary>
-		/// Renders complete body alternatives and available embedded resources without opening attachments.
+		/// Renders the selected alternative and its available resources without opening attachments.
 		/// </summary>
 		/// <remarks>
 		/// The section factory returns an owned, seekable stream of encoded octets for the selected
 		/// occurrence. All streams are closed before returning. Protected or ambiguous bodies require
 		/// the original instead of a projection.
 		/// </remarks>
-		/// <returns>The sanitized reader document, or null when the original is required.</returns>
+		/// <param name="summary">Stored envelope and IMAP body structure.</param>
+		/// <param name="sections">Committed prefixes for the same logical message.</param>
+		/// <param name="open">Opens only complete, occurrence-checked sections.</param>
+		/// <param name="cancellationToken">Cancels traversal, opening or rendering.</param>
+		/// <param name="missing">Sections needed for first render, empty for a cache hit or original-only fallback.</param>
+		/// <returns>The sanitized document, or null if a download is needed.</returns>
 		internal static MessageContent? Read (ImapReplicaSummary summary, IReadOnlyList<ImapMimeSection> sections,
-			Func<string, Stream> open, CancellationToken cancellationToken)
+			Func<string, Stream> open, CancellationToken cancellationToken, out ImapMimeSection[] missing)
 		{
 			using var message = new MimeMessage ();
 			using var iter = new BodyPartIterator (summary.Body);
 			var parents = new Stack<Multipart> ();
 			var inventory = sections.ToDictionary (part => part.Section, StringComparer.Ordinal);
 			var files = new Dictionary<string, ContentEncoding> (StringComparer.Ordinal);
+			var leaves = new Dictionary<MimeEntity, (ImapMimeSection Part, ContentEncoding Encoding)> ();
+
+			missing = [];
 
 			while (iter.MoveNext ()) {
 				cancellationToken.ThrowIfCancellationRequested ();
@@ -95,15 +165,11 @@ namespace DoodleMail.Desktop
 					if (!string.IsNullOrEmpty (part.ContentId))
 						entity.Headers[HeaderId.ContentId] = "<" + part.ContentId.Trim ('<', '>') + ">";
 
-					if (item.Kind == ImapSectionKind.Attachment) {
-						if (MimeUtils.TryParse (part.ContentTransferEncoding, out ContentEncoding encoding))
+					if (MimeUtils.TryParse (part.ContentTransferEncoding, out ContentEncoding encoding)) {
+						if (item.Kind == ImapSectionKind.Attachment)
 							files.Add (section, encoding);
-					} else if (item.Kind == ImapSectionKind.BodyText ||
-						item is { Kind: ImapSectionKind.RelatedResource, IsComplete: true } && type.IsMimeType ("image", "*")) {
-						if (!item.IsComplete || entity is not MimePart leaf || !MimeUtils.TryParse (part.ContentTransferEncoding, out ContentEncoding encoding))
-							return null;
-
-						leaf.Content = new MimeContent (open (section), encoding);
+						else if (item.Kind is ImapSectionKind.BodyText or ImapSectionKind.RelatedResource)
+							leaves.Add (entity, (item, encoding));
 					}
 				} else {
 					return null;
@@ -119,6 +185,31 @@ namespace DoodleMail.Desktop
 
 				if (entity is Multipart group)
 					parents.Push (group);
+			}
+
+			if (HtmlPreview.SelectBody (message, cancellationToken) is not { } selected || !leaves.TryGetValue (selected.Part, out var body))
+				return null;
+
+			var needed = new List<ImapMimeSection> ();
+			bool missingText = false;
+
+			foreach (var entity in DisplayParts (message, selected.Part, selected.Related, cancellationToken)) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (!leaves.TryGetValue (entity, out var leaf))
+					return null;
+
+				if (!leaf.Part.IsComplete) {
+					missingText |= entity is TextPart;
+					needed.Add (leaf.Part);
+				} else if (body.Part.IsComplete && entity is MimePart part && (part is TextPart || part.ContentType.IsMimeType ("image", "*"))) {
+					part.Content = new MimeContent (open (leaf.Part.Section), leaf.Encoding);
+				}
+			}
+
+			if (missingText) {
+				missing = needed.ToArray ();
+				return null;
 			}
 
 			var headers = MessageHeaders.FromEnvelope (summary.Envelope) with {

@@ -54,6 +54,12 @@ namespace DoodleMail.Desktop {
 		internal (MailHost? Provider, Func<Stream> Open)? AuthenticationSource { get; init; }
 
 		/// <summary>
+		/// Gets the queued check for a newly downloaded display subtree. It supplies an owned
+		/// original stream, or null only after checking the full headers for DKIM and ARC.
+		/// </summary>
+		internal (MailHost? Provider, Func<CancellationToken, Task<Stream?>> Open)? DeferredAuthentication { get; init; }
+
+		/// <summary>
 		/// Gets whether the original message has DKIM or ARC fields worth reopening it to check.
 		/// </summary>
 		internal bool HasAuthenticationHeaders { get; init; }
@@ -145,6 +151,12 @@ namespace DoodleMail.Desktop {
 	/// <param name="Attachments">Descriptions of parts that may be saved from the original message.</param>
 	internal sealed record MessageContent (MessageHeaders Headers, string Html, IReadOnlyDictionary<string, ReaderImage> Images, IReadOnlyDictionary<string, Uri> RemoteImages, IReadOnlyList<ReaderAttachment> Attachments)
 	{
+		/// <summary>
+		/// Gets whether the foreground reader just fetched a display subtree and can
+		/// check the original headers after presentation. Cache hits never request IMAP.
+		/// </summary>
+		internal bool NeedsOriginalHeaders { get; init; }
+
 		/// <summary>
 		/// Gets the sanitized body fragment without the reader's print-only headers or fallback notice.
 		/// </summary>
@@ -305,7 +317,7 @@ namespace DoodleMail.Desktop {
 		{
 			var headers = new MessageHeaders (message.Subject ?? "(no subject)", new HeaderAddresses (message.From, message.To, message.Cc),
 				message.Date == DateTimeOffset.MinValue ? null : message.Date) {
-				HasAuthenticationHeaders = message.Headers.Any (h => h.Id is HeaderId.DkimSignature or HeaderId.ArcSeal or HeaderId.ArcMessageSignature or HeaderId.ArcAuthenticationResults),
+				HasAuthenticationHeaders = MessageAuthentication.HasSignatures (message.Headers),
 				Unsubscribe = ListUnsubscribe.FromHeaders (message.Headers)
 			};
 			using var inline = unlocked == null ? InlineOpenPgp.Find (message, cancellationToken) : null;
@@ -434,7 +446,7 @@ namespace DoodleMail.Desktop {
 		/// <remarks>
 		/// Content-ID and location references are resolved against the enclosing related parts, so an unrelated image elsewhere in the message is not the first lookup target.
 		/// </remarks>
-		sealed class Scope
+		internal sealed class Scope
 		{
 			/// <summary>
 			/// The related multipart whose content IDs and locations are searched first.
@@ -520,12 +532,31 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal string? Render (MimeMessage message, out bool plainText)
 		{
+			var selected = SelectBody (message, stop);
+
+			plainText = selected?.Part.IsPlain == true;
+
+			if (selected is not { } body)
+				return null;
+
+			var css = typography.ReaderCss (body.Part.IsHtml);
+			var html = body.Part.IsHtml ? SanitizeHtml (body.Part.Text, body.Related, css) : PlainHtml (body.Part);
+
+			return WithTypography (html, css);
+		}
+
+		/// <summary>
+		/// Selects the display part and its enclosing related groups from metadata alone.
+		/// The caller owns the MIME tree and need not have supplied any content streams yet.
+		/// </summary>
+		internal static (TextPart Part, Scope? Related)? SelectBody (MimeMessage message, CancellationToken cancellationToken)
+		{
 			(TextPart Part, Scope? Related)? selected = null;
 			using var iter = new MimeIterator (message);
 			var frames = new Stack<Frame> ();
 
 			while (iter.MoveNext ()) {
-				stop.ThrowIfCancellationRequested ();
+				cancellationToken.ThrowIfCancellationRequested ();
 
 				while (frames.Count > iter.Depth)
 					FinishFrame (frames, ref selected);
@@ -549,15 +580,7 @@ namespace DoodleMail.Desktop {
 			while (frames.Count > 0)
 				FinishFrame (frames, ref selected);
 
-			plainText = selected?.Part.IsPlain == true;
-
-			if (selected is not { } body)
-				return null;
-
-			var css = typography.ReaderCss (body.Part.IsHtml);
-			var html = body.Part.IsHtml ? SanitizeHtml (body.Part.Text, body.Related, css) : PlainHtml (body.Part);
-
-			return WithTypography (html, css);
+			return selected;
 		}
 
 		/// <summary>

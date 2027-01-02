@@ -383,6 +383,49 @@ namespace DoodleMail.Desktop.Tests {
 		}
 
 		/// <summary>
+		/// A displayed subtree has no authentication verdict until the original arrives.
+		/// A late stream from the previous selection must be discarded even if its fetch ignored cancellation.
+		/// </summary>
+		[AvaloniaTest]
+		public async Task DeferredOriginalUpdatesOnlyTheSelectedCard ()
+		{
+			using var message = CreateMessage ();
+			var dns = new Resolver ();
+			var view = new MessageReaderView ();
+			var pending = new TaskCompletionSource<Stream?> (TaskCreationOptions.RunContinuationsAsynchronously);
+			var headers = MessageHeaders.FromEnvelope (null) with {
+				IsBodyOnly = true, MessageKey = Guid.NewGuid (),
+				DeferredAuthentication = (MailHost.Gmail, _ => pending.Task)
+			};
+
+			dns.Seal (message);
+			var authentication = view.CheckAuthenticationAsync (headers, dns);
+			var dialog = new MessageDetailsWindow ([], null, false, authentication, bodyOnly: true);
+
+			Assert.That (authentication.IsCompleted, Is.False);
+			Assert.That (dialog.AuthenticationNotice.Text, Is.EqualTo (Localization.Reader.CheckingAuthentication));
+			Assert.That (dialog.SenderCard.IsVisible, Is.False);
+			pending.SetResult (Open (message));
+			Assert.That ((await authentication)?.Warn, Is.True);
+			Dispatcher.UIThread.RunJobs ();
+			Assert.That (dialog.AuthenticationNotice.IsVisible, Is.False);
+			Assert.That (dialog.Receiver.Text, Does.Contain ("mx.google.com"));
+			Assert.That (view.AuthenticationWarning.IsVisible, Is.True);
+			dialog.Close ();
+			view.ShowEmpty ();
+
+			pending = new TaskCompletionSource<Stream?> (TaskCreationOptions.RunContinuationsAsynchronously);
+			var late = view.CheckAuthenticationAsync (headers, dns);
+			using var stream = Open (message);
+
+			view.ShowEmpty ();
+			pending.SetResult (stream);
+			Assert.That (await late, Is.Null);
+			Assert.That (stream.CanRead, Is.False);
+			Assert.That (view.AuthenticationWarning.IsVisible, Is.False);
+		}
+
+		/// <summary>
 		/// Dismissing a verified warning affects only this stored message, not other mail from that sender.
 		/// </summary>
 		[AvaloniaTest]

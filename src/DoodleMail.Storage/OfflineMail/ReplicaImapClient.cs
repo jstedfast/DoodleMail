@@ -16,6 +16,12 @@ namespace DoodleMail.Storage
 	public sealed class ReplicaImapClient : ImapClient
 	{
 		/// <summary>
+		/// Gets the maximum number of payload octets committed per verified BODY request.
+		/// The final request probes one additional octet to verify the declared length.
+		/// </summary>
+		public static int MaximumRangeSize => 256 * 1024;
+
+		/// <summary>
 		/// Creates a folder that can verify partial BODY responses before publishing bytes.
 		/// </summary>
 		/// <param name="args">The mailbox binding supplied by MailKit.</param>
@@ -27,8 +33,6 @@ namespace DoodleMail.Storage
 
 		internal sealed class ReplicaFolder : ImapFolder
 		{
-			const int ChunkSize = 256 * 1024;
-
 			sealed class RangeStream : MemoryStream
 			{
 				internal readonly long Offset;
@@ -54,7 +58,7 @@ namespace DoodleMail.Storage
 			/// </summary>
 			protected override Stream CreateStream (UniqueId? uid, string section, long offset, long length)
 			{
-				return length <= ChunkSize + 1 ? new RangeStream (offset, (int) length) : base.CreateStream (uid, section, offset, length);
+				return length <= MaximumRangeSize + 1 ? new RangeStream (offset, (int) length) : base.CreateStream (uid, section, offset, length);
 			}
 
 			/// <summary>
@@ -64,7 +68,7 @@ namespace DoodleMail.Storage
 			internal async Task<byte[]> FetchRangeAsync (UniqueId uid, ImapMimeSection part, int limit, CancellationToken cancellationToken)
 			{
 				long remaining = part.Expected - part.Available;
-				long count = Math.Min (remaining, Math.Min (ChunkSize, limit));
+				long count = Math.Min (remaining, Math.Min (MaximumRangeSize, limit));
 				// Probe one octet past the declared end, including for a zero-length section.
 				long request = remaining == count ? count + 1 : count;
 				using var stream = await GetStreamAsync (uid, part.Section, part.Available, request, cancellationToken).ConfigureAwait (false);

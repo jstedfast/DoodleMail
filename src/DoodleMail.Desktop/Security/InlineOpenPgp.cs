@@ -70,7 +70,10 @@ namespace DoodleMail.Desktop {
 		static bool IsInvalidMessage (Exception ex) => ex is FormatException or IOException or InvalidDataException or ArgumentException or
 			PgpException or NotSupportedException or InvalidOperationException or ArithmeticException;
 
-		static TextPart? PlainBody (MimeEntity? entity, CancellationToken cancellationToken)
+		/// <summary>
+		/// Identifies the plain alternative eligible for inline OpenPGP inspection without reading its bytes.
+		/// </summary>
+		internal static TextPart? PlainBody (MimeEntity? entity, CancellationToken cancellationToken)
 		{
 			while (entity != null && !entity.IsAttachment) {
 				cancellationToken.ThrowIfCancellationRequested ();

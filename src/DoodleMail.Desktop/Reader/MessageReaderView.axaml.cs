@@ -20,7 +20,6 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using DoodleMail.Desktop.Web;
 using DoodleMail.Storage;
-using Microsoft.Data.Sqlite;
 using MimeKit;
 using MimeKit.Cryptography;
 
@@ -1258,7 +1257,8 @@ namespace DoodleMail.Desktop {
 		/// Checks the displayed message off the UI thread and publishes a warning only while it remains selected.
 		/// </summary>
 		/// <remarks>
-		/// Opens only the cached original, without interrupting IMAP monitoring or prefetching.
+		/// Only a newly downloaded display subtree schedules a deferred original check.
+		/// Cached bodies never borrow IMAP. The verification timeout starts after download.
 		/// Dismissals last for this reader and use storage identities, not Message-Id.
 		/// </remarks>
 		/// <param name="headers">Headers and storage identity of the active message.</param>
@@ -1266,27 +1266,39 @@ namespace DoodleMail.Desktop {
 		/// <returns>Findings for this card's details dialog, or null if interrupted or unavailable.</returns>
 		internal async Task<MessageAuthentication?> CheckAuthenticationAsync (MessageHeaders headers, IDnsResolver? dns = null)
 		{
-			if (headers.IsBodyOnly)
+			if (headers.IsBodyOnly && headers.DeferredAuthentication == null)
 				return null;
 
-			if (!headers.HasAuthenticationHeaders)
+			if (!headers.IsBodyOnly && !headers.HasAuthenticationHeaders)
 				return MessageAuthentication.Unsigned;
-
-			if (headers.AuthenticationSource is not { } source)
-				return null;
 
 			using var stop = new CancellationTokenSource ();
 			var token = stop.Token;
 
 			authenticating = stop;
-			stop.CancelAfter (TimeSpan.FromSeconds (30));
 
 			try {
-				var result = await Task.Run (async () => {
-					using var stream = source.Open ();
+				Stream? original;
+				MailHost? provider;
 
-					return await MessageAuthentication.VerifyAsync (stream, source.Provider, dns ?? authenticationDns.Value, token);
-				}, token);
+				if (headers.IsBodyOnly && headers.DeferredAuthentication is { } deferred) {
+					provider = deferred.Provider;
+					original = await deferred.Open (token);
+				} else if (headers.AuthenticationSource is { } source) {
+					provider = source.Provider;
+					original = await Task.Run (source.Open, token);
+				} else {
+					return null;
+				}
+
+				using var stream = original;
+				token.ThrowIfCancellationRequested ();
+
+				if (stream == null)
+					return MessageAuthentication.Unsigned;
+
+				stop.CancelAfter (TimeSpan.FromSeconds (30));
+				var result = await Task.Run (() => MessageAuthentication.VerifyAsync (stream, provider, dns ?? authenticationDns.Value, token), token);
 
 				token.ThrowIfCancellationRequested ();
 
@@ -1299,8 +1311,7 @@ namespace DoodleMail.Desktop {
 				return result;
 			} catch (OperationCanceledException) when (token.IsCancellationRequested) {
 				return null;
-			} catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or SqliteException or
-				FormatException or NotSupportedException or InvalidOperationException or ArgumentException or KeyNotFoundException) {
+			} catch (Exception ex) when (MainWindow.IsConnectionError (ex) || ex is ArgumentException) {
 				Trace.TraceWarning ("Message authentication unavailable ({0}).", ex.GetType ().Name);
 				return null;
 			} finally {

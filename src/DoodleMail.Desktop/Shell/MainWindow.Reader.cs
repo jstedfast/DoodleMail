@@ -235,7 +235,7 @@ namespace DoodleMail.Desktop {
 		{
 			var target = location;
 
-			return QueueScoutReadAsync (token => {
+			return QueueReaderWorkAsync (token => {
 				if (target != location || !ReferenceEquals (members, CurrentScoutConversation ()))
 					return Task.FromResult<ScoutMail?> (null);
 
@@ -270,7 +270,7 @@ namespace DoodleMail.Desktop {
 		Task<ScoutSource[]> ReadScoutSourcesAsync (string question, ScoutSearchMode mode, ScoutSearchSort sort, ScoutSource[] previous,
 			IProgress<ScoutSearchProgress>? progress, HashSet<Location>? scope, CancellationToken cancellationToken)
 		{
-			return QueueScoutReadAsync (async token => {
+			return QueueReaderWorkAsync (async token => {
 				var folders = ScoutFolders ();
 
 				if (scope != null)
@@ -315,7 +315,7 @@ namespace DoodleMail.Desktop {
 				if (search is not { } current)
 					return false;
 
-				var opened = await QueueScoutReadAsync (token => SelectScoutSourceAsync (current, citation, stillWanted, token), deliveryStop.Token);
+				var opened = await QueueReaderWorkAsync (token => SelectScoutSourceAsync (current, citation, stillWanted, token), deliveryStop.Token);
 
 				if (opened.HasValue)
 					return opened.Value;
@@ -332,7 +332,7 @@ namespace DoodleMail.Desktop {
 
 				OpenFolder (target, null);
 
-				return search is { } next && await QueueScoutReadAsync (token =>
+				return search is { } next && await QueueReaderWorkAsync (token =>
 					SelectScoutSourceAsync (next, citation, stillWanted, token), deliveryStop.Token) == true;
 			} finally {
 				Messages.MessageSelected -= changed;
@@ -440,7 +440,7 @@ namespace DoodleMail.Desktop {
 			return await FindMembershipPositionAsync (state, result, uid, cancellationToken);
 		}
 
-		Task<T> QueueScoutReadAsync<T> (Func<CancellationToken, Task<T>> read, CancellationToken cancellationToken)
+		Task<T> QueueReaderWorkAsync<T> (Func<CancellationToken, Task<T>> read, CancellationToken cancellationToken)
 		{
 			var completion = new TaskCompletionSource<T> (TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -815,6 +815,8 @@ namespace DoodleMail.Desktop {
 				content = content with { Headers = content.Headers with {
 					AccountId = (row as InboxRow)?.Headers.AccountId,
 					AuthenticationSource = open == null ? null : (account?.Provider, open),
+					DeferredAuthentication = content.NeedsOriginalHeaders && source is ReplicaFolderSource replica && row is InboxRow message
+						? (account?.Provider, cancellationToken => OpenForChecksAsync (target, selected, replica, message, cancellationToken)) : null,
 					MessageKey = messageKey
 				} };
 
@@ -846,6 +848,20 @@ namespace DoodleMail.Desktop {
 
 				request.Dispose ();
 			}
+		}
+
+		async Task<Stream?> OpenForChecksAsync (Location target, IFolderEntry selected, ReplicaFolderSource source, InboxRow message, CancellationToken cancellationToken)
+		{
+			var (original, receipt) = await QueueReaderWorkAsync (token => Task.Run (() => source.OpenForChecksAsync (message, token), token), cancellationToken);
+
+			if (original != null && !cancellationToken.IsCancellationRequested && !deliveryStop.IsCancellationRequested) {
+				App.Current.MessageCached (message.Key);
+
+				if (receipt != null)
+					ProcessReadReceipt ((target, selected, receipt));
+			}
+
+			return original;
 		}
 
 		void OnReceiptDocumentShown ()

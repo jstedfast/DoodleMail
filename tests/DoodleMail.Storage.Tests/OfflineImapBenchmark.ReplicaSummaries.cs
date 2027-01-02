@@ -54,6 +54,12 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (store.ReadImapSections (newest.Key).Select (s => s.Section), Is.EqualTo (new[] { string.Empty, "1" }));
 				Assert.That (store.ReadImapSections (newest.Key).All (s => s.Available == 0 && !s.IsComplete), Is.True);
 
+				var member = newest.Memberships.Single ();
+
+				Assert.That (store.ReadImapSections (newest.Key, folder, member.Key, member.UniqueId), Is.EqualTo (store.ReadImapSections (newest.Key)));
+				Assert.That (store.ReadImapSections (page.Messages[^1].Key, folder, member.Key, member.UniqueId), Is.Empty);
+				Assert.That (store.ReadImapSections (newest.Key, folder, member.Key, page.Messages[^1].Memberships.Single ().UniqueId), Is.Empty);
+
 				commands.Clear ();
 				server.Flagged[20] = 2;
 				await store.SynchronizeImapFolderAsync (folder, inbox, client.Capabilities, token);

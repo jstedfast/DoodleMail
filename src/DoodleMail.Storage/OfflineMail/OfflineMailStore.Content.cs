@@ -65,18 +65,59 @@ namespace DoodleMail.Storage
 		/// <returns>Section coverage, or an empty list for an unknown message.</returns>
 		public IReadOnlyList<ImapMimeSection> ReadImapSections (Guid messageKey)
 		{
+			return ReadSections (messageKey, null);
+		}
+
+		/// <summary>
+		/// Gets the section inventory only while the specified occurrence still identifies the logical message.
+		/// </summary>
+		/// <remarks>
+		/// The check and inventory share a snapshot. Subsequent downloads and reads must still
+		/// validate the occurrence; the same Gmail message can outlive this mailbox membership.
+		/// </remarks>
+		/// <param name="messageKey">The logical message key.</param>
+		/// <param name="folderKey">The stable mailbox key.</param>
+		/// <param name="membershipKey">The selected occurrence key.</param>
+		/// <param name="uid">The UID including its mailbox's UIDVALIDITY.</param>
+		/// <returns>The current sections, or an empty list if the binding is no longer valid.</returns>
+		public IReadOnlyList<ImapMimeSection> ReadImapSections (Guid messageKey, Guid folderKey, Guid membershipKey, UniqueId uid)
+		{
+			ArgumentOutOfRangeException.ThrowIfEqual (folderKey, Guid.Empty);
+			ArgumentOutOfRangeException.ThrowIfEqual (membershipKey, Guid.Empty);
+
+			if (!uid.IsValid || uid.Validity == 0)
+				throw new ArgumentException ("Specify a generation-qualified IMAP UID.", nameof (uid));
+
+			return ReadSections (messageKey, (folderKey, membershipKey, uid));
+		}
+
+		IReadOnlyList<ImapMimeSection> ReadSections (Guid messageKey, (Guid Folder, Guid Key, UniqueId Uid)? membership)
+		{
 			ArgumentOutOfRangeException.ThrowIfEqual (messageKey, Guid.Empty);
 
 			using var db = Open ();
 			using var cmd = db.CreateCommand ();
 			var parts = new List<ImapMimeSection> ();
 
-			cmd.CommandText = """
+			string live = membership == null ? string.Empty : """
+				AND EXISTS (SELECT 1 FROM imap_members p JOIN imap_folders f ON f.id=p.folder AND f.validity=p.validity
+					WHERE p.message=m.id AND p.stable=$member AND f.stable=$folder AND p.retired=0 AND p.validity=$validity AND p.uid=$uid)
+				""";
+
+			cmd.CommandText = $"""
 				SELECT s.section,s.kind,s.expected,s.available,s.complete FROM messages m JOIN mime_sections s ON s.message=m.id
-				WHERE m.stable=$key AND EXISTS (SELECT 1 FROM replica WHERE incarnation=$incarnation) ORDER BY s.id
+				WHERE m.stable=$key AND EXISTS (SELECT 1 FROM replica WHERE incarnation=$incarnation) {live} ORDER BY s.id
 				""";
 			cmd.Parameters.AddWithValue ("$key", messageKey);
 			cmd.Parameters.AddWithValue ("$incarnation", incarnation);
+
+			if (membership is { } member) {
+				cmd.Parameters.AddWithValue ("$member", member.Key);
+				cmd.Parameters.AddWithValue ("$folder", member.Folder);
+				cmd.Parameters.AddWithValue ("$validity", member.Uid.Validity);
+				cmd.Parameters.AddWithValue ("$uid", member.Uid.Id);
+			}
+
 			using var reader = cmd.ExecuteReader ();
 
 			while (reader.Read ())
