@@ -8,7 +8,8 @@ using MailKit.Search;
 using Microsoft.Data.Sqlite;
 using MimeKit;
 
-namespace DoodleMail.Storage {
+namespace DoodleMail.Storage
+{
 	public sealed partial class LocalStore
 	{
 		readonly Channel<bool> indexRequests = Channel.CreateBounded<bool> (1);
@@ -82,7 +83,9 @@ namespace DoodleMail.Storage {
 
 				cmd.Transaction = transaction;
 				ResetSearchIndex (cmd);
+
 				cancellationToken.ThrowIfCancellationRequested ();
+
 				transaction.Commit ();
 				cmd.Transaction = null;
 			}
@@ -178,6 +181,7 @@ namespace DoodleMail.Storage {
 				var text = part.Text;
 
 				body.Append (text).Append ('\n');
+
 				if (part.IsHtml)
 					body.Append (FieldSearchQuery.VisibleHtml (text)).Append ('\n');
 			}
@@ -217,13 +221,7 @@ namespace DoodleMail.Storage {
 
 		static string? IndexPhrase (string columns, string? text)
 		{
-			// SQLite folds Unicode differently from OrdinalIgnoreCase. Only use literal ASCII trigrams as proof of absence.
-			if (text == null || text.Length < 3 || !Ascii.IsValid (text) || text.Contains ('\0'))
-				return null;
-
-			var literal = text.ToUpperInvariant ().Replace ("\"", "\"\"");
-
-			return $"{columns} : \"{literal}\"";
+			return FieldSearchQuery.IndexPhrase (columns, text);
 		}
 
 		static string? IndexExpression (SearchQuery? with, SearchQuery? without)

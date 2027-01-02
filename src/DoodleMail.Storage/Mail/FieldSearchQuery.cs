@@ -8,7 +8,8 @@ using MimeKit;
 using MimeKit.Text;
 using MimeKit.Utils;
 
-namespace DoodleMail.Storage {
+namespace DoodleMail.Storage
+{
 	/// <summary>
 	/// Tests a single decoded field locally rather than sending an IMAP FILTER command.
 	/// </summary>
@@ -28,6 +29,21 @@ namespace DoodleMail.Storage {
 		/// Gets literal substrings required for a match, if known before scanning.
 		/// </summary>
 		internal virtual IEnumerable<string> RequiredLiterals => [];
+
+		/// <summary>
+		/// Quotes a required substring for an uppercase, case-sensitive FTS5 trigram index.
+		/// Returns null when an index miss cannot safely exclude an ordinal ignore-case match.
+		/// </summary>
+		internal static string? IndexPhrase (string columns, string? text)
+		{
+			// SQLite folds Unicode differently from OrdinalIgnoreCase.
+			if (text == null || text.Length < 3 || !Ascii.IsValid (text) || text.Contains ('\0'))
+				return null;
+
+			var literal = text.ToUpperInvariant ().Replace ("\"", "\"\"");
+
+			return $"{columns} : \"{literal}\"";
+		}
 
 		/// <summary>
 		/// Maps a canonical search field to the source of its decoded values.

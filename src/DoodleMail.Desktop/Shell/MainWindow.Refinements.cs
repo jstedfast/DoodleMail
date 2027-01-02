@@ -565,6 +565,7 @@ namespace DoodleMail.Desktop {
 
 					if (category.Field == Field.Categories) {
 						active = true;
+
 						if (category.Label is "No attachments" or "Not cached")
 							counts = [];
 					} else if (!active && CanNarrow (categories, shown, refinements)) {
@@ -660,6 +661,15 @@ namespace DoodleMail.Desktop {
 					var uids = batch.Select (hit => ((ArchiveRow) hit.Entry).Uid).ToArray ();
 
 					rows = ReadLocal (store, target.Kind == Destination.Outbox ? LocalMailbox.Outbox : target.LocalId, source, uids, cancellationToken);
+				} else if (batch[0].Entry is InboxRow { ReplicaPosition: not null }) {
+					rows = Array.ConvertAll (batch, hit => {
+						var entry = (InboxRow) hit.Entry;
+						var addresses = entry.Headers.Addresses;
+						var row = new Row (source, entry.Headers.From, entry.FetchedTypes ?? AttachmentTypes (null), ReceivedDay (entry.Received),
+							!entry.Unread, entry.Flagged, entry.Answered, entry.Size, entry.Importance, ListId (entry.ListIdHeader), entry.FetchedProtection);
+
+						return WithParticipants (row, addresses.From, addresses.To, addresses.Cc, hit.ReplicaBcc);
+					});
 				} else {
 					var entries = batch.Select (hit => (InboxRow) hit.Entry).ToArray ();
 

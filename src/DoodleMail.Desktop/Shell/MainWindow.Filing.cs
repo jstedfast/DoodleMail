@@ -38,8 +38,22 @@ namespace DoodleMail.Desktop {
 		bool CanTransferSelection {
 			get {
 				return !movingSelection && emptyingFolder == null && !changingFolder && CanMarkSelection &&
-					(search is { Combined: true } ? SearchHitsReady : !IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
+					CanTransferFromView;
 			}
+		}
+
+		bool CanTransferFromView => search is { Combined: true } ? SearchHitsReady :
+			search?.Folder is ReplicaFolderSource ? ReplicaTargets?.CanTransfer == true :
+			!IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult);
+
+		bool CanFileTo (Location target, bool move, IEnumerable<Location>? sources = null)
+		{
+			if (search is { Combined: true, Replica: { } replica }) {
+				return (sources ?? SelectedHitFolders ()).All (source => source.Account != replica.Owner.Account ||
+					search.CanEditReplica && replica.Targets (source)?.Transfer (target, move) != null);
+			}
+
+			return search is not { Combined: false, Folder: ReplicaFolderSource } || ReplicaTargets?.Transfer (target, move) != null;
 		}
 
 		bool SearchHitsReady {
@@ -74,10 +88,10 @@ namespace DoodleMail.Desktop {
 			var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
 			var sources = FilingSources ();
 
-			BuildFilingMenu (copy, false, MessageFolder, all, recent);
+			BuildFilingMenu (copy, false, MessageFolder, all.Where (item => CanFileTo (item.Target, false, sources)).ToArray (), recent);
 
 			if (move.IsEnabled)
-				BuildFilingMenu (move, true, MessageFolder, all.Where (item => !sources.Contains (item.Target)).ToArray (), recent);
+				BuildFilingMenu (move, true, MessageFolder, all.Where (item => !sources.Contains (item.Target) && CanFileTo (item.Target, true, sources)).ToArray (), recent);
 		}
 
 		void OnMoveToMenu (object sender, RoutedEventArgs e)
@@ -93,7 +107,7 @@ namespace DoodleMail.Desktop {
 				return;
 
 			var sources = FilingSources ();
-			var folders = FolderTree.FilingDestinations ().Where (item => !sources.Contains (item.Target)).ToArray ();
+			var folders = FolderTree.FilingDestinations ().Where (item => !sources.Contains (item.Target) && CanFileTo (item.Target, true, sources)).ToArray ();
 			var recent = Preferences.User.Get<string[]> (RecentFilingFolders) ?? [];
 
 			BuildFilingMenu (menu, true, MessageFolder, folders, recent);
@@ -225,13 +239,10 @@ namespace DoodleMail.Desktop {
 			return label;
 		}
 
-		bool CanQuickMove {
-			get {
-				return archive != null && !movingSelection && emptyingFolder == null && !changingFolder &&
-					manualMarks.Count == 0 && FolderTree.SelectedLocation == location && CanMoveFromView &&
-					(search is { Combined: true } ? SearchHitsReady : !IsRemote || search?.Server is { } result && ReferenceEquals (result, Messages.SelectableResult));
-			}
-		}
+		bool CanQuickAction => archive != null && !movingSelection && emptyingFolder == null && !changingFolder &&
+			manualMarks.Count == 0 && FolderTree.SelectedLocation == location && CanMoveFromView;
+
+		bool CanQuickMove => CanQuickAction && CanTransferFromView;
 
 		async void ChooseRowDestination (IFolderEntry row)
 		{
@@ -241,7 +252,7 @@ namespace DoodleMail.Desktop {
 			var state = search;
 			var origin = (row as SearchHit)?.Folder ?? location;
 			var source = origin.Account?.Provider == MailHost.Pop3 ? new Location (Destination.Inbox) : origin;
-			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source).ToArray ();
+			var folders = FolderTree.FilingDestinations ().Where (item => item.Target != source && CanFileTo (item.Target, true, [source])).ToArray ();
 			var tree = FolderTree.FilingTree (folders.Select (item => item.Target).ToHashSet ());
 			var dialog = new MoveFolderWindow (tree, moveMessages: true);
 
@@ -288,6 +299,9 @@ namespace DoodleMail.Desktop {
 			IFolderEntry[] rows = clicked != null ? [clicked] : result == null ? Messages.CaptureSelectedMessages () : [];
 			InboxRow[] preview = clicked is InboxRow single ? [single] : IsRemote ? Messages.CaptureDeletePreview () : [];
 
+			if (search is { Combined: false, Folder: ReplicaFolderSource } && clicked == null && result == null && rows.Length != Messages.SelectedCount)
+				rows = [];
+
 			return new FilingSelection (location, Messages.SelectableResult, result, ranges, rows, whole, preview);
 		}
 
@@ -306,7 +320,7 @@ namespace DoodleMail.Desktop {
 			var folders = FolderTree.FilingDestinations ().ToDictionary (item => item.Target);
 			var drop = await FolderTree.DragMessagesAsync (e, count, (target, move) =>
 				CanTransferSelection && selection.Source == location && ReferenceEquals (selection.View, Messages.SelectableResult) &&
-				folders.ContainsKey (target) && (!move || (!sources.Contains (target) && CanMoveFromView)));
+				folders.ContainsKey (target) && CanFileTo (target, move, sources) && (!move || (!sources.Contains (target) && CanMoveFromView)));
 
 			if (drop is { } accepted && FolderTree.FilingDestinations ().Any (item => item.Target == accepted.Target && item.Key == folders[accepted.Target].Key))
 				FileSelection (folders[accepted.Target], accepted.Move, captured: selection);
@@ -333,8 +347,14 @@ namespace DoodleMail.Desktop {
 				target != location || !ReferenceEquals (view, Messages.SelectableResult) || !CanTransferSelection))
 				return;
 
-			if (state is { Combined: true } && selection.Groups is { } groups) {
-				FileSearchHits (state, groups, verb, choice.Target, move, choice.Key);
+			if (state is { Combined: true }) {
+				if (selection.Groups is { } groups)
+					FileSearchHits (state, groups, verb, choice.Target, move, choice.Key);
+				return;
+			}
+
+			if (state?.Folder is ReplicaFolderSource) {
+				FileReplica (state, selection, ReplicaTargets?.Transfer (destination, move), [], choice.Key);
 				return;
 			}
 
@@ -458,6 +478,28 @@ namespace DoodleMail.Desktop {
 			if (destination == null && role == null)
 				throw new ArgumentNullException (nameof (destination));
 
+			var groups = hits.Where (group => group.Replica != null).ToArray ();
+			var replica = groups.FirstOrDefault ()?.Replica;
+			ReplicaFiling? filing = null;
+
+			if (hits.Any (group => group.Replica == null && group.Hits.Any (hit => hit.Entry is InboxRow { ReplicaPosition: not null }))) {
+				Status.Text = Localization.Shell.ReplicaSelectionChanged;
+				return;
+			}
+
+			foreach (var group in groups) {
+				var targets = replica?.Targets (group.Folder);
+				var choice = role.HasValue ? targets?.Special (role.Value) : targets?.Transfer (destination!, move);
+
+				if (choice == null || !state.CanEditReplica || group.Replica != state.Replica || group.Replica?.Owner != replicaAccount ||
+					filing != null && (choice.Destination != filing.Destination || choice.GmailAction != filing.GmailAction)) {
+					Status.Text = Localization.Shell.ReplicaSelectionChanged;
+					return;
+				}
+
+				filing = choice;
+			}
+
 			var stop = deliveryStop.Token;
 
 			CancelAutoRead ();
@@ -468,11 +510,38 @@ namespace DoodleMail.Desktop {
 			QueueFolderWork (async previous => {
 				var changed = new HashSet<Location> ();
 				int completed = 0;
+				bool saved = false;
 
 				try {
 					await previous;
 
-					foreach (var group in hits) {
+					if (replica != null && filing != null) {
+						var source = new ReplicaFolderSource (replica.Owner, filing.Source.Name, hideDeleted);
+						var operation = await Task.Run (() => {
+							var (page, keys) = replica.Resolve (groups.SelectMany (group => group.ReplicaSelection ()), stop);
+
+							return ReplicaFolderSource.QueueFiling (replica.Store, page, keys, filing, stop);
+						}, stop);
+
+						saved = true;
+						state.IncompleteAccounts.Add (replica.Owner.Account.Id);
+						changed.UnionWith (groups.Select (group => group.Folder));
+
+						if (filing.Destination is { } folder)
+							changed.Add (groups[0].Folder with { Folder = folder.Name });
+
+						int count = groups.Sum (group => group.Count);
+						var pending = await Task.Run (() => replica.Owner.ReplayAsync (stop), stop);
+						var warning = operation.HasValue ? await Task.Run (() => source.FilingWarning (filing, operation.Value, count), stop) :
+							pending == null ? null : pending.Problem ?? Localization.Shell.ReplicaChangesQueued;
+
+						if (warning != null)
+							throw new InvalidOperationException (warning);
+
+						completed += count;
+					}
+
+					foreach (var group in hits.Where (group => group.Replica == null)) {
 						stop.ThrowIfCancellationRequested ();
 
 						var target = group.Folder;
@@ -501,17 +570,23 @@ namespace DoodleMail.Desktop {
 					ShowActionConfirmation (string.Format (Localization.Shell.CompletedForMessages, verb, completed));
 				} catch (OperationCanceledException) when (stop.IsCancellationRequested) {
 				} catch (Exception ex) when (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException) {
-					await MessageBox.ShowAsync (this, string.Format (Localization.Shell.StoppedAfterConfirmedMessagesCheckTheAffectedFolders, verb, completed, ex.Message),
+					var warning = saved && completed == 0 ? string.Format (Localization.Shell.ReplicaFilingSyncFailed, ex.Message) :
+						string.Format (Localization.Shell.StoppedAfterConfirmedMessagesCheckTheAffectedFolders, verb, completed, ex.Message);
+
+					await MessageBox.ShowAsync (this, warning,
 						string.Format (Localization.Shell.ActionMessages, verb), MessageBoxButton.OK, MessageBoxImage.Error);
 				} finally {
 					movingSelection = false;
 					UpdateFilingButtons ();
 
 					if (!stop.IsCancellationRequested && changed.Count != 0) {
+						if (saved && replica != null)
+							await RefreshReplicaFoldersAsync (replica.Owner, stop);
+
 						foreach (var folder in changed) {
-							if (folder.Account != null)
+							if (folder.Account != null && folder.Account != replica?.Owner.Account)
 								PollFolderCounts (folder);
-							else
+							else if (folder.Account == null)
 								FolderTree.SetUnread (folder, GetLocalFolder (folder).UnreadCount);
 						}
 

@@ -39,7 +39,8 @@ namespace DoodleMail.Desktop {
 
 		void PrefetchConversation ()
 		{
-			if (!IsRemote || activeCard == null || cardRoot == null || cards.Length < 2 || deliveryStop.IsCancellationRequested)
+			if (!IsRemote || activeCard == null || cardRoot == null || cards.Length < 2 || deliveryStop.IsCancellationRequested ||
+				search is { Combined: false, Folder: ReplicaFolderSource })
 				return;
 
 			prefetchStop?.Cancel ();
@@ -241,7 +242,7 @@ namespace DoodleMail.Desktop {
 				return Task.Run (() => ScoutMail.FromConversation (members, member => {
 					var folder = (member as SearchHit)?.Folder ?? target;
 
-					return GetFolderSource (folder).OpenContent (Membership (member));
+					return MessageSource (folder, member).OpenContent (Membership (member));
 				}, token), token);
 			}, cancellationToken);
 		}
@@ -735,7 +736,8 @@ namespace DoodleMail.Desktop {
 
 			var target = entry is SearchHit hit ? hit.Folder : location;
 
-			if (entry is SearchHit || IsRemote && search is { Busy: true } active && active.Target == target) {
+			if (Membership (entry) is not InboxRow { ReplicaPosition: not null } &&
+				(entry is SearchHit || IsRemote && search is { Busy: true } active && active.Target == target)) {
 				var previous = queryReaderWork;
 				var independent = ReadSelectedAsync (target, entry, request, timing!, progress, previous, queryReader);
 
@@ -768,6 +770,20 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
+		IFolderSource MessageSource (Location target, IFolderEntry selected, ReaderConnection? reader = null)
+		{
+			if (Membership (selected) is not InboxRow { ReplicaPosition: not null })
+				return GetFolderSource (target, reader);
+
+			if (selected is SearchHit { Replica: { } binding } && binding.Search.Owner == replicaAccount && target.Account == binding.Search.Owner.Account)
+				return new ReplicaFolderSource (binding.Search.Owner, target.Folder, hideDeleted);
+
+			if (search is { Combined: false, Folder: ReplicaFolderSource replica } state && state.Target == target)
+				return replica;
+
+			throw new InvalidOperationException ("The replica folder changed before the message could be opened.");
+		}
+
 		async Task ReadSelectedAsync (Location target, IFolderEntry selected, CancellationTokenSource request, ActionTiming timing, MessageReadProgress progress,
 			Task connectionReady, ReaderConnection? reader = null)
 		{
@@ -778,9 +794,10 @@ namespace DoodleMail.Desktop {
 			try {
 				stop.ThrowIfCancellationRequested ();
 
-				var source = GetFolderSource (target, reader);
 				var row = Membership (selected);
+				var source = MessageSource (target, selected, reader);
 				var content = await source.ReadAsync (row, stop, timing, progress, connectionReady);
+
 				timing.Mark ("body-ready");
 
 				stop.ThrowIfCancellationRequested ();
@@ -792,7 +809,8 @@ namespace DoodleMail.Desktop {
 
 				var messageKey = row is InboxRow remote ? remote.Key : ((ArchiveRow) row).EmailId;
 				var account = row is InboxRow ? target.Account : null;
-				var open = content.Headers.HasAuthenticationHeaders ? CachedSenderSource (account?.Id, messageKey) : null;
+				Func<Stream>? open = !content.Headers.HasAuthenticationHeaders ? null :
+					source is ReplicaFolderSource ? () => source.OpenContent (row) : CachedSenderSource (account?.Id, messageKey);
 
 				content = content with { Headers = content.Headers with {
 					AccountId = (row as InboxRow)?.Headers.AccountId,

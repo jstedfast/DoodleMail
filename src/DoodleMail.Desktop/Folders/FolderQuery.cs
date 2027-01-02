@@ -283,10 +283,35 @@ namespace DoodleMail.Desktop {
 		internal MailSearchPlan? Plan { get; private init; }
 
 		/// <summary>
+		/// Gets the local Gmail interpretation of a mixed-account search. It is consumed only
+		/// for the opted-in account, before resolving that account's identities and folders.
+		/// </summary>
+		internal (Guid Account, MailSearchPlan Plan)? ReplicaPlan { get; init; }
+
+		bool ExcludedAccount { get; init; }
+
+		/// <summary>
+		/// Keeps local label expressions, including saved searches, out of the native Gmail
+		/// parser and server retry path. Other expressions retain their ordinary interpretation
+		/// on accounts outside this replica.
+		/// </summary>
+		internal static FolderQuery ForGmailReplica (Guid account, MailSearchPlan plan, bool mixed, string text,
+			MailSortField field, bool descending, FolderFilter filter, SearchSyntax syntax, IReadOnlyList<SavedSearch> searches)
+		{
+			if (!mixed)
+				return new FolderQuery (text, field, descending, filter, syntax).WithPlan (plan);
+
+			var query = plan.UsesReplicaLabels ? new FolderQuery (text, field, descending, filter, syntax) :
+				Parse (text, field, descending, filter, syntax, true, searches);
+
+			return query with { ReplicaPlan = (account, plan) };
+		}
+
+		/// <summary>
 		/// Gets whether at least one attachment state can match, including a deferred native Gmail search.
 		/// </summary>
 		internal bool CanMatch {
-			get { return Plan is not { WithAttachments: null, WithoutAttachments: null }; }
+			get { return !ExcludedAccount && Plan is not { WithAttachments: null, WithoutAttachments: null }; }
 		}
 
 		/// <summary>
@@ -322,6 +347,18 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		internal FolderQuery ForAccount (MailAccount? account)
 		{
+			if (ReplicaPlan is { } local) {
+				var query = this with { ReplicaPlan = null };
+
+				if (local.Account == account?.Id)
+					return query.WithPlan (local.Plan).ForAccount (account);
+
+				if (local.Plan.UsesReplicaLabels)
+					return query with { Plan = null, ExcludedAccount = true };
+
+				return query.ForAccount (account);
+			}
+
 			if (Plan is not { RequiresScope: true } plan)
 				return this;
 
@@ -667,6 +704,25 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets the membership flags required by the view before grouping or paging IMAP matches.
+		/// </summary>
+		/// <param name="hideDeleted">Exclude memberships marked for deletion but not yet expunged.</param>
+		internal SearchQuery MembershipFlags (bool hideDeleted)
+		{
+			var flags = Filter switch {
+				FolderFilter.All => SearchQuery.All,
+				FolderFilter.Unread => SearchQuery.NotSeen,
+				FolderFilter.Flagged => SearchQuery.Flagged,
+				_ => throw new ArgumentOutOfRangeException (nameof (Filter))
+			};
+
+			if (hideDeleted)
+				flags = flags == SearchQuery.All ? SearchQuery.NotDeleted : flags.And (SearchQuery.NotDeleted);
+
+			return flags;
+		}
+
+		/// <summary>
 		/// Builds folder-scoped IMAP predicates for messages with and without MIME attachments.
 		/// </summary>
 		/// <remarks>
@@ -687,19 +743,13 @@ namespace DoodleMail.Desktop {
 		/// </exception>
 		internal ImapSearchCriteria Criteria (bool hideDeleted, ImapCapabilities? capabilities = null)
 		{
+			if (ExcludedAccount || ReplicaPlan?.Plan.UsesReplicaLabels == true || Plan?.UsesReplicaLabels == true)
+				throw new InvalidOperationException ("Local Gmail labels can only be searched in the selected replica.");
+
 			if (Description != null && capabilities != null)
 				throw new InvalidOperationException ("Semantic search only uses cached mail.");
 
-			var flags = Filter switch {
-				FolderFilter.All => SearchQuery.All,
-				FolderFilter.Unread => SearchQuery.NotSeen,
-				FolderFilter.Flagged => SearchQuery.Flagged,
-				_ => throw new ArgumentOutOfRangeException (nameof (Filter))
-			};
-
-			if (hideDeleted)
-				flags = flags == SearchQuery.All ? SearchQuery.NotDeleted : flags.And (SearchQuery.NotDeleted);
-
+			var flags = MembershipFlags (hideDeleted);
 			bool gmail = capabilities?.Contains (ImapCapability.GMailExt1) == true;
 
 			if (Plan == null) {

@@ -561,9 +561,36 @@ namespace DoodleMail.Desktop {
 		/// <returns>A threading summary with malformed reply references omitted.</returns>
 		internal static MessageSummary Summary (IFolderEntry entry, int index)
 		{
+			return Summary (index, ((IMessageListItem) entry).Received, (entry as IServerThreadEntry)?.ThreadId,
+				entry.MessageId, entry.Subject, entry.ThreadReferences);
+		}
+
+		/// <summary>
+		/// Gets the same account-scoped grouping key for a replica display row and its narrow thread projection.
+		/// </summary>
+		/// <remarks>
+		/// Prefer Gmail's unsigned conversation identity when present. The colon keeps this
+		/// namespace distinct from opaque IMAP OBJECTID values.
+		/// </remarks>
+		internal static string? ServerThreadId (ImapThreadRow row)
+		{
+			return row.GmailThreadId is ulong id ? FormattableString.Invariant ($"gmail:{id}") : row.ThreadId;
+		}
+
+		/// <summary>
+		/// Projects one replica thread row at its original backing position without a display envelope.
+		/// </summary>
+		internal static MessageSummary Summary (ImapThreadRow row)
+		{
+			return Summary (row.Position, row.Received, ServerThreadId (row), row.MessageId, row.Subject, row.ParentChain);
+		}
+
+		static MessageSummary Summary (int index, DateTimeOffset? received, string? threadId, string? messageId,
+			string? subject, IEnumerable<string> references)
+		{
 			var chain = new MessageIdList ();
 
-			foreach (var reference in entry.ThreadReferences) {
+			foreach (var reference in references) {
 				try {
 					chain.Add (reference);
 				} catch (ArgumentException) {
@@ -572,9 +599,9 @@ namespace DoodleMail.Desktop {
 			}
 
 			return new MessageSummary (index) {
-				InternalDate = ((IMessageListItem) entry).Received,
-				ThreadId = (entry as IServerThreadEntry)?.ThreadId,
-				Envelope = new Envelope { MessageId = entry.MessageId, Subject = entry.Subject == "(no subject)" ? null : entry.Subject },
+				InternalDate = received,
+				ThreadId = threadId,
+				Envelope = new Envelope { MessageId = messageId, Subject = subject == "(no subject)" ? null : subject },
 				References = chain
 			};
 		}
@@ -596,9 +623,36 @@ namespace DoodleMail.Desktop {
 		/// <exception cref="OperationCanceledException">
 		/// The scan was canceled. Previously published layouts may still be visible.
 		/// </exception>
-		internal static async Task<ConversationLayout> ReadAsync (int count,
+		internal static Task<ConversationLayout> ReadAsync (int count,
 			Func<int, int, CancellationToken, Task<IReadOnlyDictionary<int, object>>> read, CancellationToken cancellationToken, bool newestFirst = false,
 			Func<ConversationLayout, Task>? publishPrefix = null, IReadOnlyList<MessageSummary>? initial = null)
+		{
+			return ReadSummariesAsync (count, async (start, length, summaries, token) => {
+				var rows = await read (start, length, token);
+
+				await Task.Run (() => {
+					for (int i = start; i < start + length; i++) {
+						token.ThrowIfCancellationRequested ();
+
+						if (rows.TryGetValue (i, out var row))
+							summaries.Add (Summary ((IFolderEntry) row, i));
+					}
+				}, token);
+			}, cancellationToken, newestFirst, publishPrefix, initial);
+		}
+
+		/// <summary>
+		/// Builds progressive layouts from detached summaries indexed by absolute backing position.
+		/// </summary>
+		/// <remarks>
+		/// Only the initial seed must be contiguous. Later pages can omit retired memberships;
+		/// advance by the requested window, not by the number of summaries returned. The
+		/// callback has exclusive use of the list until it completes, so even a large
+		/// capacity increase can be handled on the worker thread.
+		/// </remarks>
+		internal static async Task<ConversationLayout> ReadSummariesAsync (int count,
+			Func<int, int, List<MessageSummary>, CancellationToken, Task> append, CancellationToken cancellationToken, bool newestFirst,
+			Func<ConversationLayout, Task>? publishPrefix, IReadOnlyList<MessageSummary>? initial)
 		{
 			var summaries = initial == null ? new List<MessageSummary> () : new List<MessageSummary> (initial);
 			long nextPrefix = 1024;
@@ -607,17 +661,8 @@ namespace DoodleMail.Desktop {
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				int length = Math.Min (256, count - start);
-				var rows = await read (start, length, cancellationToken);
 
-				await Task.Run (() => {
-					for (int i = start; i < start + length; i++) {
-						cancellationToken.ThrowIfCancellationRequested ();
-
-						if (rows.TryGetValue (i, out var row))
-							summaries.Add (Summary ((IFolderEntry) row, i));
-					}
-				}, cancellationToken);
-
+				await append (start, length, summaries, cancellationToken);
 				start += length;
 
 				if (publishPrefix != null && start >= nextPrefix && start < count) {

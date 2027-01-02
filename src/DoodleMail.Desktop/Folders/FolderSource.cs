@@ -52,15 +52,65 @@ namespace DoodleMail.Desktop {
 		internal IReadOnlyList<UniqueId>? OrderedUids { get; init; }
 
 		/// <summary>
-		/// Gets the number of live memberships excluded because a body pattern could not be decided.
+		/// Gets the replica snapshot backing both the list and its conversation scan.
+		/// </summary>
+		/// <remarks>
+		/// Resolve selections through this snapshot, not through the legacy cache's UID readers.
+		/// A displayed Gmail row can represent several matching memberships.
+		/// </remarks>
+		internal OfflineMailStore.ImapResultSnapshot? Replica { get; init; }
+
+		/// <summary>
+		/// Gets the synchronized filing choices captured for this account and result, or null
+		/// when the source is incomplete or cannot be used for offline filing.
+		/// </summary>
+		internal ReplicaFilingTargets? FilingTargets { get; init; }
+
+		/// <summary>
+		/// Resolves a complete range of replica selections, including every matching occurrence.
+		/// </summary>
+		/// <remarks>
+		/// Positions are in the backing result, not the folded list. The journal must still verify
+		/// the returned page's revision when committing the edit.
+		/// </remarks>
+		/// <exception cref="InvalidOperationException">
+		/// This is not a complete replica result, the evidence changed or a position is missing.
+		/// </exception>
+		internal Task<ImapReplicaPage> ReadReplicaSelectionAsync (int start, int count, CancellationToken cancellationToken)
+		{
+			if (Replica is not { IsComplete: true, Unconfirmed: 0 } snapshot)
+				throw new InvalidOperationException ("Select messages from a complete replica result.");
+
+			return Task.Run (() => {
+				var page = snapshot.Read (start, count, cancellationToken);
+
+				if (!page.IsCurrent || !page.IsComplete || page.Messages.Count != count)
+					throw new InvalidOperationException ("The message selection changed. Refresh the folder and try again.");
+
+				return page;
+			}, cancellationToken);
+		}
+
+		/// <summary>
+		/// Gets the number of results excluded because the available evidence could not decide a match.
 		/// </summary>
 		internal int UnknownCount { get; init; }
 
 		/// <summary>
 		/// Describes incomplete coverage without presenting an undecided message as a miss.
 		/// </summary>
-		internal string? CoverageWarning => UnknownCount == 0 ? null :
-			$"Partial results. {Count:N0} confirmed matches. {UnknownCount:N0} unconfirmed because message bodies aren't cached.";
+		internal string? CoverageWarning {
+			get {
+				if (Replica is { IsComplete: false })
+					return "Partial results. The mailbox inventory is incomplete.";
+
+				if (UnknownCount == 0)
+					return null;
+
+				return Replica != null ? $"Partial results. {Count:N0} confirmed matches. {UnknownCount:N0} unconfirmed." :
+					$"Partial results. {Count:N0} confirmed matches. {UnknownCount:N0} unconfirmed because message bodies aren't cached.";
+			}
+		}
 
 		/// <summary>
 		/// Locates a known server membership without fetching rows or matching a reused UID from a different generation.

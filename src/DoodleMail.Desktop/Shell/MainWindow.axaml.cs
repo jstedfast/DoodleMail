@@ -20,7 +20,8 @@ using Microsoft.Identity.Client;
 using MimeKit;
 using TlsAuthenticationException = System.Security.Authentication.AuthenticationException;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	/// <summary>
 	/// Displays the folder tree, message list, and reading pane for local and remote accounts.
 	/// </summary>
@@ -507,7 +508,8 @@ namespace DoodleMail.Desktop {
 
 		void StartImapIndexer (MailAccount account)
 		{
-			if (account.Provider == MailHost.Pop3 || imapIndexers.ContainsKey (account.Id) || deliveryStop.IsCancellationRequested)
+			if (account.Provider == MailHost.Pop3 || replicaAccount?.Account.Id == account.Id ||
+				imapIndexers.ContainsKey (account.Id) || deliveryStop.IsCancellationRequested)
 				return;
 
 			var stop = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
@@ -567,7 +569,7 @@ namespace DoodleMail.Desktop {
 				foreach (var profile in profiles.Where (p => p.Provider is MailHost.Microsoft365 or MailHost.Gmail))
 					await App.Current.SetPhotoAccountAsync (book, profile, true);
 
-				Populate (profiles);
+				await PopulateAsync (profiles);
 				StartDelivery (archive, directory);
 				searchIndexer = IndexLocalMailAsync (archive, deliveryStop.Token);
 				StartSemanticIndexing ();
@@ -699,7 +701,7 @@ namespace DoodleMail.Desktop {
 
 			try {
 				profiles = book.List ();
-				Populate (profiles);
+				await PopulateAsync (profiles);
 
 				FolderTree.Select (new Location (Destination.Account, dialog.Connected));
 
@@ -710,6 +712,8 @@ namespace DoodleMail.Desktop {
 
 				if (dialog.Download?.FilteringError is { } error) {
 					ShowFilteringWarning (error);
+				} else if (replicaAccount != null && dialog.Connected == replicaAccount.Account) {
+					ShowTemporaryStatus (Localization.Shell.RefreshingFolder);
 				} else {
 					var showing = dialog.InboxPage == null ? Localization.Shell.ShowingLocalArchive :
 						Plural.Format (nameof (Localization.Counts.ShowingNewestSummariesOther), dialog.InboxPage.Length);
@@ -781,6 +785,7 @@ namespace DoodleMail.Desktop {
 				!singleContextMessage ? Localization.Shell.SelectOneMessageToCompare : Localization.Shell.CompareTheSubjectPreviewAndCachedBodyWith);
 			contextMessage = row;
 			UpdateMarkContextActions ();
+			PopulateReplicaLabels (row);
 			UpdateResponseButtons ();
 
 			ContextDelete.IsEnabled = CanMoveSelection (SpecialFolder.Trash);
@@ -1195,7 +1200,7 @@ namespace DoodleMail.Desktop {
 
 				var profiles = book.List ();
 
-				Populate (profiles);
+				await PopulateAsync (profiles);
 				FolderTree.Select (target);
 				Body.ShowEmpty ();
 
@@ -1241,7 +1246,7 @@ namespace DoodleMail.Desktop {
 				var profiles = book.List ();
 				var target = location.Account?.Id == edited.Id ? location with { Account = edited } : location;
 
-				Populate (profiles);
+				await PopulateAsync (profiles);
 				FolderTree.Select (target);
 
 				return profiles;
@@ -1266,14 +1271,17 @@ namespace DoodleMail.Desktop {
 
 			ScheduleSmartFolderCounts ();
 
-			if (IsRemote && IsDraftFolder (location) && search?.Target == location) {
+			if (IsRemote && IsDraftFolder (location) && search is { Combined: false } && search.Target == location) {
 				StartSortedList (search.Text, retainDraftRows: true);
 			} else if (search == null || search.Text.Length == 0) {
 				OnFolderSelected (location);
 			} else {
+				var changed = search.Combined && replicaAccount is { } owner ? FolderTree.SearchFolders (search.Target, search.Area)
+					.Select (item => item.Target).Where (target => target.Account == owner.Account).ToHashSet () : null;
+
 				SetSearchText (search.Text, search.Query.Description != null);
 				StartSortedList (search.Text, submittedSyntax: searchSyntax,
-					changedFolders: search.Combined ? null : new HashSet<Location> { location });
+					changedFolders: search.Combined ? changed : new HashSet<Location> { location });
 			}
 		}
 

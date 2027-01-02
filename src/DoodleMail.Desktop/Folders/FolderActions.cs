@@ -335,7 +335,15 @@ namespace DoodleMail.Desktop
 		{
 			int unread = await ReadUnreadCountAsync (folder, cancellationToken, client).ConfigureAwait (false);
 
-			return $"{folder.Count:N0} {(folder.Count == 1 ? "item" : "items")} ({unread:N0} unread)";
+			return FormatCounts (folder.Count, unread);
+		}
+
+		/// <summary>
+		/// Formats mailbox-wide totals for the folder menu independently of the active search.
+		/// </summary>
+		internal static string FormatCounts (int total, int unread)
+		{
+			return $"{total:N0} {(total == 1 ? "item" : "items")} ({unread:N0} unread)";
 		}
 
 		/// <summary>

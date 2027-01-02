@@ -103,9 +103,9 @@ namespace DoodleMail.Storage.Tests
 			/// <summary>
 			/// Observes only connections opened for this run's temporary account database.
 			/// </summary>
-			internal WalMeter (string directory)
+			internal WalMeter (string directory, string database = "account.db")
 			{
-				path = Path.Combine (directory, "account.db");
+				path = Path.Combine (directory, database);
 				opened = OnOpen;
 				closed = OnClose;
 
@@ -119,8 +119,10 @@ namespace DoodleMail.Storage.Tests
 
 				int rc = sqlite3_trace_v2 (db, TraceClose, closed, 0);
 
-				if (rc == 0)
-					connections.Add (db);
+				if (rc == 0) {
+					lock (connections)
+						connections.Add (db);
+				}
 
 				return rc;
 			}
@@ -148,8 +150,12 @@ namespace DoodleMail.Storage.Tests
 
 			int OnClose (uint code, nint context, nint db, nint data)
 			{
-				closedPages += ReadPages (db);
-				connections.Remove (db);
+				int pages = ReadPages (db);
+
+				lock (connections) {
+					closedPages += pages;
+					connections.Remove (db);
+				}
 				return 0;
 			}
 
@@ -204,7 +210,7 @@ namespace DoodleMail.Storage.Tests
 					.Select (file => $"{Path.GetFileName (file)}={new FileInfo (file).Length}");
 
 				TestContext.Progress.WriteLine ($"{label}: {timer.Elapsed.TotalMilliseconds:F2} ms, WAL frames={pages * (size + 24)} bytes, " +
-					$"account.db={bytes} ({used} used), {string.Join (", ", sidecars)}");
+					$"{Path.GetFileName (path)}={bytes} ({used} used), {string.Join (", ", sidecars)}");
 			}
 
 			/// <summary>

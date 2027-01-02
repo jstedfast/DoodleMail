@@ -56,6 +56,11 @@ namespace DoodleMail.Desktop {
 				return;
 			}
 
+			if (search is { Combined: false, Folder: ReplicaFolderSource } || clicked is InboxRow { ReplicaPosition: not null }) {
+				MarkReplica (MessageFlags.Flagged, flagged, clicked == null ? null : [clicked], false);
+				return;
+			}
+
 			var target = location;
 			var editedView = search;
 			var remote = IsRemote;
@@ -322,8 +327,18 @@ namespace DoodleMail.Desktop {
 				if (archive == null || FolderTree.SelectedLocation != location)
 					return false;
 
-				if (search is { Combined: true })
-					return Messages.SelectedResult != null || Messages.SelectedCount > 0;
+				if (search is { Combined: true } combined) {
+					if (Messages.SelectedResult == null && Messages.SelectedCount == 0)
+						return false;
+
+					return replicaAccount == null || combined.CanEditReplica ||
+						!SelectedHitFolders ().Any (folder => folder.Account == replicaAccount.Account);
+				}
+
+				if (search is { Folder: ReplicaFolderSource } state) {
+					return Messages.SelectableResult is { Replica: not null } result && ReferenceEquals (state.Cached, result) &&
+						(Messages.SelectedResult != null || Messages.SelectedCount > 0);
+				}
 
 				if (Messages.SelectedResult == null && Messages.SelectedRanges.Length == 0)
 					return Messages.SelectedCount > 0;
@@ -366,6 +381,11 @@ namespace DoodleMail.Desktop {
 		{
 			if (explicitRows is [SearchHit, ..] || explicitRows == null && search is { Combined: true }) {
 				MarkSearchHits (SelectedHits (explicitRows?.Cast<SearchHit> ().ToArray ()), MessageFlags.Seen, read, automatic || explicitRows != null, automatic);
+				return;
+			}
+
+			if (search is { Combined: false, Folder: ReplicaFolderSource } || explicitRows is [InboxRow { ReplicaPosition: not null }, ..]) {
+				MarkReplica (MessageFlags.Seen, read, explicitRows, automatic);
 				return;
 			}
 
@@ -471,13 +491,22 @@ namespace DoodleMail.Desktop {
 			});
 		}
 
-		void MarkSearchHits (HitGroup[] hits, MessageFlags flag, bool set, bool background, bool automatic = false)
+		void MarkSearchHits (HitGroup[] hits, MessageFlags flag, bool set, bool background, bool automatic = false, string? label = null)
 		{
 			if (hits.Length == 0)
 				return;
 
 			var state = search;
 			bool provisional = state is { Combined: true, Busy: true };
+			var replica = hits.FirstOrDefault (group => group.Replica != null)?.Replica;
+
+			if (hits.Any (group => group.Replica == null && (label != null || group.Hits.Any (hit => hit.Entry is InboxRow { ReplicaPosition: not null }))) ||
+				replica != null && (state?.CanEditReplica != true || !replica.Complete || replica.Owner != replicaAccount ||
+					state.Replica != replica && !automatic || hits.Any (group => group.Replica != null && group.Replica != replica))) {
+				Status.Text = Localization.Shell.ReplicaSelectionChanged;
+				return;
+			}
+
 			int total = hits.Sum (group => group.Count);
 			var request = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var stop = request.Token;
@@ -487,7 +516,7 @@ namespace DoodleMail.Desktop {
 				marking = request;
 				MarkPanel.IsVisible = StopMark.IsEnabled = true;
 				StopMark.Content = Localization.Common.Cancel;
-				MarkProgress.Text = string.Format (Localization.Shell.WaitingToUpdateMessages, total);
+				MarkProgress.Text = label != null ? Localization.Shell.SavingLabelsLocally : string.Format (Localization.Shell.WaitingToUpdateMessages, total);
 				UpdateFilingButtons ();
 			}
 
@@ -495,6 +524,7 @@ namespace DoodleMail.Desktop {
 				var accounts = new Dictionary<Guid, Location> ();
 				var failures = new List<string> ();
 				int saved = 0;
+				bool replicaSaved = false;
 
 				try {
 					await previous;
@@ -507,7 +537,30 @@ namespace DoodleMail.Desktop {
 						});
 					}
 
-					foreach (var group in hits) {
+					if (replica != null) {
+						var groups = hits.Where (group => group.Replica == replica).ToArray ();
+						var edits = await Task.Run (() => {
+							var (page, keys) = replica.Resolve (groups.SelectMany (group => group.ReplicaSelection ()), stop);
+
+							return label != null ? replica.Store.QueueGmailLabelBatch (page, keys, label, set, stop) :
+								replica.Store.QueueImapFlagBatch (page, keys, flag, set, stop);
+						}, stop);
+
+						replicaSaved = true;
+						saved += edits.Count;
+
+						if (search == state && state != null) {
+							state.IncompleteAccounts.Add (replica.Owner.Account.Id);
+							UpdateFilingButtons ();
+						}
+
+						if (label == null) {
+							foreach (var group in groups)
+								UpdateReplicaFlags (group, state, flag, set);
+						}
+					}
+
+					foreach (var group in hits.Where (group => group.Replica == null)) {
 						var target = group.Folder;
 						var local = target.Account == null ? GetLocalFolder (target) : null;
 						using var lease = target.Account == null ? null : await Task.Run (() => ImapInbox.OpenFlagJournal (target.Account, stop), stop);
@@ -567,6 +620,17 @@ namespace DoodleMail.Desktop {
 					if (flag == MessageFlags.Seen && hits.Any (hit => hit.Folder.Account == null))
 						UpdateLocalCounts ();
 
+					if (replica != null) {
+						try {
+							var pending = await Task.Run (() => replica.Owner.ReplayAsync (stop), stop);
+
+							if (pending != null)
+								failures.Add (pending.Problem ?? Localization.Shell.ReplicaChangesQueued);
+						} catch (Exception ex) when (!stop.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+							failures.Add (ex.Message);
+						}
+					}
+
 					foreach (var target in accounts.Values) {
 						try {
 							var client = await SearchClientAsync (target, stop);
@@ -588,7 +652,12 @@ namespace DoodleMail.Desktop {
 					EndMark (request);
 
 					if (saved > 0 && state?.Combined == true && search == state && !deliveryStop.IsCancellationRequested) {
-						if (flag == MessageFlags.Flagged && !set && state.Query.Filter == FolderFilter.Flagged ||
+						if (replicaSaved && replica != null) {
+							await RefreshReplicaFoldersAsync (replica.Owner, deliveryStop.Token);
+
+							if (search == state)
+								StartSortedList (state.Text, preserveViewport: true);
+						} else if (flag == MessageFlags.Flagged && !set && state.Query.Filter == FolderFilter.Flagged ||
 							flag == MessageFlags.Seen && set && !automatic && state.Query.Filter == FolderFilter.Unread)
 							StartSortedList (state.Text);
 						else
@@ -596,6 +665,21 @@ namespace DoodleMail.Desktop {
 					}
 				}
 			});
+		}
+
+		void UpdateReplicaFlags (HitGroup group, FolderSearch? state, MessageFlags flag, bool set)
+		{
+			var selected = group.Hits.AsEnumerable ();
+
+			if (group.Uids != null && search == state) {
+				var changed = group.Uids.Select (id => (id.Validity, id.Id)).ToHashSet ();
+
+				selected = ResidentHits ().Where (hit => hit.Folder == group.Folder && hit.Entry is InboxRow row &&
+					changed.Contains ((row.Uid.Validity, row.Uid.Id)));
+			}
+
+			foreach (var hit in selected)
+				hit.UpdateFlags (unread: flag == MessageFlags.Seen ? !set : null, flagged: flag == MessageFlags.Flagged ? set : null);
 		}
 
 		static IList<Guid> QueueMembershipFlags (OfflineImapAccount cache, Guid folder, IList<UniqueId> ids, InboxRow[]? rows,

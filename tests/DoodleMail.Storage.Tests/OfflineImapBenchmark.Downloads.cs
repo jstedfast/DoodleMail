@@ -73,6 +73,7 @@ namespace DoodleMail.Storage.Tests
 				string data = Sections[section];
 
 				Requests.Add ((section, offset, count));
+				count = Math.Min (count, data.Length - offset);
 				response.Append ($" BODY[{section}]<{offset}> {{{count}}}\r\n").Append (data, offset, count);
 			}
 		}

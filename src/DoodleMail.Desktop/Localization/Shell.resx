@@ -35,6 +35,9 @@
   <data name="AllMessagesTo" xml:space="preserve">
     <value>{0} all {1:N0} messages to {2}?</value>
   </data>
+  <data name="ApplyLabel" xml:space="preserve">
+    <value>Apply label</value>
+  </data>
   <data name="ArchivingSelectedMessages" xml:space="preserve">
     <value>Archiving selected messages...</value>
   </data>
@@ -109,6 +112,9 @@
   </data>
   <data name="CannotFinishBackgroundSummaryDownload" xml:space="preserve">
     <value>Cannot finish background summary download: {0}</value>
+  </data>
+  <data name="CannotListLabels" xml:space="preserve">
+    <value>Cannot list Gmail labels: {0}</value>
   </data>
   <data name="CannotListFolders" xml:space="preserve">
     <value>Cannot list folders: {0}</value>
@@ -780,6 +786,42 @@ No messages were deleted.</value>
   <data name="RefreshingFolder" xml:space="preserve">
     <value>Refreshing folder...</value>
   </data>
+  <data name="RemoveLabel" xml:space="preserve">
+    <value>Remove label</value>
+  </data>
+  <data name="ReplicaChangesQueued" xml:space="preserve">
+    <value>Some changes are still queued for synchronization.</value>
+  </data>
+  <data name="ReplicaFilingFailed" xml:space="preserve">
+    <value>Could not save the filing request: {0}</value>
+  </data>
+  <data name="ReplicaFilingObsolete" xml:space="preserve">
+    <value>Some messages could not be filed because the source or destination changed.</value>
+  </data>
+  <data name="ReplicaFilingQueued" xml:space="preserve">
+    <value>Filing request saved locally. Waiting for server confirmation.</value>
+  </data>
+  <data name="ReplicaFilingSyncFailed" xml:space="preserve">
+    <value>Filing request saved locally. Could not finish synchronization: {0}</value>
+  </data>
+  <data name="ReplicaFilingVerified" xml:space="preserve">
+    <value>Filing confirmed by the server: {0:N0}.</value>
+  </data>
+  <data name="ReplicaInventoryIncomplete" xml:space="preserve">
+    <value>The mailbox inventory is incomplete.</value>
+  </data>
+  <data name="ReplicaSearchUnsupported" xml:space="preserve">
+    <value>This search mode is not available for the offline replica.</value>
+  </data>
+  <data name="ReplicaSelectionChanged" xml:space="preserve">
+    <value>The message selection changed. Refresh the folder and try again.</value>
+  </data>
+  <data name="ReplicaSyncFailed" xml:space="preserve">
+    <value>Could not synchronize. Showing saved mail. {0}</value>
+  </data>
+  <data name="ReplicaUnconfirmed" xml:space="preserve">
+    <value>Matches that still need message content: {0:N0}.</value>
+  </data>
   <data name="Reply" xml:space="preserve">
     <value>Reply</value>
   </data>
@@ -825,8 +867,14 @@ No messages were deleted.</value>
   <data name="SavedSearches" xml:space="preserve">
     <value>Saved searches</value>
   </data>
+  <data name="SavingFilingLocally" xml:space="preserve">
+    <value>Saving filing request locally...</value>
+  </data>
   <data name="SavingFollowUpFlagsLocally" xml:space="preserve">
     <value>Saving follow-up flags locally...</value>
+  </data>
+  <data name="SavingLabelsLocally" xml:space="preserve">
+    <value>Saving labels locally...</value>
   </data>
   <data name="ScheduledFor" xml:space="preserve">
     <value>Scheduled for {0:f}</value>

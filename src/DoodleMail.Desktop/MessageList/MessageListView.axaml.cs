@@ -1881,6 +1881,20 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Captures the adjacent visible row's backing position before a move changes the projection.
+		/// </summary>
+		/// <returns>The visible index and original result position, or null if there is no neighbor.</returns>
+		internal (int Index, int Position)? CaptureMoveNeighborSlot (AfterMove action)
+		{
+			if (action == AfterMove.None || SelectedItem == null || SelectedResult != null)
+				return null;
+
+			int index = Messages.SelectedIndex + (action == AfterMove.Next ? 1 : -1);
+
+			return (uint) index < (uint) Messages.ItemCount ? (index, conversation?.Position (index) ?? index) : null;
+		}
+
+		/// <summary>
 		/// Captures the adjacent visible membership before a move changes the list.
 		/// </summary>
 		/// <remarks>
@@ -1891,15 +1905,10 @@ namespace DoodleMail.Desktop {
 		/// <returns>A reader for the neighbor's UID, or null when there is no applicable neighbor or reader. The reader returns null if it cannot resolve exactly one UID.</returns>
 		internal Func<IMailFolder, CancellationToken, Task<UniqueId?>>? CaptureMoveNeighbor (AfterMove action)
 		{
-			if (action == AfterMove.None || SelectedItem == null || SelectedResult != null)
+			if (CaptureMoveNeighborSlot (action) is not { } slot)
 				return null;
 
-			int index = Messages.SelectedIndex + (action == AfterMove.Next ? 1 : -1);
-
-			if ((uint) index >= (uint) Messages.ItemCount)
-				return null;
-
-			var item = source is VirtualMessageList list ? list.ResidentPositions.GetValueOrDefault (index) : Messages.Items[index];
+			var item = source is VirtualMessageList list ? list.ResidentPositions.GetValueOrDefault (slot.Index) : Messages.Items[slot.Index];
 			var row = item is ConversationRow thread ? thread.Message : item;
 			UniqueId? uid = row switch {
 				InboxRow remote => remote.Uid,
@@ -1913,10 +1922,8 @@ namespace DoodleMail.Desktop {
 			if (selectableResult?.ReadUidsAsync is not { } read)
 				return null;
 
-			int position = conversation?.Position (index) ?? index;
-
 			return async (folder, cancellationToken) => {
-				var ids = await read (folder, position, 1, cancellationToken);
+				var ids = await read (folder, slot.Position, 1, cancellationToken);
 				return ids.Length == 1 ? ids[0] : null;
 			};
 		}

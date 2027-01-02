@@ -15,7 +15,8 @@ using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap.Offline;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	/// <summary>
 	/// Distinguishes local archive destinations from account mailboxes in the folder tree.
 	/// </summary>
@@ -431,7 +432,11 @@ namespace DoodleMail.Desktop {
 			var outline = (Geometry?) Resource (iconKey);
 			var filled = (Geometry?) Resource (iconKey + "Filled") ?? outline;
 			var icon = new Avalonia.Controls.Shapes.Path {
-				Data = outline, Width = 16, Height = 16, Margin = new Thickness (3, 2, 7, 2), VerticalAlignment = VerticalAlignment.Center
+				Data = outline,
+				Width = 16,
+				Height = 16,
+				Margin = new Thickness (3, 2, 7, 2),
+				VerticalAlignment = VerticalAlignment.Center
 			};
 
 			header.Classes.Add ("FolderHeader");
@@ -439,8 +444,11 @@ namespace DoodleMail.Desktop {
 			DockPanel.SetDock (icon, Dock.Left);
 			header.Children.Add (icon);
 
-			var label = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center,
-				TextTrimming = TextTrimming.CharacterEllipsis };
+			var label = new TextBlock {
+				Text = name,
+				VerticalAlignment = VerticalAlignment.Center,
+				TextTrimming = TextTrimming.CharacterEllipsis
+			};
 
 			if (boldLabel)
 				label.Classes.Add ("Heading");
@@ -667,6 +675,18 @@ namespace DoodleMail.Desktop {
 		internal void UpdateBranches (MailAccount account, OfflineImapFolder[] entries, Dictionary<string, int> counts)
 		{
 			var stamp = entries.Select (f => (f.FullName, f.Key, f.DirectorySeparator, f.Attributes)).ToArray ();
+
+			UpdateBranches (account, stamp, counts, true);
+		}
+
+		/// <summary>
+		/// Displays a replica hierarchy using its stable folder keys for expansion and selection.
+		/// Unread badges describe whole mailboxes, not the current list filter.
+		/// </summary>
+		internal void UpdateBranches (MailAccount account, IReadOnlyList<ImapFolderInfo> entries)
+		{
+			var stamp = entries.Select (f => (f.FullName, f.Key, f.DirectorySeparator, f.Attributes)).ToArray ();
+			var counts = entries.Where (f => f.Unread.HasValue).ToDictionary (f => f.FullName, f => f.Unread.GetValueOrDefault (), StringComparer.Ordinal);
 
 			UpdateBranches (account, stamp, counts, true);
 		}

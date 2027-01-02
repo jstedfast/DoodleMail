@@ -23,6 +23,29 @@ namespace DoodleMail.Desktop {
 			/// Gets the number of selected memberships, including unloaded Unified Inbox positions.
 			/// </summary>
 			internal int Count => Uids?.Length ?? Hits.Length;
+
+			/// <summary>
+			/// Gets the replica snapshot captured before queueing, including for unloaded Inbox ranges.
+			/// </summary>
+			internal ReplicaSearch? Replica { get; init; }
+
+			/// <summary>
+			/// Supplies the original displayed rows or the exact UIDs from the captured Inbox generation.
+			/// </summary>
+			internal IEnumerable<(Location Folder, UniqueId Uid, InboxRow? Row)> ReplicaSelection ()
+			{
+				if (Uids != null) {
+					foreach (var uid in Uids)
+						yield return (Folder, uid, null);
+				} else {
+					foreach (var hit in Hits) {
+						if (hit.Replica?.Search != Replica || hit.Entry is not InboxRow { ReplicaPosition: not null } row || hit.Folder != Folder)
+							throw new MailboxPositionsChangedException ();
+
+						yield return (Folder, row.Uid, row);
+					}
+				}
+			}
 		}
 
 		IEnumerable<SearchHit> ResidentHits ()
@@ -71,7 +94,7 @@ namespace DoodleMail.Desktop {
 					var source = view.Sources[index];
 					var ids = uids.Select (uid => new UniqueId (source.Validity, checked ((uint) uid))).ToArray ();
 
-					groups.Add (new HitGroup (source.Target, [], ids));
+					groups.Add (new HitGroup (source.Target, [], ids) { Replica = source.Replica });
 				}
 
 				return groups.ToArray ();
@@ -81,7 +104,9 @@ namespace DoodleMail.Desktop {
 				selected = Messages.CaptureSelectedMessages ().OfType<SearchHit> ();
 			}
 
-			return selected.GroupBy (hit => hit.Folder).Select (group => new HitGroup (group.Key, group.ToArray ())).ToArray ();
+			return selected.GroupBy (hit => hit.Folder).Select (group => new HitGroup (group.Key, group.ToArray ()) {
+				Replica = group.First ().Replica?.Search
+			}).ToArray ();
 		}
 
 		// Exhaust each snapshot before borrowing the reader connection for a different account.
@@ -390,18 +415,121 @@ namespace DoodleMail.Desktop {
 			state.Timing.Mark ("query-complete", returned: total);
 		}
 
-		void QueueCombinedSearch (FolderSearch state, IReadOnlySet<Location>? changedFolders)
+		(Location Target, string Path, FolderQuery Query)[] ListSearchFolders (FolderSearch state)
 		{
 			var folders = FolderTree.SearchFolders (state.Target, state.Area, state.Query).ToArray ();
+
+			state.ContextFolders = FolderTree.SearchFolders (state.Target, state.Area).ToArray ();
+			state.ListedFolders = folders.Length;
+			Messages.SetSearchFolders (folders.Select (folder => folder.Target).ToArray (), FolderTree.FolderLabel);
+			return folders;
+		}
+
+		async Task SearchReplicaAsync (FolderSearch state, ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
+			Dictionary<Location, IReadOnlyList<SearchHit>> results, List<string> failures, IReadOnlySet<Location>? changedFolders,
+			bool refresh, bool discover, CancellationToken cancellationToken)
+		{
+			bool hide = hideDeleted;
+			int failed = 0;
+
+			try {
+				if (refresh && discover) {
+					var listing = await Task.Run (async () => {
+						var client = await owner.ClientAsync (cancellationToken);
+
+						return await owner.DiscoverAsync (client, null, cancellationToken);
+					}, cancellationToken);
+
+					PublishReplicaFolders (owner, listing, cancellationToken);
+
+					if (search != state)
+						return;
+
+					if (scope.Length != 0)
+						results.Remove (scope[0].Target);
+
+					state.Replica = null;
+					scope = ListSearchFolders (state).Where (item => item.Target.Account == owner.Account).ToArray ();
+				}
+
+				if (scope.Length == 0)
+					return;
+
+				if (refresh) {
+					var saved = await Task.Run (() => owner.ReadFolders (cancellationToken), cancellationToken);
+					var complete = saved.Where (folder => folder.Count.HasValue).Select (folder => folder.FullName).ToHashSet (StringComparer.Ordinal);
+
+					foreach (var (target, path, _) in scope) {
+						cancellationToken.ThrowIfCancellationRequested ();
+
+						if (complete.Contains (target.Folder) && changedFolders?.Contains (target) != true)
+							continue;
+
+						Messages.SetSearchFeedback ($"{state.FolderCoverage} · Checking IMAP: {path}", true);
+
+						try {
+							await Task.Run (() => owner.SynchronizeAsync (target.Folder, cancellationToken), cancellationToken);
+						} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+							failures.Add ($"{path}: {ex.Message}");
+							failed++;
+
+							if (ImapWatchRecovery.IsTransportFailure (ex))
+								break;
+						}
+
+						await ServicePendingReadAsync (state.Target);
+					}
+
+					await RefreshReplicaFoldersAsync (owner, cancellationToken);
+				}
+
+				var (snapshot, hits) = await Task.Run (() => {
+					var captured = new ReplicaSearch (owner, scope, hide, cancellationToken);
+
+					return (captured, captured.ReadHits (cancellationToken));
+				}, cancellationToken);
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (search != state)
+					return;
+
+				state.Replica = snapshot;
+				results[scope[0].Target] = hits;
+
+				if (!refresh && (discover || !snapshot.Snapshot.IsComplete || scope.Any (item => changedFolders?.Contains (item.Target) == true)))
+					return;
+
+				if (snapshot.Complete && failed == 0) {
+					state.CompletedFolders += scope.Length;
+				} else {
+					state.IncompleteAccounts.Add (owner.Account.Id);
+
+					if (!snapshot.Snapshot.IsComplete)
+						failures.Add ($"{owner.Account.Label}: {Localization.Shell.ReplicaInventoryIncomplete}");
+					else if (snapshot.Snapshot.Unconfirmed > 0)
+						failures.Add ($"{owner.Account.Label}: {string.Format (Localization.Shell.ReplicaUnconfirmed, snapshot.Snapshot.Unconfirmed)}");
+				}
+			} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+				state.MissingAccounts |= discover && replicaFolders.FirstOrDefault ()?.HasListing != true;
+				state.IncompleteAccounts.Add (owner.Account.Id);
+				failures.Add ($"{owner.Account.Label}: {ex.Message}");
+			}
+		}
+
+		void QueueCombinedSearch (FolderSearch state, IReadOnlySet<Location>? changedFolders)
+		{
+			var folders = ListSearchFolders (state);
+			var owner = replicaAccount;
+			var replica = folders.Where (folder => owner != null && folder.Target.Account == owner.Account).ToArray ();
+			bool discover = owner != null && ReplicaSearch.NeedsListing (owner.Account, replicaFolders, state.Target, state.Area, state.Query,
+				changedFolders?.Any (target => target.Account == owner.Account) == true);
 			var missing = state.Area.Scope == SearchScope.AllAccounts ?
 				FolderTree.UnlistedAccounts (notificationAccounts, state.Query).Select (account => $"{account.Label}: Reconnect to load folders.").ToArray () : [];
 			var request = searchRequest = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
 
-			state.ContextFolders = FolderTree.SearchFolders (state.Target, state.Area).ToArray ();
-			state.ListedFolders = folders.Length;
 			state.MissingAccounts = missing.Length > 0;
-			Messages.SetSearchFolders (folders.Select (folder => folder.Target).ToArray (), FolderTree.FolderLabel);
 			Messages.SetSearchFeedback ($"Searching {folders.Length:N0} folders...", true);
 			Status.Text = Localization.Shell.SearchingCachedMail;
 			UpdateFilingButtons ();
@@ -415,13 +543,28 @@ namespace DoodleMail.Desktop {
 
 				try {
 					await previous;
+					token.ThrowIfCancellationRequested ();
+
+					// Never hand the replica client's mailbox or local predicates to a legacy
+					// source, even when this mode cannot be answered from replica summaries.
+					if (owner != null && (replica.Length != 0 || discover)) {
+						folders = folders.Where (item => item.Target.Account != owner.Account).ToArray ();
+
+						if (state.Query.Natural != null || replica.Any (item => !item.Query.CanSearchCache || item.Query.SearchesThreads)) {
+							state.IncompleteAccounts.Add (owner.Account.Id);
+							failures.Add ($"{owner.Account.Label}: {Localization.Shell.ReplicaSearchUnsupported}");
+							replica = [];
+							discover = false;
+						}
+					}
 
 					// A local description must never enter the IMAP search or server retry paths.
 					if (state.Query.Natural is { } natural && state.Semantics is { } ranking) {
 						try {
-							await SearchByMeaningAsync (state, ranking, natural.Topic, folders, missing, token);
+							await SearchByMeaningAsync (state, ranking, natural.Topic, folders, [.. missing, .. failures], token);
 						} catch (Exception ex) when (ex is not OperationCanceledException && (IsConnectionError (ex) || ex is FolderNotFoundException || SemanticModel.IsRuntimeError (ex))) {
 							state.Timing.Mark ("failed");
+
 							if (search == state && !token.IsCancellationRequested) {
 								Status.Text = string.Format (Localization.Shell.SemanticSearchFailed, ex.Message);
 								Messages.SetSearchFeedback (Status.Text);
@@ -454,6 +597,9 @@ namespace DoodleMail.Desktop {
 							failures.Add ($"{first.Account?.Label ?? "Local Folders"}: Conversation search incomplete. {ex.Message}");
 						}
 					}
+
+					if (owner != null && replica.Length != 0)
+						await SearchReplicaAsync (state, owner, replica, results, failures, changedFolders, false, discover, token);
 
 					foreach (var (target, path, query) in folders.Where (folder => !folder.Query.SearchesThreads)) {
 						token.ThrowIfCancellationRequested ();
@@ -513,6 +659,12 @@ namespace DoodleMail.Desktop {
 					state.Timing.Mark ("cached-results", returned: state.AllHits?.Length);
 
 					bool changed = false;
+
+					if (owner != null && (discover || state.Replica is { Snapshot.IsComplete: false } ||
+						replica.Any (item => changedFolders?.Contains (item.Target) == true))) {
+						await SearchReplicaAsync (state, owner, replica, results, failures, changedFolders, true, discover, token);
+						await ShowCombinedAsync (state, results.Values, token, replacing: true);
+					}
 
 					foreach (var account in pending.GroupBy (item => item.Target.Account!.Id)) {
 						token.ThrowIfCancellationRequested ();
@@ -587,6 +739,9 @@ namespace DoodleMail.Desktop {
 
 					state.Timing.Mark ("query-complete", returned: total);
 				} catch (OperationCanceledException) when (token.IsCancellationRequested) {
+					if (owner != null && state.Replica != null)
+						state.IncompleteAccounts.Add (owner.Account.Id);
+
 					state.Timing.Mark ("canceled");
 				} finally {
 					state.Busy = false;

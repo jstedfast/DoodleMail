@@ -79,7 +79,7 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				FolderQuery.Parse (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (CanSearchImap), savedSearches);
+				ParseListQuery (target, area, text, Messages.SortField, Messages.Descending, Messages.Filter, syntax, area.CanSearchRemote (CanSearchImap));
 			} catch (FormatException ex) {
 				await MessageBox.ShowAsync (owner, ex.Message, Localization.Shell.CannotSaveSearch, MessageBoxButton.OK, MessageBoxImage.Warning);
 				return;
@@ -179,7 +179,7 @@ namespace DoodleMail.Desktop {
 			try {
 				bool remote = target.Kind == Destination.UnifiedInbox || target.Account is { Provider: not MailHost.Pop3 };
 
-				var query = FolderQuery.Parse (saved.Text, saved.Field, saved.Descending, saved.Filter, saved.Syntax, saved.Area.CanSearchRemote (remote), savedSearches);
+				var query = ParseListQuery (target, saved.Area, saved.Text, saved.Field, saved.Descending, saved.Filter, saved.Syntax, saved.Area.CanSearchRemote (remote));
 
 				if (query.Natural != null && !SemanticModel.SearchEnabled)
 					throw new FormatException (Localization.Shell.EnableSemanticSearchInSettingsMailSearch);

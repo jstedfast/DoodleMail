@@ -3,7 +3,8 @@
 using DoodleMail.Storage;
 using MailKit;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	public partial class MainWindow
 	{
 		bool changingFolder;
@@ -15,6 +16,10 @@ namespace DoodleMail.Desktop {
 			if (target is not { Kind: Destination.Account, Account.Provider: not MailHost.Pop3 })
 				return await FolderActions.CountsAsync (GetLocalFolder (target), stop);
 
+			if (replicaAccount?.Account == target.Account && replicaFolders.FirstOrDefault (f => f.FullName == target.Folder)
+				is { Count: int total, Unread: int unread })
+				return FolderActions.FormatCounts (total, unread);
+
 			var counts = new TaskCompletionSource<string> (TaskCreationOptions.RunContinuationsAsynchronously);
 
 			QueueFolderWork (async previous => {
@@ -23,7 +28,8 @@ namespace DoodleMail.Desktop {
 
 					stop.ThrowIfCancellationRequested ();
 
-					var client = await SearchClientAsync (target, stop);
+					var client = replicaAccount is { } owner && owner.Account == target.Account
+						? await owner.ClientAsync (stop) : await SearchClientAsync (target, stop);
 					var folder = await client.GetFolderAsync (target.Folder, stop);
 
 					counts.SetResult (await FolderActions.CountsAsync (folder, stop, client));
@@ -148,7 +154,8 @@ namespace DoodleMail.Desktop {
 						if (remote)
 							UpdateBranches (target.Account!, action == "move" ? next.Folder : null);
 						else
-							Populate (book.List ());
+							await PopulateAsync (book.List ());
+
 						if (renamePosition.HasValue)
 							FolderTree.RestoreRenamePosition (next, renamePosition.Value);
 					} else if (!remote) {
@@ -191,8 +198,26 @@ namespace DoodleMail.Desktop {
 		{
 			const string refreshing = "Folder moved. Refreshing the folder list...";
 			var account = target.Account!;
-			var client = await SearchClientAsync (target, cancellationToken);
+			var owner = replicaAccount?.Account == account ? replicaAccount : null;
+
+			if (owner != null && action == "read") {
+				await Task.Run (() => owner.QueueFolderReadAsync (target.Folder, cancellationToken), cancellationToken);
+
+				try {
+					var pending = await Task.Run (() => owner.ReplayAsync (cancellationToken), cancellationToken);
+
+					if (pending != null)
+						Status.Text = pending.Problem ?? Localization.Shell.ReplicaChangesQueued;
+				} finally {
+					await RefreshReplicaFoldersAsync (owner, cancellationToken);
+				}
+
+				return target;
+			}
+
+			var client = owner != null ? await owner.ClientAsync (cancellationToken) : await SearchClientAsync (target, cancellationToken);
 			var folder = await client.GetFolderAsync (target.Folder, cancellationToken);
+			char separator = folder.DirectorySeparator;
 			IMailFolder? destination = null;
 
 			if (action is "rename" or "move" or "delete") {
@@ -222,7 +247,16 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (account, client, action == "read" ? folder.FullName : null, cancellationToken), cancellationToken);
+				if (owner == null) {
+					await Task.Run (() => ImapInbox.RefreshFolderCacheAsync (account, client, action == "read" ? folder.FullName : null, cancellationToken), cancellationToken);
+				} else {
+					replicaFolders = await Task.Run (() => {
+						if (action is "rename" or "move")
+							owner.RenameFolder (target.Folder, folder.FullName, separator);
+
+						return owner.DiscoverAsync (client, null, cancellationToken);
+					}, cancellationToken);
+				}
 			} catch (Exception ex) when (action == "move" && !cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException or ArgumentException)) {
 				throw new InvalidOperationException ($"The server moved the folder to {folder.FullName}, but the local folder cache could not be refreshed: {ex.Message}", ex);
 			} finally {

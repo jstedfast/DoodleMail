@@ -55,8 +55,17 @@ namespace DoodleMail.Desktop {
 					var folders = state.Combined ? state.ContextFolders.Where (item => item.Target.Account?.Id == folder.Account?.Id).ToArray () :
 						new[] { (Target: folder, Path: string.Empty) };
 					var hits = Messages.ItemsSource as SearchHit[];
-					var inventory = await ReadContextFoldersAsync (folders, token);
-					var context = await Task.Run (() => SearchContext (folders, inventory, result, hits, folder, selected, token), token);
+					(IFolderEntry[] Cards, HashSet<(Guid, long)> Matches) context;
+
+					if (selected is SearchHit { Replica: { } binding } hit && hits != null) {
+						bool hide = hideDeleted;
+
+						context = await Task.Run (() => binding.Search.ReadContext (folders, hits, hit, hide, token), token);
+					} else {
+						var inventory = await ReadContextFoldersAsync (folders, token);
+
+						context = await Task.Run (() => SearchContext (folders, inventory, result, hits, folder, selected, token), token);
+					}
 
 					token.ThrowIfCancellationRequested ();
 

@@ -12,7 +12,8 @@ using MailKit.Net.Smtp;
 using MailKit.Security;
 using TlsAuthenticationException = System.Security.Authentication.AuthenticationException;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	/// <summary>
 	/// Identifies the target and TLS mode advertised by a mail SRV record.
 	/// </summary>
@@ -197,6 +198,13 @@ namespace DoodleMail.Desktop {
 		/// <returns>Selectable cached names and configured or suggested filing destinations.</returns>
 		internal static FolderChoices CachedFolders (MailAccount account)
 		{
+			if (ReplicaAccount.IsSelected (account, ReplicaAccount.SelectedId)) {
+				var replica = new OfflineMailStore (ImapInbox.DirectoryFor (account), account.Id);
+
+				return Choices (account, replica.ReadImapHierarchy ().ToDictionary (folder => folder.FullName,
+					folder => (folder.FullName[(folder.FullName.LastIndexOf (folder.DirectorySeparator) + 1)..], folder.Attributes), StringComparer.Ordinal));
+			}
+
 			return Choices (account, ImapInbox.Folders (account).ToDictionary (offlineFolder => offlineFolder.FullName,
 				offlineFolder => (offlineFolder.FullName[(offlineFolder.FullName.LastIndexOf (offlineFolder.DirectorySeparator) + 1)..], offlineFolder.Attributes), StringComparer.Ordinal));
 		}

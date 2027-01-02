@@ -7,13 +7,23 @@ using MailKit.Net.Imap.Offline;
 namespace DoodleMail.Desktop {
 	public partial class MainWindow
 	{
-		sealed record InboxSource (Location Target, string Path, Guid FolderKey, uint Validity, bool Online, uint? Next = null);
+		sealed record InboxSource (Location Target, string Path, Guid FolderKey, uint Validity, bool Online, uint? Next = null,
+			ReplicaSearch? Replica = null);
 		sealed record InboxView (UnifiedInboxIndex Index, InboxSource[] Sources);
 
 		async Task<IReadOnlyDictionary<long, object>> ReadInboxRowsAsync (InboxSource source, long[] uids, bool cached, CancellationToken cancellationToken)
 		{
 			var target = source.Target;
 			var rows = new Dictionary<long, object> (uids.Length);
+
+			if (source.Replica is { } replica) {
+				var page = replica.ReadInboxRows (uids, cancellationToken);
+
+				if (!cached && page.Count != uids.Length)
+					throw new MailboxPositionsChangedException ();
+
+				return page;
+			}
 
 			if (target.Account is not { } account) {
 				var folder = GetLocalFolder (target);
@@ -71,6 +81,7 @@ namespace DoodleMail.Desktop {
 				Messages.RememberFilterSelection ();
 
 			state.Unified = view;
+			state.Replica = sources.FirstOrDefault (source => source.Replica != null)?.Replica;
 			state.Cached = result;
 
 			if (preview) {
@@ -83,6 +94,15 @@ namespace DoodleMail.Desktop {
 			}
 
 			Status.Text = FolderListStatus (state);
+		}
+
+		static (InboxSource Source, List<(long Uid, long Number, string? Text)> Keys) ReplicaInbox (
+			ReplicaAccount owner, InboxSource source, FolderQuery query, bool hide, CancellationToken cancellationToken)
+		{
+			var replica = new ReplicaSearch (owner, [(source.Target, source.Path, query)], hide, cancellationToken);
+			var (validity, keys) = replica.ReadInboxKeys (cancellationToken);
+
+			return (source with { FolderKey = owner.Bind (source.Target.Folder).Key, Validity = validity, Replica = replica }, keys);
 		}
 
 		async Task<(InboxSource Source, List<(long Uid, long Number, string? Text)> Keys)> RefreshInboxSourceAsync (
@@ -112,6 +132,8 @@ namespace DoodleMail.Desktop {
 			var folders = FolderTree.SearchFolders (state.Target, state.Area).ToArray ();
 			var query = state.Query;
 			bool hide = hideDeleted;
+			var owner = replicaAccount;
+			int replicaIndex = owner == null ? -1 : Array.FindIndex (folders, item => item.Target.Account == owner.Account);
 			var request = searchRequest = CancellationTokenSource.CreateLinkedTokenSource (deliveryStop.Token);
 			var token = request.Token;
 
@@ -150,6 +172,8 @@ namespace DoodleMail.Desktop {
 									sources[i] = sources[i] with { Validity = GetLocalFolder (target).UidValidity };
 									keys[i] = await Task.Run (() => archive!.GetFolderSortKeys (target.LocalId, query.Field, query.Filter, token), token);
 									state.CompletedFolders++;
+								} else if (owner != null && i == replicaIndex) {
+									(sources[i], keys[i]) = await Task.Run (() => ReplicaInbox (owner, sources[i], query, hide, token), token);
 								} else {
 									var cached = await Task.Run (() => ImapInbox.CachedInboxKeys (target.Account, query, hide, token), token);
 
@@ -169,7 +193,7 @@ namespace DoodleMail.Desktop {
 
 					token.ThrowIfCancellationRequested ();
 
-					if (!state.PreserveViewport && folders.Length > 1 && keys.Any (batch => batch.Count != 0))
+					if (!state.PreserveViewport && (folders.Length > 1 || replicaIndex >= 0) && keys.Any (batch => batch.Count != 0))
 						await BindInboxAsync (state, sources, keys, true, token);
 
 					var remote = indices.Where (i => folders[i].Target.Account != null).ToArray ();
@@ -179,7 +203,7 @@ namespace DoodleMail.Desktop {
 						Messages.SetSearchFeedback ($"Checking Inboxes... 0 of {remote.Length}", true);
 
 					using (ActionTiming.Measure ("unified.imap", remote.Length)) {
-						await UnifiedInboxIndex.LoadSourcesAsync (remote, async i => {
+						await UnifiedInboxIndex.LoadSourcesAsync (remote.Where (i => i != replicaIndex), async i => {
 							try {
 								(sources[i], keys[i]) = await RefreshInboxSourceAsync (sources[i], query, hide, token);
 								state.CompletedFolders++;
@@ -191,6 +215,37 @@ namespace DoodleMail.Desktop {
 							token.ThrowIfCancellationRequested ();
 							Messages.SetSearchFeedback ($"Checking Inboxes... {++checkedInboxes} of {remote.Length}", true);
 						}, token);
+
+						// Acquiring the replica client can replace the retained legacy reader. Wait until
+						// every other Inbox has released it, including on a cache-only preview.
+						if (owner != null && replicaIndex >= 0) {
+							int i = replicaIndex;
+
+							try {
+								await Task.Run (() => owner.SynchronizeAsync (sources[i].Target.Folder, token), token);
+								var client = await owner.ClientAsync (token);
+								var inbox = client.Inbox;
+
+								var current = await Task.Run (() => ReplicaInbox (owner, sources[i], query, hide, token), token);
+
+								if (current.Source.Validity != 0 && current.Source.Validity != inbox.UidValidity) {
+									keys[i] = [];
+									throw new MailboxPositionsChangedException ();
+								}
+
+								keys[i] = current.Keys;
+								sources[i] = current.Source with { Validity = inbox.UidValidity, Next = inbox.UidNext?.Id, Online = true };
+
+								if (sources[i].Replica?.Complete != true)
+									throw new InvalidOperationException (Localization.Shell.ReplicaInventoryIncomplete);
+
+								state.CompletedFolders++;
+								await RefreshReplicaFoldersAsync (owner, token);
+							} catch (Exception ex) when (!token.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+								state.IncompleteAccounts.Add (owner.Account.Id);
+								failures[i] = $"{sources[i].Path}: {ex.Message}";
+							}
+						}
 					}
 
 					await BindInboxAsync (state, sources, keys, false, token);
@@ -203,9 +258,13 @@ namespace DoodleMail.Desktop {
 						details: string.Join (Environment.NewLine, errors));
 					state.Timing.Mark ("query-complete", returned: state.Count);
 				} catch (OperationCanceledException) when (token.IsCancellationRequested) {
+					if (owner != null && state.Replica != null)
+						state.IncompleteAccounts.Add (owner.Account.Id);
+
 					state.Timing.Mark ("canceled");
 				} finally {
 					state.Busy = false;
+
 					if (searchRequest == request)
 						searchRequest = null;
 

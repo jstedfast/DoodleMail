@@ -23,7 +23,7 @@ namespace DoodleMail.Desktop {
 			var command = Body.Unsubscribe;
 			bool enabled = !unsubscribing && command != null && ReaderEntry != null &&
 				search?.Target == location && FolderTree.SelectedLocation == location;
-			bool ready = search is { Combined: false } state && (!IsRemote || HasListCache (state));
+			bool ready = search is { Combined: false, Folder: not ReplicaFolderSource } state && (!IsRemote || HasListCache (state));
 
 			UnsubscribeButton.IsEnabled = UnsubscribeOptions.IsEnabled = enabled;
 			UnsubscribeMessage.IsEnabled = enabled && command?.OneClick != null && CanMoveSelection (SpecialFolder.Trash, singleRow: true);

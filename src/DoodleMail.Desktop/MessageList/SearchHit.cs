@@ -33,7 +33,7 @@ namespace DoodleMail.Desktop {
 	/// Two local copies can have the same archive ID and UID. The display identity distinguishes
 	/// them even then; only the original row and folder may be used for storage operations.
 	/// </remarks>
-	internal sealed class SearchHit : IFolderEntry, IMessageListItem, INotifyPropertyChanged
+	internal sealed class SearchHit : IFolderEntry, IMessageListItem, IServerThreadEntry, INotifyPropertyChanged
 	{
 		/// <summary>
 		/// Creates a result from a single mailbox's summary, without reading its MIME content.
@@ -50,6 +50,16 @@ namespace DoodleMail.Desktop {
 		/// Gets the terms shared by hits from this folder after resolving account and folder restrictions.
 		/// </summary>
 		internal MailSearchHighlights? Highlights { get; }
+
+		/// <summary>
+		/// Gets the replica envelope's blind recipients for local refinements, not display headers.
+		/// </summary>
+		internal MimeKit.InternetAddressList? ReplicaBcc { get; init; }
+
+		/// <summary>
+		/// Gets the original replica binding and logical message key, independent of the displayed occurrence.
+		/// </summary>
+		internal (ReplicaSearch Search, Guid Message)? Replica { get; init; }
 
 		/// <summary>
 		/// Gets the unique display key within this result.
@@ -118,6 +128,11 @@ namespace DoodleMail.Desktop {
 		/// Gets the message's Internet Message-Id, not its storage key.
 		/// </summary>
 		public string? MessageId { get { return Entry.MessageId; } }
+
+		/// <summary>
+		/// Gets the source membership's account-scoped conversation identity, when available.
+		/// </summary>
+		public string? ThreadId => (Entry as IServerThreadEntry)?.ThreadId;
 
 		/// <summary>
 		/// Gets the cached threading references.

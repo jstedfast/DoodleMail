@@ -7,7 +7,8 @@ using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	public partial class MainWindow
 	{
 		readonly DispatcherTimer statusTimer = new DispatcherTimer () { Interval = TimeSpan.FromMinutes (5) };
@@ -164,7 +165,8 @@ namespace DoodleMail.Desktop {
 			var unified = changedFolder == null && search is { Busy: false } state ? state.Unified : null;
 
 			if (changedFolder == null) {
-				targets = targets.Concat (notificationAccounts.Where (account => account.Provider == MailHost.Pop3 ? account.AutoDownloadPop : tracker != null)
+				targets = targets.Concat (notificationAccounts.Where (account => account.Provider == MailHost.Pop3 ? account.AutoDownloadPop :
+					tracker != null || replicaAccount?.Account == account)
 					.Select (account => new Location (Destination.Account, account)));
 			}
 
@@ -216,17 +218,28 @@ namespace DoodleMail.Desktop {
 							var source = unified?.Sources.FirstOrDefault (item => item.Target.Account?.Id == account.Id);
 							(uint Validity, uint Next)? mailbox = null;
 
-							await Task.Run (() => AccountSignIn.ConnectAsync (book, account, null, true, null, null, request.Token,
-								interactive: false, statusFolders: names, checkInbox: tracker == null && source == null ? null : async client => {
-									if (client is ImapClient imap) {
-										var inbox = imap.Inbox;
+							if (replicaAccount is { } owner && owner.Account == account) {
+								var poll = await Task.Run (() => owner.PollAsync (names, tracker != null || source != null, request.Token), request.Token);
 
-										await inbox.StatusAsync (StatusItems.UidValidity | StatusItems.UidNext, request.Token);
+								mailbox = poll.Inbox;
 
-										if (inbox.UidNext is { } next)
-											mailbox = (inbox.UidValidity, next.Id);
-									}
-								}), request.Token);
+								if (search is { Combined: false, Folder: ReplicaFolderSource active } currentSearch && active.Account == owner)
+									currentSearch.ReplicaRefreshPending = true;
+
+								PublishReplicaFolders (owner, poll.Folders, request.Token);
+							} else {
+								await Task.Run (() => AccountSignIn.ConnectAsync (book, account, null, true, null, null, request.Token,
+									interactive: false, statusFolders: names, checkInbox: tracker == null && source == null ? null : async client => {
+										if (client is ImapClient imap) {
+											var inbox = imap.Inbox;
+
+											await inbox.StatusAsync (StatusItems.UidValidity | StatusItems.UidNext, request.Token);
+
+											if (inbox.UidNext is { } next)
+												mailbox = (inbox.UidValidity, next.Id);
+										}
+									}), request.Token);
+							}
 
 							request.Token.ThrowIfCancellationRequested ();
 
@@ -238,13 +251,15 @@ namespace DoodleMail.Desktop {
 								mailbox is { } sample && tracker.ObserveImap (account.Id, sample.Validity, sample.Next))
 								ReportArrival (account);
 
-							var counts = book.FolderUnreadCounts (account.Id);
+							if (replicaAccount?.Account != account) {
+								var counts = book.FolderUnreadCounts (account.Id);
 
-							foreach (string name in names) {
-								if (counts.TryGetValue (name, out int count)) {
-									var target = new Location (Destination.Account, account, name);
+								foreach (string name in names) {
+									if (counts.TryGetValue (name, out int count)) {
+										var target = new Location (Destination.Account, account, name);
 
-									ShowFolderUnread (target, count);
+										ShowFolderUnread (target, count);
+									}
 								}
 							}
 
@@ -644,19 +659,26 @@ namespace DoodleMail.Desktop {
 					!Equals (location, target))
 					return;
 
-				if (state.Server == null && !acknowledgedFolders.Any (entry => entry.Account!.Id == target.Account.Id) &&
+				var replica = state.Folder as ReplicaFolderSource;
+
+				if (replica != null) {
+					if (replica.Account == null || state.Cached?.Replica == null || state.Target != target)
+						return;
+				} else if (state.Server == null && !acknowledgedFolders.Any (entry => entry.Account!.Id == target.Account.Id) &&
 					!await Task.Run (() => ImapInbox.HasPendingChanges (target.Account), stop))
 					return;
 
 				using var command = activeWatchCommand = new CancellationTokenSource ();
 
 				try {
-					await ImapWatchRecovery.RunAsync (() => WatchFolderAsync (state, target, stop, command.Token), (ex, delay) => {
-						connection.Dispose ();
+					await ImapWatchRecovery.RunAsync (() => replica?.Account is { } owner
+						? WatchReplicaAsync (state, replica, owner, stop, command.Token)
+						: WatchFolderAsync (state, target, stop, command.Token), (ex, delay) => {
+							connection.Dispose ();
 
-						if (!stop.IsCancellationRequested)
-							Status.Text = string.Format (Localization.Shell.LostConnectionToRetryingInS, target.Folder, delay.TotalSeconds, ex.Message);
-					}, stop);
+							if (!stop.IsCancellationRequested && search == state)
+								Status.Text = string.Format (Localization.Shell.LostConnectionToRetryingInS, target.Folder, delay.TotalSeconds, ex.Message);
+						}, stop);
 				} finally {
 					activeWatchCommand = null;
 				}

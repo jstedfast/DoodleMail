@@ -21,7 +21,8 @@ using DoodleMail.Storage;
 using Microsoft.Data.Sqlite;
 using MimeKit.Text;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	/// <summary>
 	/// Manages saved accounts and reading-pane preferences.
 	/// </summary>
@@ -288,7 +289,8 @@ namespace DoodleMail.Desktop {
 			HtmlPasteChoice.SelectedValue = Preferences.User.DefaultHtmlPaste;
 			HtmlPasteChoice.SelectionChanged += OnHtmlPasteChanged;
 			UndoSendDelay.ItemsSource = Preferences.UndoSendPeriods.Select (seconds => new ComboBoxItem {
-				Content = seconds == 0 ? Localization.Settings.Off : Plural.Format (nameof (Localization.Counts.SecondsOther), seconds), Tag = seconds
+				Content = seconds == 0 ? Localization.Settings.Off : Plural.Format (nameof (Localization.Counts.SecondsOther), seconds),
+				Tag = seconds
 			}).ToArray ();
 			UndoSendDelay.SelectedValue = Preferences.User.UndoSendSeconds;
 			UndoSendDelay.SelectionChanged += OnUndoSendDelay;
@@ -926,7 +928,7 @@ namespace DoodleMail.Desktop {
 			App.Current.ApplySearchHighlight (Color.Parse (color));
 		}
 
-				void OnFolderSort (object? sender, RoutedEventArgs e)
+		void OnFolderSort (object? sender, RoutedEventArgs e)
 		{
 			Edit (Preferences.User.SortFoldersAlphabetically, sender == AlphabeticalFolders, (p, v) => p.SortFoldersAlphabetically = v,
 				v => (v ? AlphabeticalFolders : CustomFolders).IsChecked = true, v => FolderSortChanged?.Invoke (v));
@@ -1856,7 +1858,8 @@ namespace DoodleMail.Desktop {
 
 			try {
 				var account = row.Account;
-				bool pending = await Task.Run (() => ImapInbox.HasPendingChanges (account));
+				bool pending = await Task.Run (() => ImapInbox.HasPendingChanges (account) ||
+					ReplicaAccount.HasPendingChanges (ImapInbox.DirectoryFor (account), account.Id));
 
 				if (!IsVisible)
 					return;

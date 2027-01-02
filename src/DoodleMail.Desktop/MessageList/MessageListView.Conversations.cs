@@ -128,6 +128,49 @@ namespace DoodleMail.Desktop {
 			}
 
 			/// <summary>
+			/// Gives foreground viewport requests priority over the next background thread page.
+			/// </summary>
+			internal async Task WaitForViewportAsync (CancellationToken cancellationToken)
+			{
+				await Dispatcher.UIThread.InvokeAsync (() => { }, DispatcherPriority.Background);
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				await List.ViewportWork.WaitAsync (cancellationToken);
+			}
+
+			/// <summary>
+			/// Reads only conversation fields from the ordered replica snapshot, then records
+			/// hidden-reply indicators on the UI thread without retaining full display rows.
+			/// </summary>
+			internal async Task AppendReplicaThreadsAsync (int start, int count, List<MessageSummary> summaries, CancellationToken cancellationToken)
+			{
+				await WaitForViewportAsync (cancellationToken);
+
+				var rows = await Task.Run (() => {
+					var page = Result.Replica!.ReadThreads (start, count, cancellationToken);
+
+					foreach (var row in page) {
+						cancellationToken.ThrowIfCancellationRequested ();
+						summaries.Add (ConversationLayout.Summary (row));
+					}
+
+					return page;
+				}, cancellationToken);
+
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				foreach (var row in rows) {
+					var status = ((row.Flags & MessageFlags.Seen) == 0 ? ConversationStatus.Unread : 0) |
+						((row.Flags & MessageFlags.Flagged) != 0 ? ConversationStatus.Flagged : 0) |
+						((row.Flags & MessageFlags.Answered) != 0 ? ConversationStatus.Answered : 0) |
+						(row.HasAttachments ? ConversationStatus.Attached : 0);
+
+					Status.Observe (row.Position, row.UniqueId, status);
+				}
+			}
+
+			/// <summary>
 			/// Loads a display window, combining adjacent backing positions into one range read.
 			/// </summary>
 			/// <param name="start">Zero-based index of the first visible slot to load.</param>
@@ -296,6 +339,16 @@ namespace DoodleMail.Desktop {
 		/// <returns>The hidden membership UIDs, an empty list for no hidden replies, or null if the target or replies cannot be verified.</returns>
 		internal List<UniqueId>? CaptureCollapsedReplies (IFolderEntry? clicked)
 		{
+			return CaptureCollapsedReplies (clicked, null);
+		}
+
+		/// <summary>
+		/// Captures hidden reply UIDs and, for replica actions, their exact backing result positions.
+		/// A materialized branch without snapshot positions cannot authorize a replica edit.
+		/// </summary>
+		/// <returns>The hidden UIDs, or null if the branch cannot be verified as a whole.</returns>
+		internal List<UniqueId>? CaptureCollapsedReplies (IFolderEntry? clicked, List<(int Position, UniqueId Uid)>? positions)
+		{
 			var replies = new List<UniqueId> ();
 			IEnumerable<int> indexes = Messages.Selection.SelectedIndexes;
 
@@ -317,9 +370,16 @@ namespace DoodleMail.Desktop {
 					continue;
 
 				if (branch.Members != null) {
+					if (positions != null)
+						return null;
+
 					replies.AddRange (branch.Members.Skip (1).Select (ConversationUid));
 				} else if (conversation is { Layout: { } layout } view &&
 					view.Status.CaptureReplyUids (layout, view.Position (index), view.Indented, ConversationUid (branch.Message)) is { } uids) {
+
+					if (positions != null)
+						positions.AddRange (layout.Members (view.Position (index), view.Indented).Skip (1).Zip (uids));
+
 					replies.AddRange (uids);
 				} else {
 					return null;
@@ -466,18 +526,17 @@ namespace DoodleMail.Desktop {
 
 				using var timing = ActionTiming.Begin ("conversation.layout");
 
-				var layout = await ConversationLayout.ReadAsync (view.Result.Count, async (start, count, cancellationToken) => {
-					await Dispatcher.UIThread.InvokeAsync (() => { }, DispatcherPriority.Background);
+				Func<ConversationLayout, Task> publish = prefix => PublishLayoutAsync (view, prefix, stop);
+				var layout = view.Result.Replica != null
+					? await ConversationLayout.ReadSummariesAsync (view.Result.Count, view.AppendReplicaThreadsAsync, stop, NewestRepliesFirst, publish, initial)
+					: await ConversationLayout.ReadAsync (view.Result.Count, async (start, count, cancellationToken) => {
+						await view.WaitForViewportAsync (cancellationToken);
 
-					cancellationToken.ThrowIfCancellationRequested ();
+						var page = await view.ReadRawAsync (start, count, cancellationToken);
 
-					await view.List.ViewportWork.WaitAsync (cancellationToken);
-
-					var page = await view.ReadRawAsync (start, count, cancellationToken);
-
-					view.Observe (page);
-					return page;
-				}, stop, NewestRepliesFirst, prefix => PublishLayoutAsync (view, prefix, stop), initial);
+						view.Observe (page);
+						return page;
+					}, stop, NewestRepliesFirst, publish, initial);
 
 				stop.ThrowIfCancellationRequested ();
 

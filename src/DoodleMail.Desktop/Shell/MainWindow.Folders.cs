@@ -6,7 +6,8 @@ using Avalonia.Threading;
 using DoodleMail.Storage;
 using MailKit;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	public partial class MainWindow
 	{
 		LocalFolder? archiveTarget, junkTarget, trashTarget;
@@ -18,7 +19,8 @@ namespace DoodleMail.Desktop {
 				return false;
 
 			if (target is { Kind: Destination.Account, Account: { Provider: not MailHost.Pop3 } account }) {
-				return target.Folder != account.Sent && target.Folder != account.Drafts && target.Folder != account.Archive &&
+				return replicaAccount?.Account.Id != account.Id &&
+					target.Folder != account.Sent && target.Folder != account.Drafts && target.Folder != account.Archive &&
 					FolderEmptying.CanEmpty (FolderTree.AccountFolderAttributes (target));
 			}
 
@@ -105,8 +107,17 @@ namespace DoodleMail.Desktop {
 			Status.Text = string.Format (Localization.Shell.Emptying, target.Folder);
 		}
 
-		void Populate (List<MailAccount> profiles)
+		async Task PopulateAsync (List<MailAccount> profiles)
 		{
+			var selected = profiles.Find (account => ReplicaAccount.IsSelected (account, ReplicaAccount.SelectedId));
+
+			if (replicaAccount?.Account != selected) {
+				var owner = selected == null ? null : new ReplicaAccount (selected, ImapInbox.DirectoryFor (selected), book, connection);
+
+				replicaFolders = owner == null ? [] : await Task.Run (() => owner.ReadFolders ());
+				replicaAccount = owner;
+			}
+
 			notificationAccounts = profiles;
 
 			if (badgedAccounts.RemoveWhere (id => !profiles.Any (account => account.Id == id)) != 0)
@@ -143,16 +154,26 @@ namespace DoodleMail.Desktop {
 
 		void UpdateBranches (MailAccount account, string? movedTo = null)
 		{
-			var entries = ImapInbox.Folders (account);
-			var counts = book.FolderUnreadCounts (account.Id);
+			if (replicaAccount?.Account.Id == account.Id) {
+				if (movedTo != null && !replicaFolders.Any (f => f.FullName == movedTo))
+					throw new InvalidOperationException ($"The server moved the folder to {movedTo}, but the refreshed folder list does not yet contain it.");
 
-			if (movedTo != null && !entries.Any (f => f.FullName == movedTo && !f.Attributes.HasFlag (FolderAttributes.NonExistent)))
-				throw new InvalidOperationException ($"The server moved the folder to {movedTo}, but the refreshed folder list does not yet contain it.");
+				FolderTree.UpdateBranches (account, replicaFolders);
 
-			FolderTree.UpdateBranches (account, entries, counts);
+				if (location.Account?.Id == account.Id)
+					ShowReplicaTotals (location);
+			} else {
+				var entries = ImapInbox.Folders (account);
+				var counts = book.FolderUnreadCounts (account.Id);
 
-			if (location.Account?.Id == account.Id && counts.TryGetValue (location.Folder, out int unread))
-				SetFolderTotals (location, unread: unread);
+				if (movedTo != null && !entries.Any (f => f.FullName == movedTo && !f.Attributes.HasFlag (FolderAttributes.NonExistent)))
+					throw new InvalidOperationException ($"The server moved the folder to {movedTo}, but the refreshed folder list does not yet contain it.");
+
+				FolderTree.UpdateBranches (account, entries, counts);
+
+				if (location.Account?.Id == account.Id && counts.TryGetValue (location.Folder, out int unread))
+					SetFolderTotals (location, unread: unread);
+			}
 
 			UpdateFolderHeader ();
 			UpdateEmptyButton ();
@@ -520,7 +541,9 @@ namespace DoodleMail.Desktop {
 					return;
 
 				try {
-					if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))
+					if (replicaAccount?.Account == selected.Account)
+						ShowReplicaTotals (selected);
+					else if (book.FolderUnreadCounts (selected.Account!.Id).TryGetValue (selected.Folder, out int unread))
 						SetFolderTotals (selected, unread: unread);
 				} catch (Exception ex) when (IsMailError (ex)) {
 					Status.Text = string.Format (Localization.Shell.CannotReadSavedFolderCounts, ex.Message);

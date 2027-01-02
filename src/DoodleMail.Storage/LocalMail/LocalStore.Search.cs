@@ -594,7 +594,7 @@ namespace DoodleMail.Storage {
 				return row.Header (HeaderId.Subject)?.Contains (subject.Text, StringComparison.OrdinalIgnoreCase);
 			case SearchTerm.FromContains when query is TextSearchQuery from:
 				return row.Header (HeaderId.From)?.Contains (from.Text, StringComparison.OrdinalIgnoreCase);
-			case SearchTerm.HeaderContains when query is MailSearchPlan.IdentifierSearchQuery identifier:
+			case SearchTerm.HeaderContains when query is MailSearchPlan.IdentifierSearchQuery { Field: "Message-Id" or "References" } identifier:
 				return row.MatchesIdentifier (identifier);
 			case SearchTerm.HeaderContains when query is HeaderSearchQuery header:
 				return row.MatchesHeader (header);

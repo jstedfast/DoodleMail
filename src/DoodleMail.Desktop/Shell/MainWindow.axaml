@@ -545,6 +545,8 @@
               <MenuItem x:Name="ContextCopy" Header="{x:Static loc:Shell.Copy}">
                 <MenuItem.Icon><PathIcon Data="{StaticResource Copy}"/></MenuItem.Icon>
               </MenuItem>
+              <MenuItem x:Name="ContextApplyLabel" Header="{x:Static loc:Shell.ApplyLabel}" IsVisible="False"/>
+              <MenuItem x:Name="ContextRemoveLabel" Header="{x:Static loc:Shell.RemoveLabel}" IsVisible="False"/>
               <MenuItem x:Name="ContextCreateRule" Header="{x:Static loc:Rules.CreateFromMessage}" IsVisible="False" Click="OnCreateRule"/>
               <MenuItem x:Name="ContextRunRules" Header="{x:Static loc:Rules.RunSelection}" IsVisible="False" Click="OnRunSelectedRules"/>
               <MenuItem x:Name="ContextRuleLog" Header="{x:Static loc:Rules.WhyMoved}" IsVisible="False" Click="OnMessageRuleLog"/>

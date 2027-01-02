@@ -12,7 +12,7 @@ namespace DoodleMail.Desktop {
 
 		bool CanMoveSelection (SpecialFolder role, bool singleRow = false)
 		{
-			if (singleRow ? !CanQuickMove : movingSelection || emptyingFolder != null || changingFolder || !CanMarkSelection || !CanMoveFromView)
+			if (singleRow ? !CanQuickAction : movingSelection || emptyingFolder != null || changingFolder || !CanMarkSelection || !CanMoveFromView)
 				return false;
 
 			if (search is { Combined: true })
@@ -20,6 +20,9 @@ namespace DoodleMail.Desktop {
 
 			if (!IsRemote)
 				return (role == SpecialFolder.Trash ? trashTarget : archiveTarget) is { } local && GetLocalFolder (location).Id != local.Id;
+
+			if (search?.Folder is ReplicaFolderSource)
+				return ReplicaTargets?.Special (role) != null;
 
 			if (search?.Server is not { } server || !ReferenceEquals (Messages.SelectableResult, server))
 				return false;
@@ -40,6 +43,9 @@ namespace DoodleMail.Desktop {
 		{
 			if (folder.Account == null)
 				return (role == SpecialFolder.Trash ? trashTarget : archiveTarget) is { } local && folder.LocalId != local.Id;
+
+			if (search?.Replica is { } replica && folder.Account == replica.Owner.Account)
+				return search.CanEditReplica && replica.Targets (folder)?.Special (role) != null;
 
 			var attributes = FolderTree.AccountFolderAttributes (folder);
 
@@ -149,6 +155,33 @@ namespace DoodleMail.Desktop {
 
 				if (search == state && SearchHitsReady && !movingSelection)
 					FileSearchHits (state, movable, verb, null, true, role: role);
+
+				return;
+			}
+
+			if (state?.Folder is ReplicaFolderSource) {
+				var selection = CaptureFilingSelection (clicked);
+				var hidden = new List<(int Position, UniqueId Uid)> ();
+				var filing = ReplicaTargets?.Special (role);
+
+				if (unsubscribeIds != null) {
+					// The unsubscribe prompt authorized this UID only, never the folded branch.
+					if (clicked is not InboxRow row || unsubscribeIds is not [var uid] ||
+						row.Uid.Validity != uid.Validity || row.Uid.Id != uid.Id) {
+						Status.Text = Localization.Shell.ReplicaSelectionChanged;
+						return;
+					}
+				} else if (selection.Result == null && Messages.CaptureCollapsedReplies (clicked, hidden) == null) {
+					Status.Text = archiving ? Localization.Shell.IncompleteArchive : Localization.Shell.IncompleteDelete;
+					return;
+				}
+
+				if (selection.WholeResult && await MessageBox.ShowAsync (this, string.Format (Localization.Shell.AllMessagesInThisResult, verb, selection.Count),
+					string.Format (Localization.Shell.ActionMessages, verb), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+					return;
+
+				if (search == state && CanMoveSelection (role, singleRow: clicked != null))
+					FileReplica (state, selection, filing, hidden.ToArray ());
 
 				return;
 			}

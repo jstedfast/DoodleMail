@@ -256,7 +256,10 @@ namespace DoodleMail.Storage.Tests
 				}).Append ("\r\n");
 			}
 
-			static (string From, string To) Addresses (uint id)
+			/// <summary>
+			/// Supplies the same wire-format address structures for envelope-only and full replica fetches.
+			/// </summary>
+			internal static (string From, string To) Addresses (uint id)
 			{
 				const string encoded = "=?utf-8?Q?=C3=89lodie?=";
 				const string bob = "NIL \"bob\" \"example.test\"";

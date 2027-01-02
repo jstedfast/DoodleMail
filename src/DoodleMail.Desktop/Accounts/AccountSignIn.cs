@@ -13,7 +13,8 @@ using MailKit.Security;
 using Microsoft.Identity.Client;
 using MimeKit;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	/// <summary>
 	/// Owns an authenticated IMAP client between serialized reader operations.
 	/// </summary>
@@ -306,7 +307,8 @@ namespace DoodleMail.Desktop {
 
 					return (result.Account.Username, result.AccessToken, next ?? throw new InvalidOperationException ("Microsoft did not return a reusable token cache."),
 						result.ExpiresOn, result.AuthenticationResultMetadata.TokenSource == TokenSource.Cache);
-				default: throw new NotSupportedException ("Unknown OAuth provider.");
+				default:
+					throw new NotSupportedException ("Unknown OAuth provider.");
 				}
 			} catch {
 				if (next != null && next != saved)
@@ -462,6 +464,7 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <remarks>
 		/// For IMAP, a status request takes precedence over a body download, and both bypass summary paging.
+		/// An interactive replica reconnect leaves selection and inventory to the folder queue.
 		/// Silent OAuth reconnects save a replacement credential before starting IMAP work, even if that
 		/// work later fails or is canceled. Saving unread counts must not undo a concurrent renewal.
 		/// For POP3 the message count comes from the maildrop, independently of whether messages are downloaded.
@@ -512,7 +515,10 @@ namespace DoodleMail.Desktop {
 				bool generic = account.Provider is MailHost.Other or MailHost.Pop3;
 				var port = existing || generic ? account.Port : 993;
 
-				client = account.Provider == MailHost.Pop3 ? new Pop3Client () : ImapDiagnostics.CreateClient ();
+				bool replica = interactive && !before.HasValue && !downloadMessage.HasValue && statusFolders == null &&
+					ReplicaAccount.IsSelected (account, ReplicaAccount.SelectedId);
+
+				client = account.Provider == MailHost.Pop3 ? new Pop3Client () : replica ? new ReplicaImapClient () : ImapDiagnostics.CreateClient ();
 
 				if (!interactive && !generic && previous != null && saved != null) {
 					login = await ConnectSavedOAuthAsync (book, account, client, previous, saved, cancellationToken);
@@ -541,11 +547,18 @@ namespace DoodleMail.Desktop {
 					await ImapInbox.DownloadAsync (account, reader, folderName, downloadMessage.Value, cancellationToken, progress);
 					count = 0;
 				} else if (client is ImapClient imap) {
-					if (!before.HasValue)
-						unread = await ImapInbox.UnreadCountsAsync (imap, cancellationToken);
+					if (replica) {
+						var folder = await imap.GetFolderAsync (folderName, cancellationToken);
 
-					page = await ImapInbox.RefreshAsync (account, imap, cancellationToken, folderName, before);
-					count = (await imap.GetFolderAsync (folderName, cancellationToken)).Count;
+						await folder.StatusAsync (StatusItems.Count, cancellationToken);
+						count = folder.Count;
+					} else {
+						if (!before.HasValue)
+							unread = await ImapInbox.UnreadCountsAsync (imap, cancellationToken);
+
+						page = await ImapInbox.RefreshAsync (account, imap, cancellationToken, folderName, before);
+						count = (await imap.GetFolderAsync (folderName, cancellationToken)).Count;
+					}
 
 					if (chooseFolders != null)
 						folders = await MailDiscovery.FoldersAsync (imap, account, cancellationToken);

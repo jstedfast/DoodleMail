@@ -133,7 +133,10 @@ namespace DoodleMail.Desktop {
 			return MimeSearchQuery.DeclaredProtection (summary.Body.ContentType, child);
 		}
 
-		static string? ListId (string? header)
+		/// <summary>
+		/// Normalizes the mailing list choice, keeping missing and unfetched headers distinct.
+		/// </summary>
+		internal static string? ListId (string? header)
 		{
 			return header switch {
 				null => null,
@@ -160,7 +163,10 @@ namespace DoodleMail.Desktop {
 			return addresses;
 		}
 
-		static Row WithParticipants (Row row, InternetAddressList? from, InternetAddressList? to,
+		/// <summary>
+		/// Adds address and recipient choices using this source's contacts and sending identities.
+		/// </summary>
+		internal static Row WithParticipants (Row row, InternetAddressList? from, InternetAddressList? to,
 			InternetAddressList? cc, InternetAddressList? bcc)
 		{
 			var people = row.Source.People;

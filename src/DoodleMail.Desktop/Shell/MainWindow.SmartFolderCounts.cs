@@ -61,7 +61,7 @@ namespace DoodleMail.Desktop {
 				return (0, false);
 
 			var filter = saved.Filter == FolderFilter.Flagged ? FolderFilter.Flagged : FolderFilter.Unread;
-			var search = WithSearchIdentities (FolderQuery.Parse (saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true, searches: savedSearches));
+			var search = WithSearchIdentities (ParseListQuery (target, saved.Area, saved.Text, MailSortField.Index, false, filter, saved.Syntax, remote: true));
 
 			// Counting candidates would include messages that do not survive local ranking.
 			if (search.Natural != null)
@@ -72,6 +72,28 @@ namespace DoodleMail.Desktop {
 			int unread = 0;
 
 			bool combined = saved.Area.Scope != SearchScope.CurrentFolder;
+
+			if (replicaAccount is { } owner) {
+				var scope = folders.Where (folder => folder.Target.Account == owner.Account).ToArray ();
+
+				complete &= !ReplicaSearch.NeedsListing (owner.Account, replicaFolders, target, saved.Area, search);
+
+				if (scope.Length > 0) {
+					var hide = hideDeleted;
+
+					folders = folders.Where (folder => folder.Target.Account != owner.Account).ToArray ();
+
+					if (scope.All (folder => folder.Query.CanSearchCache && !folder.Query.SearchesThreads)) {
+						var replica = await Task.Run (() => new ReplicaSearch (owner, scope, hide, cancellationToken), cancellationToken);
+
+						complete &= replica.Complete;
+						unread += filter == FolderFilter.Unread ? replica.Snapshot.Count :
+							await Task.Run (() => replica.ReadHits (cancellationToken).Count (hit => hit.Unread), cancellationToken);
+					} else {
+						complete = false;
+					}
+				}
+			}
 
 			foreach (var group in folders.Where (folder => combined && folder.Query.SearchesThreads).GroupBy (folder => folder.Target.Account?.Id)) {
 				var (matches, confirmed) = await SearchAccountConversationsAsync (group.ToArray (), null, null, cancellationToken);

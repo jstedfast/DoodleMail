@@ -4,7 +4,8 @@ using MailKit;
 using MimeKit;
 using MimeKit.Utils;
 
-namespace DoodleMail.Storage {
+namespace DoodleMail.Storage
+{
 	/// <summary>
 	/// Identifies the files a reader can save separately, using only MIME structure and headers.
 	/// </summary>
@@ -14,7 +15,7 @@ namespace DoodleMail.Storage {
 	/// </remarks>
 	public static class VisibleAttachments
 	{
-		enum Role { Body, Attachment, Ignore }
+		enum Role { Body, Attachment, Resource, Ignore }
 
 		static Role Classify (ContentType type, ContentDisposition? disposition, ContentType? parent, int index,
 			bool resource, ref bool foundBody, out string? name)
@@ -118,7 +119,7 @@ namespace DoodleMail.Storage {
 		/// </remarks>
 		public static IEnumerable<string?> Names (BodyPart body)
 		{
-			return Walk (body, Role.Attachment, default).Select (item => item.FileName);
+			return Walk (body, default).Where (item => item.Role == Role.Attachment).Select (item => item.FileName);
 		}
 
 		/// <summary>
@@ -126,10 +127,34 @@ namespace DoodleMail.Storage {
 		/// </summary>
 		public static IEnumerable<BodyPartText> BodyText (BodyPart body, CancellationToken cancellationToken)
 		{
-			return Walk (body, Role.Body, cancellationToken).Select (item => item.Part).OfType<BodyPartText> ();
+			return Walk (body, cancellationToken).Where (item => item.Role == Role.Body).Select (item => item.Part).OfType<BodyPartText> ();
 		}
 
-		static IEnumerable<(BodyPart Part, string? FileName)> Walk (BodyPart body, Role target, CancellationToken cancellationToken)
+		/// <summary>
+		/// Counts eligible alternatives and identifies attachments and opaque body wrappers.
+		/// An outer S/MIME envelope can itself have an attachment disposition.
+		/// </summary>
+		internal static (int Count, bool Opaque, bool Attached) BodyInventory (BodyPart body, CancellationToken cancellationToken)
+		{
+			int count = 0;
+			bool opaque = false, attached = false;
+
+			foreach (var (part, _, role) in Walk (body, cancellationToken)) {
+				var type = part.ContentType;
+
+				attached |= role == Role.Attachment;
+
+				if (role == Role.Body && part is BodyPartText)
+					count++;
+				else if ((role == Role.Body || part == body) && (type.IsMimeType ("multipart", "encrypted") ||
+					type.IsMimeType ("application", "pkcs7-mime") || type.IsMimeType ("application", "x-pkcs7-mime")))
+					opaque = true;
+			}
+
+			return (count, opaque, attached);
+		}
+
+		static IEnumerable<(BodyPart Part, string? FileName, Role Role)> Walk (BodyPart body, CancellationToken cancellationToken)
 		{
 			using var iter = new BodyPartIterator (body);
 			Dictionary<BodyPartMultipart, int>? roots = null;
@@ -148,8 +173,41 @@ namespace DoodleMail.Storage {
 				else if (part is BodyPartMultipart related && part.ContentType.IsMimeType ("multipart", "related"))
 					(roots ??= [])[related] = RelatedRoot (related.ContentType, related.BodyParts.Select (child => (child.ContentType, (child as BodyPartBasic)?.ContentId)));
 
-				if (role == target)
-					yield return (part, name);
+				yield return (part, name, resource ? Role.Resource : role);
+			}
+		}
+
+		/// <summary>
+		/// Enumerates downloadable BODY sections using the same attachment and related-root rules as the reader.
+		/// </summary>
+		/// <remarks>
+		/// Multipart containers have no octet count. Their leaves inherit an excluded subtree's role.
+		/// A message/rfc822 section includes its embedded message, whose root may reuse the same specifier.
+		/// </remarks>
+		internal static IEnumerable<(BodyPartBasic Part, ImapSectionKind Kind)> Sections (BodyPart body, CancellationToken cancellationToken)
+		{
+			foreach (var (part, _, role) in Walk (body, cancellationToken)) {
+				var kind = role switch {
+					Role.Attachment => ImapSectionKind.Attachment,
+					Role.Resource => ImapSectionKind.RelatedResource,
+					Role.Body when part is BodyPartText => ImapSectionKind.BodyText,
+					_ => ImapSectionKind.Other
+				};
+
+				if (part is BodyPartBasic basic) {
+					yield return (basic, kind);
+				} else if (role != Role.Body) {
+					using var iter = new BodyPartIterator (part);
+
+					while (iter.MoveNext ()) {
+						cancellationToken.ThrowIfCancellationRequested ();
+
+						if (iter.Current is BodyPartBasic leaf) {
+							iter.SkipChildren ();
+							yield return (leaf, kind);
+						}
+					}
+				}
 			}
 		}
 	}

@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using DoodleMail.Storage;
+using MailKit;
+
+namespace DoodleMail.Desktop
+{
+	/// <summary>
+	/// Binds one account's combined search to the exact folders and occurrence slots used for display.
+	/// </summary>
+	/// <remarks>
+	/// The outer list can reorder or refine hits and interleave other accounts. Only the original
+	/// replica positions address the snapshot. A Unified Inbox also retains the UID-to-slot mapping
+	/// for selections that have never loaded a display row.
+	/// </remarks>
+	internal sealed class ReplicaSearch
+	{
+		readonly Dictionary<Guid, (Location Target, string Path, MailSearchHighlights Highlights)> folders = [];
+		readonly Dictionary<Location, ReplicaFilingTargets> targets = [];
+		readonly Dictionary<uint, int> inboxPositions = [];
+
+		/// <summary>
+		/// Tests account coverage before folder predicates can hide a missing mailbox. An Inbox
+		/// alone suffices for the Unified Inbox, but not for an account or subtree search.
+		/// An explicit refresh also checks for new or removed mailboxes.
+		/// </summary>
+		internal static bool NeedsListing (MailAccount account, IReadOnlyList<ImapFolderInfo> saved, Location target,
+			SearchArea area, FolderQuery query, bool refresh = false)
+		{
+			return (refresh || saved.FirstOrDefault ()?.HasListing != true) && (area.Scope == SearchScope.AllAccounts ||
+				target.Account == account && area.Scope is SearchScope.CurrentAccount or SearchScope.Subfolders) &&
+				query.ForAccount (account).CanMatch;
+		}
+
+		/// <summary>
+		/// Captures a cache-only search on a worker thread. The tree has already resolved each folder's conditions.
+		/// </summary>
+		internal ReplicaSearch (ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
+			bool hideDeleted, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			if (scope.Length == 0 || scope.Any (item => item.Target.Account != owner.Account))
+				throw new ArgumentException ("Select folders from one replica account.", nameof (scope));
+
+			Owner = owner;
+			Store = owner.Bind (scope[0].Target.Folder).Store;
+
+			var inventory = ReplicaFilingTargets.CaptureSearch (owner.Account, Store, out long revision);
+			var plans = new Dictionary<Guid, MailSearchPlan> ();
+			var filters = new Dictionary<(MailSearchPlan, FolderFilter, bool), (MailSearchPlan Plan, MailSearchHighlights Highlights)> ();
+
+			foreach (var (target, path, query) in scope) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (!query.CanSearchCache || query.Plan == null || query.SearchesThreads || query.Natural != null)
+					throw new InvalidOperationException (query.Unsupported ?? "Resolve the query before searching the replica.");
+
+				var key = owner.Bind (target.Folder).Key;
+				var filing = inventory.GetValueOrDefault (key);
+				bool hide = hideDeleted && filing?.MarkDeleted != true;
+				var filter = (query.Plan, query.Filter, hide);
+
+				if (!filters.TryGetValue (filter, out var resolved)) {
+					var plan = query.Plan.WithCondition (query.MembershipFlags (hide));
+
+					resolved = (plan, new MailSearchHighlights (plan));
+					filters.Add (filter, resolved);
+				}
+
+				plans.Add (key, resolved.Plan);
+				folders.Add (key, (target, path, resolved.Highlights));
+
+				if (filing != null)
+					targets.Add (target, filing);
+			}
+
+			var order = scope[0].Query;
+
+			Snapshot = Store.CaptureImapSearch (plans, order.Field, order.Descending, cancellationToken);
+
+			if (Snapshot.Revision != revision)
+				throw new MailboxPositionsChangedException ();
+		}
+
+		/// <summary>
+		/// Gets the account whose serialized folder queue owns synchronization and replay.
+		/// </summary>
+		internal ReplicaAccount Owner { get; }
+
+		/// <summary>
+		/// Gets the original replica for committing edits after validating all selected occurrences.
+		/// </summary>
+		internal OfflineMailStore Store { get; }
+
+		/// <summary>
+		/// Gets the original order and all matching occurrences, not just the displayed representative.
+		/// </summary>
+		internal OfflineMailStore.ImapResultSnapshot Snapshot { get; }
+
+		/// <summary>
+		/// Gets whether every selected inventory and logical match was decided at capture.
+		/// </summary>
+		internal bool Complete => Snapshot.IsComplete && Snapshot.Unconfirmed == 0;
+
+		/// <summary>
+		/// Gets the permitted filing commands for a displayed source, never an unverified label.
+		/// </summary>
+		internal ReplicaFilingTargets? Targets (Location folder)
+		{
+			return Complete ? targets.GetValueOrDefault (folder) : null;
+		}
+
+		SearchHit Hit (ImapListRow item)
+		{
+			var (target, path, highlights) = folders[item.FolderKey];
+			var row = ReplicaFolderSource.Row (Store.AccountId, item, highlights) with {
+				FetchedTypes = item.Thread.HasAttachments && item.AttachmentNames.Count == 0 ? ["Other"] : SearchRefinement.AttachmentTypes (item.AttachmentNames),
+				FetchedProtection = item.Protection
+			};
+
+			return new SearchHit (target, path, row, highlights) { Replica = (this, item.MessageKey), ReplicaBcc = item.Envelope.Bcc };
+		}
+
+		/// <summary>
+		/// Materializes confirmed hits for the existing combined sort and refinement pipeline without opening bodies.
+		/// </summary>
+		internal SearchHit[] ReadHits (CancellationToken cancellationToken)
+		{
+			var hits = new SearchHit[Snapshot.Count];
+			int next = 0;
+
+			while (next < hits.Length) {
+				int count = Math.Min (512, hits.Length - next);
+				var rows = Snapshot.ReadRows (next, count, cancellationToken);
+
+				if (rows.Count != count)
+					throw new MailboxPositionsChangedException ();
+
+				foreach (var row in rows) {
+					cancellationToken.ThrowIfCancellationRequested ();
+					hits[next++] = Hit (row);
+				}
+			}
+
+			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+				throw new MailboxPositionsChangedException ();
+
+			return hits;
+		}
+
+		MailThreadIndex<int> ReadThreadIndex (CancellationToken cancellationToken)
+		{
+			var summaries = new Dictionary<Guid, List<MessageSummary>> ();
+			var positions = new int[Snapshot.Count];
+
+			for (int start = 0; start < Snapshot.Count; start += 512) {
+				int count = Math.Min (512, Snapshot.Count - start);
+				var rows = Snapshot.ReadThreads (start, count, cancellationToken);
+
+				if (rows.Count != count)
+					throw new MailboxPositionsChangedException ();
+
+				foreach (var row in rows) {
+					cancellationToken.ThrowIfCancellationRequested ();
+
+					if (!summaries.TryGetValue (row.FolderKey, out var folder))
+						summaries.Add (row.FolderKey, folder = []);
+
+					positions[row.Position] = row.Position;
+					folder.Add (ConversationLayout.Summary (row));
+				}
+			}
+
+			return new MailThreadIndex<int> (positions, ConversationLayout.AccountThreads (summaries.Values, cancellationToken), cancellationToken);
+		}
+
+		/// <summary>
+		/// Expands a combined hit across the original account scope without consulting the legacy cache.
+		/// </summary>
+		/// <remarks>
+		/// The unfiltered inventory can choose a different Gmail representative. Keep the original
+		/// filtered occurrence for matching cards and the unfiltered binding for other messages.
+		/// </remarks>
+		internal (IFolderEntry[] Cards, HashSet<(Guid, long)> Matches) ReadContext ((Location Target, string Path)[] scope,
+			SearchHit[] matches, SearchHit selected, bool hideDeleted, CancellationToken cancellationToken)
+		{
+			var query = FolderQuery.Parse (string.Empty, MailSortField.Date, true, FolderFilter.All, SearchSyntax.Outlook, false);
+			var inventory = new ReplicaSearch (Owner, scope.Select (item => (item.Target, item.Path, query)).ToArray (), hideDeleted, cancellationToken);
+
+			if (!inventory.Complete || !Complete || inventory.Snapshot.Revision != Snapshot.Revision ||
+				!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+				throw new InvalidOperationException ("Search results are incomplete. Finish or refresh the search first.");
+
+			if (selected.Replica?.Search != this || selected.Entry is not InboxRow { ReplicaPosition: int position } ||
+				!matches.Contains (selected))
+				throw new MailboxPositionsChangedException ();
+
+			int anchor = inventory.Snapshot.FindPosition (Snapshot, position);
+			if (anchor < 0)
+				throw new MailboxPositionsChangedException ();
+
+			var index = inventory.ReadThreadIndex (cancellationToken);
+			var positions = index.Expand ([anchor], cancellationToken);
+			var filtered = matches.Where (hit => hit.Replica?.Search == this).ToDictionary (hit => hit.Replica!.Value.Message);
+			var cards = new List<SearchHit> (positions.Count);
+
+			foreach (var (start, count) in Runs (positions.Order ().ToArray ())) {
+				var rows = inventory.Snapshot.ReadRows (start, count, cancellationToken);
+
+				if (rows.Count != count)
+					throw new MailboxPositionsChangedException ();
+				foreach (var row in rows)
+					cards.Add (filtered.TryGetValue (row.MessageKey, out var hit) ? hit : inventory.Hit (row));
+			}
+
+			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+				throw new MailboxPositionsChangedException ();
+
+			return (cards.OrderByDescending (hit => hit.Received).ToArray (),
+				cards.Where (hit => hit.Replica?.Search == this).Select (ConversationRow.Key).ToHashSet ());
+		}
+
+		/// <summary>
+		/// Captures the Inbox merge keys and retains the original slot for each generation-qualified UID.
+		/// </summary>
+		internal (uint Validity, List<(long Uid, long Number, string? Text)> Keys) ReadInboxKeys (CancellationToken cancellationToken)
+		{
+			var keys = new List<(long, long, string?)> (Snapshot.Count);
+			var values = Snapshot.ReadMergeKeys (cancellationToken);
+			uint validity = values.Count == 0 ? 0 : values[0].Uid.Validity;
+
+			foreach (var (uid, number, text) in values) {
+				cancellationToken.ThrowIfCancellationRequested ();
+				inboxPositions[uid.Id] = keys.Count;
+				keys.Add ((uid.Id, number, text));
+			}
+
+			return (validity, keys);
+		}
+
+		static IEnumerable<(int Start, int Count)> Runs (int[] positions)
+		{
+			for (int i = 0; i < positions.Length;) {
+				int first = i++;
+
+				while (i < positions.Length && positions[i] == positions[i - 1] + 1)
+					i++;
+
+				yield return (positions[first], i - first);
+			}
+		}
+
+		/// <summary>
+		/// Reads only the requested Unified Inbox slots. A retired UID leaves a gap, never a replacement hit.
+		/// </summary>
+		internal IReadOnlyDictionary<long, object> ReadInboxRows (long[] uids, CancellationToken cancellationToken)
+		{
+			var rows = new Dictionary<long, object> (uids.Length);
+			var positions = uids.Select (uid => inboxPositions[checked ((uint) uid)]).Order ().ToArray ();
+
+			foreach (var (start, count) in Runs (positions)) {
+				foreach (var row in Snapshot.ReadRows (start, count, cancellationToken)) {
+					var uid = row.Thread.UniqueId.Id;
+
+					if (inboxPositions.TryGetValue (uid, out int position) && position == row.Thread.Position)
+						rows.Add (uid, Hit (row));
+				}
+			}
+
+			return rows;
+		}
+
+		/// <summary>
+		/// Reads the effective labels for a displayed hit only while its original occurrence is current.
+		/// </summary>
+		internal IReadOnlyList<string>? ReadGmailLabels (SearchHit hit, CancellationToken cancellationToken)
+		{
+			if (hit.Replica?.Search != this || hit.Entry is not InboxRow row)
+				throw new MailboxPositionsChangedException ();
+
+			var (page, _) = Resolve ([(hit.Folder, row.Uid, row)], cancellationToken);
+
+			return page.Messages.Single ().GmailLabels;
+		}
+
+		/// <summary>
+		/// Resolves displayed representatives or unloaded Inbox UIDs before a single revision-checked journal commit.
+		/// </summary>
+		/// <remarks>
+		/// A shared Gmail flag is edited once per logical message. A move acts on the displayed
+		/// occurrence only. No UID from another mailbox or generation can substitute for it.
+		/// </remarks>
+		internal (ImapReplicaPage Page, Guid[] Keys) Resolve (IEnumerable<(Location Folder, UniqueId Uid, InboxRow? Row)> selection,
+			CancellationToken cancellationToken)
+		{
+			if (!Complete)
+				throw new InvalidOperationException (Localization.Shell.ReplicaSelectionChanged);
+
+			var selected = new Dictionary<int, (Location Folder, UniqueId Uid, InboxRow? Row)> ();
+			var messages = new List<ImapReplicaMessage> ();
+			var keys = new List<Guid> ();
+			ImapReplicaPage? page = null;
+
+			foreach (var item in selection) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				int slot = item.Row?.ReplicaPosition ?? inboxPositions.GetValueOrDefault (item.Uid.Id, -1);
+
+				if (slot < 0 || item.Row != null && (item.Row.ReplicaPosition == null || item.Row.Headers.AccountId != Store.AccountId) ||
+					!selected.TryAdd (slot, item))
+					throw new MailboxPositionsChangedException ();
+			}
+
+			foreach (var (start, count) in Runs (selected.Keys.Order ().ToArray ())) {
+				page = Snapshot.Read (start, count, cancellationToken);
+
+				if (!page.IsCurrent || !page.IsComplete || page.Messages.Count != count)
+					throw new MailboxPositionsChangedException ();
+
+				foreach (var message in page.Messages) {
+					var (target, uid, row) = selected[message.Position!.Value];
+					var member = message.Memberships.FirstOrDefault (item => folders[item.FolderKey].Target == target &&
+						item.UniqueId.Validity == uid.Validity && item.UniqueId.Id == uid.Id);
+
+					if (member == null || row != null && row.Key != member.Key)
+						throw new MailboxPositionsChangedException ();
+
+					messages.Add (message);
+					keys.Add (member.Key);
+				}
+			}
+
+			if (page == null)
+				throw new InvalidOperationException (Localization.Shell.ReplicaSelectionChanged);
+
+			return (page with { Messages = messages }, keys.ToArray ());
+		}
+	}
+}

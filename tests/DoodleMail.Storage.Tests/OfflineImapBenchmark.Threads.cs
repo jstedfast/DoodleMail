@@ -18,6 +18,97 @@ namespace DoodleMail.Storage.Tests
 	{
 		readonly record struct Membership (Guid Folder, Guid LocalKey);
 
+		sealed class ReplicaSnapshot : IThreadSnapshot<Membership>
+		{
+			readonly OfflineMailStore.ImapThreadSnapshot snapshot;
+
+			/// <summary>
+			/// Adapts one borrowed replica snapshot to the shared archive and IMAP workload.
+			/// </summary>
+			internal ReplicaSnapshot (OfflineMailStore.ImapThreadSnapshot snapshot)
+			{
+				this.snapshot = snapshot;
+			}
+
+			/// <summary>
+			/// Gets the number of captured positions, including missing UIDs.
+			/// </summary>
+			public int Count => snapshot.Count;
+
+			/// <summary>
+			/// Projects the captured membership metadata without consulting a full summary or MIME payload.
+			/// </summary>
+			public IEnumerable<ThreadRow<Membership>> Read (int start, int length, CancellationToken cancellationToken)
+			{
+				foreach (var row in snapshot.Read (start, length, cancellationToken)) {
+					var status = ((row.Flags & MessageFlags.Seen) == 0 ? ConversationStatus.Unread : 0) |
+						((row.Flags & MessageFlags.Flagged) != 0 ? ConversationStatus.Flagged : 0) |
+						((row.Flags & MessageFlags.Answered) != 0 ? ConversationStatus.Answered : 0) |
+						(row.HasAttachments ? ConversationStatus.Attached : 0);
+					var key = new Membership (snapshot.FolderKey, row.MembershipKey);
+
+					yield return new ThreadRow<Membership> (row.Position, key, row.UniqueId, status, row.MessageId, row.Subject,
+						row.References?.ToArray (), row.InReplyTo, row.Received, row.ThreadId);
+				}
+			}
+		}
+
+		/// <summary>
+		/// Checks cross-folder conversation membership and independent copy flags without OBJECTID.
+		/// </summary>
+		[Test]
+		public Task ReplicaGroupsInboxCopyAndSentReply ()
+		{
+			return MeasureReplicaThreadsAsync (2000);
+		}
+
+		/// <summary>
+		/// Measures the replica with the same order, grouping and expansion as the plain IMAP baseline.
+		/// </summary>
+		[Test, Explicit ("Measures the replica conversation workload for #67 on 250,000 messages.")]
+		public Task CandidateReplicaThreads ()
+		{
+			return MeasureReplicaThreadsAsync (250000);
+		}
+
+		static Task MeasureReplicaThreadsAsync (int count)
+		{
+			var server = new Server (count, objectId: false);
+			var inboxKey = Guid.NewGuid ();
+			var projectsKey = Guid.NewGuid ();
+			var sentKey = Guid.NewGuid ();
+
+			return WithReplicaAsync (server, async (path, client, inbox, projects, token) => {
+				var store = new OfflineMailStore (path, Guid.NewGuid ());
+				var sent = await client.GetFolderAsync ("Sent", token);
+				using var meter = new WalMeter (path, "replica.db");
+
+				meter.Start ();
+				await store.SynchronizeImapFolderAsync (inboxKey, inbox, client.Capabilities, token);
+				await projects.OpenAsync (FolderAccess.ReadOnly, token);
+				await store.SynchronizeImapFolderAsync (projectsKey, projects, client.Capabilities, token);
+				await sent.OpenAsync (FolderAccess.ReadOnly, token);
+				await store.SynchronizeImapFolderAsync (sentKey, sent, client.Capabilities, token);
+				meter.Report ("Replica three-folder summary and MIME inventory");
+
+				var timer = Stopwatch.StartNew ();
+				using var incoming = store.OpenImapThreadSnapshot (inboxKey, cancellationToken: token);
+				using var copies = store.OpenImapThreadSnapshot (projectsKey, cancellationToken: token);
+				using var replies = store.OpenImapThreadSnapshot (sentKey, cancellationToken: token);
+
+				timer.Stop ();
+				TestContext.Progress.WriteLine ($"Capture replica UID orders: {timer.Elapsed.TotalMilliseconds:F2} ms");
+				Assert.That (incoming.Count, Is.EqualTo (count));
+				Assert.That (copies.Revision, Is.EqualTo (incoming.Revision));
+				Assert.That (replies.Revision, Is.EqualTo (incoming.Revision));
+				var result = ThreadSnapshotBenchmark.Measure<Membership> ("Replica thread fields",
+					[new ReplicaSnapshot (incoming), new ReplicaSnapshot (copies), new ReplicaSnapshot (replies)], ConversationStatus.Unread, token);
+
+				Assert.That (result.Rows[0].Key.LocalKey, Is.Not.EqualTo (result.Rows[^2].Key.LocalKey));
+				Assert.That (result.Rows[0].ThreadId, Is.Null);
+			}, TimeSpan.FromHours (1));
+		}
+
 		sealed class CachedSnapshot : IThreadSnapshot<Membership>
 		{
 			readonly OfflineImapAccount cache;

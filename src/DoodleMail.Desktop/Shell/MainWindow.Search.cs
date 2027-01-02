@@ -9,12 +9,14 @@ using DoodleMail.Storage;
 using MailKit;
 using MailKit.Net.Imap;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	public partial class MainWindow
 	{
 		FolderQuery WithSearchIdentities (FolderQuery query)
 		{
-			return query.Plan?.RequiresIdentities == true ? query with { Identities = book.GetSendingIdentities (notificationAccounts) } : query;
+			return query.Plan?.RequiresIdentities == true || query.ReplicaPlan?.Plan.RequiresIdentities == true ?
+				query with { Identities = book.GetSendingIdentities (notificationAccounts) } : query;
 		}
 
 		/// <summary>
@@ -52,8 +54,10 @@ namespace DoodleMail.Desktop {
 			/// cache identities without requiring a server snapshot for selection.
 			/// </summary>
 			public bool Combined {
-				get { return Target.Kind == Destination.UnifiedInbox || Area.Scope != SearchScope.CurrentFolder ||
-					Semantics != null && source is ImapFolderSource; }
+				get {
+					return Target.Kind == Destination.UnifiedInbox || Area.Scope != SearchScope.CurrentFolder ||
+						Semantics != null && source is ImapFolderSource;
+				}
 			}
 
 			/// <summary>
@@ -79,6 +83,17 @@ namespace DoodleMail.Desktop {
 			/// Provisional or local results and the final IMAP snapshot, respectively. A verified cache can supply the latter.
 			/// </summary>
 			public FolderResult? Cached, Server;
+
+			/// <summary>
+			/// Keeps the last synchronization warning visible while filtering saved replica mail.
+			/// </summary>
+			public string? ReplicaWarning;
+
+			/// <summary>
+			/// Requests a live inventory before the replica watcher enters IDLE. A local sort
+			/// or a foreground reader can take the connection before the refresh starts.
+			/// </summary>
+			public bool ReplicaRefreshPending;
 
 			/// <summary>
 			/// Keeps a delivery warning visible while the refreshed list finishes loading.
@@ -119,6 +134,17 @@ namespace DoodleMail.Desktop {
 			/// Captures the mailbox generations and merged positions backing the paged Unified Inbox.
 			/// </summary>
 			public InboxView? Unified;
+
+			/// <summary>
+			/// Binds the opted-in account's hits to their original snapshot, independently of combined list positions.
+			/// </summary>
+			public ReplicaSearch? Replica;
+
+			/// <summary>
+			/// Gets whether commands can use this account's captured positions. A complete
+			/// cached Inbox does not make a failed account-wide discovery authoritative.
+			/// </summary>
+			public bool CanEditReplica => !Busy && Replica is { Complete: true } replica && !IncompleteAccounts.Contains (replica.Owner.Account.Id);
 
 			/// <summary>
 			/// Stores compact refinement fields in the same order as the full result, never a filtered subset.
@@ -517,6 +543,7 @@ namespace DoodleMail.Desktop {
 
 			var syntax = submittedSyntax ?? (search?.Text == text ? search.Query.Syntax : Preferences.User.SearchSyntax);
 			var area = text.Length == 0 ? default : ScopePicker.Area;
+			var replica = ReplicaFor (location, area);
 			bool unified = location.Kind == Destination.UnifiedInbox;
 			bool semantic = byMeaning ?? (search?.Query.Description == text);
 			bool sameTextAndMode = search?.Text == text && semantic == (search.Query.Description != null);
@@ -533,8 +560,8 @@ namespace DoodleMail.Desktop {
 			}
 
 			try {
-				query = FolderQuery.FromInput (text, Messages.SortField, Messages.Descending, Messages.Filter, syntax,
-					area.CanSearchRemote (CanSearchImap), semantic, savedSearches, followUps);
+				query = ParseListQuery (location, area, text, Messages.SortField, Messages.Descending, Messages.Filter, syntax,
+					area.CanSearchRemote (CanSearchImap), semantic, followUps);
 				semantic = query.Natural != null;
 
 				if (semantic && !SemanticModel.SearchEnabled)
@@ -599,8 +626,25 @@ namespace DoodleMail.Desktop {
 			var flagged = flagPreview && search?.Target == location ? Messages.CaptureLoadedPage (PageSize).OfType<InboxRow> ()
 				.Where (row => row.Flagged && row.PendingMove != true && (!hideDeleted || (!row.Deleted && row.PendingMove == null))).ToArray () : [];
 
-			var state = search = new FolderSearch (location, unified ? null : GetFolderSource (location), query, timing) {
+			var folder = unified ? null : GetListSource (location, query, area.Scope == SearchScope.CurrentFolder ? replica : null);
+			bool wasReplica = search is { Combined: false, Folder: ReplicaFolderSource };
+			bool refresh = changedFolders?.Contains (location) == true;
+
+			if (folder is ReplicaFolderSource || wasReplica) {
+				// Legacy previews cannot supply replica membership identities, or vice versa.
+				preview = sortPreview = null;
+				flagPreview = false;
+				preserveViewport &= wasReplica && folder is ReplicaFolderSource;
+			}
+
+			// A folder open resets search. Re-sorting or filtering a complete inventory needs no IMAP grant.
+			if (folder is ReplicaFolderSource)
+				refresh |= !wasReplica || search?.Target != location || search.ReplicaRefreshPending || search.Cached?.Replica?.IsComplete != true;
+
+			var state = search = new FolderSearch (location, folder, query, timing) {
 				Area = area,
+				ReplicaRefreshPending = folder is ReplicaFolderSource && refresh,
+				ReplicaWarning = folder is ReplicaFolderSource && !refresh ? search?.ReplicaWarning : null,
 				Semantics = semantic ? (search?.Target == location && search.Area == area ? search.Semantics : null) ?? new SemanticSearch () : null,
 				SimilarTo = similarTo,
 				SortMatches = semantic && (sortPreview != null || sameSearch && search?.SortMatches == true),
@@ -610,7 +654,7 @@ namespace DoodleMail.Desktop {
 				PreserveViewport = preserveViewport
 			};
 
-			BeginRefinements (text.Length != 0 && (query.CanMatch || semantic), sameSearch, area.Scope);
+			BeginRefinements (folder is not ReplicaFolderSource && text.Length != 0 && (query.CanMatch || semantic), sameSearch, area.Scope);
 			ShowModeRecovery (state);
 			UpdateSearchActivity ();
 			Body.SetEmptyPrompt (state.Text.Length == 0 ? ReaderPrompt.SelectMessage : ReaderPrompt.Searching);
@@ -637,10 +681,13 @@ namespace DoodleMail.Desktop {
 			}
 
 			if (state.Combined || semantic) {
-				reading?.Cancel ();
-				Messages.ItemsSource = null;
+				if (!preserveViewport) {
+					reading?.Cancel ();
+					Messages.ItemsSource = null;
+					Body.ShowEmpty ();
+				}
+
 				Messages.SetSelectableResult (null);
-				Body.ShowEmpty ();
 				QueueCombinedSearch (state, changedFolders);
 				return;
 			}
@@ -665,8 +712,7 @@ namespace DoodleMail.Desktop {
 
 			Status.Text = state.ShowingSortPreview && movePreview == null && !neighbor.HasValue ? string.Format (Localization.Shell.SortingByShowingMessagesInTheirPreviousOrder, query.Field) :
 				flagPreview ? Localization.Shell.CheckingFlaggedMessages : query.IsFiltered ? Localization.Shell.SearchingCachedMail : Messages.ItemsSource != null ? Localization.Shell.RefreshingFolder : Localization.Shell.SortingCachedMail;
-			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor,
-				refresh: changedFolders?.Contains (state.Target) == true);
+			QueueSearch (state, first: true, movePreview: movePreview, retainDraftRows: retainDraftRows, neighbor: neighbor, refresh: refresh);
 		}
 
 		/// <summary>
@@ -712,7 +758,13 @@ namespace DoodleMail.Desktop {
 				var stop = request.Token;
 
 				try {
-					if (useCache && !progressive && !deferDraftCache) {
+					if (state.ReplicaRefreshPending && state.Folder is ReplicaFolderSource saved) {
+						try {
+							await ShowReplicaAsync (state, saved, Localization.Shell.RefreshingFolder, stop);
+						} finally {
+							await previous;
+						}
+					} else if (useCache && !progressive && !deferDraftCache) {
 						// Local rows don't need the IMAP connection. Still drain the previous owner
 						// before releasing this queue slot, even if the preview fails or is canceled.
 						try {
@@ -727,7 +779,10 @@ namespace DoodleMail.Desktop {
 					stop.ThrowIfCancellationRequested ();
 					timing.Mark ("dequeued");
 
-					if (remote != null) {
+					if (state.Folder is ReplicaFolderSource replica) {
+						if (!state.ReplicaRefreshPending)
+							await ShowReplicaAsync (state, replica, state.ReplicaWarning, stop);
+					} else if (remote != null) {
 						if (decision != null && await decision.Task.WaitAsync (stop) is { } verified) {
 							if (await TryShowCachedSnapshotAsync (state, verified.Window, verified.Result, stop)) {
 								timing.Mark ("query-complete");
@@ -900,8 +955,8 @@ namespace DoodleMail.Desktop {
 				}
 			} finally {
 				if (first && search == state && state.Text.Length > 0) {
-					var result = state.Server ?? (state.Folder is LocalFolderSource ? state.Cached : null);
-					bool empty = !request.IsCancellationRequested && state.ServerError == null && result is { Count: 0, UnknownCount: 0 };
+					var result = state.Server ?? (state.Folder is LocalFolderSource or ReplicaFolderSource ? state.Cached : null);
+					bool empty = !request.IsCancellationRequested && state.ServerError == null && result is { Count: 0, CoverageWarning: null };
 
 					Body.SetEmptyPrompt (empty ? ReaderPrompt.NoMatches : ReaderPrompt.SelectMessage);
 				}
@@ -913,7 +968,7 @@ namespace DoodleMail.Desktop {
 				request.Dispose ();
 			}
 
-			if (state.Text.Length > 0) {
+			if (state.Text.Length > 0 && state.Folder is not ReplicaFolderSource) {
 				// A failed IMAP search leaves the append-only cache preview in discovery
 				// order. Its displayed subset must not replace the unfiltered keys.
 				if (state.Server != null || state.Folder is LocalFolderSource) {

@@ -10,7 +10,8 @@ using MailKit.Net.Imap;
 using MailKit.Net.Imap.Offline;
 using MailKit.Search;
 
-namespace DoodleMail.Desktop {
+namespace DoodleMail.Desktop
+{
 	/// <summary>
 	/// Represents one IMAP folder membership in the message list.
 	/// </summary>
@@ -25,6 +26,12 @@ namespace DoodleMail.Desktop {
 	/// <param name="Preview">Initially available preview text, or null.</param>
 	internal sealed record InboxRow (Guid Key, UniqueId Uid, MessageHeaders Headers, DateTimeOffset? Received, bool Unread, string? Preview) : IFolderEntry, IMessageListItem, IServerThreadEntry, INotifyPropertyChanged
 	{
+		/// <summary>
+		/// Gets the original result slot before conversation folding, or null for legacy cache rows.
+		/// A command must still match the membership key and qualified UID at this slot.
+		/// </summary>
+		internal int? ReplicaPosition { get; init; }
+
 		/// <summary>
 		/// Gets the projected unread state, including local flag edits not yet confirmed by the server.
 		/// </summary>
@@ -461,10 +468,11 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
-		/// Checks whether the offline cache has journal entries awaiting replay.
+		/// Checks whether the legacy cache has journal entries awaiting replay.
 		/// </summary>
 		/// <remarks>
-		/// An absent cache directory has no pending changes. An existing directory without the database is not treated as safe to discard.
+		/// An absent cache or a replica-only directory has no legacy journal. Check the replica
+		/// separately before removing an account, even when the opt-in is no longer enabled.
 		/// </remarks>
 		/// <param name="account">Account whose journal to inspect.</param>
 		/// <returns>True if the cache contains journal entries.</returns>
@@ -478,8 +486,12 @@ namespace DoodleMail.Desktop {
 			if (!Directory.Exists (path))
 				return false;
 
-			if (!File.Exists (Path.Combine (path, "account.db")))
+			if (!File.Exists (Path.Combine (path, "account.db"))) {
+				if (File.Exists (Path.Combine (path, "replica.db")))
+					return false;
+
 				throw new IOException ("Cannot verify the contents of the offline cache.");
+			}
 
 			using var cacheLease = Open (account);
 			var cache = cacheLease.Account;
@@ -555,7 +567,10 @@ namespace DoodleMail.Desktop {
 				FetchedTypes = attachments?.FetchedTypes (summary.UniqueId),
 				FetchedProtection = attachments?.FetchedProtection (summary.UniqueId),
 				ListIdHeader = CachedListIdHeader (summary),
-				Size = summary.Size, Importance = MailImportance.Parse (summary.Headers), MessageId = summary.Envelope?.MessageId, ThreadId = summary.ThreadId,
+				Size = summary.Size,
+				Importance = MailImportance.Parse (summary.Headers),
+				MessageId = summary.Envelope?.MessageId,
+				ThreadId = summary.ThreadId,
 				ThreadReferences = References (summary.References, summary.Envelope)
 			};
 		}
@@ -1320,7 +1335,9 @@ namespace DoodleMail.Desktop {
 					HasAttachments = attached,
 					MatchingAttachment = nameMatch,
 					ListIdHeader = offlineMessage.HeaderValues?.TryGetValue ("LIST-ID", out var lists) == true ? lists.FirstOrDefault () ?? "" : null,
-					Size = offlineMessage.Size, MessageId = envelope?.MessageId, ThreadId = offlineMessage.ThreadId,
+					Size = offlineMessage.Size,
+					MessageId = envelope?.MessageId,
+					ThreadId = offlineMessage.ThreadId,
 					ThreadReferences = References (offlineMessage.References, envelope)
 				});
 			}

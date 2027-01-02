@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+using System.IO;
+using DoodleMail.Storage;
+using MailKit;
+using MimeKit.IO;
+
+namespace DoodleMail.Desktop
+{
+	/// <summary>
+	/// Presents one explicitly selected replica mailbox to the virtual list and reader.
+	/// </summary>
+	/// <remarks>
+	/// Paging and opening cached originals never borrow an IMAP connection. An attached account
+	/// uses the folder queue for synchronization, replay and missing originals only.
+	/// </remarks>
+	internal sealed class ReplicaFolderSource : IFolderSource
+	{
+		readonly Lazy<(OfflineMailStore Store, Guid Key)> binding;
+		readonly bool hideDeleted;
+
+		/// <summary>
+		/// Binds the source to a stable mailbox key, independent of its display name.
+		/// </summary>
+		internal ReplicaFolderSource (OfflineMailStore store, Guid folderKey, string name, bool hideDeleted)
+		{
+			ArgumentNullException.ThrowIfNull (store);
+			ArgumentOutOfRangeException.ThrowIfEqual (folderKey, Guid.Empty);
+			ArgumentException.ThrowIfNullOrEmpty (name);
+
+			binding = new Lazy<(OfflineMailStore, Guid)> ((store, folderKey));
+			this.hideDeleted = hideDeleted;
+			Name = name;
+		}
+
+		/// <summary>
+		/// Creates a source whose first worker-thread read resolves the saved mailbox binding.
+		/// </summary>
+		internal ReplicaFolderSource (ReplicaAccount account, string name, bool hideDeleted)
+		{
+			ArgumentException.ThrowIfNullOrEmpty (name);
+
+			Account = account;
+			binding = new Lazy<(OfflineMailStore, Guid)> (() => account.Bind (name));
+			this.hideDeleted = hideDeleted;
+			Name = name;
+		}
+
+		/// <summary>
+		/// Gets the serialized account owner, or null for a disconnected reader.
+		/// </summary>
+		internal ReplicaAccount? Account { get; }
+
+		/// <summary>
+		/// Gets the full IMAP mailbox name supplied by the caller.
+		/// </summary>
+		public string Name { get; }
+
+		/// <summary>
+		/// Captures the resolved folder query and supplies sparse, position-keyed display pages.
+		/// </summary>
+		/// <remarks>
+		/// Apply the view's flag filter before grouping. The snapshot retains all confirmed
+		/// placements, even though the list displays only one representative per message.
+		/// </remarks>
+		/// <exception cref="InvalidOperationException">
+		/// The query needs scope resolution, server evaluation, ranking or conversation expansion.
+		/// </exception>
+		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken)
+		{
+			return Task.Run (() => {
+				if (!query.CanSearchCache || query.Plan == null || query.SearchesThreads || query.Natural != null)
+					throw new InvalidOperationException (query.Unsupported ?? "Resolve the query to portable message conditions before searching the replica.");
+
+				var (store, folderKey) = binding.Value;
+				var targets = Account == null ? null : ReplicaFilingTargets.Capture (Account.Account, store, folderKey);
+				var plan = query.Plan.WithCondition (query.MembershipFlags (hideDeleted && targets?.MarkDeleted != true));
+				var snapshot = store.CaptureImapResults ([folderKey], query.Field, query.Descending, plan, cancellationToken);
+				var highlights = new MailSearchHighlights (plan);
+
+				return new FolderResult (snapshot.Count, (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
+					using var phase = ActionTiming.Measure ("cache.page");
+					var rows = new Dictionary<int, object> ();
+
+					if (count == 0)
+						return rows;
+
+					foreach (var row in snapshot.ReadRows (start, count, token)) {
+						token.ThrowIfCancellationRequested ();
+						rows.Add (row.Thread.Position, Row (store.AccountId, row, highlights));
+					}
+
+					return rows;
+				}, token)) {
+					Replica = snapshot,
+					UnknownCount = snapshot.Unconfirmed,
+					FilingTargets = snapshot.IsComplete && snapshot.Unconfirmed == 0 && targets?.Revision == snapshot.Revision ? targets : null
+				};
+			}, cancellationToken);
+		}
+
+		/// <summary>
+		/// Projects the representative occurrence without replacing its original result position or UID.
+		/// </summary>
+		internal static InboxRow Row (Guid accountId, ImapListRow row, MailSearchHighlights? highlights)
+		{
+			var thread = row.Thread;
+			var headers = MessageHeaders.FromEnvelope (row.Envelope) with { AccountId = accountId };
+
+			return new InboxRow (thread.MembershipKey, thread.UniqueId, headers, thread.Received.ToLocalTime (),
+				(thread.Flags & MessageFlags.Seen) == 0, row.PreviewText) {
+				ReplicaPosition = thread.Position,
+				Deleted = (thread.Flags & MessageFlags.Deleted) != 0,
+				Flagged = (thread.Flags & MessageFlags.Flagged) != 0,
+				Answered = (thread.Flags & MessageFlags.Answered) != 0,
+				HasAttachments = thread.HasAttachments,
+				MatchingAttachment = highlights?.MatchingAttachment (row.AttachmentNames),
+				ListIdHeader = row.ListIdHeader,
+				ExtrasLoaded = true,
+				Size = row.Size,
+				Importance = row.Importance,
+				MessageId = thread.MessageId,
+				ThreadId = ConversationLayout.ServerThreadId (thread),
+				ThreadReferences = thread.ParentChain.ToArray ()
+			};
+		}
+
+		/// <summary>
+		/// Commits a selection of read-state or follow-up changes without requiring a connection.
+		/// </summary>
+		/// <remarks>
+		/// Supply either half-open backing ranges or explicit rows, including rows from a folded
+		/// conversation. Resolve all of them before one revision-checked commit. Gmail read state
+		/// and stars are shared, so each logical result needs only one verified occurrence.
+		/// </remarks>
+		/// <returns>The durable edit identifiers, in backing result order.</returns>
+		internal async Task<IReadOnlyList<Guid>> QueueFlagsAsync (FolderResult result, (int Start, int End)[] ranges,
+			InboxRow[] rows, MessageFlags flag, bool present, CancellationToken cancellationToken)
+		{
+			if (flag is not (MessageFlags.Seen or MessageFlags.Flagged))
+				throw new ArgumentOutOfRangeException (nameof (flag));
+
+			var (store, page, keys) = await ReadSelectionAsync (result, ranges, rows, cancellationToken).ConfigureAwait (false);
+
+			return store.QueueImapFlagBatch (page, keys, flag, present, cancellationToken);
+		}
+
+		/// <summary>
+		/// Reads the clicked message's effective labels without fetching them for every display row.
+		/// </summary>
+		/// <returns>Shared labels including queued changes, or null for an ordinary IMAP message.</returns>
+		internal async Task<IReadOnlyList<string>?> ReadGmailLabelsAsync (FolderResult result, InboxRow row, CancellationToken cancellationToken)
+		{
+			var (_, page, _) = await ReadSelectionAsync (result, [], [row], cancellationToken).ConfigureAwait (false);
+
+			return page.Messages.Single ().GmailLabels;
+		}
+
+		/// <summary>
+		/// Commits one user label delta per selected logical Gmail message, leaving unrelated
+		/// labels and the verified mailbox occurrences intact.
+		/// </summary>
+		/// <returns>The journal keys in backing result order, available for replay after restart.</returns>
+		internal async Task<IReadOnlyList<Guid>> QueueGmailLabelAsync (FolderResult result, (int Start, int End)[] ranges,
+			InboxRow[] rows, string label, bool present, CancellationToken cancellationToken)
+		{
+			var (store, page, keys) = await ReadSelectionAsync (result, ranges, rows, cancellationToken).ConfigureAwait (false);
+
+			return store.QueueGmailLabelBatch (page, keys, label, present, cancellationToken);
+		}
+
+		/// <summary>
+		/// Commits one complete selection for filing. Hidden replies must be identified by both
+		/// their original backing position and their generation-qualified UID.
+		/// </summary>
+		/// <remarks>
+		/// No server command is sent here. Ordinary moves without MOVE leave the verified copy,
+		/// mark and targeted expunge steps to the journal. Flag-only deletion never queues expunge.
+		/// </remarks>
+		/// <returns>The durable filing operation key, or null for flag-only deletion.</returns>
+		internal async Task<Guid?> QueueFilingAsync (FolderResult result, (int Start, int End)[] ranges, InboxRow[] rows,
+			(int Position, UniqueId Uid)[] replies, ReplicaFiling filing, CancellationToken cancellationToken)
+		{
+			if (result.FilingTargets is not { } targets || !targets.Contains (filing) || filing.Source.Key != binding.Value.Key || filing.Source.Name != Name)
+				throw new InvalidOperationException ("The filing source no longer matches this mailbox.");
+
+			var (store, page, keys) = await ReadSelectionAsync (result, ranges, rows, cancellationToken, replies).ConfigureAwait (false);
+
+			return QueueFiling (store, page, keys, filing, cancellationToken);
+		}
+
+		/// <summary>
+		/// Journals a validated selection with a common destination, including occurrences from several mailboxes.
+		/// </summary>
+		internal static Guid? QueueFiling (OfflineMailStore store, ImapReplicaPage page, Guid[] keys, ReplicaFiling filing, CancellationToken cancellationToken)
+		{
+			if (filing.GmailAction is { } action)
+				return store.QueueGmailFiling (page, keys, action, filing.Destination?.Key, cancellationToken);
+
+			if (filing.Destination is { } destination)
+				return store.QueueImapFiling (page, keys, destination.Key, filing.Move, cancellationToken);
+
+			store.QueueImapDeleted (page, keys, true, cancellationToken);
+
+			return null;
+		}
+
+		/// <summary>
+		/// Checks this operation's receipts after replay, independently of other outstanding edits.
+		/// </summary>
+		/// <returns>A warning for pending, discarded or unverified items, or null for a fully verified selection.</returns>
+		internal string? FilingWarning (ReplicaFiling filing, Guid operation, int count)
+		{
+			var store = binding.Value.Store;
+
+			if (filing.Source.Gmail) {
+				var items = store.ReadGmailFiling (operation);
+
+				if (items.Count != count || items.Any (item => item.Discarded))
+					return Localization.Shell.ReplicaFilingObsolete;
+
+				if (items.FirstOrDefault (item => item.State != null) is { } pending)
+					return pending.Problem ?? Localization.Shell.ReplicaFilingQueued;
+			} else {
+				var items = store.ReadImapFiling (operation);
+
+				if (items.Count != count || items.Any (item => item.Discarded))
+					return Localization.Shell.ReplicaFilingObsolete;
+
+				if (items.FirstOrDefault (item => item.State != null || !item.Delivered || item.Move && item.SourceRemoved != true) is { } pending)
+					return pending.Problem ?? Localization.Shell.ReplicaFilingQueued;
+			}
+
+			return null;
+		}
+
+		async Task<(OfflineMailStore Store, ImapReplicaPage Page, Guid[] Keys)> ReadSelectionAsync (FolderResult result,
+			(int Start, int End)[] ranges, InboxRow[] rows, CancellationToken cancellationToken, (int Position, UniqueId Uid)[]? replies = null)
+		{
+			if ((ranges.Length == 0) == (rows.Length == 0) || rows.Length == 0 && replies is { Length: > 0 })
+				throw new ArgumentException ("Specify either selected replica rows or result ranges.");
+
+			var (store, folderKey) = binding.Value;
+			var selected = rows.Select (row => (Position: row.ReplicaPosition, row.Uid, Key: (Guid?) row.Key))
+				.Concat ((replies ?? []).Select (reply => (Position: (int?) reply.Position, reply.Uid, Key: (Guid?) null)))
+				.OrderBy (row => row.Position).ToArray ();
+			var messages = new List<ImapReplicaMessage> ();
+			ImapReplicaPage? page = null;
+
+			if (rows.Any (row => row.Headers.AccountId != store.AccountId))
+				throw new InvalidOperationException ("The selection belongs to a different account.");
+
+			if (selected.Length != 0) {
+				var runs = new List<(int Start, int End)> ();
+
+				foreach (var row in selected) {
+					if (row.Position is not int position)
+						throw new InvalidOperationException ("The message is not a replica result.");
+
+					if (runs.Count > 0 && runs[^1].End == position)
+						runs[^1] = (runs[^1].Start, position + 1);
+					else
+						runs.Add ((position, position + 1));
+				}
+
+				ranges = runs.ToArray ();
+			}
+
+			int previous = 0;
+
+			foreach (var (start, end) in ranges) {
+				if (start < previous || end <= start || end > result.Count)
+					throw new ArgumentException ("The selected ranges overlap or fall outside the result.", nameof (ranges));
+
+				page = await result.ReadReplicaSelectionAsync (start, end - start, cancellationToken).ConfigureAwait (false);
+				messages.AddRange (page.Messages);
+				previous = end;
+			}
+
+			var keys = new Guid[messages.Count];
+
+			for (int i = 0; i < messages.Count; i++) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				var members = messages[i].Memberships;
+
+				if (members.Count == 0 || members.Any (member => member.FolderKey != folderKey))
+					throw new InvalidOperationException ("The selection belongs to a different mailbox.");
+
+				if (selected.Length != 0) {
+					var row = selected[i];
+					var member = members.FirstOrDefault (m => m.UniqueId.Validity == row.Uid.Validity && m.UniqueId.Id == row.Uid.Id);
+
+					if (row.Position != messages[i].Position || member == null || row.Key.HasValue && member.Key != row.Key)
+						throw new InvalidOperationException ("The selected message changed. Refresh the folder and try again.");
+
+					keys[i] = member.Key;
+				} else {
+					// A grouped Gmail slot displays its newest matching occurrence, not the lowest UID.
+					keys[i] = members.Count == 1 ? members[0].Key : members.MaxBy (member => member.Received)!.Key;
+				}
+			}
+
+			if (page == null)
+				throw new InvalidOperationException ("Select at least one message.");
+
+			return (store, page with { Messages = messages }, keys);
+		}
+
+		/// <summary>
+		/// Opens the complete cached original for a currently active membership in this mailbox.
+		/// </summary>
+		/// <returns>A detached, seekable stream owned by the caller.</returns>
+		/// <exception cref="FileNotFoundException">
+		/// The membership disappeared or only partial content is available.
+		/// </exception>
+		public Stream OpenContent (IFolderEntry row)
+		{
+			return OpenContent (row, CancellationToken.None);
+		}
+
+		Stream OpenContent (IFolderEntry row, CancellationToken cancellationToken)
+		{
+			var (store, folderKey) = binding.Value;
+
+			if (row is not InboxRow message || message.Headers.AccountId != store.AccountId)
+				throw new ArgumentException ("The selected row does not belong to this IMAP account.", nameof (row));
+
+			var stream = new MemoryBlockStream ();
+
+			try {
+				store.CopyImapOriginalTo (folderKey, message.Key, message.Uid, stream, cancellationToken);
+				stream.Position = 0;
+				return stream;
+			} catch {
+				stream.Dispose ();
+				throw;
+			}
+		}
+
+		/// <summary>
+		/// Parses a complete original for the reader, including its attachment descriptors.
+		/// </summary>
+		/// <remarks>
+		/// A cache hit never waits for IMAP. Only a miss on an attached source waits for the
+		/// queue's connection grant. Each verified range survives cancellation and the final
+		/// local read rechecks the exact membership and UID before exposing the bytes.
+		/// </remarks>
+		/// <exception cref="FileNotFoundException">
+		/// The selected original is unavailable offline.
+		/// </exception>
+		public Task<MessageContent> ReadAsync (IFolderEntry row, CancellationToken cancellationToken, ActionTiming timing, MessageReadProgress progress, Task connectionReady)
+		{
+			return Task.Run (async () => {
+				using var stream = await OpenOriginalAsync (row, progress, connectionReady, cancellationToken).ConfigureAwait (false);
+				var received = ((InboxRow) row).Received;
+
+				timing.Mark ("body-open", returned: 1, messageBytes: stream.Length);
+				return MessageContent.Read (stream, cancellationToken, progress, received.HasValue ? (binding.Value.Store.AccountId, received.Value) : null);
+			}, cancellationToken);
+		}
+
+		async Task<Stream> OpenOriginalAsync (IFolderEntry row, MessageReadProgress progress, Task connectionReady, CancellationToken cancellationToken)
+		{
+			try {
+				return OpenContent (row, cancellationToken);
+			} catch (FileNotFoundException) when (Account != null) {
+				progress.Update ("Waiting for IMAP connection");
+
+				await connectionReady.WaitAsync (cancellationToken).ConfigureAwait (false);
+
+				var client = await Account.ClientAsync (cancellationToken).ConfigureAwait (false);
+				var folder = await client.GetFolderAsync (Name, cancellationToken).ConfigureAwait (false);
+				var message = (InboxRow) row;
+				var store = binding.Value.Store;
+				ImapMimeSection part;
+
+				if (!folder.IsOpen)
+					await folder.OpenAsync (FolderAccess.ReadOnly, cancellationToken).ConfigureAwait (false);
+
+				if (folder.FullName != Name || folder.UidValidity != message.Uid.Validity)
+					throw new InvalidOperationException ("The selected message no longer belongs to this mailbox generation.");
+
+				progress.Update ("Downloading message");
+
+				do {
+					part = await store.DownloadImapSectionAsync (store.AccountId, message.Key, folder, string.Empty, int.MaxValue, cancellationToken).ConfigureAwait (false);
+					progress.Report (part.Available, part.Expected);
+				} while (!part.IsComplete);
+
+				return OpenContent (row, cancellationToken);
+			}
+		}
+	}
+}

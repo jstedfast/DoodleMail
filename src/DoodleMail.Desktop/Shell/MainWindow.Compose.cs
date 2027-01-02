@@ -182,7 +182,7 @@ namespace DoodleMail.Desktop {
 					preferred = accounts.FirstOrDefault (a => a.Id == accountId);
 				}
 
-				using var stream = await OpenDraftSourceAsync (GetFolderSource (folder), row);
+				using var stream = await OpenDraftSourceAsync (MessageSource (folder, display), row);
 				using var draft = await Task.Run (() => MimeMessage.Load (stream, MimeContentStorage.Source));
 
 				if (!IsVisible || deliveryStop.IsCancellationRequested || FolderTree.SelectedLocation != location || MessageFolder != folder ||

@@ -370,6 +370,16 @@ namespace DoodleMail.Storage {
 			}
 		}
 
+		internal sealed class GmailLabelQuery : FilterSearchQuery
+		{
+			/// <summary>
+			/// Captures an exact label name for evaluation against shared Gmail state, not IMAP keywords.
+			/// </summary>
+			internal GmailLabelQuery (string label) : base (label)
+			{
+			}
+		}
+
 		sealed class ScopeQuery : FilterSearchQuery
 		{
 			readonly Regex? pattern;
@@ -453,7 +463,34 @@ namespace DoodleMail.Storage {
 			if (with == WithAttachments && without == WithoutAttachments)
 				return this;
 
-			return new MailSearchPlan (with, SamePredicate (with, without) ? with : without, IsStructured) { ReferenceTime = ReferenceTime };
+			return new MailSearchPlan (with, SamePredicate (with, without) ? with : without, IsStructured) {
+				ReferenceTime = ReferenceTime, UsesReplicaLabels = UsesReplicaLabels
+			};
+		}
+
+		/// <summary>
+		/// Requires an additional predicate on the same membership in both attachment branches.
+		/// </summary>
+		/// <remarks>
+		/// Use this for view filters before grouping matching occurrences. The original clock
+		/// still governs relative dates. A restricted plan cannot be replaced by its original
+		/// Gmail search text because that text does not include the added condition.
+		/// </remarks>
+		/// <param name="condition">A predicate supported by the target store, such as unread or flagged.</param>
+		/// <returns>The conjunction, or this plan for an unrestricted view.</returns>
+		public MailSearchPlan WithCondition (SearchQuery condition)
+		{
+			ArgumentNullException.ThrowIfNull (condition);
+
+			if (condition == SearchQuery.All)
+				return this;
+
+			var plan = Combine (this, Both (condition), true);
+
+			plan.ReferenceTime = ReferenceTime;
+			plan.UsesReplicaLabels = UsesReplicaLabels;
+
+			return plan;
 		}
 
 		/// <summary>
@@ -666,6 +703,12 @@ namespace DoodleMail.Storage {
 		}
 
 		/// <summary>
+		/// Gets whether the original expression used local Gmail labels, even if a branch
+		/// was simplified away. Its original text must stay in the selected replica.
+		/// </summary>
+		public bool UsesReplicaLabels { get; private set; }
+
+		/// <summary>
 		/// Gets whether the result message requires a relative internal-date comparison.
 		/// </summary>
 		/// <remarks>
@@ -806,6 +849,45 @@ namespace DoodleMail.Storage {
 		public static MailSearchPlan Parse (string text, SearchSyntax syntax)
 		{
 			return ParseWithSavedSearches (text, syntax, []);
+		}
+
+		/// <summary>
+		/// Parses a folder search for the Gmail replica, including exact tag: names in either
+		/// dialect and label: names in Gmail syntax.
+		/// </summary>
+		/// <remarks>
+		/// Only the replica understands these local label predicates. Resolve account and folder
+		/// conditions before evaluating them. Never submit the plan as an IMAP search.
+		/// In a mixed-account scope, never fall back to sending a label to a different account.
+		/// </remarks>
+		/// <returns>A local plan, or null to use the ordinary parser for ranked, thread or server searches.</returns>
+		/// <exception cref="FormatException">
+		/// The expression is invalid or a mixed-account label search cannot run locally.
+		/// </exception>
+		public static MailSearchPlan? ParseGmailReplica (string text, SearchSyntax syntax, IReadOnlyList<ISavedSearch> searches, bool mixedAccounts = false)
+		{
+			ArgumentNullException.ThrowIfNull (searches);
+
+			var now = DateTimeOffset.UtcNow;
+			var references = new References (searches) { GmailReplica = true };
+			var parser = CreateParser (text, syntax, now.LocalDateTime.Date, references);
+			MailSearchPlan? plan;
+
+			try {
+				plan = parser.Parse ();
+			} catch (UnsupportedSearchOperatorException) {
+				plan = null;
+			}
+
+			if (plan == null || parser.Topic != null || plan.RequiresGmail || plan.RequiresFuzzy || plan.ThreadQueries.Count != 0) {
+				if (mixedAccounts && references.UsesReplicaLabels)
+					throw new FormatException ("A cross-account Gmail label search requires filters that can be evaluated offline.");
+				return null;
+			}
+
+			plan.ReferenceTime = now;
+			plan.UsesReplicaLabels = references.UsesReplicaLabels;
+			return plan;
 		}
 
 		/// <summary>
@@ -1126,6 +1208,16 @@ namespace DoodleMail.Storage {
 			}
 
 			/// <summary>
+			/// Gets whether the outer expression and its saved operands use replica label semantics.
+			/// </summary>
+			internal bool GmailReplica { get; init; }
+
+			/// <summary>
+			/// Records local label operands across saved searches before simplification or server deferral.
+			/// </summary>
+			internal bool UsesReplicaLabels { get; set; }
+
+			/// <summary>
 			/// Counts repeated references too, so a branching chain cannot expand exponentially.
 			/// </summary>
 			internal void CountTokens (int count)
@@ -1368,7 +1460,8 @@ namespace DoodleMail.Storage {
 						if (semanticOnly && key == "semantic")
 							return true;
 
-						if (colon == word.Length - 1 && (offset == text.Length || char.IsWhiteSpace (text[offset])) && MailSearchOperator.Find (key) == null) {
+						if (colon == word.Length - 1 && (offset == text.Length || char.IsWhiteSpace (text[offset])) &&
+							MailSearchOperator.Find (key) == null && !(key == "tag" && references?.GmailReplica == true)) {
 							gmailExtension = true;
 							tokens.Add (new Token (Kind.Word, word.ToString (), start));
 							continue;
@@ -1478,7 +1571,7 @@ namespace DoodleMail.Storage {
 
 				// Gmail's attachment rules and filename tokenization differ from ours.
 				// Only defer attachment checks as part of a native-only expression.
-				bool native = syntax == SearchSyntax.Gmail && !gmailExtension && result.WithAttachments == without &&
+				bool native = syntax == SearchSyntax.Gmail && references?.GmailReplica != true && !gmailExtension && result.WithAttachments == without &&
 					!MimeSearchQuery.ContainsFilter (result.WithAttachments);
 
 				return new MailSearchPlan (result.WithAttachments, without, true, native && translated == null, native ? translated ?? text : null);
@@ -2032,6 +2125,14 @@ namespace DoodleMail.Storage {
 
 			MailSearchPlan Field (string key, string value)
 			{
+				if (references?.GmailReplica == true && (key == "tag" || key == "label" && syntax == SearchSyntax.Gmail)) {
+					if (string.IsNullOrWhiteSpace (value) || value.Any (char.IsControl))
+						throw InvalidValue (key);
+
+					references.UsesReplicaLabels = true;
+					return Both (new GmailLabelQuery (value));
+				}
+
 				var field = MailSearchOperator.Find (key, syntax);
 
 				if (field == null)
@@ -2084,7 +2185,7 @@ namespace DoodleMail.Storage {
 					gmailExtension = true;
 					var id = MailingListId.Normalize (value) ?? throw InvalidValue (key);
 
-					return Both (SearchQuery.HeaderContains ("List-Id", "<" + id + ">"));
+					return Both (new IdentifierSearchQuery ("List-Id", "<" + id + ">"));
 				case "header":
 					int separator = value.IndexOf (':');
 
@@ -2106,7 +2207,7 @@ namespace DoodleMail.Storage {
 					if (field.Name == "messageid")
 						return Both (new IdentifierSearchQuery ("Message-Id", token));
 
-					return Both (new IdentifierSearchQuery ("References", token).Or (SearchQuery.HeaderContains ("In-Reply-To", token)));
+					return Both (new IdentifierSearchQuery ("References", token).Or (new IdentifierSearchQuery ("In-Reply-To", token)));
 				case "subject": return Both (SearchQuery.SubjectContains (value));
 				case "body":
 					gmailExtension = true;
