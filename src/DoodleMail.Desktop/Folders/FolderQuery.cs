@@ -328,10 +328,10 @@ namespace DoodleMail.Desktop {
 		internal (string Name, string Path, string FullName)? ThreadFolder { get; init; }
 
 		/// <summary>
-		/// Gets whether the replica can evaluate this account's query, including deferred
-		/// folder conditions, without a native server search or ranking.
+		/// Gets whether the replica can evaluate this account's filters without a server
+		/// search. A natural topic ranks the filtered candidates separately.
 		/// </summary>
-		internal bool CanSearchReplica => Natural == null && Plan is { RequiresFuzzy: false, RequiresGmail: false } &&
+		internal bool CanSearchReplica => Plan is { RequiresFuzzy: false, RequiresGmail: false } &&
 			(!Plan.RequiresScope || ThreadFolder != null && SearchesThreads);
 
 		/// <summary>

@@ -16,16 +16,19 @@ namespace DoodleMail.Desktop {
 		/// </summary>
 		/// <param name="Entry">The underlying archive or IMAP row, not a cross-folder display wrapper.</param>
 		/// <param name="Account">The cache owner for an IMAP row, or null for local mail.</param>
-		sealed record SimilarMessage (IFolderEntry Entry, MailAccount? Account)
+		/// <param name="Replica">The original mailbox binding for a replica example, otherwise null.</param>
+		internal sealed record SimilarMessage (IFolderEntry Entry, MailAccount? Account, ReplicaFolderSource? Replica)
 		{
 			/// <summary>
-			/// Excludes the original archive content or IMAP cache membership, not other
-			/// messages that happen to share a subject, UID or Internet Message-Id.
+			/// Excludes the original archive content, replica message across Gmail placements,
+			/// or legacy cache membership, not other messages sharing an Internet Message-Id.
 			/// </summary>
 			internal bool IsSource (IFolderEntry candidate)
 			{
-				return (Entry, candidate) switch {
+				return (Entry, Membership (candidate)) switch {
 					(ArchiveRow source, ArchiveRow row) => source.EmailId == row.EmailId,
+					(InboxRow { ReplicaMessageKey: Guid message } source, InboxRow row) =>
+						source.Headers.AccountId == row.Headers.AccountId && message == row.ReplicaMessageKey,
 					(InboxRow source, InboxRow row) => source.Headers.AccountId == row.Headers.AccountId && source.Key == row.Key,
 					_ => false
 				};
@@ -42,7 +45,14 @@ namespace DoodleMail.Desktop {
 
 			var entry = Membership (row);
 			var folder = (row as SearchHit)?.Folder ?? location;
-			var example = new SimilarMessage (entry, entry is InboxRow ? folder.Account : null);
+			var replica = ReplicaContentTarget (row)?.Source;
+
+			if (entry is InboxRow { ReplicaPosition: not null } && replica == null) {
+				Status.Text = Localization.Shell.ReplicaSelectionChanged;
+				return;
+			}
+
+			var example = new SimilarMessage (entry, entry is InboxRow ? folder.Account : null, replica);
 
 			CloseSearchSuggestions ();
 			SetSearchText (description, true);
@@ -53,8 +63,8 @@ namespace DoodleMail.Desktop {
 		async Task<SemanticPrompt> CreateMessagePromptAsync (SimilarMessage example, SemanticSearch ranking, ISemanticEncoder encoder,
 			CancellationToken cancellationToken)
 		{
-			var page = new Dictionary<int, object> { [0] = example.Entry };
-			var bodies = await ReadCachedBodiesAsync (example.Account, page, cancellationToken).ConfigureAwait (false);
+			var bodies = example.Replica != null ? example.Replica.ReadCachedBody ((InboxRow) example.Entry, cancellationToken) :
+				await ReadCachedBodiesAsync (example.Account, new Dictionary<int, object> { [0] = example.Entry }, cancellationToken).ConfigureAwait (false);
 			var index = SemanticIndex.ForAccount (example.Account?.Id, encoder.Profile);
 
 			return ranking.ForMessage ((IMessageListItem) example.Entry, bodies, encoder, cancellationToken, index.Enabled ? index : null);

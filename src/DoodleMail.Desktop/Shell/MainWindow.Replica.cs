@@ -404,7 +404,7 @@ namespace DoodleMail.Desktop
 			});
 		}
 
-		(ReplicaFolderSource Source, InboxRow Row)? PinTarget (IFolderEntry clicked)
+		(ReplicaFolderSource Source, InboxRow Row)? ReplicaContentTarget (IFolderEntry clicked)
 		{
 			if (replicaAccount is not { } owner || search is not { } state || state.Target != location ||
 				!ReferenceEquals (contextMessage, clicked) || !ReferenceEquals (Messages.SelectedItem, clicked) ||
@@ -430,7 +430,7 @@ namespace DoodleMail.Desktop
 			ContextPinContent.IsEnabled = false;
 			ContextPinContent.IsChecked = false;
 
-			if (!singleContextMessage || savingContentPin || PinTarget (clicked) is not { } target)
+			if (!singleContextMessage || savingContentPin || ReplicaContentTarget (clicked) is not { } target)
 				return;
 
 			var cancellationToken = deliveryStop.Token;
@@ -454,7 +454,7 @@ namespace DoodleMail.Desktop
 
 		async void OnPinContent (object? sender, RoutedEventArgs e)
 		{
-			if (!ContextPinContent.IsEnabled || savingContentPin || contextMessage is not { } clicked || PinTarget (clicked) is not { } target) {
+			if (!ContextPinContent.IsEnabled || savingContentPin || contextMessage is not { } clicked || ReplicaContentTarget (clicked) is not { } target) {
 				Status.Text = Localization.Shell.ReplicaSelectionChanged;
 				return;
 			}

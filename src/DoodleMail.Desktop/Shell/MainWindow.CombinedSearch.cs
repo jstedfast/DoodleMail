@@ -299,8 +299,16 @@ namespace DoodleMail.Desktop {
 			return forSimilarity ? bodies.SimilarityCandidates (model.Passages, cancellationToken) : bodies.Passages (model.Passages, cancellationToken);
 		}
 
+		IProgress<int> SemanticProgress (FolderSearch state, string path, int count, CancellationToken cancellationToken)
+		{
+			return new Progress<int> (position => {
+				if (search == state && state.Busy && !cancellationToken.IsCancellationRequested && state.CompletedFolders < state.ListedFolders)
+					Messages.SetSearchFeedback ($"Semantic search in {path}: {position:N0} of {count:N0} cached messages", true);
+			});
+		}
+
 		async Task SearchByMeaningAsync (FolderSearch state, SemanticSearch ranking, string topic, (Location Target, string Path, FolderQuery Query)[] folders,
-			string[] missing, CancellationToken cancellationToken)
+			ReplicaAccount? owner, (Location Target, string Path, FolderQuery Query)[] replica, string[] missing, CancellationToken cancellationToken)
 		{
 			var example = state.SimilarTo;
 			using var encoder = topic.Length == 0 && example == null ? null :
@@ -337,10 +345,7 @@ namespace DoodleMail.Desktop {
 						continue;
 					}
 
-					var progress = new Progress<int> (position => {
-						if (search == state && state.Busy && !cancellationToken.IsCancellationRequested && state.CompletedFolders < state.ListedFolders)
-							Messages.SetSearchFeedback ($"Semantic search in {path}: {position:N0} of {result.Count:N0} cached messages", true);
-					});
+					var progress = SemanticProgress (state, path, result.Count, cancellationToken);
 					var account = source is ImapFolderSource ? target.Account : null;
 					var index = SemanticIndex.ForAccount (account?.Id, encoder.Profile);
 					var (matches, count) = await Task.Run (() => ranking.RankAsync (prompt, result.Count, result.ReadRangeAsync,
@@ -366,9 +371,38 @@ namespace DoodleMail.Desktop {
 
 					scored += count;
 					state.CompletedFolders++;
-				} catch (Exception ex) when (folders.Length > 1 && !cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
+				} catch (Exception ex) when (state.ListedFolders > 1 && !cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 					state.IncompleteAccounts.Add (target.Account?.Id);
 					failures.Add ($"{path}: {ex.Message}");
+				}
+			}
+
+			if (owner != null && replica.Length != 0) {
+				bool hide = hideDeleted;
+
+				try {
+					var captured = await Task.Run (() => new ReplicaSearch (owner, replica, hide, cancellationToken), cancellationToken);
+
+					if (encoder == null || prompt == null) {
+						exact.AddRange (await Task.Run (() => captured.ReadHits (cancellationToken), cancellationToken));
+					} else {
+						var progress = SemanticProgress (state, owner.Account.Label, captured.Snapshot.Count, cancellationToken);
+						var index = SemanticIndex.ForAccount (owner.Account.Id, encoder.Profile);
+						var (matches, count) = await Task.Run (() => captured.RankAsync (ranking, prompt, encoder, progress, cancellationToken,
+							index.Enabled ? index : null, example == null ? null : example.IsSource), cancellationToken);
+
+						foreach (var match in matches)
+							best.Add (((SearchHit) match.Row, match.Score, match.Excerpt));
+
+						best = best.OrderByDescending (item => item.Score).Take (SemanticSearch.Limit).ToList ();
+						scored += count;
+					}
+
+					state.Replica = captured;
+					RecordReplicaCoverage (state, captured, replica.Length, failures);
+				} catch (Exception ex) when (folders.Length > 0 && !cancellationToken.IsCancellationRequested && IsConnectionError (ex)) {
+					state.IncompleteAccounts.Add (owner.Account.Id);
+					failures.Add ($"{owner.Account.Label}: {ex.Message}");
 				}
 			}
 
@@ -422,6 +456,23 @@ namespace DoodleMail.Desktop {
 			state.ListedFolders = folders.Length;
 			Messages.SetSearchFolders (folders.Select (folder => folder.Target).ToArray (), FolderTree.FolderLabel);
 			return folders;
+		}
+
+		static void RecordReplicaCoverage (FolderSearch state, ReplicaSearch search, int folders, List<string> failures)
+		{
+			var account = search.Owner.Account;
+
+			if (search.Complete && !state.IncompleteAccounts.Contains (account.Id)) {
+				state.CompletedFolders += folders;
+				return;
+			}
+
+			state.IncompleteAccounts.Add (account.Id);
+
+			if (!search.Snapshot.IsComplete)
+				failures.Add ($"{account.Label}: {Localization.Shell.ReplicaInventoryIncomplete}");
+			else if (search.Snapshot.Unconfirmed > 0)
+				failures.Add ($"{account.Label}: {string.Format (Localization.Shell.ReplicaUnconfirmed, search.Snapshot.Unconfirmed)}");
 		}
 
 		async Task SearchReplicaAsync (FolderSearch state, ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
@@ -503,16 +554,10 @@ namespace DoodleMail.Desktop {
 				if (!refresh && (discover || !snapshot.Snapshot.IsComplete || scope.Any (item => changedFolders?.Contains (item.Target) == true)))
 					return;
 
-				if (snapshot.Complete && failed == 0) {
-					state.CompletedFolders += scope.Length;
-				} else {
+				if (failed != 0)
 					state.IncompleteAccounts.Add (owner.Account.Id);
 
-					if (!snapshot.Snapshot.IsComplete)
-						failures.Add ($"{owner.Account.Label}: {Localization.Shell.ReplicaInventoryIncomplete}");
-					else if (snapshot.Snapshot.Unconfirmed > 0)
-						failures.Add ($"{owner.Account.Label}: {string.Format (Localization.Shell.ReplicaUnconfirmed, snapshot.Snapshot.Unconfirmed)}");
-				}
+				RecordReplicaCoverage (state, snapshot, scope.Length, failures);
 			} catch (Exception ex) when (!cancellationToken.IsCancellationRequested && (IsConnectionError (ex) || ex is FolderNotFoundException)) {
 				state.MissingAccounts |= discover && replicaFolders.FirstOrDefault ()?.HasListing != true;
 				state.IncompleteAccounts.Add (owner.Account.Id);
@@ -553,18 +598,22 @@ namespace DoodleMail.Desktop {
 					if (owner != null && (replica.Length != 0 || discover)) {
 						folders = folders.Where (item => item.Target.Account != owner.Account).ToArray ();
 
-						if (state.Query.Natural != null || replica.Any (item => !item.Query.CanSearchReplica)) {
+						if (replica.Any (item => !item.Query.CanSearchReplica)) {
 							state.IncompleteAccounts.Add (owner.Account.Id);
 							failures.Add ($"{owner.Account.Label}: {Localization.Shell.ReplicaSearchUnsupported}");
 							replica = [];
 							discover = false;
+						} else if (state.Query.Natural != null && discover && replicaFolders.FirstOrDefault ()?.HasListing != true) {
+							state.MissingAccounts = true;
+							state.IncompleteAccounts.Add (owner.Account.Id);
+							failures.Add ($"{owner.Account.Label}: {Localization.Shell.FolderListsUnavailable}");
 						}
 					}
 
 					// A local description must never enter the IMAP search or server retry paths.
 					if (state.Query.Natural is { } natural && state.Semantics is { } ranking) {
 						try {
-							await SearchByMeaningAsync (state, ranking, natural.Topic, folders, [.. missing, .. failures], token);
+							await SearchByMeaningAsync (state, ranking, natural.Topic, folders, owner, replica, [.. missing, .. failures], token);
 						} catch (Exception ex) when (ex is not OperationCanceledException && (IsConnectionError (ex) || ex is FolderNotFoundException || SemanticModel.IsRuntimeError (ex))) {
 							state.Timing.Mark ("failed");
 

@@ -49,6 +49,12 @@ namespace DoodleMail.Desktop
 		internal MailAccount Account { get; }
 
 		/// <summary>
+		/// Gets the account's shared local store for cache-only workers. Resolve it off the
+		/// UI thread; this does not borrow or create a server session.
+		/// </summary>
+		internal OfflineMailStore Store => store.Value;
+
+		/// <summary>
 		/// Gets the developer-selected account for this process, if enabled.
 		/// </summary>
 		internal static string? SelectedId => DeveloperMode.IsEnabled ? Environment.GetEnvironmentVariable ("DOODLEMAIL_REPLICA_ACCOUNT") : null;

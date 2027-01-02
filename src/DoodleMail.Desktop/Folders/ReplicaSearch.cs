@@ -87,7 +87,7 @@ namespace DoodleMail.Desktop
 			}
 
 			Snapshot = conversation != null ? CaptureConversation (Store, evidence, cancellationToken) :
-				Store.CaptureImapSearch (plans, order.Field, order.Descending, cancellationToken);
+				Store.CaptureImapSearch (plans, order.Field, order.Descending, order.Natural?.Topic.Length > 0, cancellationToken);
 
 			if (Snapshot.Revision != revision)
 				throw new MailboxPositionsChangedException ();
@@ -138,6 +138,61 @@ namespace DoodleMail.Desktop
 		internal SearchHit[] ReadHits (CancellationToken cancellationToken)
 		{
 			return ProjectRows (Snapshot, Hit, cancellationToken);
+		}
+
+		Task<IReadOnlyDictionary<int, object>> ReadCandidatesAsync (int start, int count, CancellationToken cancellationToken)
+		{
+			var rows = Snapshot.ReadRows (start, count, cancellationToken);
+
+			if (rows.Count != count)
+				throw new MailboxPositionsChangedException ();
+
+			return Task.FromResult<IReadOnlyDictionary<int, object>> (rows.ToDictionary (row => row.Thread.Position, row => (object) Hit (row)));
+		}
+
+		CachedBody ReadBodies (IReadOnlyDictionary<int, object> page, CancellationToken cancellationToken)
+		{
+			var items = new List<(int, Guid, Guid, Guid, UniqueId)> (page.Count);
+
+			foreach (var (position, item) in page) {
+				if (item is not SearchHit { Replica: { } binding, Entry: InboxRow row } hit || binding.Search != this ||
+					row.ReplicaPosition != position || row.ReplicaMessageKey != binding.Message || row.Headers.AccountId != Store.AccountId)
+					throw new MailboxPositionsChangedException ();
+
+				items.Add ((position, binding.Message, Owner.Bind (hit.Folder.Folder).Key, row.Key, row.Uid));
+			}
+
+			return CachedBody.ReadReplica (Store, items, cancellationToken);
+		}
+
+		/// <summary>
+		/// Ranks confirmed logical messages on a worker thread, keeping the original search
+		/// binding, representative and refinement fields on each shortlisted hit.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the encoder. Read only complete cached parts after excluding the
+		/// example, and release each page's database handles before encoding its passages.
+		/// Reject a changed inventory or payload revision rather than mixing snapshots.
+		/// </remarks>
+		internal async Task<(SemanticMatch[] Matches, int Scored)> RankAsync (SemanticSearch ranking, SemanticPrompt prompt,
+			ISemanticEncoder encoder, IProgress<int> progress, CancellationToken cancellationToken, SemanticIndex? index,
+			Func<IFolderEntry, bool>? exclude)
+		{
+			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+				throw new MailboxPositionsChangedException ();
+
+			var result = await ranking.RankAsync (prompt, Snapshot.Count, ReadCandidatesAsync, encoder.Encode, progress,
+				cancellationToken, index, (page, stop) => {
+					var bodies = ReadBodies (page, stop);
+
+					return Task.FromResult (exclude == null ? bodies.Passages (encoder.Passages, stop) :
+						bodies.SimilarityCandidates (encoder.Passages, stop));
+				}, exclude).ConfigureAwait (false);
+
+			if (!Snapshot.Read (0, 1, cancellationToken).IsCurrent)
+				throw new MailboxPositionsChangedException ();
+
+			return result;
 		}
 
 		/// <summary>

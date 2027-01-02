@@ -64,6 +64,7 @@ namespace DoodleMail.Desktop {
 		async Task IndexSemanticAccountAsync (LocalStore store, MailAccount? account, ISemanticEncoder model, CancellationToken cancellationToken)
 		{
 			var id = account?.Id ?? Guid.Empty;
+			var owner = replicaAccount?.Account.Id == id ? replicaAccount : null;
 			IProgress<int> progress = new Progress<int> (count => ReportSemanticProgress (id, $"Indexing: {count:N0} messages checked", cancellationToken));
 			var worker = new SemanticIndexer (SemanticIndex.ForAccount (account?.Id, model.Profile), model.Encode, model.Passages, progress.Report);
 
@@ -71,11 +72,13 @@ namespace DoodleMail.Desktop {
 				try {
 					if (account == null)
 						await Task.Run (() => worker.UpdateLocalAsync (store, cancellationToken), cancellationToken);
+					else if (owner != null)
+						await Task.Run (() => worker.UpdateReplicaAsync (owner.Store, cancellationToken), cancellationToken);
 					else
 						await Task.Run (() => worker.UpdateImapAsync (ImapInbox.DirectoryFor (account), id, cancellationToken), cancellationToken);
 
 					ReportSemanticProgress (id, "Complete.", cancellationToken);
-				} catch (Exception ex) when (IsMailError (ex) || SemanticModel.IsRuntimeError (ex)) {
+				} catch (Exception ex) when (IsMailError (ex) || SemanticModel.IsRuntimeError (ex) || owner != null && ex is InvalidOperationException) {
 					ReportSemanticProgress (id, "Indexing will retry: " + ex.Message, cancellationToken);
 				}
 

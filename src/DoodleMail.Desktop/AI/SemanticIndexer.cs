@@ -25,6 +25,7 @@ namespace DoodleMail.Desktop {
 		readonly SemanticIndex? passages;
 		readonly Action<int> progress;
 		(long Changes, DateTime Bodies)? scanned;
+		(Guid Incarnation, long Inventory, long Content)? replicaScanned;
 
 		/// <summary>
 		/// Borrows the encoder for this account and reports the number of cached
@@ -107,6 +108,49 @@ namespace DoodleMail.Desktop {
 
 				newest[key] = first;
 			}
+		}
+
+		/// <summary>
+		/// Warms the selected replica's index once per logical message, even when multiple
+		/// Gmail placements share the same text. Never opens the MailKit cache.
+		/// </summary>
+		/// <remarks>
+		/// The caller owns the store. Each read ends before inference. Only a completed pass
+		/// advances the cursor; later inventory or payload changes schedule another pass.
+		/// A summary-only index ignores payload changes and never reads MIME content.
+		/// </remarks>
+		internal async Task UpdateReplicaAsync (OfflineMailStore store, CancellationToken cancellationToken)
+		{
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			var stamp = store.ReadImapIndexStamp ();
+
+			if (passages == null)
+				stamp.Content = 0;
+
+			if (replicaScanned == stamp)
+				return;
+
+			var folders = store.ReadImapHierarchy (cancellationToken)
+				.Where (folder => folder.HasInventory && (folder.Attributes & FolderAttributes.NoSelect) == 0)
+				.Select (folder => folder.Key).ToArray ();
+
+			if (folders.Length != 0) {
+				var snapshot = store.CaptureImapResults (folders, MailSortField.Date, true, cancellationToken: cancellationToken);
+				int count = 0;
+
+				for (int start = 0; start < snapshot.Count; start += PageSize) {
+					var page = snapshot.ReadRows (start, PageSize, cancellationToken);
+					var rows = page.Select (row => (row.Thread.Position, SemanticSearch.Summary (row.Envelope.Subject ?? "(no subject)", row.PreviewText)));
+					var bodies = passages == null ? new CachedBody () : CachedBody.ReadReplica (store,
+						page.Select (row => (row.Thread.Position, row.MessageKey, row.FolderKey, row.Thread.MembershipKey, row.Thread.UniqueId)).ToArray (), cancellationToken);
+
+					count += page.Count;
+					await SavePageAsync (rows, bodies, count, cancellationToken).ConfigureAwait (false);
+				}
+			}
+
+			replicaScanned = stamp;
 		}
 
 		/// <summary>

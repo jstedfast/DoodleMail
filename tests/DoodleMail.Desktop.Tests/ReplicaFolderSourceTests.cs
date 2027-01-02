@@ -22,6 +22,44 @@ namespace DoodleMail.Desktop.Tests
 	{
 		const string Original = "Subject: Parent\r\nMessage-Id: <m4@example.test>\r\nContent-Type: text/plain\r\n\r\nOffline original\r\n";
 
+		sealed class ReplicaEncoder : ISemanticEncoder
+		{
+			/// <summary>
+			/// Gets the test vector space used by both the worker and foreground search.
+			/// </summary>
+			public EmbeddingProfile Profile { get; } = new EmbeddingProfile ("replica-test", 2);
+
+			/// <summary>
+			/// Gets the inputs that were not already present in the index.
+			/// </summary>
+			internal List<string> Encoded { get; } = [];
+
+			/// <summary>
+			/// Separates the HTML topic from unrelated summaries.
+			/// </summary>
+			public float[] Encode (string text)
+			{
+				Encoded.Add (text);
+				return text.Contains ("Cached", StringComparison.Ordinal) ? [1, 0] : [0, 1];
+			}
+
+			/// <summary>
+			/// Keeps each short fixture part in one passage.
+			/// </summary>
+			public IEnumerable<string> Passages (string text, CancellationToken cancellationToken)
+			{
+				cancellationToken.ThrowIfCancellationRequested ();
+				return [text.Trim ()];
+			}
+
+			/// <summary>
+			/// Releases no native model resources.
+			/// </summary>
+			public void Dispose ()
+			{
+			}
+		}
+
 		sealed class DownloadPeer
 		{
 			const string Plain = "Plain alternative";
@@ -1915,6 +1953,137 @@ namespace DoodleMail.Desktop.Tests
 					MessageContent.Read (warmup, token);
 
 				await read (source, row, directory, token);
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// Indexes only the selected replica, picking up later text without fetching the
+		/// other alternative or using an older snapshot to act on a newly ranked message.
+		/// </summary>
+		[TestCase (false)]
+		[TestCase (true)]
+		public Task SemanticSearchUsesOnlyCommittedReplicaText (bool persistBodies)
+		{
+			var data = new DownloadPeer (64, false);
+
+			return WithReaderAsync (data, async (source, row, directory, token) => {
+				using var encoder = new ReplicaEncoder ();
+				var owner = source.Account!;
+				var account = owner.Account;
+				var inbox = new Location (Destination.Account, account, source.Name);
+				var query = FolderQuery.ByMeaning ("Cached", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook);
+				var index = new SemanticIndex (directory.FullName, account.Id, profile: encoder.Profile) {
+					Storage = persistBodies ? SemanticStorage.Passages : SemanticStorage.Summaries
+				};
+				var progress = new List<int> ();
+				var worker = new SemanticIndexer (index, encoder.Encode, encoder.Passages, progress.Add);
+				var prompt = new SemanticPrompt ("Cached", encoder, token);
+				var ranking = new SemanticSearch ();
+				var before = new ReplicaSearch (owner, [(inbox, "Inbox", query)], true, token);
+
+				encoder.Encoded.Clear ();
+				await worker.UpdateReplicaAsync (owner.Store, token);
+				await worker.UpdateReplicaAsync (owner.Store, token);
+				Assert.That (progress, Is.EqualTo (new[] { 3 }));
+				Assert.That (encoder.Encoded, Does.Contain ("Update\nPreview 7"));
+				Assert.That (source.ReadCachedBody (row, token).MissingImapText, Is.True);
+				Assert.That (data.Transfer.Rounds, Is.Zero);
+
+				using var html = await source.OpenSectionAsync (row, "1.2.2", token);
+
+				Assert.That (before.Snapshot.Read (0, 1, token).IsCurrent, Is.False);
+				Assert.ThrowsAsync<MailboxPositionsChangedException> (() => before.RankAsync (ranking, prompt, encoder, new Progress<int> (), token, index, null));
+				Assert.Throws<InvalidOperationException> (() => source.ReadCachedBody (row with { Uid = new UniqueId (18, row.Uid.Id) }, token));
+				Assert.Throws<InvalidOperationException> (() => source.ReadCachedBody (row with { ReplicaMessageKey = Guid.NewGuid () }, token));
+
+				var partial = source.ReadCachedBody (row, token);
+
+				Assert.That (partial.MissingImapText, Is.True);
+				Assert.That (partial.Parts.Single ().Text.Trim (), Is.EqualTo ("Cached \u00e9"));
+				encoder.Encoded.Clear ();
+				await worker.UpdateReplicaAsync (owner.Store, token);
+				Assert.That (progress.Count, Is.EqualTo (persistBodies ? 2 : 1));
+				Assert.That (encoder.Encoded.Count, Is.EqualTo (persistBodies ? 1 : 0));
+
+				var current = new ReplicaSearch (owner, [(inbox, "Inbox", query)], true, token);
+				var (matches, scored) = await current.RankAsync (new SemanticSearch (), prompt, encoder, new Progress<int> (), token, index, null);
+				var hit = (SearchHit) matches[0].Row;
+
+				Assert.That (scored, Is.EqualTo (2));
+				Assert.That (matches[0].Excerpt, Is.EqualTo ("Cached \u00e9"));
+				Assert.That (hit.Replica?.Search, Is.SameAs (current));
+				Assert.That (((InboxRow) hit.Entry).Key, Is.EqualTo (row.Key));
+				Assert.That (encoder.Encoded, Is.EqualTo (new[] { "Cached \u00e9" }));
+				Assert.That (data.Transfer.Rounds, Is.EqualTo (1));
+				Assert.That (File.Exists (Path.Combine (directory.FullName, "account.db")), Is.False);
+
+				using var original = await source.OpenSectionAsync (row, string.Empty, token);
+				var full = source.ReadCachedBody (row, token);
+
+				Assert.That (full.MissingImapText, Is.False);
+				Assert.That (full.Parts.Select (part => part.Text.Trim ()), Is.EquivalentTo (new[] { "Plain alternative", "Cached \u00e9" }));
+				Assert.Throws<MailboxPositionsChangedException> (() => current.Resolve ([(inbox, row.Uid, (InboxRow) hit.Entry)], token));
+			});
+		}
+
+		/// <summary>
+		/// Ranks one Gmail message once across folders and excludes an example even when
+		/// the combined result displays its other occurrence. No model or live client is needed.
+		/// </summary>
+		[Test]
+		public async Task ReplicaMeaningSearchKeepsGmailBindingsAndExcludesTheLogicalExample ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var listed = new CancellationTokenSource ();
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			using var encoder = new ReplicaEncoder ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var inbox = new Location (Destination.Account, account, "INBOX");
+			var all = inbox with { Folder = "Tous" };
+			var query = FolderQuery.Parse ("semantic:Update", MailSortField.Date, true, FolderFilter.All, SearchSyntax.Gmail, true);
+			var ranking = new SemanticSearch ();
+			var progress = new Progress<int> ();
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, yieldAfterAll: listed);
+			try {
+				using (var client = new ReplicaImapClient ()) {
+					await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+					await owner.KeepAsync (client, token);
+					await owner.SynchronizeAsync ("INBOX", token);
+					await owner.DiscoverAfterSelectionAsync (token);
+					await owner.SynchronizeAsync ("Tous", token);
+				}
+
+				var source = new ReplicaFolderSource (owner, inbox.Folder, true);
+				var filtered = await source.QueryCachedAsync (query with { Filter = FolderFilter.Flagged }, token);
+				var row = (InboxRow) (await filtered.ReadRangeAsync (0, 1, token))[0];
+				var example = new MainWindow.SimilarMessage (row, account, source);
+				var combined = new ReplicaSearch (owner, [(inbox, "Inbox", query), (all, "All Mail", query)], true, token);
+				var prompt = new SemanticPrompt (query.Natural!.Topic, encoder, token);
+				var (matches, scored) = await combined.RankAsync (ranking, prompt, encoder, progress, token, null, null);
+				var hit = (SearchHit) matches[0].Row;
+				var representative = (InboxRow) hit.Entry;
+
+				Assert.That (filtered.Count, Is.EqualTo (1));
+				Assert.That (scored, Is.EqualTo (2));
+				Assert.That (hit.Subject, Is.EqualTo ("Update"));
+				Assert.That (hit.Folder, Is.EqualTo (all));
+				Assert.That (representative.Key, Is.Not.EqualTo (row.Key));
+				Assert.That (combined.Resolve ([(all, representative.Uid, representative)], token).Keys.Single (), Is.EqualTo (representative.Key));
+
+				var byExample = ranking.ForMessage (row, source.ReadCachedBody (row, token), encoder, token);
+				var others = await combined.RankAsync (ranking, byExample, encoder, progress, token, null, example.IsSource);
+
+				Assert.That (others.Scored, Is.EqualTo (1));
+				Assert.That (others.Matches.Single ().Row.Subject, Is.EqualTo ("Parent"));
 			} finally {
 				await peer;
 				directory.Delete (true);

@@ -67,7 +67,7 @@ namespace DoodleMail.Desktop
 		/// representative per message.
 		/// </remarks>
 		/// <exception cref="InvalidOperationException">
-		/// The query needs scope resolution, server evaluation or ranking.
+		/// The query needs scope resolution or server evaluation.
 		/// </exception>
 		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken)
 		{
@@ -320,7 +320,7 @@ namespace DoodleMail.Desktop
 			return (store, page with { Messages = messages }, keys);
 		}
 
-		(OfflineMailStore Store, Guid Folder, Guid Message) PinTarget (InboxRow row)
+		(OfflineMailStore Store, Guid Folder, Guid Message) ContentTarget (InboxRow row)
 		{
 			var (store, folder) = binding.Value;
 
@@ -331,11 +331,22 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
+		/// Reads only the selected example's cached text, rechecking its occurrence even
+		/// if the reader downloaded more content since the list was captured.
+		/// </summary>
+		internal CachedBody ReadCachedBody (InboxRow row, CancellationToken cancellationToken)
+		{
+			var (store, folder, message) = ContentTarget (row);
+
+			return CachedBody.ReadReplica (store, [(0, message, folder, row.Key, row.Uid)], cancellationToken);
+		}
+
+		/// <summary>
 		/// Reads the user's pin for a single displayed occurrence without opening its body or connecting.
 		/// </summary>
 		internal bool IsContentPinned (InboxRow row)
 		{
-			var (store, folder, message) = PinTarget (row);
+			var (store, folder, message) = ContentTarget (row);
 
 			return store.IsImapContentPinned (message, folder, row.Key, row.Uid);
 		}
@@ -349,7 +360,7 @@ namespace DoodleMail.Desktop
 		/// </remarks>
 		internal void SetContentPinned (InboxRow row, bool pinned)
 		{
-			var (store, folder, message) = PinTarget (row);
+			var (store, folder, message) = ContentTarget (row);
 
 			store.SetImapContentPinned (message, folder, row.Key, row.Uid, pinned);
 		}

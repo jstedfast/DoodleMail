@@ -1058,7 +1058,7 @@ namespace DoodleMail.Desktop
 				settings.FolderSortChanged += FolderTree.SetAlphabeticalOrder;
 				settings.ReplicaContentRemoved += id => {
 					if (search is { } state && (state.Target.Account?.Id == id && (state.FullResult ?? state.Cached)?.Replica?.Coverage != null ||
-						state.Replica?.Owner.Account.Id == id && state.Replica.Snapshot.Coverage != null))
+						state.Replica?.Owner.Account.Id == id && (state.Replica.Snapshot.Coverage != null || state.Semantics != null)))
 						StartSortedList (state.Text, preserveViewport: true);
 				};
 				settings.DownloadForSearchChanged += () => {

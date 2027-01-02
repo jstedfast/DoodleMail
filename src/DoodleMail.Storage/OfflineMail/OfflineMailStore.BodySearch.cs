@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using MailKit;
 using Microsoft.Data.Sqlite;
 
 namespace DoodleMail.Storage
@@ -46,6 +47,84 @@ namespace DoodleMail.Storage
 		}
 
 		sealed record BodyTest (Func<string, bool> Matches, bool AllowPrefix, string? Phrase, HashSet<long> Hits);
+
+		/// <summary>
+		/// Reads the account-local change stamp for derived indexes of summaries and cached text.
+		/// </summary>
+		/// <remarks>
+		/// Compare the incarnation as well as the counters. Flag and label edits alone do not
+		/// change the inventory stamp. Remember the pre-scan stamp only after a successful pass.
+		/// </remarks>
+		/// <returns>The database identity, last inventory revision and payload revision.</returns>
+		public (Guid Incarnation, long Inventory, long Content) ReadImapIndexStamp ()
+		{
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = "SELECT last_inventory,content_revision FROM replica WHERE incarnation=$incarnation";
+			cmd.Parameters.AddWithValue ("$incarnation", incarnation);
+
+			using var reader = cmd.ExecuteReader ();
+
+			if (!reader.Read ())
+				throw new InvalidOperationException ("The mail replica was replaced.");
+
+			return (incarnation, reader.GetInt64 (0), reader.GetInt64 (1));
+		}
+
+		/// <summary>
+		/// Decodes the complete, locally available body text parts of a page of IMAP occurrences.
+		/// </summary>
+		/// <remarks>
+		/// Validates every membership in one read transaction, even for shared Gmail content.
+		/// No download, retention change or indexing pass is required. A missing alternative
+		/// does not hide other parts. Prefixes, attachments and related resources are excluded.
+		/// The returned strings are detached from SQLite.
+		/// </remarks>
+		/// <param name="items">Logical message, folder, membership and generation-qualified UID for each row.</param>
+		/// <param name="cancellationToken">Cancels the page without returning partial results.</param>
+		/// <returns>Visible parts and text coverage in input order, including rows with no cached text.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// An occurrence no longer belongs to the specified message, mailbox or replica.
+		/// </exception>
+		public IReadOnlyList<(IReadOnlyList<string> Parts, bool Complete)> ReadImapText (
+			IReadOnlyList<(Guid Message, Guid Folder, Guid Membership, UniqueId Uid)> items, CancellationToken cancellationToken = default)
+		{
+			ArgumentNullException.ThrowIfNull (items);
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			using var db = Open ();
+			using var tx = db.BeginTransaction (deferred: true);
+			using var cmd = Command (tx, string.Empty);
+			var results = new List<(IReadOnlyList<string>, bool)> (items.Count);
+
+			foreach (var (message, folder, membership, uid) in items) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				cmd.Parameters.Clear ();
+				var target = BindContentTarget (cmd, message, ContentMembership (folder, membership, uid));
+
+				if (results.Count == 0) {
+					cmd.CommandText = $"""
+						SELECT m.id,m.body_parts,m.opaque,s.id,s.kind,s.complete
+						FROM messages m LEFT JOIN mime_sections s ON s.message=m.id AND s.complete
+							AND s.kind IN ({(int) ImapSectionKind.BodyText},{(int) ImapSectionKind.Original})
+						WHERE {target} ORDER BY s.kind DESC,s.id
+						""";
+				}
+
+				using var reader = cmd.ExecuteReader ();
+				var body = new BodyEvidence ();
+
+				if (!reader.Read ())
+					throw new InvalidOperationException ("The IMAP occurrence no longer matches the cached message.");
+
+				ReadBodyEvidence (tx, reader, body, true, cancellationToken, collectParts: true);
+				results.Add ((body.Parts, body.State is BodyState.Complete or BodyState.NoText));
+			}
+
+			return results;
+		}
 
 		/// <summary>
 		/// Reads local body coverage independently of any query, without promoting or fetching content.
@@ -162,7 +241,8 @@ namespace DoodleMail.Storage
 				complete, partial, missing, unknown, noText, unavailable);
 		}
 
-		static bool ReadBodyEvidence (SqliteTransaction tx, SqliteDataReader reader, BodyEvidence body, bool search, CancellationToken cancellationToken)
+		static bool ReadBodyEvidence (SqliteTransaction tx, SqliteDataReader reader, BodyEvidence body, bool search, CancellationToken cancellationToken,
+			bool collectParts = false)
 		{
 			long message = reader.GetInt64 (0);
 			int expected = reader.IsDBNull (1) ? -1 : reader.GetInt32 (1);
@@ -190,15 +270,20 @@ namespace DoodleMail.Storage
 
 				int decoded;
 
-				if (reader.GetInt32 (6) == BodyTextVersion && (!search || !reader.GetBoolean (8))) {
+				if (!collectParts && reader.GetInt32 (6) == BodyTextVersion && (!search || !reader.GetBoolean (8))) {
 					decoded = reader.GetInt32 (7);
 				} else {
 					var parts = ReadBodyText (tx, id, expected, true, cancellationToken);
 
 					decoded = parts.Count;
 
-					if (search)
+					if (search) {
+						// A fully decoded original already includes any separately cached alternatives.
+						if (collectParts && original && decoded == expected)
+							body.Parts.Clear ();
+
 						body.Parts.AddRange (parts);
+					}
 				}
 
 				// The original overlaps separately downloaded parts; never add the two counts.

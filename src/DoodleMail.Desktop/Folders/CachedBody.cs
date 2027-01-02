@@ -369,6 +369,29 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Reads verified replica occurrences, preserving the caller's sparse page positions.
+		/// Missing sections leave the summary eligible for ranking. The returned text needs
+		/// neither a live IMAP connection nor a database lease during inference.
+		/// </summary>
+		internal static CachedBody ReadReplica (OfflineMailStore store,
+			IReadOnlyList<(int Position, Guid Message, Guid Folder, Guid Membership, UniqueId Uid)> rows, CancellationToken cancellationToken)
+		{
+			var bodies = new CachedBody ();
+			var items = rows.Select (row => (row.Message, row.Folder, row.Membership, row.Uid)).ToArray ();
+			var page = store.ReadImapText (items, cancellationToken);
+
+			for (int i = 0; i < page.Count; i++) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				bodies.MissingImapText |= !page[i].Complete;
+				foreach (var text in page[i].Parts)
+					bodies.Collect (rows[i].Position, text);
+			}
+
+			return bodies;
+		}
+
+		/// <summary>
 		/// Reads an offline membership's original or available text sections. The caller
 		/// keeps the cache lease alive for the read, not for subsequent inference.
 		/// </summary>

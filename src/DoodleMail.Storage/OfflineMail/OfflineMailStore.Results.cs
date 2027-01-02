@@ -73,6 +73,26 @@ namespace DoodleMail.Storage
 		public ImapResultSnapshot CaptureImapSearch (IReadOnlyDictionary<Guid, MailSearchPlan> plans, MailSortField field,
 			bool descending, CancellationToken cancellationToken = default)
 		{
+			return CaptureImapSearch (plans, field, descending, false, cancellationToken);
+		}
+
+		/// <summary>
+		/// Captures the confirmed account results for a caller that may rank them using cached bodies.
+		/// </summary>
+		/// <remarks>
+		/// Body predicates always track content. When ranking also depends on cached text, check
+		/// the page's currency after scoring and before publishing or acting on the shortlist.
+		/// No database transaction survives capture.
+		/// </remarks>
+		/// <param name="plans">Portable predicates resolved separately for each mailbox.</param>
+		/// <param name="field">Primary order before ranking.</param>
+		/// <param name="descending">Whether to reverse the primary order.</param>
+		/// <param name="trackContent">Invalidate the snapshot on content changes even for metadata-only predicates.</param>
+		/// <param name="cancellationToken">Cancels capture without returning a partial order.</param>
+		/// <returns>The ordered logical results and their exact matching placements.</returns>
+		public ImapResultSnapshot CaptureImapSearch (IReadOnlyDictionary<Guid, MailSearchPlan> plans, MailSortField field,
+			bool descending, bool trackContent, CancellationToken cancellationToken)
+		{
 			ArgumentNullException.ThrowIfNull (plans);
 
 			cancellationToken.ThrowIfCancellationRequested ();
@@ -86,7 +106,7 @@ namespace DoodleMail.Storage
 				throw new ArgumentException ("Resolve all mailbox conditions from the same query.", nameof (plans));
 
 			return new ImapResultSnapshot (this, plans.Keys.ToArray (), field, descending, first, cancellationToken,
-				plans.Values.All (plan => plan == first) ? null : plans);
+				plans.Values.All (plan => plan == first) ? null : plans, trackContent: trackContent);
 		}
 
 		/// <summary>
@@ -98,6 +118,7 @@ namespace DoodleMail.Storage
 			readonly Guid[] folders;
 			readonly long[] members;
 			readonly int[]? starts;
+			readonly long? contentRevision;
 
 			/// <summary>
 			/// Captures non-reusable membership row IDs under a single read revision.
@@ -105,7 +126,7 @@ namespace DoodleMail.Storage
 			/// </summary>
 			internal ImapResultSnapshot (OfflineMailStore store, IReadOnlyCollection<Guid> folders, MailSortField field,
 				bool descending, MailSearchPlan? plan, CancellationToken cancellationToken, IReadOnlyDictionary<Guid, MailSearchPlan>? resolved = null,
-				ConversationMatches? conversation = null)
+				ConversationMatches? conversation = null, bool trackContent = false)
 			{
 				this.store = store;
 				this.folders = folders.ToArray ();
@@ -166,6 +187,7 @@ namespace DoodleMail.Storage
 				}
 
 				cancellationToken.ThrowIfCancellationRequested ();
+				contentRevision = trackContent ? scope.ContentRevision : Coverage?.ContentRevision;
 				members = ids.ToArray ();
 			}
 
@@ -179,6 +201,7 @@ namespace DoodleMail.Storage
 				Descending = original.Descending;
 				Unconfirmed = original.Unconfirmed;
 				Coverage = original.Coverage;
+				contentRevision = original.contentRevision;
 				this.members = members;
 				this.starts = starts;
 			}
@@ -431,7 +454,7 @@ namespace DoodleMail.Storage
 					_ => throw new InvalidOperationException ("Unsupported mailbox sort field.")
 				};
 
-				if (scope.Revision != Revision || Coverage != null && scope.ContentRevision != Coverage.ContentRevision)
+				if (scope.Revision != Revision || contentRevision.HasValue && scope.ContentRevision != contentRevision)
 					throw new InvalidOperationException ("The mailbox changed before the merge.");
 
 				if (starts != null) {
@@ -520,8 +543,8 @@ namespace DoodleMail.Storage
 				cancellationToken.ThrowIfCancellationRequested ();
 
 				return new ImapReplicaPage (Incarnation, scope.Revision, scope.Complete, messages) {
-					ContentRevision = Coverage?.ContentRevision,
-					IsCurrent = Revision == scope.Revision && (Coverage == null || Coverage.ContentRevision == scope.ContentRevision)
+					ContentRevision = contentRevision,
+					IsCurrent = Revision == scope.Revision && (!contentRevision.HasValue || contentRevision == scope.ContentRevision)
 				};
 			}
 

@@ -56,7 +56,7 @@ namespace DoodleMail.Desktop
 			public bool Combined {
 				get {
 					return Target.Kind == Destination.UnifiedInbox || Area.Scope != SearchScope.CurrentFolder ||
-						Semantics != null && source is ImapFolderSource;
+						Semantics != null && source is ImapFolderSource or ReplicaFolderSource;
 				}
 			}
 
@@ -629,6 +629,7 @@ namespace DoodleMail.Desktop
 			var folder = unified ? null : GetListSource (location, query, area.Scope == SearchScope.CurrentFolder ? replica : null);
 			bool wasReplica = search is { Combined: false, Folder: ReplicaFolderSource };
 			bool refresh = changedFolders?.Contains (location) == true;
+			bool sortMatches = semantic && (sortPreview != null || sameSearch && search?.SortMatches == true);
 
 			if (folder is ReplicaFolderSource || wasReplica) {
 				// Legacy previews cannot supply replica membership identities, or vice versa.
@@ -638,16 +639,16 @@ namespace DoodleMail.Desktop
 			}
 
 			// A folder open resets search. Re-sorting or filtering a complete inventory needs no IMAP grant.
-			if (folder is ReplicaFolderSource)
+			if (!semantic && folder is ReplicaFolderSource)
 				refresh |= !wasReplica || search?.Target != location || search.ReplicaRefreshPending || search.Cached?.Replica?.IsComplete != true;
 
 			var state = search = new FolderSearch (location, folder, query, timing) {
 				Area = area,
-				ReplicaRefreshPending = folder is ReplicaFolderSource && refresh,
+				ReplicaRefreshPending = !semantic && folder is ReplicaFolderSource && refresh,
 				ReplicaWarning = folder is ReplicaFolderSource && !refresh ? search?.ReplicaWarning : null,
 				Semantics = semantic ? (search?.Target == location && search.Area == area ? search.Semantics : null) ?? new SemanticSearch () : null,
 				SimilarTo = similarTo,
-				SortMatches = semantic && (sortPreview != null || sameSearch && search?.SortMatches == true),
+				SortMatches = sortMatches,
 				FolderPreview = query.IsFiltered ? preview : null,
 				RetriedMailboxWindow = retryingMailboxWindow,
 				ShowingSortPreview = sortPreview is { Length: > 0 } || preserveViewport,
