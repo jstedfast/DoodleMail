@@ -938,7 +938,7 @@ namespace DoodleMail.Desktop.Tests
 				tree.UpdateBranches (other, Array.Empty<ImapFolderInfo> ());
 
 				foreach (var (text, syntax) in new[] { ("label:Work", SearchSyntax.Gmail), ("tag:Work", SearchSyntax.Outlook),
-					("query:Tagged", SearchSyntax.Outlook) }) {
+					("query:Tagged", SearchSyntax.Outlook), ("thread:(query:Tagged)", SearchSyntax.Outlook) }) {
 					var plan = MailSearchPlan.ParseGmailReplica (text, syntax, [saved], mixedAccounts: true)!;
 					var query = FolderQuery.ForGmailReplica (account.Id, plan, true, text, MailSortField.Date, true, FolderFilter.All, syntax, [saved]);
 					var folder = tree.SearchFolders (target, area, query).Single ();
@@ -1004,6 +1004,11 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (hits.Select (hit => hit.Folder), Is.EqualTo (new[] { projects, inbox }));
 				Assert.That (hits[0].MessageId, Is.EqualTo (hits[1].MessageId));
 				Assert.That (hits[0].Replica?.Message, Is.Not.EqualTo (hits[1].Replica?.Message));
+				var thread = FolderQuery.Parse ("thread:(subject:Update)", MailSortField.Date, true, FolderFilter.All, SearchSyntax.Outlook, true);
+				var copies = new ReplicaSearch (owner, [(inbox, "Inbox", thread), (projects, "Projects", thread)], true, token);
+
+				Assert.That (copies.ReadHits (token).Select (hit => hit.Replica?.Message),
+					Is.EquivalentTo (hits.Select (hit => hit.Replica?.Message)));
 				var context = search.ReadContext ([(inbox, "Inbox"), (projects, "Projects")], hits, hits[0], true, token);
 
 				Assert.That (context.Cards, Is.EquivalentTo (hits));
@@ -1018,6 +1023,114 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (File.Exists (Path.Combine (directory.FullName, "account.db")), Is.False);
 			} finally {
 				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A read parent in Inbox and a label placement in All Mail can satisfy different thread
+		/// conditions. Only the unread placement selected by the outer folder is an action target.
+		/// </summary>
+		[AvaloniaTest]
+		public async Task ConversationSearchResolvesEachMailboxBeforeGmailGrouping ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			using var listed = new CancellationTokenSource ();
+			using var listener = new TcpListener (IPAddress.Loopback, 0);
+			using var reader = new ReaderConnection ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+			var account = new MailAccount (Guid.NewGuid (), MailHost.Gmail, "test", "example.test", 993);
+			var owner = new ReplicaAccount (account, directory.FullName, new AccountBook (directory.FullName), reader);
+			var inbox = new Location (Destination.Account, account, "INBOX");
+			var all = inbox with { Folder = "Tous" };
+			var area = new SearchArea (SearchScope.CurrentAccount, false);
+			const string text = "folder:Tous thread:(folder:Inbox subject:Parent label:Work) thread:(folder:Tous ext:pdf) -thread:(subject:Discard)";
+			var plan = MailSearchPlan.ParseGmailReplica (text, SearchSyntax.Gmail, [])!;
+			var query = FolderQuery.ForGmailReplica (account.Id, plan, false, text, MailSortField.Date, true, FolderFilter.Unread, SearchSyntax.Gmail, []);
+
+			listener.Start ();
+			var peer = ServeAsync (listener, token, yieldAfterAll: listed);
+			try {
+				using var archive = new LocalStore (directory.FullName);
+				var tree = new FolderTreeView (new Preferences (Path.Combine (directory.FullName, "settings.json")));
+
+				archive.Connect ("localhost");
+				tree.Populate ([account], archive.GetFolders (), []);
+				using (var client = new ReplicaImapClient ()) {
+					await client.ConnectAsync ("127.0.0.1", ((IPEndPoint) listener.LocalEndpoint).Port, SecureSocketOptions.None, token);
+					await owner.KeepAsync (client, token);
+					await owner.SynchronizeAsync ("INBOX", token);
+					await owner.DiscoverAfterSelectionAsync (token);
+					tree.UpdateBranches (account, owner.ReadFolders ().Where (folder => folder.FullName is "INBOX" or "Tous").ToArray ());
+					var negative = FolderQuery.Parse ("-thread:(folder:Tous)", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook, true);
+					var incomplete = new ReplicaSearch (owner, tree.SearchFolders (inbox, area, negative).ToArray (), true, token);
+
+					Assert.That (incomplete.Snapshot.IsComplete, Is.False);
+					Assert.That (incomplete.ReadHits (token), Is.Empty);
+					await owner.SynchronizeAsync ("Tous", token);
+				}
+
+				var scope = tree.SearchFolders (inbox, area, query).ToArray ();
+				var search = new ReplicaSearch (owner, scope, true, token);
+				var hit = search.ReadHits (token).Single ();
+				var row = (InboxRow) hit.Entry;
+				var (page, keys) = search.Resolve ([(all, row.Uid, row)], token);
+				var member = page.Messages.Single ().Memberships.Single ();
+
+				Assert.That (search.Complete, Is.True);
+				Assert.That (hit.Folder, Is.EqualTo (all));
+				Assert.That (hit.Subject, Is.EqualTo ("Update"));
+				Assert.That (member.FolderKey, Is.EqualTo (owner.Bind ("Tous").Key));
+				Assert.That ((member.UniqueId.Validity, member.UniqueId.Id), Is.EqualTo ((18u, 5u)));
+				Assert.That (keys.Single (), Is.EqualTo (row.Key));
+				Assert.Throws<MailboxPositionsChangedException> (() => search.Resolve ([(inbox, row.Uid, row)], token));
+				Assert.That (new ReplicaSearch (owner, scope, false, token).ReadHits (token), Is.Empty);
+
+				var uncertain = FolderQuery.Parse ("thread:(subject:Parent) (folder:Tous OR body:missing)", MailSortField.Date, true,
+					FolderFilter.All, SearchSyntax.Outlook, true);
+				var partial = new ReplicaSearch (owner, tree.SearchFolders (inbox, area, uncertain).ToArray (), true, token);
+
+				Assert.That (partial.Snapshot.Unconfirmed, Is.EqualTo (1));
+				Assert.That (partial.ReadHits (token).Single ().Folder, Is.EqualTo (all));
+				Assert.That (partial.Snapshot.Read (0, 1, token).Messages.Single ().Memberships.Single ().Key, Is.EqualTo (row.Key));
+				Assert.That (partial.Targets (all), Is.Null);
+				Assert.Throws<InvalidOperationException> (() => partial.Resolve ([(all, row.Uid, row)], token));
+			} finally {
+				await peer;
+				directory.Delete (true);
+			}
+		}
+
+		/// <summary>
+		/// A confirmed body hit on a read parent settles the group for unread replies. A missing
+		/// reply body cannot establish a negative, even for the parent whose body is available.
+		/// </summary>
+		[Test]
+		public async Task ReplicaThreadBodyEvidenceSurvivesNegationAndViewFilters ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var folder = Guid.NewGuid ();
+			var directory = Directory.CreateTempSubdirectory ();
+			var token = stop.Token;
+
+			try {
+				var store = new OfflineMailStore (directory.FullName, Guid.NewGuid ());
+				var source = new ReplicaFolderSource (store, folder, "INBOX", true);
+				var positive = FolderQuery.Parse ("thread:(body:Offline)", MailSortField.Subject, false, FolderFilter.Unread, SearchSyntax.Outlook, true);
+				var negative = FolderQuery.Parse ("NOT thread:(body:missing)", MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook, true);
+
+				await PopulateAsync (store, folder, token);
+				var found = await source.QueryCachedAsync (positive, token);
+				var undecided = await source.QueryCachedAsync (negative, token);
+
+				Assert.That (found.UnknownCount, Is.Zero);
+				Assert.That (found.Replica!.Coverage, Is.Not.Null);
+				Assert.That ((await found.ReadReplicaSelectionAsync (0, found.Count, token)).Messages.Single ().Memberships.Single ().UniqueId.Id, Is.EqualTo (7));
+				Assert.That (undecided.Count, Is.Zero);
+				Assert.That (undecided.UnknownCount, Is.EqualTo (2));
+				Assert.That (undecided.CoverageWarning, Is.Not.Null);
+			} finally {
 				directory.Delete (true);
 			}
 		}

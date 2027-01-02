@@ -75,15 +75,16 @@ namespace DoodleMail.Desktop {
 
 			if (replicaAccount is { } owner) {
 				var scope = folders.Where (folder => folder.Target.Account == owner.Account).ToArray ();
+				bool needsListing = ReplicaSearch.NeedsListing (owner.Account, replicaFolders, target, saved.Area, search);
 
-				complete &= !ReplicaSearch.NeedsListing (owner.Account, replicaFolders, target, saved.Area, search);
+				complete &= !needsListing;
 
 				if (scope.Length > 0) {
 					var hide = hideDeleted;
 
 					folders = folders.Where (folder => folder.Target.Account != owner.Account).ToArray ();
 
-					if (scope.All (folder => folder.Query.CanSearchCache && !folder.Query.SearchesThreads)) {
+					if (!(needsListing && scope[0].Query.SearchesThreads) && scope.All (folder => folder.Query.CanSearchReplica)) {
 						var replica = await Task.Run (() => new ReplicaSearch (owner, scope, hide, cancellationToken), cancellationToken);
 
 						complete &= replica.Complete;

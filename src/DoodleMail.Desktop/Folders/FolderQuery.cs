@@ -322,6 +322,19 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Gets the mailbox names captured from the tree for resolving each conversation
+		/// condition separately, without narrowing the account's evidence to result folders.
+		/// </summary>
+		internal (string Name, string Path, string FullName)? ThreadFolder { get; init; }
+
+		/// <summary>
+		/// Gets whether the replica can evaluate this account's query, including deferred
+		/// folder conditions, without a native server search or ranking.
+		/// </summary>
+		internal bool CanSearchReplica => Natural == null && Plan is { RequiresFuzzy: false, RequiresGmail: false } &&
+			(!Plan.RequiresScope || ThreadFolder != null && SearchesThreads);
+
+		/// <summary>
 		/// Keeps the original text, sort order and filter while applying a source-specific plan.
 		/// </summary>
 		internal FolderQuery WithPlan (MailSearchPlan plan)
@@ -330,11 +343,20 @@ namespace DoodleMail.Desktop {
 		}
 
 		/// <summary>
+		/// Resolves a single message predicate against the captured mailbox, leaving other
+		/// conditions free to match different folders in the conversation.
+		/// </summary>
+		internal MailSearchPlan ThreadCondition (MailSearchPlan operand)
+		{
+			return ThreadFolder is { } folder && operand.RequiresScope ? operand.ForFolder (folder.Name, folder.Path, folder.FullName) : operand;
+		}
+
+		/// <summary>
 		/// Evaluates a conversation condition without the outer view's membership filter.
 		/// </summary>
 		internal FolderQuery ForThread (MailSearchPlan operand)
 		{
-			return WithPlan (operand) with { Filter = FolderFilter.All };
+			return WithPlan (ThreadCondition (operand)) with { Filter = FolderFilter.All, ThreadFolder = null };
 		}
 
 		/// <summary>

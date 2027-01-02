@@ -51,6 +51,117 @@ namespace DoodleMail.Storage
 		}
 
 		/// <summary>
+		/// Keeps the exact confirmed and undecided membership IDs until ordering and Gmail grouping.
+		/// </summary>
+		internal sealed record ConversationMatches (long Revision, ImapBodyCoverage? Coverage, long[] Hits, long[] Unknown);
+
+		/// <summary>
+		/// Evaluates a conversation filter over the visible occurrences of one account.
+		/// </summary>
+		/// <remarks>
+		/// Resolve each condition per folder, not the outer expression. Every visible occurrence
+		/// can supply evidence independently of the view filter. An incomplete inventory returns
+		/// an incomplete empty snapshot because a missing reply could change any conversation.
+		/// The threading callback runs without a database lease. Ordering rechecks the inventory
+		/// and relevant body revision before grouping confirmed Gmail placements.
+		/// </remarks>
+		/// <param name="filter">The submitted expression including the result view filter.</param>
+		/// <param name="folders">Resolved conditions in filter order and deletion visibility per mailbox key.</param>
+		/// <param name="buildIndex">Groups the detached thread rows by their zero-based occurrence positions.</param>
+		/// <param name="field">Primary sort key of the confirmed matches.</param>
+		/// <param name="descending">Whether to reverse the primary order.</param>
+		/// <param name="cancellationToken">Cancels the scan, expansion or ordering without publishing a partial result.</param>
+		/// <returns>A pageable result retaining the exact matching occurrences and evidence revision.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The inventory or relevant content changed during conversation expansion.
+		/// </exception>
+		public ImapResultSnapshot CaptureImapConversation (MailSearchPlan.ConversationFilter filter,
+			IReadOnlyDictionary<Guid, (MailSearchPlan[] Conditions, bool HideDeleted)> folders,
+			Func<IReadOnlyList<ImapThreadRow>, CancellationToken, MailThreadIndex<int>> buildIndex,
+			MailSortField field, bool descending, CancellationToken cancellationToken = default)
+		{
+			ArgumentNullException.ThrowIfNull (filter);
+			ArgumentNullException.ThrowIfNull (folders);
+			ArgumentNullException.ThrowIfNull (buildIndex);
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			var reference = filter.Conditions.FirstOrDefault ()?.ReferenceTime ?? default;
+
+			if (folders.Count == 0 || folders.Values.Any (folder => folder.Conditions == null ||
+				folder.Conditions.Length != filter.Conditions.Count || folder.Conditions.Any (plan => plan == null || plan.ReferenceTime != reference)))
+				throw new ArgumentException ("Resolve every mailbox condition from the same conversation query.", nameof (folders));
+
+			var keys = folders.Keys.ToArray ();
+			var ids = new List<long> ();
+			var rows = new List<ImapThreadRow> ();
+			var hits = filter.Conditions.Select (_ => new HashSet<int> ()).ToArray ();
+			var unknown = filter.Conditions.Select (_ => new HashSet<int> ()).ToArray ();
+			ImapBodyCoverage? coverage = null;
+			ImapScope scope;
+
+			using (var db = Open ())
+			using (var tx = db.BeginTransaction (deferred: true))
+			using (var cmd = Command (tx, string.Empty))
+			using (cancellationToken.Register (() => SQLitePCL.raw.sqlite3_interrupt (db.Handle))) {
+				try {
+					scope = ReadScope (tx, keys);
+
+					if (scope.Complete) {
+						var search = new ImapSearch (cmd, reference);
+
+						search.PrepareConversation (scope.Keys, folders);
+
+						if (search.Tests.Count != 0)
+							coverage = ReadBodyCoverage (tx, scope, search.Tests, search.Exhaustive, cancellationToken);
+
+						using var reader = cmd.ExecuteReader ();
+
+						while (reader.Read ()) {
+							cancellationToken.ThrowIfCancellationRequested ();
+
+							var folder = reader.GetGuid (13);
+							if (folders[folder].HideDeleted && ((MessageFlags) reader.GetInt32 (2) & MessageFlags.Deleted) != 0)
+								continue;
+
+							var uid = new UniqueId ((uint) reader.GetInt64 (11), (uint) reader.GetInt64 (12));
+							int position = ids.Count;
+
+							ids.Add (reader.GetInt64 (0));
+							rows.Add (ReadThreadRow (reader, position, uid, folder));
+
+							for (int i = 0; i < hits.Length; i++) {
+								if (reader.IsDBNull (14 + i))
+									unknown[i].Add (position);
+								else if (reader.GetBoolean (14 + i))
+									hits[i].Add (position);
+							}
+						}
+					}
+				} catch (SqliteException ex) when (ex.SqliteErrorCode == SQLitePCL.raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) {
+					throw new OperationCanceledException (null, ex, cancellationToken);
+				}
+			}
+
+			cancellationToken.ThrowIfCancellationRequested ();
+
+			ConversationMatches matches;
+
+			if (rows.Count != 0) {
+				var index = buildIndex (rows, cancellationToken);
+				var pending = new List<long> ();
+				var selected = filter.SelectConfirmed (index, Enumerable.Range (0, rows.Count), hits, unknown,
+					position => pending.Add (ids[position]), cancellationToken);
+
+				matches = new ConversationMatches (scope.Revision, coverage, selected.Matches.Select (position => ids[position]).ToArray (), pending.ToArray ());
+			} else {
+				matches = new ConversationMatches (scope.Revision, coverage, [], []);
+			}
+
+			return new ImapResultSnapshot (this, keys, field, descending, null, cancellationToken, conversation: matches);
+		}
+
+		/// <summary>
 		/// Opens a short-lived, consistent read of one folder's conversation inputs.
 		/// </summary>
 		/// <remarks>

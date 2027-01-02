@@ -33,7 +33,8 @@ namespace DoodleMail.Desktop
 		}
 
 		/// <summary>
-		/// Captures a cache-only search on a worker thread. The tree has already resolved each folder's conditions.
+		/// Captures a cache-only search on a worker thread. For conversation filters the tree
+		/// supplies the names needed to resolve each operand independently on this thread.
 		/// </summary>
 		internal ReplicaSearch (ReplicaAccount owner, (Location Target, string Path, FolderQuery Query)[] scope,
 			bool hideDeleted, CancellationToken cancellationToken)
@@ -47,18 +48,31 @@ namespace DoodleMail.Desktop
 			Store = owner.Bind (scope[0].Target.Folder).Store;
 
 			var inventory = ReplicaFilingTargets.CaptureSearch (owner.Account, Store, out long revision);
+			var order = scope[0].Query;
+			var conversation = order.Plan is { } submitted && order.SearchesThreads ? new MailSearchHighlights (submitted) : null;
+			var evidence = new List<(Guid Key, FolderQuery Query, bool HideDeleted)> ();
 			var plans = new Dictionary<Guid, MailSearchPlan> ();
 			var filters = new Dictionary<(MailSearchPlan, FolderFilter, bool), (MailSearchPlan Plan, MailSearchHighlights Highlights)> ();
 
 			foreach (var (target, path, query) in scope) {
 				cancellationToken.ThrowIfCancellationRequested ();
 
-				if (!query.CanSearchCache || query.Plan == null || query.SearchesThreads || query.Natural != null)
+				if (!query.CanSearchReplica || query.Plan == null)
 					throw new InvalidOperationException (query.Unsupported ?? "Resolve the query before searching the replica.");
 
 				var key = owner.Bind (target.Folder).Key;
 				var filing = inventory.GetValueOrDefault (key);
 				bool hide = hideDeleted && filing?.MarkDeleted != true;
+
+				if (filing != null)
+					targets.Add (target, filing);
+
+				if (conversation != null) {
+					evidence.Add ((key, query, hide));
+					folders.Add (key, (target, path, conversation));
+					continue;
+				}
+
 				var filter = (query.Plan, query.Filter, hide);
 
 				if (!filters.TryGetValue (filter, out var resolved)) {
@@ -70,14 +84,10 @@ namespace DoodleMail.Desktop
 
 				plans.Add (key, resolved.Plan);
 				folders.Add (key, (target, path, resolved.Highlights));
-
-				if (filing != null)
-					targets.Add (target, filing);
 			}
 
-			var order = scope[0].Query;
-
-			Snapshot = Store.CaptureImapSearch (plans, order.Field, order.Descending, cancellationToken);
+			Snapshot = conversation != null ? CaptureConversation (Store, evidence, cancellationToken) :
+				Store.CaptureImapSearch (plans, order.Field, order.Descending, cancellationToken);
 
 			if (Snapshot.Revision != revision)
 				throw new MailboxPositionsChangedException ();
@@ -149,11 +159,50 @@ namespace DoodleMail.Desktop
 			return hits;
 		}
 
-		MailThreadIndex<int> ReadThreadIndex (CancellationToken cancellationToken)
+		/// <summary>
+		/// Expands thread operands across visible occurrences before applying the result filter
+		/// and choosing a representative for each matching Gmail message.
+		/// </summary>
+		internal static OfflineMailStore.ImapResultSnapshot CaptureConversation (OfflineMailStore store,
+			IReadOnlyList<(Guid Key, FolderQuery Query, bool HideDeleted)> scope, CancellationToken cancellationToken)
+		{
+			var query = scope[0].Query;
+			var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
+			var filter = new MailSearchPlan.ConversationFilter (plan, query.Filter);
+			var folders = new Dictionary<Guid, (MailSearchPlan[] Conditions, bool HideDeleted)> ();
+
+			foreach (var (key, folder, hide) in scope) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (folder.Plan != plan || folder.Filter != query.Filter)
+					throw new ArgumentException ("Resolve the same conversation query for every mailbox.", nameof (scope));
+
+				folders.Add (key, (filter.Conditions.Select (folder.ThreadCondition).ToArray (), hide));
+			}
+
+			return store.CaptureImapConversation (filter, folders, BuildThreadIndex, query.Field, query.Descending, cancellationToken);
+		}
+
+		static MailThreadIndex<int> BuildThreadIndex (IEnumerable<ImapThreadRow> rows, CancellationToken cancellationToken)
 		{
 			var summaries = new Dictionary<Guid, List<MessageSummary>> ();
-			var positions = new int[Snapshot.Count];
+			var positions = new List<int> ();
 
+			foreach (var row in rows) {
+				cancellationToken.ThrowIfCancellationRequested ();
+
+				if (!summaries.TryGetValue (row.FolderKey, out var folder))
+					summaries.Add (row.FolderKey, folder = []);
+
+				positions.Add (row.Position);
+				folder.Add (ConversationLayout.Summary (row));
+			}
+
+			return new MailThreadIndex<int> (positions, ConversationLayout.AccountThreads (summaries.Values, cancellationToken), cancellationToken);
+		}
+
+		IEnumerable<ImapThreadRow> ReadThreadRows (CancellationToken cancellationToken)
+		{
 			for (int start = 0; start < Snapshot.Count; start += 512) {
 				int count = Math.Min (512, Snapshot.Count - start);
 				var rows = Snapshot.ReadThreads (start, count, cancellationToken);
@@ -161,18 +210,9 @@ namespace DoodleMail.Desktop
 				if (rows.Count != count)
 					throw new MailboxPositionsChangedException ();
 
-				foreach (var row in rows) {
-					cancellationToken.ThrowIfCancellationRequested ();
-
-					if (!summaries.TryGetValue (row.FolderKey, out var folder))
-						summaries.Add (row.FolderKey, folder = []);
-
-					positions[row.Position] = row.Position;
-					folder.Add (ConversationLayout.Summary (row));
-				}
+				foreach (var row in rows)
+					yield return row;
 			}
-
-			return new MailThreadIndex<int> (positions, ConversationLayout.AccountThreads (summaries.Values, cancellationToken), cancellationToken);
 		}
 
 		/// <summary>
@@ -200,7 +240,7 @@ namespace DoodleMail.Desktop
 			if (anchor < 0)
 				throw new MailboxPositionsChangedException ();
 
-			var index = inventory.ReadThreadIndex (cancellationToken);
+			var index = BuildThreadIndex (inventory.ReadThreadRows (cancellationToken), cancellationToken);
 			var positions = index.Expand ([anchor], cancellationToken);
 			var filtered = matches.Where (hit => hit.Replica?.Search == this).ToDictionary (hit => hit.Replica!.Value.Message);
 			var cards = new List<SearchHit> (positions.Count);

@@ -227,8 +227,7 @@ namespace DoodleMail.Desktop {
 			var plan = query.Plan ?? throw new InvalidOperationException (query.Unsupported);
 			var filter = new MailSearchPlan.ConversationFilter (plan, query.Filter);
 			var highlights = new MailSearchHighlights (plan);
-			var conditions = folders.Select (folder => filter.Conditions.Select (condition =>
-				FolderTree.QueryForFolder (folder.Target, query.ForThread (condition))).ToArray ()).ToArray ();
+			var conditions = folders.Select (folder => filter.Conditions.Select (folder.Query.ForThread).ToArray ()).ToArray ();
 			var evidence = new List<ConversationFolder> (folders.Length);
 			bool connected = false;
 
@@ -455,6 +454,10 @@ namespace DoodleMail.Desktop {
 				if (scope.Length == 0)
 					return;
 
+				// An unlisted mailbox can disprove a negated thread condition in any listed one.
+				if (!refresh && discover && scope[0].Query.SearchesThreads && replicaFolders.FirstOrDefault ()?.HasListing != true)
+					return;
+
 				if (refresh) {
 					var saved = await Task.Run (() => owner.ReadFolders (cancellationToken), cancellationToken);
 					var complete = saved.Where (folder => folder.Count.HasValue).Select (folder => folder.FullName).ToHashSet (StringComparer.Ordinal);
@@ -550,7 +553,7 @@ namespace DoodleMail.Desktop {
 					if (owner != null && (replica.Length != 0 || discover)) {
 						folders = folders.Where (item => item.Target.Account != owner.Account).ToArray ();
 
-						if (state.Query.Natural != null || replica.Any (item => !item.Query.CanSearchCache || item.Query.SearchesThreads)) {
+						if (state.Query.Natural != null || replica.Any (item => !item.Query.CanSearchReplica)) {
 							state.IncompleteAccounts.Add (owner.Account.Id);
 							failures.Add ($"{owner.Account.Label}: {Localization.Shell.ReplicaSearchUnsupported}");
 							replica = [];

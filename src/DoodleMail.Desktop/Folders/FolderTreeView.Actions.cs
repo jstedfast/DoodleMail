@@ -228,6 +228,14 @@ namespace DoodleMail.Desktop {
 			return (FolderLabel (target), string.Join ("/", parts));
 		}
 
+		(string Name, string Path, string FullName) SearchFolderScope (Location target)
+		{
+			var (name, path) = SearchFolderName (target);
+			var fullName = target.Account?.Provider != MailHost.Pop3 && nodes.TryGetValue (target, out var row) ? Details (row).FullName : target.Folder;
+
+			return (name, path, fullName);
+		}
+
 		/// <summary>
 		/// Resolves account and folder conditions before starting any cache or IMAP work.
 		/// </summary>
@@ -238,8 +246,7 @@ namespace DoodleMail.Desktop {
 			if (query.Plan is not { RequiresScope: true })
 				return query;
 
-			var (name, path) = SearchFolderName (target);
-			var fullName = target.Account?.Provider != MailHost.Pop3 && nodes.TryGetValue (target, out var row) ? Details (row).FullName : target.Folder;
+			var (name, path, fullName) = SearchFolderScope (target);
 
 			return query.WithPlan (query.Plan.ForFolder (name, path, fullName));
 		}
@@ -307,6 +314,9 @@ namespace DoodleMail.Desktop {
 
 				foreach (var (target, path) in group) {
 					var remaining = combined ? account : QueryForFolder (target, account);
+
+					if (combined && account.Plan?.RequiresScope == true)
+						remaining = account with { ThreadFolder = SearchFolderScope (target) };
 
 					if (remaining.CanMatch)
 						yield return (target, path, remaining);

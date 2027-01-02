@@ -234,6 +234,7 @@ namespace DoodleMail.Storage {
 			readonly Dictionary<SearchQuery, int> positions = [];
 			readonly Func<bool?[], bool?> matches;
 			readonly DateTimeOffset reference;
+			readonly bool replicaLabels;
 
 			/// <summary>
 			/// Compiles the Boolean combinations, leaving each complete message predicate to the folder's search engine.
@@ -243,6 +244,7 @@ namespace DoodleMail.Storage {
 				ArgumentNullException.ThrowIfNull (plan);
 
 				reference = plan.ReferenceTime;
+				replicaLabels = plan.UsesReplicaLabels;
 
 				if (filter != FolderFilter.All) {
 					var flag = filter switch {
@@ -291,7 +293,7 @@ namespace DoodleMail.Storage {
 					expand.Add (conditions.Count);
 					conditions.Add (group.Operand);
 				} else {
-					var plan = new MailSearchPlan (query, query, true) { ReferenceTime = reference };
+					var plan = new MailSearchPlan (query, query, true) { ReferenceTime = reference, UsesReplicaLabels = replicaLabels };
 
 					if (!plan.ContainsTerm (term => term is ThreadQuery)) {
 						conditions.Add (plan);
@@ -338,6 +340,17 @@ namespace DoodleMail.Storage {
 			public (List<T> Matches, int Unknown) SelectConfirmed<T> (MailThreadIndex<T> index, IEnumerable<T> candidates,
 				IReadOnlyList<HashSet<T>> hits, IReadOnlyList<HashSet<T>>? unknown, CancellationToken token) where T : notnull
 			{
+				return SelectConfirmed (index, candidates, hits, unknown, null, token);
+			}
+
+			/// <summary>
+			/// Reports undecided occurrences individually so a confirmed Gmail placement can
+			/// take precedence over an undecided placement of the same logical message.
+			/// </summary>
+			internal (List<T> Matches, int Unknown) SelectConfirmed<T> (MailThreadIndex<T> index, IEnumerable<T> candidates,
+				IReadOnlyList<HashSet<T>> hits, IReadOnlyList<HashSet<T>>? unknown, Action<T>? undecided,
+				CancellationToken cancellationToken) where T : notnull
+			{
 				if (hits.Count != conditions.Count || (unknown != null && unknown.Count != hits.Count))
 					throw new ArgumentException ("Expected a complete result for every condition.", nameof (hits));
 
@@ -348,21 +361,24 @@ namespace DoodleMail.Storage {
 				int unresolved = 0;
 
 				foreach (int i in expand) {
-					sets[i] = index.Expand (sets[i], token);
+					sets[i] = index.Expand (sets[i], cancellationToken);
 
 					if (pending != null && pending[i].Count > 0)
-						pending[i] = index.Expand (pending[i], token);
+						pending[i] = index.Expand (pending[i], cancellationToken);
 				}
 
 				foreach (var key in candidates) {
-					token.ThrowIfCancellationRequested ();
+					cancellationToken.ThrowIfCancellationRequested ();
 
 					for (int i = 0; i < sets.Length; i++)
 						values[i] = sets[i].Contains (key) ? true : pending?[i].Contains (key) == true ? null : false;
 
 					switch (matches (values)) {
 					case true: result.Add (key); break;
-					case null: unresolved++; break;
+					case null:
+						undecided?.Invoke (key);
+						unresolved++;
+						break;
 					}
 				}
 
@@ -860,7 +876,7 @@ namespace DoodleMail.Storage {
 		/// conditions before evaluating them. Never submit the plan as an IMAP search.
 		/// In a mixed-account scope, never fall back to sending a label to a different account.
 		/// </remarks>
-		/// <returns>A local plan, or null to use the ordinary parser for ranked, thread or server searches.</returns>
+		/// <returns>A local plan, or null to use the ordinary parser for ranked or server searches.</returns>
 		/// <exception cref="FormatException">
 		/// The expression is invalid or a mixed-account label search cannot run locally.
 		/// </exception>
@@ -879,7 +895,7 @@ namespace DoodleMail.Storage {
 				plan = null;
 			}
 
-			if (plan == null || parser.Topic != null || plan.RequiresGmail || plan.RequiresFuzzy || plan.ThreadQueries.Count != 0) {
+			if (plan == null || parser.Topic != null || plan.RequiresGmail || plan.RequiresFuzzy) {
 				if (mixedAccounts && references.UsesReplicaLabels)
 					throw new FormatException ("A cross-account Gmail label search requires filters that can be evaluated offline.");
 				return null;
@@ -887,6 +903,12 @@ namespace DoodleMail.Storage {
 
 			plan.ReferenceTime = now;
 			plan.UsesReplicaLabels = references.UsesReplicaLabels;
+
+			foreach (var group in plan.ThreadQueries) {
+				group.Operand.ReferenceTime = now;
+				group.Operand.UsesReplicaLabels = references.UsesReplicaLabels;
+			}
+
 			return plan;
 		}
 

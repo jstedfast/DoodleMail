@@ -104,7 +104,8 @@ namespace DoodleMail.Storage
 			/// Grouped results also store the start of each range and a final end offset.
 			/// </summary>
 			internal ImapResultSnapshot (OfflineMailStore store, IReadOnlyCollection<Guid> folders, MailSortField field,
-				bool descending, MailSearchPlan? plan, CancellationToken cancellationToken, IReadOnlyDictionary<Guid, MailSearchPlan>? resolved = null)
+				bool descending, MailSearchPlan? plan, CancellationToken cancellationToken, IReadOnlyDictionary<Guid, MailSearchPlan>? resolved = null,
+				ConversationMatches? conversation = null)
 			{
 				this.store = store;
 				this.folders = folders.ToArray ();
@@ -136,15 +137,24 @@ namespace DoodleMail.Storage
 					cancellationToken.ThrowIfCancellationRequested ();
 
 					var mailbox = scope.Repeated ? null : scope.SingleFolder;
+					bool unfiltered = plan == null || plan.WithAttachments == SearchQuery.All && plan.WithoutAttachments == SearchQuery.All;
 
-					if (mailbox != null && (plan == null || (plan.WithAttachments == SearchQuery.All && plan.WithoutAttachments == SearchQuery.All))) {
+					if (mailbox != null && conversation == null && unfiltered) {
 						ReadMailboxOrder (cmd, mailbox, null, column, direction, ids, cancellationToken);
 					} else {
-						var search = new ImapSearch (cmd, plan?.ReferenceTime ?? default);
-						string candidates = search.Candidates (plan, scope.Keys, resolved);
+						string candidates;
 
-						if (search.Tests.Count != 0)
-							Coverage = store.ReadBodyCoverage (tx, scope, search.Tests, search.Exhaustive, cancellationToken);
+						if (conversation != null) {
+							candidates = ConversationCandidates (cmd, scope, conversation);
+							Coverage = conversation.Coverage;
+						} else {
+							var search = new ImapSearch (cmd, plan?.ReferenceTime ?? default);
+
+							candidates = search.Candidates (plan, scope.Keys, resolved);
+
+							if (search.Tests.Count != 0)
+								Coverage = store.ReadBodyCoverage (tx, scope, search.Tests, search.Exhaustive, cancellationToken);
+						}
 
 						if (mailbox != null)
 							Unconfirmed = ReadMailboxOrder (cmd, mailbox, candidates, column, direction, ids, cancellationToken);
@@ -157,6 +167,22 @@ namespace DoodleMail.Storage
 
 				cancellationToken.ThrowIfCancellationRequested ();
 				members = ids.ToArray ();
+			}
+
+			static string ConversationCandidates (SqliteCommand cmd, ImapScope scope, ConversationMatches matches)
+			{
+				if (matches.Revision != scope.Revision || matches.Coverage != null && matches.Coverage.ContentRevision != scope.ContentRevision)
+					throw new InvalidOperationException ("The mailbox changed during conversation search.");
+
+				cmd.Parameters.AddWithValue ("$hits", JsonSerializer.Serialize (matches.Hits, StorageJson.Default.Int64Array));
+				cmd.Parameters.AddWithValue ("$unknown", JsonSerializer.Serialize (matches.Unknown, StorageJson.Default.Int64Array));
+
+				return """
+					SELECT p.id,p.message,p.received,p.uid,c.matched FROM (
+						SELECT value AS id,1 AS matched FROM json_each($hits)
+						UNION ALL SELECT value,NULL FROM json_each($unknown)
+					) c CROSS JOIN imap_members p WHERE p.id=c.id
+					""";
 			}
 
 			static int ReadMailboxOrder (SqliteCommand cmd, string folder, string? candidates, string column, string direction,

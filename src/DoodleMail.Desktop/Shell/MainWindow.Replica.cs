@@ -58,7 +58,7 @@ namespace DoodleMail.Desktop
 
 		IFolderSource GetListSource (Location target, FolderQuery query, ReplicaAccount? account)
 		{
-			if (account == null || !query.CanSearchCache || query.SearchesThreads || query.Natural != null)
+			if (account == null || !query.CanSearchReplica)
 				return GetFolderSource (target);
 
 			return new ReplicaFolderSource (account, target.Folder, hideDeleted);

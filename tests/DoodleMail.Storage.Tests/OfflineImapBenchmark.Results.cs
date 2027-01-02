@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+using DoodleMail.Desktop;
 using MailKit;
 using NUnit.Framework;
 
@@ -131,6 +132,46 @@ namespace DoodleMail.Storage.Tests
 				Assert.That (reset.Count, Is.EqualTo (4));
 				Assert.That (reset.FindPosition (next, 0), Is.EqualTo (-1));
 				Assert.That (reset.Read (0, 1, token).Messages.Single ().Memberships.Single ().UniqueId.Validity, Is.EqualTo (42));
+			});
+		}
+
+		/// <summary>
+		/// Expansion runs outside the read transaction. A flag edit or eviction of searched body
+		/// text must prevent the earlier evidence from authorizing a result at the new revision.
+		/// </summary>
+		[TestCase (false)]
+		[TestCase (true)]
+		public Task ReplicaConversationRejectsChangesDuringExpansion (bool body)
+		{
+			var server = new Server (21, objectId: false) { Multipart = new MultipartPeer () };
+			var folder = Guid.NewGuid ();
+			var plan = MailSearchPlan.Parse (body ? "thread:(body:plain)" : "thread:(is:starred)", SearchSyntax.Gmail);
+			var filter = new MailSearchPlan.ConversationFilter (plan, FolderFilter.All);
+			var scope = new Dictionary<Guid, (MailSearchPlan[], bool)> { [folder] = (filter.Conditions.ToArray (), false) };
+
+			return WithReplicaAsync (server, async (path, client, inbox, projects, token) => {
+				var store = new OfflineMailStore (path, Guid.NewGuid ());
+
+				await store.SynchronizeImapFolderAsync (folder, inbox, client.Capabilities, token);
+				var page = store.ReadImapPage ([folder], 0, 1);
+				var member = page.Messages.Single ().Memberships.Single ();
+
+				if (body)
+					await store.DownloadImapSectionAsync (store.AccountId, member.Key, inbox, "1.1", int.MaxValue, token);
+
+				var error = Assert.Throws<InvalidOperationException> (() => store.CaptureImapConversation (filter, scope, (rows, cancellationToken) => {
+					var threads = ConversationLayout.Threads (rows.Select (ConversationLayout.Summary), cancellationToken);
+					var index = new MailThreadIndex<int> (rows.Select (row => row.Position).ToArray (), threads, cancellationToken);
+
+					if (body)
+						Assert.That (store.TrimImapContent (0, DateTimeOffset.UtcNow).RemovedSections, Is.EqualTo (1));
+					else
+						store.QueueImapFlag (page, member.Key, MessageFlags.Flagged, !member.Flags.HasFlag (MessageFlags.Flagged));
+
+					return index;
+				}, MailSortField.Date, true, token));
+
+				Assert.That (error!.Message, Does.Contain ("changed during conversation search"));
 			});
 		}
 

@@ -152,29 +152,59 @@ namespace DoodleMail.Storage
 				return predicate;
 			}
 
+			string ScopedPredicate (IReadOnlyDictionary<Guid, MailSearchPlan> resolved)
+			{
+				var first = resolved.Values.First ();
+
+				if (resolved.Values.All (plan => plan == first))
+					return Predicate (first);
+
+				// Resolving a folder term can produce many plans with the same remaining operands.
+				var branches = new StringBuilder ("CASE");
+
+				foreach (var group in resolved.GroupBy (pair => (pair.Value.WithAttachments, pair.Value.WithoutAttachments))) {
+					var names = group.Select (pair => pair.Key.ToString ("D").ToUpperInvariant ()).ToArray ();
+					var scope = Parameter (JsonSerializer.Serialize (names, StorageJson.Default.StringArray));
+
+					branches.Append ($" WHEN f.stable IN (SELECT value FROM json_each({scope})) THEN {Predicate (group.First ().Value)}");
+				}
+
+				return branches.Append (" ELSE 0 END").ToString ();
+			}
+
+			/// <summary>
+			/// Projects one nullable value per condition on every occurrence, including nonmatches
+			/// that can connect replies. Register all body tests before the single coverage scan.
+			/// </summary>
+			internal void PrepareConversation (string keys, IReadOnlyDictionary<Guid, (MailSearchPlan[] Conditions, bool HideDeleted)> folders)
+			{
+				var columns = new StringBuilder ();
+
+				int count = folders.Values.First ().Conditions.Length;
+
+				for (int i = 0; i < count; i++) {
+					var plans = folders.ToDictionary (item => item.Key, item => item.Value.Conditions[i]);
+
+					columns.Append (',').Append (ScopedPredicate (plans));
+				}
+
+				command.Parameters.AddWithValue ("$keys", keys);
+				command.CommandText = $"""
+					SELECT p.id,{ThreadFields},p.validity,p.uid,f.stable{columns}
+					FROM imap_folders f JOIN imap_members p ON p.folder=f.id AND p.validity=f.validity AND p.retired=0
+					JOIN messages m ON m.id=p.message LEFT JOIN gmail g ON g.message=m.id
+					{(summaries ? "JOIN message_summaries s ON s.message=m.id" : string.Empty)}
+					WHERE f.stable IN (SELECT value FROM json_each($keys)) ORDER BY f.id,p.uid
+					""";
+			}
+
 			/// <summary>
 			/// Compiles the scoped occurrences and registers the body evidence needed before execution.
 			/// A null plan selects every active occurrence. Unknown matches retain a null predicate.
 			/// </summary>
 			internal string Candidates (MailSearchPlan? plan, string keys, IReadOnlyDictionary<Guid, MailSearchPlan>? resolved = null)
 			{
-				string predicate;
-
-				if (resolved == null) {
-					predicate = Predicate (plan);
-				} else {
-					// Evaluate each folder's remaining expression before grouping shared messages.
-					var branches = new StringBuilder ("CASE");
-
-					foreach (var group in resolved.GroupBy (pair => pair.Value)) {
-						var names = group.Select (pair => pair.Key.ToString ("D").ToUpperInvariant ()).ToArray ();
-						var scope = Parameter (JsonSerializer.Serialize (names, StorageJson.Default.StringArray));
-
-						branches.Append ($" WHEN f.stable IN (SELECT value FROM json_each({scope})) THEN {Predicate (group.Key)}");
-					}
-
-					predicate = branches.Append (" ELSE 0 END").ToString ();
-				}
+				string predicate = resolved == null ? Predicate (plan) : ScopedPredicate (resolved);
 
 				command.Parameters.AddWithValue ("$keys", keys);
 

@@ -60,23 +60,25 @@ namespace DoodleMail.Desktop
 		/// Captures the resolved folder query and supplies sparse, position-keyed display pages.
 		/// </summary>
 		/// <remarks>
-		/// Apply the view's flag filter before grouping. The snapshot retains all confirmed
-		/// placements, even though the list displays only one representative per message.
+		/// Apply the view's flag filter after conversation expansion but before Gmail grouping.
+		/// The snapshot retains all confirmed placements even though the list displays only one
+		/// representative per message.
 		/// </remarks>
 		/// <exception cref="InvalidOperationException">
-		/// The query needs scope resolution, server evaluation, ranking or conversation expansion.
+		/// The query needs scope resolution, server evaluation or ranking.
 		/// </exception>
 		public Task<FolderResult> QueryCachedAsync (FolderQuery query, CancellationToken cancellationToken)
 		{
 			return Task.Run (() => {
-				if (!query.CanSearchCache || query.Plan == null || query.SearchesThreads || query.Natural != null)
+				if (!query.CanSearchReplica || query.Plan == null)
 					throw new InvalidOperationException (query.Unsupported ?? "Resolve the query to portable message conditions before searching the replica.");
 
 				var (store, folderKey) = binding.Value;
 				var targets = Account == null ? null : ReplicaFilingTargets.Capture (Account.Account, store, folderKey);
-				var plan = query.Plan.WithCondition (query.MembershipFlags (hideDeleted && targets?.MarkDeleted != true));
-				var snapshot = store.CaptureImapResults ([folderKey], query.Field, query.Descending, plan, cancellationToken);
-				var highlights = new MailSearchHighlights (plan);
+				bool hide = hideDeleted && targets?.MarkDeleted != true;
+				var snapshot = query.SearchesThreads ? ReplicaSearch.CaptureConversation (store, [(folderKey, query, hide)], cancellationToken) :
+					store.CaptureImapResults ([folderKey], query.Field, query.Descending, query.Plan.WithCondition (query.MembershipFlags (hide)), cancellationToken);
+				var highlights = new MailSearchHighlights (query.Plan);
 
 				return new FolderResult (snapshot.Count, (start, count, token) => Task.Run<IReadOnlyDictionary<int, object>> (() => {
 					using var phase = ActionTiming.Measure ("cache.page");
