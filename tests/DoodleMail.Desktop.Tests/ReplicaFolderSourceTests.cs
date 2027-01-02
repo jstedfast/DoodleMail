@@ -553,10 +553,12 @@ namespace DoodleMail.Desktop.Tests
 				var target = new Location (Destination.Account, account, "INBOX");
 				var inbox = new ReplicaSearch (owner, [(target, "Inbox", query)], false, token);
 				var (validity, keys) = inbox.ReadInboxKeys (token);
+				var retired = (InboxRow) ((SearchHit) inbox.ReadInboxRows ([4], token)[4]).Entry;
 				var merged = new UnifiedInboxIndex ([[(7, 7, null)], keys], false, token);
 				var range = merged.SelectedUids ([(0, 3)]);
 
 				Assert.That (range[1], Is.EqualTo (new long[] { 4, 7 }));
+				Assert.That (source.IsContentPinned (retired), Is.False);
 				var unloaded = inbox.Resolve ([(target, new UniqueId (validity, 7), null)], token);
 
 				Assert.That (unloaded.Keys.Single (), Is.EqualTo (selected.Key));
@@ -578,6 +580,8 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (after.Replica.FindPosition (before.Replica!, 1), Is.Zero);
 				Assert.That (((InboxRow) rows[0]).Key, Is.EqualTo (selected.Key));
 				Assert.That (((InboxRow) rows[2]).Uid.Id, Is.EqualTo (9));
+				Assert.Throws<InvalidOperationException> (() => source.SetContentPinned (retired, true));
+				Assert.That (source.IsContentPinned ((InboxRow) rows[0]), Is.False);
 				Assert.That (inbox.ReadInboxRows ([4, 7], token).Keys, Is.EqualTo (new long[] { 7 }));
 				Assert.Throws<MailboxPositionsChangedException> (() => inbox.Resolve ([(target, selected.Uid, selected)], token));
 				var refreshed = new ReplicaSearch (owner, [(target, "Inbox", query)], false, token);
@@ -1101,7 +1105,7 @@ namespace DoodleMail.Desktop.Tests
 		}
 
 		/// <summary>
-		/// An ordinary IMAP copy shares the MIME identifier but not its flags or filing target.
+		/// An ordinary IMAP copy shares the MIME identifier but not its pin, flags or filing target.
 		/// Resolve both displayed rows against their own generations after a combined re-sort.
 		/// </summary>
 		[Test]
@@ -1138,6 +1142,13 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (hits.Select (hit => hit.Folder), Is.EqualTo (new[] { projects, inbox }));
 				Assert.That (hits[0].MessageId, Is.EqualTo (hits[1].MessageId));
 				Assert.That (hits[0].Replica?.Message, Is.Not.EqualTo (hits[1].Replica?.Message));
+				var copiesFolder = new ReplicaFolderSource (owner, projects.Folder, true);
+				var originalFolder = new ReplicaFolderSource (owner, inbox.Folder, true);
+
+				copiesFolder.SetContentPinned ((InboxRow) hits[0].Entry, true);
+				Assert.That (copiesFolder.IsContentPinned ((InboxRow) hits[0].Entry), Is.True);
+				Assert.That (originalFolder.IsContentPinned ((InboxRow) hits[1].Entry), Is.False);
+
 				var thread = FolderQuery.Parse ("thread:(subject:Update)", MailSortField.Date, true, FolderFilter.All, SearchSyntax.Outlook, true);
 				var copies = new ReplicaSearch (owner, [(inbox, "Inbox", thread), (projects, "Projects", thread)], true, token);
 
@@ -1340,6 +1351,17 @@ namespace DoodleMail.Desktop.Tests
 				Assert.That (context.Cards[0], Is.SameAs (matching));
 				Assert.That (context.Matches.Single (), Is.EqualTo (ConversationRow.Key (matching)));
 				Assert.That (filtered.Snapshot.Read (0, 1, token).Messages.Single ().Memberships.Single ().UniqueId.Id, Is.EqualTo (7));
+				var allMail = new ReplicaFolderSource (owner, all.Folder, true);
+				var inboxFolder = new ReplicaFolderSource (owner, inbox.Folder, true);
+
+				allMail.SetContentPinned (update, true);
+				Assert.That (inboxFolder.IsContentPinned ((InboxRow) matching.Entry), Is.True);
+				Assert.Throws<InvalidOperationException> (() => inboxFolder.SetContentPinned (update, false));
+				Assert.That (allMail.IsContentPinned (update), Is.True);
+				inboxFolder.SetContentPinned ((InboxRow) matching.Entry, false);
+				Assert.That (allMail.IsContentPinned (update), Is.False);
+				Assert.That (search.Store.ReadPendingImapEdits (), Is.Empty);
+
 				var uncertain = query.WithPlan (MailSearchPlan.Parse ("subject:Update OR body:missing", SearchSyntax.Outlook));
 				var body = new ReplicaSearch (owner, [(inbox, "Inbox", uncertain), (all, "All Mail", uncertain)], true, token);
 
@@ -1520,6 +1542,50 @@ namespace DoodleMail.Desktop.Tests
 			dialog.Scope.SelectedIndex = 0;
 			Assert.That (dialog.Policy, Is.EqualTo (folder));
 			dialog.Close ();
+		}
+
+		/// <summary>
+		/// A pin set offline survives reopening and a zero-byte trim. Unpinning releases the
+		/// content for a future trim, not for immediate deletion, and never queues server work.
+		/// </summary>
+		[Test]
+		public async Task ReplicaContentPinProtectsTheDisplayedMessageAcrossRestart ()
+		{
+			using var stop = new CancellationTokenSource (TimeSpan.FromSeconds (20));
+			var directory = Directory.CreateTempSubdirectory ();
+			var account = Guid.NewGuid ();
+			var folder = Guid.NewGuid ();
+			var query = FolderQuery.Parse (string.Empty, MailSortField.Index, false, FolderFilter.All, SearchSyntax.Outlook, false);
+
+			try {
+				var store = new OfflineMailStore (directory.FullName, account);
+				var source = new ReplicaFolderSource (store, folder, "INBOX", true);
+
+				await PopulateAsync (store, folder, stop.Token, gmail: false);
+				var result = await source.QueryCachedAsync (query, stop.Token);
+				var rows = await result.ReadRangeAsync (0, 2, stop.Token);
+				var row = (InboxRow) rows[0];
+				var other = (InboxRow) rows[1];
+
+				Assert.That (source.IsContentPinned (row), Is.False);
+				source.SetContentPinned (row, true);
+				Assert.Throws<InvalidOperationException> (() => source.SetContentPinned (row with { Uid = new UniqueId (18, row.Uid.Id) }, false));
+				Assert.Throws<InvalidOperationException> (() => source.SetContentPinned (other with { ReplicaMessageKey = row.ReplicaMessageKey }, false));
+				Assert.Throws<InvalidOperationException> (() => source.IsContentPinned (row with { Headers = row.Headers with { AccountId = Guid.NewGuid () } }));
+
+				var reopened = new OfflineMailStore (directory.FullName, account);
+				var restored = new ReplicaFolderSource (reopened, folder, "INBOX", true);
+
+				Assert.That (restored.IsContentPinned (row), Is.True);
+				Assert.That (reopened.TrimImapContent (0, DateTimeOffset.UtcNow).UnmetBytes, Is.EqualTo (Original.Length));
+				restored.SetContentPinned (row, false);
+				Assert.That (restored.IsContentPinned (row), Is.False);
+				Assert.That (reopened.ReadImapCacheUsage (DateTimeOffset.UtcNow).ReclaimableBytes, Is.EqualTo (Original.Length));
+				Assert.That (reopened.TrimImapContent (0, DateTimeOffset.UtcNow).RemovedBytes, Is.EqualTo (Original.Length));
+				Assert.That (reopened.ReadPendingImapEdits (), Is.Empty);
+			} finally {
+				directory.Delete (true);
+			}
 		}
 
 		static async Task UpdateCacheAsync (ReplicaCacheWindow dialog, Action update, CancellationToken cancellationToken)

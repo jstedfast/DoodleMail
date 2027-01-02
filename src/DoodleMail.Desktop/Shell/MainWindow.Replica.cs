@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using DoodleMail.Storage;
 using MailKit;
 
@@ -10,6 +11,8 @@ namespace DoodleMail.Desktop
 	{
 		IReadOnlyList<ImapFolderInfo> replicaFolders = [];
 		ReplicaAccount? replicaAccount;
+		bool savingContentPin;
+		int pinRequest;
 
 		ImapFolderInfo? DownloadFolder (Location target)
 		{
@@ -353,6 +356,80 @@ namespace DoodleMail.Desktop
 				if (search == state && verified)
 					ShowActionConfirmation (string.Format (Localization.Shell.ReplicaFilingVerified, count));
 			});
+		}
+
+		(ReplicaFolderSource Source, InboxRow Row)? PinTarget (IFolderEntry clicked)
+		{
+			if (replicaAccount is not { } owner || search is not { } state || state.Target != location ||
+				!ReferenceEquals (contextMessage, clicked) || !ReferenceEquals (Messages.SelectedItem, clicked) ||
+				Messages.SelectedResult != null || Membership (clicked) is not InboxRow { ReplicaMessageKey: not null } row)
+				return null;
+
+			if (clicked is SearchHit hit) {
+				if (hit.Replica is not { } binding || binding.Search != state.Replica || binding.Search.Owner != owner ||
+					binding.Message != row.ReplicaMessageKey || hit.Folder.Account != owner.Account)
+					return null;
+
+				return (new ReplicaFolderSource (owner, hit.Folder.Folder, hideDeleted), row);
+			}
+
+			return !state.Combined && state.Folder is ReplicaFolderSource source && source.Account == owner ? (source, row) : null;
+		}
+
+		async void PopulateReplicaPin (IFolderEntry clicked)
+		{
+			int request = ++pinRequest;
+
+			ContextPinContent.IsVisible = false;
+			ContextPinContent.IsEnabled = false;
+			ContextPinContent.IsChecked = false;
+
+			if (!singleContextMessage || savingContentPin || PinTarget (clicked) is not { } target)
+				return;
+
+			var cancellationToken = deliveryStop.Token;
+
+			ContextPinContent.IsVisible = true;
+
+			try {
+				var pinned = await Task.Run (() => target.Source.IsContentPinned (target.Row), cancellationToken);
+
+				if (request == pinRequest && !cancellationToken.IsCancellationRequested && ReferenceEquals (Messages.SelectedItem, clicked)) {
+					ContextPinContent.IsChecked = pinned;
+					ContextPinContent.IsEnabled = true;
+				}
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+				return;
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
+				if (request == pinRequest && ReferenceEquals (contextMessage, clicked))
+					Status.Text = string.Format (Localization.Shell.CannotReadContentPin, ex.Message);
+			}
+		}
+
+		async void OnPinContent (object? sender, RoutedEventArgs e)
+		{
+			if (!ContextPinContent.IsEnabled || savingContentPin || contextMessage is not { } clicked || PinTarget (clicked) is not { } target) {
+				Status.Text = Localization.Shell.ReplicaSelectionChanged;
+				return;
+			}
+
+			var cancellationToken = deliveryStop.Token;
+			bool pinned = ContextPinContent.IsChecked;
+
+			savingContentPin = true;
+
+			try {
+				await Task.Run (() => target.Source.SetContentPinned (target.Row, pinned), cancellationToken);
+
+				if (!cancellationToken.IsCancellationRequested)
+					ShowActionConfirmation (pinned ? Localization.Shell.CachedContentPinned : Localization.Shell.CachedContentUnpinned);
+			} catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+				return;
+			} catch (Exception ex) when (IsConnectionError (ex) || ex is ArgumentException) {
+				Status.Text = string.Format (Localization.Shell.CannotSaveContentPin, ex.Message);
+			} finally {
+				savingContentPin = false;
+			}
 		}
 
 		async void PopulateReplicaLabels (IFolderEntry clicked)

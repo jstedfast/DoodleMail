@@ -312,6 +312,40 @@ namespace DoodleMail.Desktop
 			return (store, page with { Messages = messages }, keys);
 		}
 
+		(OfflineMailStore Store, Guid Folder, Guid Message) PinTarget (InboxRow row)
+		{
+			var (store, folder) = binding.Value;
+
+			if (row.Headers.AccountId != store.AccountId || row.ReplicaMessageKey is not Guid message)
+				throw new InvalidOperationException (Localization.Shell.ReplicaSelectionChanged);
+
+			return (store, folder, message);
+		}
+
+		/// <summary>
+		/// Reads the user's pin for a single displayed occurrence without opening its body or connecting.
+		/// </summary>
+		internal bool IsContentPinned (InboxRow row)
+		{
+			var (store, folder, message) = PinTarget (row);
+
+			return store.IsImapContentPinned (message, folder, row.Key, row.Uid);
+		}
+
+		/// <summary>
+		/// Protects or releases cached content across all placements of the selected logical message.
+		/// </summary>
+		/// <remarks>
+		/// Revalidates the displayed membership even if another Gmail placement still exists.
+		/// This local operation neither journals a server edit nor initiates a download or trim.
+		/// </remarks>
+		internal void SetContentPinned (InboxRow row, bool pinned)
+		{
+			var (store, folder, message) = PinTarget (row);
+
+			store.SetImapContentPinned (message, folder, row.Key, row.Uid, pinned);
+		}
+
 		/// <summary>
 		/// Opens the complete cached original for a currently active membership in this mailbox.
 		/// </summary>

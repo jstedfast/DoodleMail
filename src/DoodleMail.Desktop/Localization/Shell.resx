@@ -729,6 +729,24 @@ No messages were deleted.</value>
   <data name="PermanentlyRemoveFromThisLocalFolder" xml:space="preserve">
     <value>Permanently remove “{0}” from this local folder?</value>
   </data>
+  <data name="PinCachedContent" xml:space="preserve">
+    <value>Pin cached content</value>
+  </data>
+  <data name="PinCachedContentTip" xml:space="preserve">
+    <value>Keep this message's current and future downloads on this device during cache cleanup. Pinning doesn't download missing content or change mail on the server.</value>
+  </data>
+  <data name="CachedContentPinned" xml:space="preserve">
+    <value>Cached content pinned on this device.</value>
+  </data>
+  <data name="CachedContentUnpinned" xml:space="preserve">
+    <value>Pin removed. No cached content was deleted.</value>
+  </data>
+  <data name="CannotReadContentPin" xml:space="preserve">
+    <value>Cannot check whether cached content is pinned: {0}</value>
+  </data>
+  <data name="CannotSaveContentPin" xml:space="preserve">
+    <value>Cannot change the cached content pin: {0}</value>
+  </data>
   <data name="PinToSmartFolders" xml:space="preserve">
     <value>Pin to Smart Folders</value>
   </data>

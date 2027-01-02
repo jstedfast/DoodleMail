@@ -786,6 +786,7 @@ namespace DoodleMail.Desktop
 				!singleContextMessage ? Localization.Shell.SelectOneMessageToCompare : Localization.Shell.CompareTheSubjectPreviewAndCachedBodyWith);
 			contextMessage = row;
 			UpdateMarkContextActions ();
+			PopulateReplicaPin (row);
 			PopulateReplicaLabels (row);
 			UpdateResponseButtons ();
 

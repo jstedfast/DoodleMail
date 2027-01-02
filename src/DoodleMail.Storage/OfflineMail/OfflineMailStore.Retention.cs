@@ -77,6 +77,60 @@ namespace DoodleMail.Storage
 		}
 
 		/// <summary>
+		/// Reads the user's retention pin through a currently live IMAP occurrence.
+		/// </summary>
+		/// <remarks>
+		/// Only an explicit pin counts. Drafts, pending changes and download policies can
+		/// independently protect the content even when this returns false.
+		/// </remarks>
+		/// <param name="messageKey">The logical message shared by its Gmail placements.</param>
+		/// <param name="folderKey">The stable mailbox key.</param>
+		/// <param name="membershipKey">The selected occurrence key.</param>
+		/// <param name="uid">The UID including its mailbox's UIDVALIDITY.</param>
+		/// <returns>Whether the user has pinned the logical message, even before any content is cached.</returns>
+		/// <exception cref="InvalidOperationException">
+		/// The selected occurrence no longer identifies the logical message in this replica.
+		/// </exception>
+		public bool IsImapContentPinned (Guid messageKey, Guid folderKey, Guid membershipKey, UniqueId uid)
+		{
+			ArgumentOutOfRangeException.ThrowIfEqual (messageKey, Guid.Empty);
+
+			var membership = ContentMembership (folderKey, membershipKey, uid);
+			using var db = Open ();
+			using var cmd = db.CreateCommand ();
+
+			cmd.CommandText = $"""
+				SELECT EXISTS (SELECT 1 FROM imap_content_pins WHERE message=m.id)
+				FROM messages m WHERE {BindContentTarget (cmd, messageKey, membership)}
+				""";
+
+			if (cmd.ExecuteScalar () is not long pinned)
+				throw new InvalidOperationException ("The selected IMAP occurrence no longer identifies this message.");
+
+			return pinned != 0;
+		}
+
+		/// <summary>
+		/// Sets or clears a logical message's local retention pin through the selected IMAP occurrence.
+		/// </summary>
+		/// <remarks>
+		/// Checks the occurrence under the same writer lock as the pin change. The pin protects
+		/// existing and future downloads across Gmail labels without downloading or removing bytes.
+		/// </remarks>
+		/// <param name="messageKey">The logical message key, not a MIME Message-Id.</param>
+		/// <param name="folderKey">The stable mailbox key.</param>
+		/// <param name="membershipKey">The selected occurrence key.</param>
+		/// <param name="uid">The UID including its mailbox's UIDVALIDITY.</param>
+		/// <param name="pinned">Whether to preserve downloaded content across trims.</param>
+		/// <exception cref="InvalidOperationException">
+		/// The selected occurrence no longer identifies the logical message in this replica.
+		/// </exception>
+		public void SetImapContentPinned (Guid messageKey, Guid folderKey, Guid membershipKey, UniqueId uid, bool pinned)
+		{
+			SetContentPinned (messageKey, ContentMembership (folderKey, membershipKey, uid), pinned);
+		}
+
+		/// <summary>
 		/// Sets or clears the user's durable retention pin for a logical IMAP message.
 		/// </summary>
 		/// <remarks>
@@ -87,19 +141,23 @@ namespace DoodleMail.Storage
 		/// <param name="pinned">Whether to preserve this message across trims.</param>
 		public void SetImapContentPinned (Guid messageKey, bool pinned)
 		{
+			SetContentPinned (messageKey, null, pinned);
+		}
+
+		void SetContentPinned (Guid messageKey, (Guid Folder, Guid Key, UniqueId Uid)? membership, bool pinned)
+		{
 			ArgumentOutOfRangeException.ThrowIfEqual (messageKey, Guid.Empty);
 
 			using var db = Open ();
 			using var tx = db.BeginTransaction ();
-			using var cmd = Command (tx, """
-				SELECT id FROM messages WHERE stable=$key AND EXISTS (SELECT 1 FROM replica WHERE incarnation=$incarnation)
-				""");
+			using var cmd = db.CreateCommand ();
 
-			cmd.Parameters.AddWithValue ("$key", messageKey);
-			cmd.Parameters.AddWithValue ("$incarnation", incarnation);
+			cmd.Transaction = tx;
+			cmd.CommandText = $"SELECT m.id FROM messages m WHERE {BindContentTarget (cmd, messageKey, membership)}";
 
 			if (cmd.ExecuteScalar () is not long message)
-				throw new InvalidOperationException ("The logical message does not belong to this replica.");
+				throw new InvalidOperationException (membership.HasValue ? "The selected IMAP occurrence no longer identifies this message." :
+					"The logical message does not belong to this replica.");
 
 			cmd.CommandText = pinned ? "INSERT INTO imap_content_pins VALUES($message) ON CONFLICT DO NOTHING" :
 				"DELETE FROM imap_content_pins WHERE message=$message";

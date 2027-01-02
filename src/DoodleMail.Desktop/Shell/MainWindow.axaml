@@ -580,6 +580,8 @@
                 <MenuItem Header="{x:Static loc:Shell.SameSenderOrMailingList}" Click="OnFindSimilar"/>
                 <MenuItem x:Name="ContextFindByMeaning" Header="{x:Static loc:Shell.SemanticallySimilar}" Click="OnFindByMeaning"/>
               </MenuItem>
+              <MenuItem x:Name="ContextPinContent" Header="{x:Static loc:Shell.PinCachedContent}" ToggleType="CheckBox"
+                        ToolTip.Tip="{x:Static loc:Shell.PinCachedContentTip}" IsVisible="False" Click="OnPinContent"/>
               <MenuItem x:Name="ContextSave" Header="{x:Static loc:Shell.SaveAsLabel}" Click="OnSaveMessage">
                 <MenuItem.Icon><PathIcon Data="{StaticResource Save}"/></MenuItem.Icon>
               </MenuItem>

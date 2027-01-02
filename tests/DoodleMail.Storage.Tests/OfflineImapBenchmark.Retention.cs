@@ -290,6 +290,7 @@ namespace DoodleMail.Storage.Tests
 				var state = store.ReadPendingImapEdits ().Single ().State;
 
 				Assert.That (state, Is.EqualTo (disconnect ? ImapEditState.Uncertain : ImapEditState.Conflict));
+				Assert.That (store.IsImapContentPinned (message.Key, key, member, message.Memberships.Single ().UniqueId), Is.False);
 				Assert.That (store.TrimImapContent (0, asOf).UnmetBytes, Is.EqualTo (1024));
 				Assert.That (store.ReadImapCacheUsage (asOf).PinnedBytes, Is.EqualTo (1024));
 				store.DiscardImapEdit (edit, state);

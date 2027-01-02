@@ -82,13 +82,39 @@ namespace DoodleMail.Storage
 		/// <returns>The current sections, or an empty list if the binding is no longer valid.</returns>
 		public IReadOnlyList<ImapMimeSection> ReadImapSections (Guid messageKey, Guid folderKey, Guid membershipKey, UniqueId uid)
 		{
+			return ReadSections (messageKey, ContentMembership (folderKey, membershipKey, uid));
+		}
+
+		static (Guid Folder, Guid Key, UniqueId Uid) ContentMembership (Guid folderKey, Guid membershipKey, UniqueId uid)
+		{
 			ArgumentOutOfRangeException.ThrowIfEqual (folderKey, Guid.Empty);
 			ArgumentOutOfRangeException.ThrowIfEqual (membershipKey, Guid.Empty);
 
 			if (!uid.IsValid || uid.Validity == 0)
 				throw new ArgumentException ("Specify a generation-qualified IMAP UID.", nameof (uid));
 
-			return ReadSections (messageKey, (folderKey, membershipKey, uid));
+			return (folderKey, membershipKey, uid);
+		}
+
+		string BindContentTarget (SqliteCommand cmd, Guid messageKey, (Guid Folder, Guid Key, UniqueId Uid)? membership)
+		{
+			const string target = "m.stable=$key AND EXISTS (SELECT 1 FROM replica WHERE incarnation=$incarnation)";
+
+			cmd.Parameters.AddWithValue ("$key", messageKey);
+			cmd.Parameters.AddWithValue ("$incarnation", incarnation);
+
+			if (membership is not { } member)
+				return target;
+
+			cmd.Parameters.AddWithValue ("$member", member.Key);
+			cmd.Parameters.AddWithValue ("$folder", member.Folder);
+			cmd.Parameters.AddWithValue ("$validity", member.Uid.Validity);
+			cmd.Parameters.AddWithValue ("$uid", member.Uid.Id);
+
+			return $"""
+				{target} AND EXISTS (SELECT 1 FROM imap_members p JOIN imap_folders f ON f.id=p.folder AND f.validity=p.validity
+					WHERE p.message=m.id AND p.stable=$member AND f.stable=$folder AND p.retired=0 AND p.validity=$validity AND p.uid=$uid)
+				""";
 		}
 
 		IReadOnlyList<ImapMimeSection> ReadSections (Guid messageKey, (Guid Folder, Guid Key, UniqueId Uid)? membership)
@@ -99,24 +125,10 @@ namespace DoodleMail.Storage
 			using var cmd = db.CreateCommand ();
 			var parts = new List<ImapMimeSection> ();
 
-			string live = membership == null ? string.Empty : """
-				AND EXISTS (SELECT 1 FROM imap_members p JOIN imap_folders f ON f.id=p.folder AND f.validity=p.validity
-					WHERE p.message=m.id AND p.stable=$member AND f.stable=$folder AND p.retired=0 AND p.validity=$validity AND p.uid=$uid)
-				""";
-
 			cmd.CommandText = $"""
 				SELECT s.section,s.kind,s.expected,s.available,s.complete FROM messages m JOIN mime_sections s ON s.message=m.id
-				WHERE m.stable=$key AND EXISTS (SELECT 1 FROM replica WHERE incarnation=$incarnation) {live} ORDER BY s.id
+				WHERE {BindContentTarget (cmd, messageKey, membership)} ORDER BY s.id
 				""";
-			cmd.Parameters.AddWithValue ("$key", messageKey);
-			cmd.Parameters.AddWithValue ("$incarnation", incarnation);
-
-			if (membership is { } member) {
-				cmd.Parameters.AddWithValue ("$member", member.Key);
-				cmd.Parameters.AddWithValue ("$folder", member.Folder);
-				cmd.Parameters.AddWithValue ("$validity", member.Uid.Validity);
-				cmd.Parameters.AddWithValue ("$uid", member.Uid.Id);
-			}
 
 			using var reader = cmd.ExecuteReader ();
 
